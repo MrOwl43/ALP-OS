@@ -1658,6 +1658,9 @@ pub mod home {
         /// The connected phones' names (`phone.devices[].name`), as the
         /// owner named them; empty names are left out.
         pub device_names: Vec<String>,
+        /// Paired phones that must be paired again (their certificate ends
+        /// soon or has ended), by name.
+        pub pair_again: Vec<String>,
         /// The last upload, as alpd sent it (RFC 3339).
         pub last_upload: Option<String>,
         /// `ok`, `warn` or `bad`.
@@ -1734,6 +1737,13 @@ pub mod home {
                             .collect()
                     })
                     .unwrap_or_default(),
+                pair_again: w["pairing"]["devices"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|d| d["pair_again"].is_string())
+                    .map(|d| d["name"].as_str().unwrap_or_default().to_string())
+                    .collect(),
                 last_upload: ph["last_upload"].as_str().map(str::to_string),
                 health,
                 place: place["label"]
@@ -2339,6 +2349,17 @@ mod tests {
         assert_eq!(home::names_line(&t.device_names, 2), "Pixel, Tablet +1");
         assert_eq!(home::names_line(&t.device_names[..1], 2), "Pixel");
         assert_eq!(home::names_line(&[], 2), "");
+    }
+
+    #[test]
+    fn a_phone_to_pair_again_is_named_on_home_and_in_the_list() {
+        let w = json!({"pairing": {"devices": [
+            {"serial": "1", "name": "Pixel", "pair_again": "soon"},
+            {"serial": "2", "name": "Tablet", "pair_again": null}]}});
+        assert_eq!(home::Tiles::from_state(&w).pair_again, ["Pixel"]);
+        let p = crate::set::Phones::from_state(&w);
+        assert_eq!(p.paired[0].pair_again.as_deref(), Some("soon"));
+        assert_eq!(p.paired[1].pair_again, None);
     }
 
     #[test]

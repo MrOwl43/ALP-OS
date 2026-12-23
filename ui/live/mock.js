@@ -239,10 +239,6 @@
           if (!pwOk(body.password)) throw E("password.wrong", "That password is not right. Please try again.", 403);
           if (failOnce === "reset") { failOnce = null; throw E("reset.busy", "ALPArchive is busy right now. Please try again in a minute.", 409); }
           jobStart = 0; pairStart = 0; pw = null; resetAt = Date.now(); W.console.state = "locked"; tick(); return { job: W.archive.job };   // 2026-11-03: 202 job "reset"
-        case "POST live/archive/encrypt":
-          W.archive.job = { id: "archive.encrypt", state: "running", step: "encrypting", message: "Locking the stick with your password…", percent: 10 };
-          setTimeout(() => { W.archive.job = { id: "archive.encrypt", state: "done", step: "done", message: "Everything is encrypted now.", percent: 100 }; W.lock.protection = "password"; }, fast ? 1500 : 8000);
-          return { job: W.archive.job };
         case "POST live/recovery/check": await sl(800); return { opens: (body.recovery_key || "").trim().split(/\s+/).length === 15 };
         case "POST live/pair/open":
           W.pairing = W.pairing || { pending: [], devices: [] }; W.pairing.window_seconds = 300;

@@ -321,6 +321,7 @@ mod tests {
         use super::super::blockdev::{Context, Limits, discover};
         let ctx = Context {
             boot_disk: Some("sdb"),
+            sd_cards: &[],
             limits: Limits {
                 system_and_data_bytes: 64_000_000_000,
                 system_bytes: 32_000_000_000,

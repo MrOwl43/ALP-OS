@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use alp_crypto::hide::hide_bytes;
-use alp_hw::inspect;
+use alp_hw::inspect::blockdev::UNFINISHED_LABEL;
+use alp_hw::{DiskInfo, PartitionInfo, inspect};
 
 use crate::archive::STATE_DIR;
 use crate::fail::Fail;
@@ -2001,7 +2002,41 @@ pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// `alpctl live index …`: `check` (is open; for the unit) and `close`.
+/// The ESP that still carries the installer's "not finished" mark on a disk
+/// that is in use: the index `index` (PARTUUID) of this system is on it. No
+/// index yet: maybe a truly unfinished install, which keeps its mark.
+fn marked_esp<'a>(d: &'a DiskInfo, index: Option<&str>) -> Option<&'a str> {
+    let index = index?;
+    let has = |p: &&PartitionInfo| p.partition_uuid.eq_ignore_ascii_case(index);
+    d.partitions.iter().find(has)?;
+    d.partitions
+        .iter()
+        .find(|p| p.label == UNFINISHED_LABEL)
+        .map(|p| p.name.as_str())
+}
+
+/// The installer's last step, when a power cut came before it: the system
+/// works and is used, so its disk must not look unfinished (ADR 0064). Run at
+/// every healthy start (alp-healthy-report.service); nothing waits for it.
+fn clear_install_mark() -> Result<(), String> {
+    let r = inspect::inspect(&inspect::Roots::system());
+    let d = crate::target::system_disk(&r.disks).ok_or("the system disk was not found")?;
+    let Some(part) = marked_esp(d, configured().as_deref()) else {
+        return Ok(());
+    };
+    let n = fs::read_to_string(format!("/sys/class/block/{part}/partition"))
+        .map_err(|e| format!("{part}: {e}"))?;
+    // The kernel is not told: a name changes nothing it uses.
+    let disk = format!("/dev/{}", d.id.0);
+    run(
+        "sfdisk",
+        &["--no-tell-kernel", "--part-label", &disk, n.trim(), "esp"],
+    )
+    .map(|_| ())
+}
+
+/// `alpctl live index …`: `check` (is open; for the unit), `close`,
+/// `tpm-unlock` and `installed` ([`clear_install_mark`]).
 pub fn cli(args: &[&str]) -> i32 {
     let r = match args {
         ["check"] if is_open() => Ok(()),
@@ -2010,7 +2045,8 @@ pub fn cli(args: &[&str]) -> i32 {
         ["tpm-unlock"] => tpm_unlock().map(|done| {
             println!("{}", if done { "opened" } else { "nothing to do" });
         }),
-        _ => Err("usage: alpctl live index check | close | tpm-unlock".into()),
+        ["installed"] => clear_install_mark(),
+        _ => Err("usage: alpctl live index check | close | tpm-unlock | installed".into()),
     };
     match r {
         Ok(()) => 0,
@@ -2023,7 +2059,36 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{UnlockStep, take_opening, unlock_steps};
+    use super::{UnlockStep, marked_esp, take_opening, unlock_steps};
+
+    #[test]
+    fn only_a_system_in_use_loses_the_unfinished_mark() {
+        use alp_hw::{DiskId, DiskInfo, DiskTransport, PartitionInfo};
+        let part = |name: &str, label: &str| PartitionInfo {
+            name: name.into(),
+            partition_uuid: format!("uuid-{name}"),
+            type_uuid: String::new(),
+            label: label.into(),
+            size_bytes: 1,
+        };
+        let disk = |esp: &str| DiskInfo {
+            id: DiskId("sda".into()),
+            model: String::new(),
+            serial: None,
+            size_bytes: 1,
+            transport: DiskTransport::Sata,
+            rotational: false,
+            removable: false,
+            is_system_disk: true,
+            partitions: vec![part("sda1", esp), part("sda7", "alp-index")],
+        };
+        let d = disk("alp-installing");
+        assert_eq!(marked_esp(&d, Some("UUID-sda7")), Some("sda1"));
+        // No index made yet, or it is on another disk: the mark stays.
+        assert_eq!(marked_esp(&d, None), None);
+        assert_eq!(marked_esp(&d, Some("uuid-sdb1")), None);
+        assert_eq!(marked_esp(&disk("esp"), Some("uuid-sda7")), None);
+    }
 
     #[test]
     fn a_program_that_repeats_the_password_does_not_reach_the_log() {

@@ -1,5 +1,35 @@
 # Stream B notes: storage and keys
 
+## Audit findings 8, 14, 15, 19 (branch M/audit-store, 2026-12-23)
+
+ADR 0065 holds the rules and what was tried. Short:
+
+- **19:** `pool::open`/`open_plain` count a connected disk that cannot be read as lost (`Opened::Degraded.broken`); a
+  refused key is always an error. Its partition UUID goes to `/run/alp/pool-broken`; `usable()` skips it for the
+  recovery words, `missing_disks()` names it. T-MIRROR-01 part 5. Every open without a disk uses
+  `rescue=nologreplay`, or the log replay after a power cut changes the good disk only (T-MIRROR-01 parts 2 to 4).
+- **8:** `disks::ArchiveHealth` keeps each archive disk's last SMART word until that disk says another; a disk that is
+  not connected raises no alarm (uploads go to the other one) until it is back.
+- **14:** `Waiting::done`: the count is noted when the new backup file is there and synced; a dump already being
+  written when it is asked for does not count.
+- **15:** the restore note is written before Postgres first starts; while it is there each start of the photo service
+  begins with a new database; kept backups stay. Not while the pool is open without a disk (`settle_database`).
+  T-IMMICH-03 parts 4 to 6.
+- Open: creation takes a disk that only gives I/O errors for an empty one (`probe_sure`); SMART is never asked for an
+  archive on the system's own disk (`archive::partitions` leaves that disk out); a first start cut off while Postgres
+  makes its database, with no backup to restore, still leaves a database that cannot start.
+
+## Three audited faults (branch M/audit-disks, 2026-12-23)
+
+- **Recovery words:** `recovery_commit` checks every member before it writes "commit"; once confirmed, an old slot that
+  cannot be removed answers `recovery.old_left` (keep the new words), and asking again finishes it (`commit_steps`).
+  The slot that goes next never counts as a working code (`going_slot`).
+- **Safe to unplug:** `disks::in_use` counts held disks and every disk of the open archive; list, eject and check use it.
+- **A mirror's disk that drops out and returns:** ADR 0063, `alp-live/src/repair.rs`, `alp-pool-repair.service`,
+  T-MIRROR-01 (CI group `installed-f`).
+- Open: a gallery database made before this keeps `chattr +C`, so a drop can leave it with two different copies that a
+  scrub cannot tell apart (ADR 0063, open points).
+
 ## Plan: change the password with three recovery words (owner option A 2026-12-22, branch pwchange)
 
 ADR 0054. Files: `crates/alp-storage/src/{password_change,restart_unlock,lib}.rs` (cryptsetup steps, slot 29),

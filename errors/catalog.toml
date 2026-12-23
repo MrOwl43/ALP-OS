@@ -87,8 +87,8 @@ technician = "systemd-repart, udevadm settle or the partition read-back failed, 
 [ALP-INST-405]
 severity = "action"
 title = "ALP-OS could not be copied to the disk"
-action = "The installation stopped while copying ALP-OS. Disks you did not choose were not touched. Restart from the USB stick and try again."
-technician = "systemd-sysupdate (install-time transfer definitions) or bootctl install failed on the system disk. Logs: journalctl -b -t alp-installer; journalctl -b -u systemd-sysupdate."
+action = "The installation stopped while copying ALP-OS. The disks you chose were already erased. Disks you did not choose were not touched. Restart from the USB stick and try again."
+technician = "bootctl install, or copying loader.conf or the start file from the start stick, failed on the system disk after partitioning. What the stick must have was checked before (ALP-INST-411), so look for a read or write error first. Logs: journalctl -b -t alp-installer."
 
 [ALP-INST-406]
 severity = "action"
@@ -119,6 +119,12 @@ severity = "action"
 title = "The installed disk is not ready for this step"
 action = "Nothing was changed. Go back and install ALP-OS on the disk again, or restart from the USB stick."
 technician = "alpctl live target refused: the named disk is the running system disk, has no alp-state or alp-index partition, its seed is missing, says choose or reopen, or it already has an index or pool.toml; or the helper was not started in its own mount namespace. Logs: journalctl -b -t alpd."
+
+[ALP-INST-411]
+severity = "action"
+title = "ALP-OS could not be read from the USB stick"
+action = "Nothing was erased or changed. Wait a few minutes and try again. If it happens again, install from a newly written ALP-OS stick."
+technician = "alp_installer::exec find_start_files, before the first erase: the running start file (by roothash=) or loader.conf is not on the start stick (its ESP, or alp-boot after an update in place), IMAGE_VERSION is not digits and dots, the stick could not be mounted, or an update action held /run/alp/update.lock for four minutes. Logs: journalctl -b -t alp-installer."
 
 # ---------------------------------------------------------------- BOOT
 
@@ -154,7 +160,7 @@ technician = "Signature or hash verification of SHA256SUMS(.gpg) failed; the tra
 severity = "now"
 title = "A disk is missing"
 action = "Your photos are still readable, but they are no longer protected against another disk failing. Reconnect the missing disk, or replace it using the storage screen."
-technician = "Pool is degraded: a member device is missing (btrfs filesystem show reports missing devices). Logs: journalctl -t alpd -t kernel; alp-storage health."
+technician = "Pool is degraded: a member device is missing (btrfs filesystem show reports missing devices), or a mirror's disk dropped out and its copy is not repaired yet (/var/lib/alp/pool-repair exists; alp-pool-repair.service scrubs after the next start), or a member is connected but could not be read when the pool was opened (partition UUIDs in /run/alp/pool-broken). Logs: journalctl -t alpd -t kernel -u alp-pool-repair; btrfs device stats /run/alp/pool."
 
 [ALP-STO-002]
 severity = "action"
@@ -368,13 +374,13 @@ title = "Some saved files are damaged"
 action = "Keep the originals on your phone or computer. Open the photos you care about most, and copy damaged ones again from where they came from. If it happens again, replace the disk. An archive on two disks with a second copy repairs such damage by itself; one copy cannot be repaired."
 technician = "The monthly btrfs scrub (crates/alp-live/src/poolcheck.rs, unit alp-pool-check@.service) found blocks whose checksum is wrong and no good second copy. The files: journalctl -k | grep -E 'checksum error|unable to fixup'. Counts: btrfs scrub status /run/alp/pool. Check the disk's SMART values and its cable."
 
-# ----------------------------------------------------------------- KEY
-
 [ALP-STO-128]
 severity = "action"
 title = "The second hard disk was not added, or copying to it stopped"
 action = "Your photos are safe on the first hard disk. Check that both hard disks are connected and that the first one has some free space, then try again in Settings > Backup Disk."
 technician = "btrfs device add or balance (convert to raid1, or back to single) failed (crates/alp-live/src/diskadd.rs, ADR 0058). The first disk holds everything at any moment. Logs: journalctl -b -u 'alp-pool-copy@*' -u alpd; /run/alp/pool-copy.failed; btrfs balance status and btrfs device stats on /run/alp/pool."
+
+# ----------------------------------------------------------------- KEY
 
 [ALP-KEY-001]
 severity = "action"

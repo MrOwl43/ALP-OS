@@ -837,7 +837,7 @@ const SCREEN_LOG_ARGS: [&str; 10] = [
 ];
 
 /// ALPArchive's own units, in start order.
-const BOOT_UNITS: [&str; 14] = [
+const BOOT_UNITS: [&str; 15] = [
     "alp-live-protect.service",
     "alp-live-state.service",
     "alp-live-report.service",
@@ -846,6 +846,7 @@ const BOOT_UNITS: [&str; 14] = [
     "alp-live-screen.service",
     "alp-live-index.service",
     "alp-live-archive.service",
+    "alp-pool-repair.service",
     "alp-immich-images.service",
     "alp-immich.service",
     "user@50000.service",

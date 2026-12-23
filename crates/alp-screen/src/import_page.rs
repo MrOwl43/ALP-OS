@@ -106,7 +106,7 @@ impl ImportUi {
                     let w = weak.clone();
                     move || {
                         if let Some(me) = w.upgrade() {
-                            me.ctx.stack.set_visible_child_name(PAGE);
+                            me.ctx.go(PAGE);
                         }
                     }
                 };
@@ -159,7 +159,7 @@ impl ImportUi {
             // "Save in" says where the files really go.
             self.draw(v);
         }
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
         if let Some(v) = v
             && (matches!(v.stage, Stage::Choose | Stage::Done { .. })
                 || (matches!(v.stage, Stage::Found { .. }) && v.secret != secret))
@@ -196,7 +196,7 @@ impl ImportUi {
         // The card is gone, or something else is done with it now: there is
         // nothing left to choose from.
         if self.picker.on_screen() && !matches!(v.stage, Stage::Found { .. }) {
-            self.ctx.stack.set_visible_child_name(PAGE);
+            self.ctx.go(PAGE);
         }
     }
 

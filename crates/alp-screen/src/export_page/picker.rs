@@ -583,7 +583,7 @@ impl Picker {
         self.note.set("");
         self.draw_disks();
         self.changed();
-        self.ctx.stack.set_visible_child_name(self.page);
+        self.ctx.go(self.page);
         self.load(true);
         self.search.grab_focus();
     }

@@ -50,6 +50,7 @@ version = "0.0.0"
 dependencies = [
  "alp-core",
  "alp-hw",
+ "alp-live",
  "serde_json",
  "sha3",
  "toml",

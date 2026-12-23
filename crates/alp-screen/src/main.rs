@@ -25,6 +25,7 @@ mod home3;
 mod import_page;
 mod install;
 mod lockalert;
+mod lockdown;
 mod messages;
 mod msglog;
 mod network;
@@ -98,7 +99,7 @@ struct Ui {
     /// The last state for the top bar, and whether the console is open and
     /// on a first-start page (the bar is drawn again on every page change).
     last_bar: RefCell<Option<model::bar::Bar>>,
-    open: Cell<bool>,
+    open: Rc<Cell<bool>>,
     in_setup: Cell<bool>,
     /// The line on the neutral page, shown while alpd does not answer.
     wait_label: gtk4::Label,
@@ -504,6 +505,7 @@ fn build(app: &adw::Application) {
         ))),
         note: Rc::new(style::Note::new("bad", "")),
         errs: Rc::new(RefCell::new(alp_screen::set::ErrLog::default())),
+        open: Rc::default(),
     };
     let reminders = messages::Reminders::new(&ctx);
     let msgs = messages::MessagesUi::new(&ctx);
@@ -515,7 +517,13 @@ fn build(app: &adw::Application) {
     lock.alert_slot.append(lock_alert.widget());
     let home_alert = lockalert::LockAlert::new(&ctx);
     let home_page = home_layout(&home, home_alert.widget(), &reminders.root, &tiles);
-    let setup_ui = setup::SetupUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    let setup_ui = setup::SetupUi::new(
+        texts.clone(),
+        client.clone(),
+        tx.clone(),
+        &stack,
+        ctx.open.clone(),
+    );
     let (settings_page, set) = settings_page(&ctx, &setup_ui);
     let inst = install::InstallUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
     let where_ = where_page::WhereUi::new(
@@ -608,7 +616,7 @@ fn build(app: &adw::Application) {
         stack: stack.clone(),
         bar,
         last_bar: RefCell::new(None),
-        open: Cell::new(false),
+        open: ctx.open.clone(),
         in_setup: Cell::new(false),
         wait_label,
         seen_state: Cell::new(false),
@@ -1017,8 +1025,11 @@ fn build(app: &adw::Application) {
         ui.lock.password.connect_activate(move |_| s2());
     }
     {
-        let (client, tx) = (client.clone(), tx.clone());
+        let (u, client, tx) = (ui.clone(), client.clone(), tx.clone());
         lock_btn.connect_clicked(move |_| {
+            u.gallery.close();
+            u.setup.close_standalone();
+            lock_down(&u);
             let (client, tx) = (client.clone(), tx.clone());
             std::thread::spawn(move || {
                 let _ = client.post("live/console/lock", &json!({}));
@@ -1259,6 +1270,7 @@ fn check_saver(ui: &Rc<Ui>) {
     }
     ui.gallery.close();
     ui.setup.close_standalone();
+    lock_down(ui);
     let (c, tx) = (ui.client.clone(), ui.tx.clone());
     std::thread::spawn(move || {
         let _ = c.post("live/console/lock", &json!({}));
@@ -1291,6 +1303,7 @@ fn test_press(ui: &Rc<Ui>) {
         Some(TestPress::Home) => ui.bar.home.emit_clicked(),
         Some(TestPress::Terminal(pw)) => ui.set.adv.open_terminal_with(pw),
         Some(TestPress::Status) => {}
+        Some(TestPress::Dialog) => adw::Dialog::new().present(Some(&ui.stack)),
         Some(TestPress::Next) => setup_press(ui, true),
         Some(TestPress::Back) => setup_press(ui, false),
         None => eprintln!("alp-screen: test press not understood"),
@@ -1302,12 +1315,13 @@ fn test_press(ui: &Rc<Ui>) {
         Some(TestPress::Home) => "home",
         Some(TestPress::Terminal(_)) => "terminal",
         Some(TestPress::Status) => "status",
+        Some(TestPress::Dialog) => "dialog",
         Some(TestPress::Next) => "next",
         Some(TestPress::Back) => "back",
         None => "unknown",
     };
     let status = format!(
-        "press={word} page={} open={} setup={} gallery-url={} photos-button={} gallery-window={} terminal-window={} terminal-answer={}\n",
+        "press={word} page={} open={} setup={} gallery-url={} photos-button={} gallery-window={} terminal-window={} terminal-answer={} dialogs={}\n",
         ui.stack.visible_child_name().unwrap_or_default(),
         ui.open.get(),
         ui.in_setup.get(),
@@ -1316,6 +1330,7 @@ fn test_press(ui: &Rc<Ui>) {
         ui.gallery.running(),
         ui.set.adv.terminal_running(),
         ui.set.adv.last_terminal_answer(),
+        window(ui).map_or(0, |w| w.dialogs().n_items()),
     );
     let _ = std::fs::write(
         alp_screen::webview::test_status_path(std::path::Path::new(&path)),
@@ -1396,7 +1411,12 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.log.set_zone(dialogs::zone_of(&w));
                 ui.set.notes.set_zone(dialogs::zone_of(&w));
             }
-            ui.open.set(s.open);
+            let was_open = ui.open.replace(s.open);
+            if was_open && !s.open {
+                lock_down(ui);
+            } else if !was_open && s.open && ui.set.adv.formatting() {
+                ui.stack.set_visible_child_name("format");
+            }
             // An encrypted archive locked at start: the Archive Lock Password.
             let field = ui.texts.t(s.sign_in_key());
             if ui.lock.password.placeholder_text().as_deref() != Some(field.as_str()) {
@@ -1556,6 +1576,9 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.gallery.close();
                 ui.msgs.close();
                 ui.pair.locked();
+                // Words still on a page are wiped, however they got there.
+                ui.set.chain.wipe_seed();
+                ui.setup.wipe_words();
                 if !matches!(
                     ui.stack.visible_child_name().as_deref(),
                     Some("lock" | "saver")
@@ -1610,7 +1633,13 @@ fn handle(ui: &Ui, m: Msg) {
             match r {
                 Ok(_) => {
                     ui.lock.error.set("");
-                    ui.stack.set_visible_child_name("home");
+                    // A running format is shown again.
+                    let page = if ui.set.adv.formatting() {
+                        "format"
+                    } else {
+                        "home"
+                    };
+                    ui.stack.set_visible_child_name(page);
                 }
                 Err(e) => {
                     let text = if e.retry_after > 0 {
@@ -1625,6 +1654,22 @@ fn handle(ui: &Ui, m: Msg) {
             }
         }
     }
+}
+
+/// The signed-in screen locks (alpd says so, the photo frame, the lock
+/// button): nothing of that session stays, at once.
+fn lock_down(ui: &Ui) {
+    // Also for answers still on their way (`Ctx::show_page`).
+    ui.open.set(false);
+    if let Some(win) = window(ui) {
+        lockdown::forget_session(&win);
+    }
+    lockdown::forget_pages(&ui.stack);
+    ui.set.adv.close_windows();
+}
+
+fn window(ui: &Ui) -> Option<adw::ApplicationWindow> {
+    ui.stack.root().and_downcast()
 }
 
 /// The icon and colour for an overall level (never colour alone).

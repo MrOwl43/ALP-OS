@@ -2,6 +2,13 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## 0.3 with the audit fixes (2026-12-23, branch M/combined-0.3)
+
+- main (0.3) with M/audit-fixes-2 merged in: findings 1-9 and 11-19 now also hold on 0.3's own paths (adding a disk,
+  going back to one, delete pages, import/export, Secret folder, 12 words, new gallery restore). Not on main yet.
+- ADR 0051 is the folder layout; the planned restart is ADR 0053. "Encrypt later" stays switched off (ADR 0018).
+- Next: full CI with the VM groups, then a review of the merge. No version bump, no image.
+
 ## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
 
 - Base: M/combined-0.2.93 + M/term-decisions (holds all 0.2.89 work). Reference for screens:
@@ -25,6 +32,14 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   `docs/qa/0.3-no-secrets-in-logs-tests.md`.
 - Next: put the wizard and offers into the 0.3 disk pages (S6/S7) once the demo is approved; then
   the other screens in plan order.
+
+## Audit fixes (2026-12-23, branch M/audit-fixes-2, draft PR #30 on #29)
+
+- Findings 1-5 are in M/audit-fixes (#29, CI green); 6-9, 11-19 in #30 (phone part: Alparchive-mobile #5 and #6).
+  Each group had one review and its corrections. New ADRs 0063-0067; new CI group `installed-update`.
+- Finding 10 (updates of installed computers) is a plan only: `docs/plans/installed-updates.md`; waits for the owner.
+- Finding 20 (unused code) waits: main has the 0.3 screens since 2026-12-23, so check what is unused there first.
+- Open: owner's 0.2.95 laptop checklist and upload test. No new image before that.
 
 ## 0.2.92 field fixes (2026-12-18, branch M/combined-0.2.93)
 
@@ -447,7 +462,7 @@ parity list all pass. Next, in this order of value:
   restore from an archive that is not encrypted (ADR 0025); links on a plain archive (immich.rs
   ensure_dir/bind follow them); clock set far ahead by the network (certificate dated in the future).
   alpd feature `update` (`state.update`, `update/check`, `update/apply`), Settings > About > Updates, release
-  job step "Update files (signed)" (rolling release tag `updates`; skipped until the Actions secret
+  job step "Update files (signed)" (rolling release tag `updates`, since ADR 0067 `updates-<product>`; skipped until the Actions secret
   `UPDATE_SIGNING_KEY` and `image/keys/update-signing.asc` exist: the owner needs steps for that). Still to
   do: restart button after an update, T-UPD-04 (power cut; T-UPD-03 rollback and T-UPD-05 bad signature
   pass in t-upd-02.sh, with the restart of an unhealthy counted start), bump

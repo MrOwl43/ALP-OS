@@ -42,6 +42,7 @@ pub mod prefs;
 pub mod qr;
 pub mod reboot_schedule;
 pub mod recovery;
+pub mod repair;
 pub mod secret;
 pub mod secret_move;
 pub mod sound;

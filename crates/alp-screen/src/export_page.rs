@@ -170,7 +170,7 @@ impl ExportUi {
         self.again.set(true);
         self.draw();
         self.find(Duration::ZERO);
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
     }
 
     fn pick(self: &Rc<Self>, mode: Mode) {
@@ -192,7 +192,7 @@ impl ExportUi {
         self.again.set(!done);
         self.note.set("");
         self.draw();
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
     }
 
     /// The disks to copy to, each with its words.

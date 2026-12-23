@@ -11,9 +11,11 @@ Verify=yes
 ProtectVersion=%A
 
 [Source]
+# %M: this image's IMAGE_ID, so each product has its own address and file
+# names and never sees the other's (ADR 0067).
 Type=url-file
-Path=https://github.com/MrOwl43/ALP-OS/releases/download/updates/
-MatchPattern=alp-os_@v.efi
+Path=https://github.com/MrOwl43/ALP-OS/releases/download/updates-%M/
+MatchPattern=%M_@v.efi
 
 [Target]
 Type=regular-file

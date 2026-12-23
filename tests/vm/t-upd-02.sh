@@ -51,6 +51,12 @@ port=$(qa_free_port)
 mkdir -m 700 "$work/gnupg"
 mkdir "$work/srv"
 "$here/../../tools/update-files.sh" "$next" "$version" "$work/srv" >/dev/null
+# ADR 0067: the same list also offers a newer version (9.9.95) of the other
+# product. The stick must not see it: start 1 is offered $version.
+own=$(sed -n 's/^[0-9a-f]*  \([a-z-]*\)_.*/\1/p' "$work/srv/SHA256SUMS" | sort -u)
+other=alp-os; [[ $own != alp-os ]] || other=alp-os-live
+others=$(sed "s/  ${own}_${version}/  ${other}_9.9.95/" "$work/srv/SHA256SUMS")
+echo "$others" >> "$work/srv/SHA256SUMS"
 export GNUPGHOME="$work/gnupg"
 gpg --batch --quiet --passphrase '' --quick-generate-key 'T-UPD-02 test key' ed25519 sign never
 gpg --batch --yes --detach-sign -o "$work/srv/SHA256SUMS.gpg" "$work/srv/SHA256SUMS"
@@ -120,7 +126,7 @@ else
     fail "update files signed by an unknown key were not refused: $(between CHECK0)"
 fi
 between CHECK1 | grep -q "^newer $version available" || fail "the new version was not found: $(between CHECK1)"
-echo "ok:   $old finds version $version (signature checked)"
+echo "ok:   $old finds version $version (signature checked) and not $other 9.9.95 in the same list"
 shown=${version%0}   # what people see: 9.9.90 is shown as 9.9.9
 between APPLY | grep -q "^API-available .*\"version\":\"$shown\"" || fail "alpd did not find the new version: $(between APPLY)"
 between APPLY | grep -q "^API-installed .*\"state\":\"installed\"" || fail "alpd did not write the update: $(between APPLY)"

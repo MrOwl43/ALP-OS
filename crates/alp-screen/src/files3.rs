@@ -612,7 +612,7 @@ impl FilesUi {
     /// The archive's files (Home, and Back from a page of ours).
     pub fn open(self: &Rc<Self>) {
         self.leave_secret();
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
         self.load(true);
     }
 
@@ -647,7 +647,7 @@ impl FilesUi {
     /// The Secret folder is open: its files, or first the move that waited
     /// for it.
     fn enter_secret(self: &Rc<Self>) {
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
         let waits = self.to_move.take();
         if let Some((ask, name, folder)) = waits {
             self.load(true);
@@ -880,7 +880,7 @@ impl FilesUi {
 
     fn open_folder(self: &Rc<Self>, path: &[String]) {
         self.query.borrow_mut().open(path);
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
         self.load(true);
     }
 

@@ -60,7 +60,8 @@ listed here, newest first, before the code changes.
 - 2026-11-16 (0.2.7; additive; ADR 0026): feature `update`, a new version
   without writing the stick again. `state.update` is `{supported, current,
   checked, newer, error, job}`: `supported` is false on a stick without
-  update slots (under 28 GiB, or first started before 0.2.7); `current` is
+  update slots (under 28 GiB, or first started before 0.2.7) and on an
+  installed computer (docs/plans/installed-updates.md); `current` is
   the running version as people read it (`0.2.7`); `newer` is `null` or
   `{version, state}` with `state` `available` (on the server), `installed`
   (on the stick, the next start uses it) or `failed` (it was tried three
@@ -847,7 +848,7 @@ Body `{"disk_id": "sdb-12"}`.
 - **Errors:**
   - `403 disk.locked` (the stick or an internal disk);
   - `404 disk.not_found`;
-  - `409 disk.open` (close it in Files first);
+  - `409 disk.open` (close it in Files first, or a disk of the open archive: shut down first);
   - `409 archive.busy`;
   - `500 disk.eject_failed`.
 - **Event:** `disk.eject done`.
@@ -1076,7 +1077,8 @@ the archive's disk; allowed file systems only).
   and a folder gives no photos while files are moving (`null`; `409 secret.move_busy` for a new choice).
 - **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the monthly damage check of the
   photo disks (ADR 0028) begins now and does not wait for an idle computer; only alpd's own work on the disks comes first.
-  `409 archive.not_open`, `409 check.degraded`. `POST archive/check/stop {}` → 200: it keeps its place, and does not go on
+  `409 archive.not_open`, `409 check.degraded`, `409 check.repairing` (a mirror's disk still has to be put right,
+  ADR 0063), `409 check.copying`. `POST archive/check/stop {}` → 200: it keeps its place, and does not go on
   by itself for a day (`held`). Both only wake the watch; no request looks at the disks. `state.archive.check`:
   `{state: "none" | "running" | "paused", asked, held, percent, last, repaired, lost}`.
 - **Single files (feature `pick_files`, demo 0.28 Finder and Gallery).** The screen never gets every name of a large
@@ -1144,9 +1146,12 @@ skips the "where" step and calls this instead.
 
 With a pool, `archive` gains `missing_disks`: the screen names (from the
 installer's disk list, else "disk N of M") of the pool's disks not
-connected now. An open pool with missing disks is read-only and carries
+connected now, or connected but not readable when the pool was opened (ADR
+0065). A pool opened with missing disks is read-only and carries
 `error` `archive.disk_missing` (`ALP-STO-001`, level `now`), so the home
-screen names the disk; a pool that could not open says which disks to
+screen names the disk. A mirror whose disk drops out while it is open stays
+writable: the same error says so, then `archive.disk_repair` (same code)
+until the second copy is repaired (ADR 0063); a pool that could not open says which disks to
 connect in its `archive.missing` message. Additive.
 
 ### `POST /api/v1/live/archive/reopen-pool` → 202 `{ "job": Job }`
@@ -1289,8 +1294,8 @@ start, and nothing restarted.)
 - **Only from the stick** (owner's decision 2026-12-15, option A): on an
   installed computer, or when it is not known that ALP-OS runs from the
   stick, `reset` and `reset/confirm` answer `409 reset.installed` before
-  the password is checked, nothing deleted: "To start over, reinstall from
-  the USB stick." Its photos pool (`pool.toml` and the disks) has no reset
+  the password is checked, nothing deleted: "An installed ALP-OS cannot
+  be started over yet." Its photos pool (`pool.toml` and the disks) has no reset
   yet.
 - **Keep or erase the archive** (owner decision 2026-12-21): Start over always resets ALP-OS and its settings
   (the stick's index and old setup files, as above); the archive is erased only with `"erase_archive": true`
@@ -1601,7 +1606,9 @@ the computer usually helps.").
   "<word>"}}` checks those words and renames the pending file to
   `recovery.conf` (422 `recovery.commit_wrong`; after 5 tries 410
   `recovery.commit_gone`; 410 `recovery.expired`; 409
-  `recovery.no_pending`). `POST recovery/cancel` forgets it. Cancel,
+  `recovery.no_pending`; 409 `recovery.disk_missing`, nothing changed; 409
+  `recovery.old_left`: the new code is the valid one, the old one is not
+  removed yet, commit again finishes it). `POST recovery/cancel` forgets it. Cancel,
   timeout, console lock and an alpd restart keep the old code; a stale
   pending file is deleted when the archive opens. Unencrypted archives
   answer 409 `recovery.not_encrypted` (create and check). A committed
@@ -1623,8 +1630,8 @@ the computer usually helps.").
   - space on the stick and on the backup disk (`index.space_low|full`, `archive.space_low|full`);
   - the archive's `error`;
   - Immich paused (`space.full`);
-  - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117).
-  - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy.
+  - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117). A disk that does not answer keeps what it said last; one that is not connected raises neither until it is back.
+  - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy. No check runs while a disk of the mirror still has to be put right after it came back (ADR 0063); asking for one answers `check.repairing`.
   - `archive.safety` (0.3, ADR 0055): `{"disks": "one_disk" | "mirror" | "all_space", "repairs": bool}`; `repairs`: damage is put right from a second copy. `null` without a pool.
   - `archive.adding` (0.3, ADR 0058), `null` unless a second disk is joining or leaving: `{"state", "why", "percent", "bytes_done", "bytes_total", "seconds_left", "disk", "first", "can_leave"}`. `state`: `starting`, `copying`, `paused` (`why`: `busy`, `work`), `reopening`, `closed`, `away`, `trouble` (`why`: `new_disk`, `no_room`, `damaged`, `other`), `checking` (`why`: `held` when the person stopped it), `leaving` (with any of these `why`). `disk`: the new one; `first`: the one with the full copy. `safety.disks` stays `one_disk` until it is done.
   - `archive.add_disk_refused`: why no disk can be added now (`folder`, `adding`, `two_disks`, `look_only`, `not_open`), `null` when it can.

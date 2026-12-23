@@ -143,7 +143,7 @@ pub(super) fn missing_fail(
         Fail::new(
             "disk_add.away",
             format!(
-                "The hard disk you are adding was not connected at the start: {}. Your photos can be viewed, but new photos are not saved. Connect it, or go back to one hard disk in Settings > Backup Disk.",
+                "The hard disk you are adding was not connected at the start, or could not be read: {}. Your photos can be viewed, but new photos are not saved. Check its cable and restart, or go back to one hard disk in Settings > Backup Disk.",
                 a.name
             ),
         )

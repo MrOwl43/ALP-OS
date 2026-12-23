@@ -294,6 +294,10 @@ impl ChainUi {
 
     /// The 8 words and the picture, shown once.
     fn show_seed(&self, v: &Value) {
+        // Answered after the lock: not shown ("Show the code" has them again).
+        if !self.ctx.open.get() {
+            return;
+        }
         for (i, l) in self.seed_words.iter().enumerate() {
             l.set_label(
                 v["words"]
@@ -309,7 +313,7 @@ impl ChainUi {
         self.ctx.stack.set_visible_child_name("chain-seed");
     }
 
-    fn wipe_seed(&self) {
+    pub fn wipe_seed(&self) {
         for l in &self.seed_words {
             l.set_label("");
         }

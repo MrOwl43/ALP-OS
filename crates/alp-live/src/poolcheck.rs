@@ -226,6 +226,13 @@ pub fn ask() -> Result<(), Fail> {
             "One of your photo disks is missing. Its copy has to be put right first; then the files can be checked.",
         ));
     }
+    // `look` would drop it without a word (ADR 0063).
+    if crate::repair::noted() {
+        return Err(Fail::new(
+            "check.repairing",
+            "The second copy of your photos has to be put right first. That happens after a restart; then the files can be checked.",
+        ));
+    }
     // It would wait for days without a word (ADR 0058).
     if pool::record().is_some_and(|r| waits_for_copy(&r)) {
         return Err(Fail::new(
@@ -344,6 +351,18 @@ fn look(working: bool, every_days: u32) {
         }
         return;
     }
+    // A disk of the mirror missed something: the repair after the next start
+    // reads everything too, and two scrubs at once do not work (ADR 0063).
+    if crate::repair::noted() {
+        ASKED.store(false, Ordering::Relaxed);
+        if watch()
+            .as_mut()
+            .is_some_and(|w| std::mem::take(&mut w.running))
+        {
+            stop();
+        }
+        return;
+    }
     let recheck = rec.adding.is_some();
     let here = btrfs_note(&rec.fs_uuid);
     let mut guard = watch();
@@ -388,6 +407,8 @@ fn look(working: bool, every_days: u32) {
     let held = w.held.is_some_and(|t| t.elapsed() < HELD);
 
     let missed = scrub::device_errors(TOP_MNT, &mut System).unwrap_or(w.notes.missed);
+    // The counters were set to zero (a repair): count from there.
+    w.notes.missed = w.notes.missed.min(missed);
     let asked = ASKED.load(Ordering::Relaxed);
     let step = scrub::next(facts(
         Facts {
@@ -441,7 +462,7 @@ fn look(working: bool, every_days: u32) {
             w.notes.last = Some(events::now());
             w.notes.repaired = status.repaired;
             w.notes.lost = status.lost;
-            w.notes.missed = missed;
+            w.notes.missed = if settle_counters(&rec) { 0 } else { missed };
             w.percent = None;
             if keep(&w.notes) && recheck {
                 crate::diskadd::checked();
@@ -483,6 +504,22 @@ fn facts(f: Facts, asked: bool, working: bool, since_start: Option<Duration>) ->
         busy: working,
         ..f
     }
+}
+
+/// After a check of a mirror: what it put right counts as errors, which
+/// would be taken for a disk that dropped out ([`crate::repair::look`]).
+/// Writes that did not arrive meanwhile are noted first. True: all zero.
+fn settle_counters(rec: &pool::Record) -> bool {
+    if rec.can_lose() == 0 {
+        return false;
+    }
+    crate::repair::look();
+    !crate::repair::noted() && pool::run("btrfs", &["device", "stats", "-z", TOP_MNT]).is_ok()
+}
+
+/// Is a check of the pool `uuid` begun and its end not noted yet?
+pub(crate) fn unfinished(uuid: &str) -> bool {
+    Notes::read(&fs::read_to_string(NOTES).unwrap_or_default(), uuid).open
 }
 
 fn begin(w: &mut Watch, how: &str) {

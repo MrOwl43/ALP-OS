@@ -89,6 +89,11 @@ impl DisksUi {
         set::has(&self.state.borrow(), f)
     }
 
+    /// A format whose progress page has not reached its end yet.
+    pub fn formatting(&self) -> bool {
+        self.run.borrow().as_ref().is_some_and(|r| !r.fin.get())
+    }
+
     /// Follows the state: the check line and the format progress.
     pub fn update(self: &Rc<Self>, w: &Value) {
         *self.state.borrow_mut() = w.clone();
@@ -888,7 +893,9 @@ impl DisksUi {
         });
         page.root.set_hexpand(true);
         shade.append(&page.root);
-        self.ctx.show_page("format", &shade);
+        // "danger": the page's action holds the password, so the screen lock
+        // removes it (`lockdown::FORGOTTEN_PAGES`).
+        self.ctx.show_page("danger", &shade);
     }
 
     fn progress(self: &Rc<Self>, d: &DiskItem, name: &str, secure: bool) {

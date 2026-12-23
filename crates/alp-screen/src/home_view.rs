@@ -391,7 +391,12 @@ fn phones_tile(w: &Value, tiles: &Tiles, now: u64) -> Tile {
         },
         &[("n", tiles.phones.to_string())],
     ));
-    if let Some(then) = last_backup(w) {
+    if !tiles.pair_again.is_empty() {
+        let names = home::names_line(&tiles.pair_again, 2);
+        t.lines
+            .push(Line::with("home.phones.again", &[("names", names)]));
+        t.tone = "warn";
+    } else if let Some(then) = last_backup(w) {
         t.lines.push(last_backup_line(then, now));
     }
     t
@@ -713,6 +718,15 @@ mod tests {
         assert_eq!(h.tiles[3].lines.len(), 1);
         assert_eq!(h.info[2].bar, None);
         assert_eq!(h.info[2].lines[0].key, "home.room.unknown");
+    }
+
+    #[test]
+    fn a_phone_to_pair_again_is_named_in_its_tile() {
+        let mut w = good();
+        w["pairing"]["devices"] = json!([{"name": "Pixel", "pair_again": "soon"}]);
+        let phones = &home_view(&w, NOW, Local::default()).tiles[2];
+        assert_eq!(phones.lines[1].text(&texts()), "Pair again: Pixel");
+        assert_eq!(phones.tone, "warn");
     }
 
     #[test]

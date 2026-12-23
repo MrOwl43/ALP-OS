@@ -1,6 +1,16 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream A — Image and updates
 
+## Plan: update files per product (2026-12-23, audit finding 11, ADR 0067)
+
+- `ImageId=alp-os-live` in the Live profile; transfer definitions use `%M` for address and file name;
+  `tools/update-files.sh` names the files after the image's own `IMAGE_ID`; the release job has
+  `release_product` (installed or live); each profile has its own release name (`usr/lib/alp/release`).
+- Tests: `tests/contracts/check-update-product.sh` (runs the publish job's own steps with stand-ins; `just check`
+  and CI); CI group `installed-update` (T-UPD-01 to 05 with the installed version on a stick); T-UPD-02 offers a newer
+  version of the other product in the same signed list (CI).
+- Updates for installed computers: only planned, `docs/plans/installed-updates.md`.
+
 ## Plan: ADR 0047's four open points (owner 2026-12-18, branch `M/term-decisions`)
 
 - 1 folder archives: no Terminal, plainer `user_shell.no_archive` text (alpd, en.json).

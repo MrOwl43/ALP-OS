@@ -11,7 +11,7 @@
 #    loading page does (tests/lib/setup-v3.sh): plan system and both data
 #    disks (a stale token refused), install, install/prepare with the
 #    password (encrypted index, TPM slot sealed from the stick, LUKS2 pool),
-#    the 15 words (one wrong check refused, then confirmed), install/finish.
+#    the 12 words (one wrong check refused, then confirmed), install/finish.
 # 2. The installed disk starts (stick out, no network) with both data disks
 #    and the same TPM: the TPM is not used (ADR 0038), the ALP-OS Password
 #    sent to live/console/signin (as the screen's lock screen) opens the index; passes when the pool is RAID1 for data and metadata,

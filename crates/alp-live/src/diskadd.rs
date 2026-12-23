@@ -1007,6 +1007,14 @@ fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result
             if let Some(a) = new.adding.as_mut().filter(|_| missed) {
                 a.step = AddStep::Check;
                 crate::poolcheck::start_over(&new.fs_uuid)?;
+                // Counted while it was no second copy yet; the check that
+                // follows reads everything. From here on an error means that
+                // a mirror's disk dropped out (`repair`, ADR 0063).
+                if let Some(dev) = newest(list).and_then(|d| d.path.as_deref())
+                    && let Err(e) = pool::run("btrfs", &["device", "stats", "-z", dev])
+                {
+                    eprintln!("alpd: second disk: {e}");
+                }
             } else {
                 new.adding = None;
             }
