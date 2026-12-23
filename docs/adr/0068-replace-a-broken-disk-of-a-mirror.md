@@ -1,0 +1,83 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# 0068: Replace a broken disk of a two-disk archive
+
+- **Status:** Accepted (owner 2026-12-23, `docs/plans/replace-disk.md` section 7). The backend and the screens are built;
+  T-MIRROR-02 on CI is still to come.
+- **Date:** 2026-12-23
+- **Changes:** ADR 0058 (closes "replacing a broken disk"), ADR 0063 ("never mounted read-write without a disk"),
+  ADR 0065 ("cannot be replaced from the screen yet"); closes T82
+
+## Decision
+
+"Good" is the disk that is left, "old" the lost one, "new" the replacement.
+
+1. **Three steps of btrfs, not `btrfs replace`:** `device add` new, `balance` every piece that has a copy on old, then
+   `device remove` old. `btrfs replace` gives new the number and UUID of old, so old could be mixed in again when it is
+   plugged in; it also refuses a smaller disk and cannot be paused.
+2. **Good holds everything at any moment.** Each piece lacks one disk at most. Good alone opens if new dies half way.
+3. **Old is never written to or opened again.** Encrypted, it is never unlocked. Not encrypted, old still
+   says that it is a member. So at **every** opening, for ever after: every other partition with the pool's file system id
+   is held open for ourselves (`O_EXCL`), so btrfs cannot open it; the kernel forgets every disk it knows
+   (`scan --forget`) and is told of the members only; after the mount no other disk may be in use, or the pool is closed
+   and it is tried again. A general device scan is never used: it takes the disk with the highest generation, and old has
+   that when it was written to on another computer (seen: the newer files were gone). Old is not erased either: it may be
+   the last rescue.
+4. **New joins where the archive is opened.** With a disk missing the archive is open only to look, and a remount is
+   refused while there is a log. So: new is erased and locked, the record is written, the archive is closed and opened.
+   That mount is writable, and new joins before anything else can write. Every later start does the same, so a power cut
+   needs no code of its own. If new is away or refuses, good opens to look only.
+5. **Metadata moves first** (`-mdevid`, then `-ddevid`). Together, on small or full disks, metadata ran out of room and
+   btrfs made the pool read-only. Free room is looked at before every start; without it ALP-OS waits and says so.
+6. **A balance is never resumed here**, but forgotten and started again: resuming adds `usage=90` and would leave full
+   pieces behind. The filter skips what was moved already.
+7. **A piece that cannot be read** does not stop the rest: the next start begins below it. The replacement does not end
+   until the file is gone; the state says `damaged`.
+8. **Refused** when good is the one that missed the newest photos (`older_copy`), or when that is not known
+   (`copy_unknown`): the note of ADR 0063 says which. Also when both disks are connected again (`connected_again`).
+9. **A smaller new disk** is allowed when everything fits. The archive's largest size is then the smaller disk's. The API
+   gives the size now, the size after and what is used, per disk and again with the confirmation.
+10. **Keys** as for a second disk (ADR 0058 item 7), tried on good. New words that were begun but not confirmed need both
+    disks, so the words that count are asked for. The `confirm` is good for this new disk **and** this broken one.
+11. **The record** says `[adding] step = "replace"`. The second member is written as `replaced`, a name that no disk has:
+    an older ALP-OS then sees a mirror with a disk missing and opens good, only to look.
+12. **The end:** nothing is left on old, so it leaves; what was kept once becomes `raid1`; the archive is opened once more
+    without `degraded`; then the record says `raid1`. If either disk missed writes, everything is read again first.
+13. **No way back to one disk** during a replacement (`can_leave` false). If new fails, another one is chosen.
+14. **Good can miss writes too** (a loose cable), and then the newest files are on new only. Good is watched every 5 s like
+    a disk of a mirror; copying stops at once, both disks are read and good gets what it missed, then copying goes on
+    (state `repairing`). Until then nothing says that good has everything, and old is not taken out.
+15. **A restore** takes the disks the archive's own newest superblock names (`dump-super -f`), so an old disk that is
+    still connected is not taken for a member.
+
+## What the kernel does (7.0.14, btrfs-progs 6.14)
+
+- **New files are not on two disks from the first minute.** They first fill pieces that are half empty and shared with
+  old, so they have one copy until that piece is moved. Hence "one full copy until it is done" (ADR 0058 item 3).
+- `limit=10` in a balance also means "at least 10": it does nothing on an archive with fewer such pieces. `limit=..10`
+  is right. Packing metadata on a full disk ended in ENOSPC and a read-only pool. Both were in ADR 0058's packing: it
+  now packs data only.
+- `device stats -z` is lost at a clean close when nothing else was written. The counters are now cleared, then a
+  file time on the pool is changed and synced.
+- `device usage --raw` still knows the size of a missing disk; `filesystem show` does not.
+
+## Limits
+
+- **Good works hard:** everything on it is read and written once. If it fails meanwhile, old is the last rescue.
+- A disk that is connected but only fails sometimes has to be unplugged before it can be replaced.
+- If good counted checksum errors and nothing else, a replacement is refused too (`copy_unknown` or `older_copy`).
+- A disk that dropped out less than 5 s before a power cut leaves no note (ADR 0063), so `older_copy` cannot see it.
+- If the system disk is lost during a replacement, the archive opens to look only on the new system.
+- Old still opens with the password and words it had: format it before giving it away.
+
+## Not chosen
+
+- **Both disks connected:** safer for a disk that only warns, but another way through everything. Take it out first.
+- **New files on one disk without a new one:** decided by the owner, built next ("Go on with one hard disk for now").
+
+## Proven by
+
+- `crates/alp-storage/tests/grow_loop.rs`, on real btrfs with files as disks: each disk lost in turn, a smaller new one,
+  a log at the start, a pause, old plugged in again (not a byte of it changed), an almost full archive, random
+  power cuts, a new disk that dies half way and another one after it, a damaged file on good, and an encrypted mirror.
+- `tests/vm/t-mirror-02.sh` (CI group `installed-g`): the whole way through the API.
+- Not proven: real disks and cables, terabytes, kernel 6.12 outside CI.

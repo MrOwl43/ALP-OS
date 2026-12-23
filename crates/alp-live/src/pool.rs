@@ -79,7 +79,14 @@ pub struct Adding {
     /// The new disk was away, or did not take a write, while files were
     /// copied: everything is read again before it counts as a second copy.
     pub missed: bool,
+    /// What to call the broken disk this one replaces ([`AddStep::Replace`]).
+    pub replaces: Option<String>,
 }
+
+/// In the file, the second member while it is replaced. An ALP-OS from
+/// before ADR 0068 reads a mirror with a disk missing then, and opens the one
+/// that has everything, only to look.
+const REPLACED: &str = "replaced";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddStep {
@@ -89,6 +96,10 @@ pub enum AddStep {
     Check,
     /// The person went back to one disk. The new one is no member any more.
     Leave,
+    /// It takes the place of a mirror's broken disk (ADR 0068): in the pool
+    /// (or about to be), and not everything is on it yet. The members are the
+    /// disk that has everything and this one.
+    Replace,
 }
 
 impl AddStep {
@@ -97,6 +108,7 @@ impl AddStep {
             AddStep::Copy => "copy",
             AddStep::Check => "check",
             AddStep::Leave => "leave",
+            AddStep::Replace => "replace",
         }
     }
 }
@@ -108,14 +120,22 @@ impl Adding {
         t.insert("name".into(), self.name.clone().into());
         t.insert("step".into(), self.step.name().into());
         t.insert("missed".into(), self.missed.into());
+        if let Some(old) = &self.replaces {
+            t.insert("replaces".into(), old.clone().into());
+        }
         t
     }
 
     fn from_toml(t: &toml::Value) -> Option<Self> {
         let text = |k: &str| Some(t.get(k)?.as_str()?.to_string());
-        let step = [AddStep::Copy, AddStep::Check, AddStep::Leave]
-            .into_iter()
-            .find(|s| Some(s.name()) == t.get("step").and_then(toml::Value::as_str))?;
+        let step = [
+            AddStep::Copy,
+            AddStep::Check,
+            AddStep::Leave,
+            AddStep::Replace,
+        ]
+        .into_iter()
+        .find(|s| Some(s.name()) == t.get("step").and_then(toml::Value::as_str))?;
         Some(Self {
             part: text("part")?,
             name: text("name").unwrap_or_default(),
@@ -125,24 +145,47 @@ impl Adding {
                 .get("missed")
                 .and_then(toml::Value::as_bool)
                 .unwrap_or(true),
+            replaces: text("replaces"),
         })
     }
 }
 
 impl Record {
+    /// Is a broken disk of the mirror being replaced?
+    pub fn replacing(&self) -> bool {
+        self.adding
+            .as_ref()
+            .is_some_and(|a| a.step == AddStep::Replace)
+    }
+
+    /// Does only the first disk have everything: a second one joins, or a
+    /// broken one is being replaced?
+    pub fn only_first(&self) -> bool {
+        self.adding
+            .as_ref()
+            .is_some_and(|a| matches!(a.step, AddStep::Copy | AddStep::Replace))
+    }
+
     pub fn to_toml(&self) -> String {
         let mut t = toml::Table::new();
+        let (mut members, mut names) = (self.members.clone(), self.names.clone());
+        if let Some(a) = self.adding.as_ref().filter(|_| self.replacing()) {
+            members[1] = REPLACED.into();
+            if let Some(n) = names.get_mut(1) {
+                *n = a.replaces.clone().unwrap_or_default();
+            }
+        }
         t.insert("format_version".into(), 1.into());
         t.insert("fs_uuid".into(), self.fs_uuid.clone().into());
         t.insert("data_profile".into(), self.data_profile.clone().into());
         t.insert(
             "members".into(),
-            toml::Value::Array(self.members.iter().map(|m| m.clone().into()).collect()),
+            toml::Value::Array(members.into_iter().map(Into::into).collect()),
         );
-        if !self.names.is_empty() {
+        if !names.is_empty() {
             t.insert(
                 "member_names".into(),
-                toml::Value::Array(self.names.iter().map(|m| m.clone().into()).collect()),
+                toml::Value::Array(names.into_iter().map(Into::into).collect()),
             );
         }
         if !self.encrypted {
@@ -163,7 +206,7 @@ impl Record {
         if t.get("format_version")?.as_integer()? != 1 {
             return None;
         }
-        let members: Vec<String> = t
+        let mut members: Vec<String> = t
             .get("members")?
             .as_array()?
             .iter()
@@ -174,7 +217,7 @@ impl Record {
         }
         // Optional (added in 0.2.8 before the first release); a list that
         // does not match the members is ignored, never an error.
-        let names: Vec<String> = t
+        let mut names: Vec<String> = t
             .get("member_names")
             .and_then(toml::Value::as_array)
             .and_then(|a| {
@@ -195,10 +238,21 @@ impl Record {
             None => 0,
             Some(v) => usize::try_from(v.as_integer()?).ok()?,
         };
+        let mut adding = t.get("adding").and_then(Adding::from_toml);
+        if let Some(a) = adding.take_if(|a| a.step == AddStep::Replace)
+            && members.len() == 2
+            && lost == 0
+        {
+            members[1] = a.part.clone();
+            if let Some(n) = names.get_mut(1) {
+                *n = a.name.clone();
+            }
+            adding = Some(a);
+        }
         Some(Self {
             encrypted,
             lost,
-            adding: t.get("adding").and_then(Adding::from_toml),
+            adding,
             fs_uuid: t.get("fs_uuid")?.as_str()?.to_string(),
             data_profile: t.get("data_profile")?.as_str()?.to_string(),
             members,
@@ -237,7 +291,7 @@ impl Record {
             (0, 0 | 1) => "one_disk",
             (0, _) => "all_space",
         };
-        (place, self.data_profile != "single")
+        (place, self.data_profile != "single" && !self.replacing())
     }
 
     /// How many member disks may be missing with the data still whole:
@@ -286,6 +340,25 @@ const BROKEN: &str = "/run/alp/pool-broken";
 /// next start).
 pub fn missing_disks() -> Vec<String> {
     record().map_or_else(Vec::new, |r| r.missing(&|u| usable(u).is_some()))
+}
+
+/// The same as partition UUIDs.
+pub(crate) fn missing_members(rec: &Record) -> Vec<String> {
+    let gone = |u: &&String| usable(u).is_none();
+    rec.members.iter().filter(gone).cloned().collect()
+}
+
+/// Which member btrfs has at `path`: the partition, or its LUKS mapping.
+pub(crate) fn member_at(rec: &Record, path: &str) -> Option<usize> {
+    let real = |p: &str| fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    let at = real(path);
+    (0..rec.members.len()).find(|i| {
+        if rec.encrypted {
+            at == real(&format!("/dev/mapper/{}{i}", pool::MAPPER_PREFIX))
+        } else {
+            by_partuuid(&rec.members[*i]).is_some_and(|p| at == Path::new(&p))
+        }
+    })
 }
 
 /// Is one of [`missing_disks`] connected, but could not be read?
@@ -359,13 +432,16 @@ pub fn look_only() -> bool {
 /// start)? Stays true until the next start even when the disk comes back,
 /// because the mount does not change by itself.
 ///
-/// A pool that goes back to one disk (ADR 0058) is mounted `degraded` and
-/// writable on purpose: nothing is missing from it.
+/// A pool that goes back to one disk (ADR 0058), or whose broken disk is
+/// replaced (ADR 0068), is mounted `degraded` and writable on purpose: nothing
+/// is missing from it.
 pub fn is_degraded() -> bool {
     record().is_some_and(|r| {
         fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
             let m = match r.adding {
-                Some(a) if a.step == AddStep::Leave => m.replace(",degraded", ""),
+                Some(a) if matches!(a.step, AddStep::Leave | AddStep::Replace) => {
+                    m.replace(",degraded", "")
+                }
                 _ => m,
             };
             mountinfo_degraded(&m, TOP_MNT)
@@ -577,6 +653,7 @@ pub fn create(without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), HwErr
     // A repair noted for an earlier archive (an older version's Start over
     // does not know the note).
     let _ = fs::remove_file(crate::repair::MARK);
+    crate::poolcheck::forget_marks();
     let text = fs::read_to_string(SEED).map_err(|e| fail(format!("no first-boot seed: {e}")))?;
     let seed = FirstbootSeed::from_toml(&text).map_err(fail)?;
     if seed.choose_archive {
@@ -651,6 +728,9 @@ pub fn create(without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), HwErr
         adding: None,
     };
     fs::create_dir_all(STATE_DIR).map_err(|e| fail(e.to_string()))?;
+    if rec.can_lose() > 0 {
+        crate::poolcheck::in_use();
+    }
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644).map_err(fail)?;
     // Contract rule 4: the seed goes only once the pool exists.
     fs::remove_file(SEED).map_err(|e| fail(e.to_string()))?;
@@ -1307,14 +1387,10 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
             run("btrfs", &["subvolume", "create", &p.to_string_lossy()])?;
         }
     }
-    let pg = Path::new(TOP_MNT).join("@immich/postgres");
-    if pg.exists() {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let kept = Path::new(TOP_MNT).join(format!("@immich/postgres.before-reopen-{secs}"));
-        fs::rename(&pg, &kept).map_err(|e| e.to_string())?;
-    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    set_databases_aside(&Path::new(TOP_MNT).join("@immich"), secs)?;
     show_archive(false)?;
     show_immich()?;
     crate::userhome::show(TOP_MNT);
@@ -1331,8 +1407,24 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
         go_on_copying(&mut rec, devs)?;
     }
     fs::create_dir_all(STATE_DIR).map_err(|e| e.to_string())?;
+    if rec.can_lose() > 0 {
+        crate::poolcheck::in_use();
+    }
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)?;
     fs::remove_file(SEED).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// `postgres.old` as well: left by a cut while the database was copied
+/// (`immich::checksums_again`), it would be taken for the database again.
+fn set_databases_aside(immich: &Path, secs: u64) -> Result<(), String> {
+    for name in ["postgres", "postgres.old"] {
+        let from = immich.join(name);
+        if from.exists() {
+            let to = immich.join(format!("{name}.before-reopen-{secs}"));
+            fs::rename(&from, &to).map_err(|e| e.to_string())?;
+        }
+    }
     Ok(())
 }
 
@@ -1360,17 +1452,25 @@ fn go_on_copying(rec: &mut Record, devs: &[String]) -> Result<(), String> {
         .find(|i| devs[*i] == first || first == format!("/dev/mapper/{}{i}", pool::MAPPER_PREFIX))
         .filter(|_| devs.len() == 2)
         .ok_or("the archive's first disk was not found")?;
-    if at == 1 {
+    copying_to(rec, at);
+    Ok(())
+}
+
+/// Member `first` has everything, the other one not yet. One copy counts
+/// until then, whichever profile `df` named first.
+fn copying_to(rec: &mut Record, first: usize) {
+    if first == 1 {
         rec.members.swap(0, 1);
         rec.names.swap(0, 1);
     }
+    rec.data_profile = "single".into();
     rec.adding = Some(Adding {
         part: rec.members[1].clone(),
         name: rec.name(1),
         step: AddStep::Copy,
         missed: true,
+        replaces: None,
     });
-    Ok(())
 }
 
 /// The record of an archive opened again: the seed's members and names,
@@ -1406,8 +1506,21 @@ fn adopted_record(
 pub fn open() -> Result<Opened, String> {
     let rec = record().ok_or("no pool set up yet")?;
     let _ = fs::remove_file(BROKEN);
+    if !top_is_there() {
+        crate::repair::opening();
+    }
+    crate::poolcheck::opening(&rec);
+    let opened = open_recorded(&rec);
+    // Not mounted, or only to look: nothing is written to it.
+    if !top_is_there() || is_degraded() {
+        crate::poolcheck::closed();
+    }
+    opened
+}
+
+fn open_recorded(rec: &Record) -> Result<Opened, String> {
     if let Some(a) = rec.adding.clone().filter(|a| a.step != AddStep::Check) {
-        return open_changing(&rec, &a);
+        return open_changing(rec, &a);
     }
     // Field report 0.2.89: on a real computer a USB photos disk shows up
     // seconds after the internal disk, after alpd had already asked for
@@ -1420,7 +1533,7 @@ pub fn open() -> Result<Opened, String> {
         || std::thread::sleep(std::time::Duration::from_secs(1)),
     );
     if rec.lost > 0 {
-        look::open(&left_disks(&rec)?, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+        look::open(&left_disks(rec)?, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
         show_left()?;
         return Ok(Opened::Degraded {
             missing: Vec::new(),
@@ -1442,14 +1555,15 @@ pub fn open() -> Result<Opened, String> {
         pool::open_plain(&members, rec.can_lose(), TOP_MNT, &mut System)
     }
     .map_err(|e| e.to_string())?;
-    note_broken(&rec, &members, &opened);
+    note_broken(rec, &members, &opened);
     show_opened(&opened)?;
     Ok(opened)
 }
 
-/// Every start while a second disk joins or leaves (ADR 0058). The first
-/// disk has everything, so only that one is waited for in full; a new disk
-/// that is away, slow or broken never keeps the archive closed.
+/// Every start while a second disk joins or leaves (ADR 0058) or replaces a
+/// broken one (ADR 0068). The first disk has everything, so only that one is
+/// waited for in full; a new disk that is away, slow or broken never keeps
+/// the archive closed.
 fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
     let first = rec.members.first().ok_or("no disk in the pool's record")?;
     let nap = || std::thread::sleep(std::time::Duration::from_secs(1));
@@ -1463,17 +1577,27 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
     let opened = if a.step == AddStep::Leave {
         let left = by_partuuid(&a.part);
         let left = left.as_deref().filter(|_| !rec.encrypted);
-        pool::open_without(&dev, left, key.as_ref(), TOP_MNT, &mut System)
-            .map_err(|e| e.to_string())?;
+        pool::open_without(&dev, key.as_ref(), TOP_MNT, &mut System).map_err(|e| e.to_string())?;
         if let Some(left) = left {
             forget_left(left)?;
         }
         Opened::Full
     } else {
-        wait_until(|| by_partuuid(&a.part).is_some(), NEW_DISK_WAIT_SECS, nap);
+        // The newest files are only on the new one then ([`crate::repair`]).
+        let wait = if crate::repair::noted() {
+            MEMBER_WAIT_SECS
+        } else {
+            NEW_DISK_WAIT_SECS
+        };
+        wait_until(|| by_partuuid(&a.part).is_some(), wait, nap);
         let new = by_partuuid(&a.part);
-        let opened = pool::open_joining(&dev, new.as_deref(), key.as_ref(), TOP_MNT, &mut System)
-            .map_err(|e| e.to_string())?;
+        let (new_dev, key, r) = (new.as_deref(), key.as_ref(), &mut System);
+        let opened = if a.step == AddStep::Replace {
+            pool::open_replacing(&dev, new_dev, key, &rec.fs_uuid, TOP_MNT, r)
+        } else {
+            pool::open_joining(&dev, new_dev, key, TOP_MNT, r)
+        }
+        .map_err(|e| e.to_string())?;
         // The record has the first disk, then the new one.
         let members: Vec<_> = [Some(dev), new]
             .into_iter()
@@ -1489,6 +1613,7 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
 }
 
 /// Seconds a joining disk is waited for; the archive opens without it then.
+/// Longer when the first one missed something.
 const NEW_DISK_WAIT_SECS: u32 = 20;
 
 /// The leaving partition `dev` of an unencrypted pool loses our mark, so it
@@ -1519,9 +1644,8 @@ fn show_opened(opened: &Opened) -> Result<(), String> {
     if matches!(opened, Opened::Full) {
         crate::userhome::show(TOP_MNT);
     }
-    // A disk of the mirror that missed something: noted now, repaired by
-    // the service that starts after this open.
-    crate::repair::look();
+    // A disk of the mirror that missed something: noted now, repaired next.
+    crate::repair::opened();
     // A new recovery code a restart interrupted (pending or commit).
     if matches!(opened, Opened::Full)
         && let Err(e) = recovery_settle()
@@ -1689,9 +1813,7 @@ fn committed_recovery(dev: &str) -> bool {
 
 /// Pure part of [`committed_recovery`].
 fn has_committed(slots: &[u8], going: Option<u8>) -> bool {
-    pool::RECOVERY_SLOTS
-        .iter()
-        .any(|s| slots.contains(s) && Some(*s) != going)
+    !committed_of(slots, going).is_empty()
 }
 
 /// Could the pool be opened again after a Start over that keeps it (owner
@@ -1751,15 +1873,27 @@ fn keep_check(
 /// `None`: these are not the archive's words. The same slot is used on a
 /// disk that joins, so that a new code later replaces the old one on both.
 pub(crate) fn recovery_slot_of(dev: &str, secret: &str) -> Result<Option<u8>, String> {
-    let used = pool::keyslots(&mut System, dev).map_err(|e| e.to_string())?;
-    for s in pool::RECOVERY_SLOTS {
-        if used.contains(&s)
-            && pool::test_recovery(&mut System, dev, secret, s).map_err(|e| e.to_string())?
-        {
+    for s in committed_slots(dev)? {
+        if pool::test_recovery(&mut System, dev, secret, s).map_err(|e| e.to_string())? {
             return Ok(Some(s));
         }
     }
     Ok(None)
+}
+
+/// The recovery slots in use on `dev`, without one that is on its way out.
+/// An error when they cannot be read.
+pub(crate) fn committed_slots(dev: &str) -> Result<Vec<u8>, String> {
+    let going = recovery_state().map(going_slot);
+    let used = pool::keyslots(&mut System, dev).map_err(|e| e.to_string())?;
+    Ok(committed_of(&used, going))
+}
+
+fn committed_of(used: &[u8], going: Option<u8>) -> Vec<u8> {
+    pool::RECOVERY_SLOTS
+        .into_iter()
+        .filter(|s| used.contains(s) && Some(*s) != going)
+        .collect()
 }
 
 /// A new recovery code is waiting for its words to be typed back.
@@ -2008,14 +2142,14 @@ pub fn close() -> Result<(), String> {
     };
     // The settings' backup is a file on the pool: none is open from here on.
     let _backup = crate::sysbackup::hold();
-    crate::repair::stop();
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();
     // The Secret folder is on it. In this order: whoever has a file open in
     // there keeps the pool open too.
     crate::secret::shut()?;
-    // A damage check holds the pool: it ends first and keeps its place.
+    // A damage check or repair holds the pool: it ends first and keeps its
+    // place.
     crate::poolcheck::stop();
     // So does copying to a second disk.
     crate::diskadd::stop();
@@ -2026,8 +2160,15 @@ pub fn close() -> Result<(), String> {
             run("umount", &[at])?;
         }
     }
-    // Both mappings, also while a disk leaves (it is no member then).
-    pool::close(rec.members.len().max(2), TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+    // Every mapping there may be, also of a disk that is no member (one that
+    // leaves, or one that was made ready to replace another).
+    let was_open = top_is_there();
+    pool::close(rec.members.len().max(pool::MAPPINGS), TOP_MNT, &mut System)
+        .map_err(|e| e.to_string())?;
+    // Not after an unclean stop with nothing opened since.
+    if was_open {
+        crate::poolcheck::closed();
+    }
     if rec.lost > 0
         && let Ok(left) = left_disks(&rec)
     {
@@ -2325,7 +2466,7 @@ pub fn start_over(
 fn still_open(rec: &Record) -> bool {
     is_mounted(TOP_MNT)
         || is_mounted(FILES_MNT)
-        || (0..rec.members.len().max(2))
+        || (0..rec.members.len().max(pool::MAPPINGS))
             .any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
 }
 
@@ -2352,6 +2493,7 @@ fn forget_record() -> Result<(), String> {
     for f in [crate::archive::OPEN_ERROR, BROKEN] {
         let _ = fs::remove_file(f);
     }
+    crate::poolcheck::forget_marks();
     Ok(())
 }
 
@@ -2438,6 +2580,76 @@ mod tests {
             lost: 0,
             adding: None,
         }
+    }
+
+    /// A restart in between reads the same; an ALP-OS from before sees a
+    /// mirror with a disk missing, whose disk that has everything it opens.
+    #[test]
+    fn a_replacement_is_in_the_record_and_safe_to_go_back_from() {
+        let mut rec = mirror();
+        rec.names[1] = "New (2 TB)".into();
+        rec.members[1] = "cc".into();
+        rec.adding = Some(Adding {
+            part: "cc".into(),
+            name: "New (2 TB)".into(),
+            step: AddStep::Replace,
+            missed: false,
+            replaces: Some("SanDisk (31 GB)".into()),
+        });
+        let text = rec.to_toml();
+        assert_eq!(Record::from_toml(&text), Some(rec.clone()));
+        let old = Record::from_toml(&text.replace("\"replace\"", "\"unheard of\"")).unwrap();
+        assert_eq!(old.members, ["aa", "replaced"]);
+        assert_eq!(old.names[1], "SanDisk (31 GB)");
+        assert_eq!((old.adding.as_ref(), old.can_lose()), (None, 1));
+        // One full copy until it is done, and no damage is put right yet.
+        assert_eq!(rec.safety(), ("one_disk", false));
+        // Nonsense never becomes a member.
+        rec.adding = None;
+        rec.members.pop();
+        rec.names.pop();
+        let odd = rec.to_toml() + "\n[adding]\npart = \"cc\"\nstep = \"replace\"\n";
+        assert_eq!(Record::from_toml(&odd), Some(rec));
+    }
+
+    #[test]
+    fn a_code_on_its_way_out_opens_no_new_disk() {
+        assert_eq!(committed_of(&[0, 1, 2, 3], Some(2)), [1]);
+        assert_eq!(committed_of(&[0, 2, 3], None), [2]);
+        assert!(committed_of(&[0, 1], Some(1)).is_empty());
+    }
+
+    /// `df` may name `RAID1` first when only half of the files are on both.
+    #[test]
+    fn a_copy_that_goes_on_after_a_reopening_is_one_copy() {
+        let mut rec = mirror();
+        copying_to(&mut rec, 1);
+        assert_eq!(rec.members, ["bb", "aa"]);
+        assert_eq!(rec.names[0], "SanDisk (31 GB)");
+        assert_eq!((rec.data_profile.as_str(), rec.can_lose()), ("single", 0));
+        assert_eq!(rec.adding.unwrap().part, "aa");
+    }
+
+    #[test]
+    fn no_old_database_is_left_to_be_taken_again() {
+        let d = std::env::temp_dir().join(format!("alp-aside-{}", std::process::id()));
+        for n in ["postgres", "postgres.old", "upload"] {
+            fs::create_dir_all(d.join(n)).unwrap();
+        }
+        set_databases_aside(&d, 7).unwrap();
+        set_databases_aside(&d, 8).unwrap();
+        let mut left: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let kept = [
+            "postgres.before-reopen-7",
+            "postgres.old.before-reopen-7",
+            "upload",
+        ];
+        assert_eq!(left, kept);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

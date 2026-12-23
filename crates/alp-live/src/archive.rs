@@ -4102,14 +4102,12 @@ pub fn cli(args: &[&str]) -> i32 {
             r
         }
         ["close"] => close(),
-        // alp-pool-repair.service (ADR 0063).
-        ["repair"] => crate::repair::run(),
         ["state-mount"] => state_mount(),
         // Installed system: make the pool from the first-boot seed.
         ["create-pool"] => crate::pool::create(false, &mut |m| println!("{m}")).map_err(|e| e.to_string()),
         // `alp-pool-copy@.service`: files to a second disk (ADR 0058).
         ["pool-copy", how] => crate::diskadd::copy_cli(how),
-        _ => Err("usage: alpctl live archive candidates | create <PARTUUID> | create-pool | open | close | repair | state-mount".into()),
+        _ => Err("usage: alpctl live archive candidates | create <PARTUUID> | create-pool | open | close | state-mount".into()),
     };
     match res {
         Ok(()) => 0,

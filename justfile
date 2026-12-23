@@ -249,6 +249,11 @@ test-vm-installed-e:
 test-vm-installed-f:
     tests/vm/t-mirror-01.sh {{image}}
 
+# installed-g: T-MIRROR-02, a broken disk of a two-disk archive is replaced
+# (ADR 0068), and both disks are compared after a power cut; five boots.
+test-vm-installed-g:
+    tests/vm/t-mirror-02.sh {{image}}
+
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
 # format) and T-LIVE-06 (read-only Files): external disks, in their own CI job.
 test-vm-storage:

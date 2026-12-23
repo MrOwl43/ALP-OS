@@ -1124,7 +1124,12 @@ impl ErrLog {
             let mut m = Msg::new("st:arch.error", Lv::Bad, &t("about.err.archive"));
             m.code = s(&a["code"]);
             m.key = s(&a["key"]);
-            m.detail = Some(detail);
+            // Where to go, when the broken disk can be replaced.
+            m.detail = Some(if w["archive"]["replaces"].is_string() {
+                format!("{detail} {}", t("replace.alert"))
+            } else {
+                detail
+            });
             m.step = s(&w["archive"]["job"]["step"]);
             changed |= put(self, m);
         }
@@ -2249,6 +2254,26 @@ mod tests {
         assert!(log.sync(&w, 500, &word));
         assert!(!log.list[0].resolved);
         assert_eq!(log.list[0].time, 500);
+    }
+
+    /// ALP-STO-001 says where to go, only when the disk can be replaced.
+    #[test]
+    fn a_broken_disk_message_says_where_to_replace_it() {
+        for (replaces, detail) in [
+            (json!("Old disk"), "gone T:replace.alert"),
+            (Value::Null, "gone"),
+        ] {
+            let mut log = ErrLog::default();
+            log.sync(
+                &json!({"network": {"online": true}, "archive": {"state": "open",
+                    "replaces": replaces, "error": {"key": "archive.disk_missing",
+                    "code": "ALP-STO-001", "message": "gone"}}}),
+                10,
+                &word,
+            );
+            let m = log.list.iter().find(|m| m.id == "st:arch.error").unwrap();
+            assert_eq!(m.detail.as_deref(), Some(detail));
+        }
     }
 
     #[test]

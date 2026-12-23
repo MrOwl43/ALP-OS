@@ -16,7 +16,10 @@ Type=exec
 # /var is empty after a start; btrfs keeps the place of the check here.
 StateDirectory=btrfs
 # -B: stay until it ends. -c 3: only when the disks have nothing else to do.
-ExecStart=/usr/bin/btrfs scrub %i -B -c 3 /run/alp/pool
+# The whole pool, or the one disk that alpd names in that file.
+Environment=ON=/run/alp/pool
+EnvironmentFile=-/run/alp/pool-check.on
+ExecStart=/usr/bin/btrfs scrub %i -B -c 3 ${ON}
 ExecStop=-/usr/bin/btrfs scrub cancel /run/alp/pool
 # Stopped (1), nothing to go on with (2) and damage found (3) are results,
 # not failures of the unit; alpd reads what btrfs noted.

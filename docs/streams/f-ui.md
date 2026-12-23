@@ -1,6 +1,12 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream F (screen and console UI): notes
 
+## Screens for replacing a broken disk (branch M/replace-screens, ADR 0068)
+
+The "Add a hard disk" pages do both; `add_disk_view.rs` decides (unit tests), `add_disk.rs` draws. A smaller new disk is
+warned of under its card and before the password, also when adding (owner 2026-12-23). The home banner and the archive's
+message say Settings > Backup Disk. Not looked at on a display: the screen has no picture mode.
+
 ## Plan: 0.2.93 laptop test, setup disk loop (branch M/f093-setup)
 
 Owner report: after "Ready to set up" (Keep on the stick, two copies,

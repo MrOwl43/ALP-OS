@@ -127,6 +127,7 @@ impl DiskUi {
         let second = add_disk::AddDisk::new(ctx);
         page.add(&second.joining);
         page.add(&second.offer);
+        page.add(&second.refused);
 
         // One disk or two, and what a broken one would cost (ours: the demo
         // has no word about it).

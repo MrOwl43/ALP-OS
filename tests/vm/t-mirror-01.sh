@@ -137,12 +137,13 @@ note START
 systemctl mask --runtime alp-immich.service alp-immich-images.service
 signin '$pw'
 opened
-for _ in \$(seq 150); do [ -e \$MARK ] || break; sleep 2; done
+gone() { for _ in \$(seq 300); do [ -e \$MARK ] || break; sleep 2; done; }
+gone
 note DONE
 sleep 6
 alert DONE
 btrfs device stats -c /run/alp/pool >/dev/null; echo "M1-STATS \$?"
-journalctl -b -u alp-pool-repair.service -o cat --no-pager | grep -E 'mirror repair|kipped' | sed 's/^/M1-LOG /'
+journalctl -b -u alpd.service -o cat --no-pager | grep -E 'mirror repair|damage check' | sed 's/^/M1-LOG /'
 sums
 alpctl live immich prepare
 echo "M1-DB-FLAGS \$(lsattr -d /var/lib/alp-index/immich/postgres | cut -d' ' -f1)"
@@ -150,28 +151,31 @@ alpctl live immich cleanup
 alpctl live immich cleanup-store
 echo "M1-VERSIONS \$(uname -r) \$(btrfs --version | head -1)"
 # A repair that would take a minute does not hold the archive open.
+repairs() { systemctl list-units --no-legend --state=active 'alp-pool-check@*' | grep -q . && echo active || echo inactive; }
 slow() {
-    systemctl stop alp-pool-repair.service
     for f in /sys/fs/btrfs/*/devinfo/*/scrub_speed_max; do echo 1M > "\$f"; done
-    echo needed > \$MARK
-    systemctl start alp-pool-repair.service
-    sleep 3
-    echo "M1-SLOW-\$1 \$(systemctl is-active alp-pool-repair.service)"
+    echo "\$2" > \$MARK
+    for _ in \$(seq 150); do [ "\$(repairs)" = active ] && break; sleep 2; done
+    # Long enough for its place to be kept.
+    sleep 20
+    echo "M1-SLOW-\$1 \$(repairs)"
 }
-held() { echo "M1-HELD-\$1 \$(find /dev/mapper -name 'alp-pool-*' | wc -l) \$(systemctl is-active alp-pool-repair.service)"; }
-slow DIRECT
+held() { echo "M1-HELD-\$1 \$(find /dev/mapper -name 'alp-pool-*' | wc -l) \$(repairs)"; }
+slow DIRECT needed
 alert RUNNING
 alpctl live archive close; echo "M1-CLOSE-DIRECT \$?"
 held DIRECT
 systemctl restart alp-live-archive.service
-slow UNIT
+# It goes on from its place, as over a restart; "from the beginning" is said once.
+slow UNIT needed
 systemctl stop alp-live-archive.service; echo "M1-CLOSE-UNIT \$?"
 held UNIT
 note CLOSED
 # The power cut with a log: synced files of the last seconds, not committed.
 systemctl restart alp-live-archive.service
-for _ in \$(seq 150); do [ -e \$MARK ] || break; sleep 2; done
+gone
 note REPAIRED
+echo "M1-REPAIR-STARTS \$(journalctl -b -u alpd.service -o cat --no-pager | grep -c 'damage check: start') \$(journalctl -b -u alpd.service -o cat --no-pager | grep -c 'damage check: resume')"
 mkdir \$F/cut
 for i in \$(seq 100); do head -c \$((2000 + i * 40)) /dev/urandom > /run/m1-new; dd if=/run/m1-new of=\$F/cut/\$i conv=fsync status=none || echo "M1-CUT-FAILED \$i"; [ \$i = 1 ] && sync; done
 echo "M1-CUT-WRITTEN \$(cutsum)"
@@ -188,10 +192,12 @@ expect "2: the gallery database keeps checksums (no chattr +C)" '^M1-DB-FLAGS [^
 for how in DIRECT UNIT; do
     expect "2: a slow repair runs ($how)" "^M1-SLOW-$how active" "$out"
     expect "2: the archive closes while it runs ($how)" "^M1-CLOSE-$how 0" "$out"
-    expect "2: no mapping is left and the repair ended ($how)" "^M1-HELD-$how 0 (inactive|failed)" "$out"
+    expect "2: no mapping is left and the repair ended ($how)" "^M1-HELD-$how 0 inactive" "$out"
 done
 expect "2: a repair cut off stays noted" '^M1-NOTE-CLOSED needed' "$out"
 expect "2: and is finished at the next opening" '^M1-NOTE-REPAIRED none' "$out"
+# Begun for the drop and once more for the note written by hand; the two closings only paused it.
+expect "2: from where it stood, not from the beginning" '^M1-REPAIR-STARTS 2 [2-9]' "$out"
 refuse "2: every small file is synced" '^M1-CUT-FAILED' "$out"
 cut=$(sed -n 's/^M1-CUT-WRITTEN \([0-9a-f]\{64\}\).*/\1/p' <<<"$out" | head -1)
 [[ -n $cut ]] || { echo "FAIL: 2: no small files written" >&2; fail=1; }

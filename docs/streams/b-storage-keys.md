@@ -1,5 +1,22 @@
 # Stream B notes: storage and keys
 
+## Replace a broken disk, the backend (branch M/replace-disk, 2026-12-23)
+
+ADR 0068 holds the rules and what the kernel does; plan `docs/plans/replace-disk.md`. Short:
+
+- `alp-storage`: `grow::next` with `Way::Replace` decides each step, `pool::open_replacing` opens and joins, `whole` takes
+  members by UUID. `alp-live`: `AddStep::Replace` in the record, `diskadd::{refusal,add,tick}`. `alp-core`: `replaces` and
+  sizes on the routes of ADR 0058.
+- Both disks are compared after an unclean stop, and a repair goes on after a restart (ADR 0063).
+- Loop tests: one at a time, never in parallel containers (`scan --forget` and mappings are the whole kernel's).
+- After the review (same day): good is watched and repaired while new joins; no general device scan for a pool of ours;
+  `/sys/.../devinfo` is never read (kernel crash before 6.12.121); a scrub's first "finished" can be a stop (ADR 0063).
+- Open: `look.rs` (an old archive opened only to look) still uses a general scan. If good drops out in the last minute
+  before "back to one disk" closes the archive, that is not seen until it is open again.
+- **"Go on with one hard disk for now" still needs:** a writable open without a new disk (`open_replacing` opens only to
+  look then), a step in the record for it, the mark that the old disk is out for good, the words, and "Add hard disk"
+  afterwards. Taking old out of the pool needs good converted to one copy first (`Way::One` does that).
+
 ## Audit findings 8, 14, 15, 19 (branch M/audit-store, 2026-12-23)
 
 ADR 0065 holds the rules and what was tried. Short:
@@ -26,7 +43,7 @@ ADR 0065 holds the rules and what was tried. Short:
   cannot be removed answers `recovery.old_left` (keep the new words), and asking again finishes it (`commit_steps`).
   The slot that goes next never counts as a working code (`going_slot`).
 - **Safe to unplug:** `disks::in_use` counts held disks and every disk of the open archive; list, eject and check use it.
-- **A mirror's disk that drops out and returns:** ADR 0063, `alp-live/src/repair.rs`, `alp-pool-repair.service`,
+- **A mirror's disk that drops out and returns:** ADR 0063, `alp-live/src/repair.rs`, done by the damage check,
   T-MIRROR-01 (CI group `installed-f`).
 - Open: a gallery database made before this keeps `chattr +C`, so a drop can leave it with two different copies that a
   scrub cannot tell apart (ADR 0063, open points).

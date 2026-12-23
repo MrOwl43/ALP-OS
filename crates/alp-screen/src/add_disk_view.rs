@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings > Backup Disk > "Add a hard disk" (ADR 0058): what the pages
+//! Settings > Backup Disk > "Add a hard disk" (ADR 0058) and, when a disk is
+//! broken or missing, "Replace a hard disk" (ADR 0068): what the pages
 //! show, from alpd's `archive/disk/add` answers and `state.archive.adding`.
 //! Pure; `add_disk.rs` draws it.
 
@@ -15,7 +16,74 @@ use crate::model::{home::size, install};
 /// alpd says nothing about it, and nothing is offered.
 pub fn offered(w: &Value) -> bool {
     let a = &w["archive"];
-    a["state"] == "open" && a.get("add_disk_refused").is_some_and(Value::is_null)
+    a["state"] == "open"
+        && a.get("add_disk_refused").is_some_and(Value::is_null)
+        // While one is being put in, the card about it has the buttons.
+        && a["adding"].is_null()
+}
+
+/// The broken disk a new one takes the place of, by name (`state.archive`,
+/// `GET` and `check` say it the same way).
+pub fn replaces(v: &Value) -> Option<String> {
+    v["replaces"].as_str().map(str::to_string)
+}
+
+/// Why a broken disk cannot be replaced, and what to do: these have no other
+/// place to be said, as the button is not there.
+pub fn refusal_note(t: &Texts, w: &Value) -> Option<String> {
+    let why = w["archive"]["add_disk_refused"].as_str()?;
+    matches!(why, "connected_again" | "older_copy" | "copy_unknown")
+        .then(|| t.err(&format!("disk_add.{why}"), ""))
+}
+
+/// The warning about a smaller new disk; `None` for the same size or larger,
+/// or one so little smaller that both sizes read the same.
+pub fn smaller(t: &Texts, now: u64, after: u64, used: u64) -> Option<String> {
+    (after > 0 && after < now && size(after) != size(now)).then(|| {
+        t.fill(
+            "add.know.smaller",
+            &[
+                ("after", &size(after)),
+                ("now", &size(now)),
+                ("used", &size(used)),
+            ],
+        )
+    })
+}
+
+/// What becomes of the old disk, one line each. `words`: it opens with
+/// recovery words too (else nothing is said about words).
+fn old_disk(t: &Texts, old: &str, words: bool) -> [String; 2] {
+    let opens = if words {
+        "replace.old.words"
+    } else {
+        "replace.old"
+    };
+    [
+        t.fill("replace.keep", &[("old", old)]),
+        t.fill(opens, &[("old", old)]),
+    ]
+}
+
+/// How the page about the job ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobEnd {
+    pub title: &'static str,
+    /// `None`: alpd's own sentence.
+    pub line: Option<&'static str>,
+    pub again: bool,
+}
+
+pub fn job_end(replacing: bool, ok: bool, error: &str) -> JobEnd {
+    let (title, line, again) = match (ok, error, replacing) {
+        (true, _, false) => ("add.job.done", Some("add.job.done.d"), false),
+        (true, _, true) => ("replace.job.done", Some("replace.job.done.d"), false),
+        // Nothing to try again: the next start goes on by itself.
+        (false, "disk_add.joins_later", _) => ("replace.job.restart", None, false),
+        (false, _, false) => ("add.job.failed", None, true),
+        (false, _, true) => ("replace.job.failed", None, true),
+    };
+    JobEnd { title, line, again }
 }
 
 /// `GET archive/disk/add`.
@@ -28,6 +96,9 @@ pub struct Look {
     pub passphrase: bool,
     pub first: String,
     pub needed: u64,
+    pub replaces: Option<String>,
+    room: u64,
+    used: u64,
     disks: Vec<Value>,
 }
 
@@ -40,6 +111,9 @@ impl Look {
             passphrase: v["passphrase"] == true,
             first: v["first"].as_str().unwrap_or_default().into(),
             needed: v["needed_bytes"].as_u64().unwrap_or(0),
+            replaces: replaces(v),
+            room: v["room_bytes"].as_u64().unwrap_or(0),
+            used: v["used_bytes"].as_u64().unwrap_or(0),
             disks: v["disks"].as_array().cloned().unwrap_or_default(),
         }
     }
@@ -47,6 +121,13 @@ impl Look {
     pub fn cards(&self) -> Cards {
         let list = install::disks(&json!({ "disks": self.disks }));
         disk_cards::cards(&list, Page::SecondDisk)
+    }
+
+    /// The warning under the card of the disk `name`.
+    pub fn smaller(&self, t: &Texts, name: &str) -> Option<String> {
+        let d = self.disks.iter().find(|d| d["name"] == name)?;
+        let after = d["room_after_bytes"].as_u64()?;
+        smaller(t, self.room, after, self.used)
     }
 
     /// The disk named `name` with the action of the button pressed on it.
@@ -65,6 +146,7 @@ impl Look {
             size: text("size"),
             erase: matches!(action["do"].as_str(), Some("delete" | "destroy")),
             os_erase: matches!(action["loss"].as_str(), Some("windows" | "macos")),
+            replaces: self.replaces.clone(),
         })
     }
 }
@@ -79,6 +161,8 @@ pub struct Pick {
     /// STOP and LAST CHANCE were confirmed for what is on it.
     erase: bool,
     os_erase: bool,
+    /// The broken disk the cards named.
+    pub replaces: Option<String>,
 }
 
 /// `archive/disk/add/check`: what comes of it, and the token for the start.
@@ -89,6 +173,8 @@ pub struct Checked {
     erases: bool,
     room: u64,
     room_after: u64,
+    used: u64,
+    pub replaces: Option<String>,
 }
 
 impl Checked {
@@ -99,24 +185,39 @@ impl Checked {
             erases: v["erases"] == true,
             room: n("room_bytes"),
             room_after: n("room_after_bytes"),
+            used: n("used_bytes"),
+            replaces: replaces(v),
         }
     }
 
-    /// What the person should know before the start, one line each.
-    pub fn lines(&self, t: &Texts, pick: &Pick, first: &str) -> Vec<String> {
+    /// What the person should know before the start, one line each. `words`:
+    /// the archive has recovery words.
+    pub fn lines(&self, t: &Texts, pick: &Pick, first: &str, words: bool) -> Vec<String> {
         let mut v = Vec::new();
-        if pick.erase {
-            v.push(t.fill("add.know.erase", &[("disk", &pick.title)]));
-        }
-        v.push(t.t("add.know.time"));
-        v.push(t.fill("add.know.first", &[("disk", first)]));
-        if self.room_after < self.room {
+        if let Some(old) = &self.replaces {
             v.push(t.fill(
-                "add.know.smaller",
-                &[("after", &size(self.room_after)), ("now", &size(self.room))],
+                "replace.new",
+                &[("disk", &pick.title), ("size", &pick.size)],
             ));
+            if pick.erase {
+                v.push(t.fill("replace.know.erase", &[("disk", &pick.title)]));
+            }
+            v.push(t.t("replace.closed"));
+            v.push(t.t("add.know.time"));
+            v.extend(old_disk(t, old, words));
+        } else {
+            if pick.erase {
+                v.push(t.fill("add.know.erase", &[("disk", &pick.title)]));
+            }
+            v.push(t.t("add.know.time"));
+            v.push(t.fill("add.know.first", &[("disk", first)]));
         }
         v
+    }
+
+    /// The second warning about a smaller disk, before the password.
+    pub fn smaller(&self, t: &Texts) -> Option<String> {
+        smaller(t, self.room, self.room_after, self.used)
     }
 }
 
@@ -181,6 +282,10 @@ pub struct Progress {
     pub level: &'static str,
     pub can_leave: bool,
     pub can_retry: bool,
+    /// A replacement: what to do with the old disk. Empty otherwise.
+    pub keep: String,
+    /// The new disk is away or fails: another one can be chosen.
+    pub choose: bool,
 }
 
 pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
@@ -194,6 +299,7 @@ pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
     let vals = [("disk", disk), ("first", first)];
     let say = |k: &str| t.fill(k, &vals);
     let percent = a["percent"].as_u64().map(|p| p.min(100) as u8);
+    let old = a["replaces"].as_str();
     let (title, line, level) = match (state, why) {
         ("copying" | "starting", _) => ("add.run.title", "add.run.copying", ""),
         ("paused", Some("work")) => ("add.run.title", "add.run.work", ""),
@@ -203,11 +309,19 @@ pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
         ("checking", _) => ("add.run.checking.t", "add.run.checking", ""),
         ("closed", _) => ("add.run.title", "add.run.closed", ""),
         ("away", _) => ("add.run.away.t", "add.run.away", "warn"),
+        ("repairing", Some("away")) => ("add.run.behind_away.t", "add.run.behind_away", "bad"),
+        ("repairing", Some("failed")) => {
+            ("add.run.behind_failed.t", "add.run.behind_failed", "bad")
+        }
+        ("repairing", _) => ("add.run.repairing.t", "add.run.repairing", "warn"),
         ("leaving", Some("no_room")) => ("add.run.leaving.t", "add.run.no_room", "warn"),
         ("leaving", Some("damaged")) => ("add.run.leaving.t", "add.run.damaged", "bad"),
         ("leaving", Some("new_disk" | "other")) => ("add.run.leaving.t", "add.run.other", "warn"),
         ("leaving", _) => ("add.run.leaving.t", "add.run.leaving", ""),
         (_, Some("no_room")) => ("add.run.stopped.t", "add.run.no_room", "warn"),
+        (_, Some("damaged")) if old.is_some() => {
+            ("add.run.stopped.t", "replace.run.damaged", "bad")
+        }
         (_, Some("damaged")) => ("add.run.stopped.t", "add.run.damaged", "bad"),
         (_, Some("new_disk")) => ("add.run.stopped.t", "add.run.new_disk", "warn"),
         _ => ("add.run.stopped.t", "add.run.other", "warn"),
@@ -231,14 +345,24 @@ pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
     if let Some(l) = crate::import_view::left(t, a["seconds_left"].as_u64()) {
         detail.push(l);
     }
+    let words = w["archive"]["encrypted"] == true && w["archive"]["recovery"] == "set";
+    // Checking: everything is copied already.
+    let keep = old
+        .filter(|_| state != "checking")
+        .map(|o| old_disk(t, o, words).join(" "))
+        .unwrap_or_default();
     Some(Progress {
+        keep,
+        choose: old.is_some() && !w["archive"]["replaces"].is_null(),
         title: say(title),
         line: say(line),
         detail: detail.join(" · "),
         percent: percent.filter(|_| known),
         level,
         can_leave: a["can_leave"] == true,
-        can_retry: state == "trouble" || (state == "leaving" && !level.is_empty()),
+        can_retry: state == "trouble"
+            || (state == "leaving" && !level.is_empty())
+            || (state == "repairing" && why == Some("failed")),
     })
 }
 
@@ -250,6 +374,7 @@ pub fn sample() -> Value {
         json!({"name": name, "model": model, "kind": kind, "size": size, "size_bytes": 1,
                "usable": true, "roles": ["data"], "contents": if has { json!(["ntfs \"Photos\""]) } else { json!([]) },
                "internal": true,
+               "room_after_bytes": if size == "2 TB" { 2_000_000_000_000_u64 } else { 4_000_000_000_000 },
                "disk_id": format!("{name}-7"), "partuuids": [format!("disk-{name}")],
                "offers": {"full_archive": offer}})
     };
@@ -335,13 +460,133 @@ mod tests {
         };
         let c = |i: usize, after: u64| {
             Checked::read(&json!({"room_bytes": 4_000_000_000_000_u64, "room_after_bytes": after}))
-                .lines(&t, &pick(i), "WD Red")
+                .lines(&t, &pick(i), "WD Red", true)
         };
         assert_eq!(c(0, 4_000_000_000_000).len(), 2);
         assert!(c(1, 4_000_000_000_000)[0].contains("WD Elements is deleted"));
-        let l = c(0, 2_000_000_000_000);
-        assert!(l[2].contains("2 TB") && l[2].contains("4 TB"), "{}", l[2]);
-        assert!(l.iter().any(|s| s.contains("WD Red")));
+        assert!(c(1, 4_000_000_000_000)[0].contains("WD Elements is deleted"));
+    }
+
+    /// Owner 2026-12-23: a smaller disk is warned of twice, with the numbers;
+    /// the same size or a larger one not at all. Adding and replacing alike.
+    #[test]
+    fn a_smaller_disk_is_warned_of_twice() {
+        let t = texts();
+        let mut v = sample();
+        v["used_bytes"] = json!(1_300_000_000_000_u64);
+        for replaces in [Value::Null, json!("Old disk")] {
+            v["replaces"] = replaces.clone();
+            let look = Look::read(&v);
+            let card = look.smaller(&t, "sdc").unwrap();
+            assert_eq!(
+                card,
+                "This hard disk is smaller. Your ALP-Archive will have room for 2 TB instead of 4 TB. 1.3 TB is already used."
+            );
+            assert_eq!(look.smaller(&t, "sdb"), None);
+            let confirm = Checked::read(&json!({"replaces": replaces,
+                "room_bytes": 4_000_000_000_000_u64, "room_after_bytes": 2_000_000_000_000_u64,
+                "used_bytes": 1_300_000_000_000_u64}));
+            assert_eq!(confirm.smaller(&t), Some(card));
+        }
+        for after in [0, 3_999_999_000_000, 4_000_000_000_000, 8_000_000_000_000] {
+            assert_eq!(smaller(&t, 4_000_000_000_000, after, 1), None, "{after}");
+        }
+    }
+
+    #[test]
+    fn a_replacement_says_what_becomes_of_the_old_disk() {
+        let t = texts();
+        let look = Look::read(&sample());
+        let c = &look.cards().disks[0];
+        let pick = look.picked(&c.disk, &c.buttons[0].action).unwrap();
+        let k = Checked::read(&json!({"replaces": "Old disk"}));
+        for words in [true, false] {
+            let l = k.lines(&t, &pick, "Broken", words).join("\n");
+            for part in [
+                "keep Old disk",
+                "format it before you give it away",
+                "does not use it any more",
+                "up to about a minute",
+            ] {
+                assert!(l.contains(part), "{part}: {l}");
+            }
+            assert_eq!(l.contains("recovery words"), words, "{l}");
+            assert!(!l.contains("replace.") && !l.contains('{'), "{l}");
+        }
+        // A second disk says none of it.
+        let l = Checked::default()
+            .lines(&t, &pick, "WD Red", true)
+            .join("\n");
+        assert!(!l.contains("Old disk") && !l.contains("closed"), "{l}");
+    }
+
+    #[test]
+    fn while_replacing_there_is_no_way_back_and_another_disk_when_it_fails() {
+        let t = texts();
+        let w = |state: &str, why: Value, again: Value| {
+            json!({"archive": {"encrypted": true, "recovery": "set", "replaces": again,
+                "adding": {"state": state, "why": why, "disk": "New", "first": "Good",
+                    "replaces": "Old", "can_leave": false}}})
+        };
+        let p = progress(&t, &w("copying", Value::Null, Value::Null)).unwrap();
+        assert!(!p.can_leave && !p.choose);
+        assert!(p.keep.contains("keep Old until then") && p.keep.contains("recovery words"));
+        let p = progress(&t, &w("away", Value::Null, json!("Old"))).unwrap();
+        assert!(p.choose && !p.can_leave);
+        let p = progress(&t, &w("trouble", json!("damaged"), Value::Null)).unwrap();
+        assert!(p.line.contains("Everything else was copied"), "{}", p.line);
+        let p = progress(&t, &w("checking", Value::Null, Value::Null)).unwrap();
+        assert_eq!(p.keep, "");
+        // A second disk: no old one, and never "choose another".
+        let p = progress(
+            &t,
+            &json!({"archive": {"replaces": null,
+                "adding": {"state": "away", "disk": "New", "first": "Good", "can_leave": true}}}),
+        )
+        .unwrap();
+        assert!(!p.choose && p.can_leave && p.keep.is_empty());
+        // The row to start is not there next to the card.
+        let mut s = w("away", Value::Null, json!("Old"));
+        s["archive"]["state"] = json!("open");
+        s["archive"]["add_disk_refused"] = Value::Null;
+        assert!(!offered(&s));
+    }
+
+    #[test]
+    fn each_refusal_and_end_says_what_to_do() {
+        let t = texts();
+        let w = |why: &str| json!({"archive": {"add_disk_refused": why}});
+        for (why, todo) in [
+            ("connected_again", "Restart"),
+            ("older_copy", "Connect it again"),
+            ("copy_unknown", "Connect it again"),
+        ] {
+            let n = refusal_note(&t, &w(why)).unwrap();
+            assert!(n.contains(todo), "{why}: {n}");
+        }
+        for why in ["two_disks", "not_open", "adding", "folder", "look_only"] {
+            assert_eq!(refusal_note(&t, &w(why)), None, "{why}");
+        }
+        assert_eq!(
+            job_end(true, false, "disk_add.joins_later"),
+            JobEnd {
+                title: "replace.job.restart",
+                line: None,
+                again: false
+            }
+        );
+        for replacing in [false, true] {
+            for ok in [false, true] {
+                let e = job_end(replacing, ok, "disk_add.failed");
+                assert_eq!(e.again, !ok);
+                assert!(!t.t(e.title).contains('.'), "{}", e.title);
+                assert!(
+                    e.line.is_none_or(|l| !t.t(l).starts_with(l)),
+                    "{l:?}",
+                    l = e.line
+                );
+            }
+        }
     }
 
     /// Whatever happens, the page says that there is one full copy, or that
@@ -357,6 +602,9 @@ mod tests {
             ("reopening", None),
             ("closed", None),
             ("away", None),
+            ("repairing", None),
+            ("repairing", Some("away")),
+            ("repairing", Some("failed")),
             ("trouble", Some("new_disk")),
             ("trouble", Some("no_room")),
             ("trouble", Some("damaged")),
@@ -388,9 +636,14 @@ mod tests {
                 assert_eq!(p.percent, Some(41));
                 assert!(p.detail.contains("41 GB of 100 GB"), "{}", p.detail);
             }
+            // Then the first disk alone is not a full copy.
+            if state == "repairing" {
+                assert!(p.line.contains("only on New disk"), "{}", p.line);
+                assert!(!p.line.contains("safe") && !p.line.contains("full copy"));
+            }
             assert_eq!(
                 p.can_retry,
-                state == "trouble" || why == Some("no_room"),
+                state == "trouble" || matches!(why, Some("no_room" | "failed")),
                 "{state}"
             );
         }

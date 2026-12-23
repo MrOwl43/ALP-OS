@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Settings > Backup Disk > "Add a hard disk" (ADR 0058, demo 0.28
-//! `addStorage`): the disk cards, STOP and LAST CHANCE for a disk that is
+//! `addStorage`), and "Replace a hard disk" on the same pages (ADR 0068): the disk cards, STOP and LAST CHANCE for a disk that is
 //! not empty (`disk_page.rs`, `delete_page.rs`), then what comes of it with
 //! the password, and the minute it takes. How far copying is stands on the
 //! Backup Disk page itself ([`Row`]). The words come from
@@ -38,6 +38,7 @@ struct Run {
     line: gtk4::Label,
     done: gtk4::Button,
     again: gtk4::Button,
+    replacing: bool,
     /// Seen running: a job that ended before is not this one.
     seen: Cell<bool>,
     fin: Cell<bool>,
@@ -48,6 +49,14 @@ pub struct AddDisk {
     /// The groups for the Backup Disk page.
     pub offer: adw::PreferencesGroup,
     pub joining: adw::PreferencesGroup,
+    /// Why a broken disk cannot be replaced.
+    pub refused: adw::PreferencesGroup,
+    why: style::Note,
+    offer_row: adw::ActionRow,
+    add: gtk4::Button,
+    replaces: RefCell<Option<String>>,
+    keep: gtk4::Label,
+    choose: gtk4::Button,
     row: adw::ActionRow,
     line: gtk4::Label,
     bar: gtk4::ProgressBar,
@@ -96,6 +105,10 @@ impl AddDisk {
         row.add_suffix(&add);
         offer.add(&row);
         offer.set_visible(false);
+        let refused = adw::PreferencesGroup::new();
+        let why = style::Note::new("warn", "");
+        refused.add(&why.root);
+        refused.set_visible(false);
 
         let joining = adw::PreferencesGroup::new();
         let run_row = crate::icon_row("", "alp:exthdd", Tone::Blue);
@@ -110,6 +123,11 @@ impl AddDisk {
         let bar = gtk4::ProgressBar::new();
         bar.set_accessible_role(gtk4::AccessibleRole::Img);
         let detail = style::text("", &["dim-label"], false);
+        let keep = style::text("", &[], false);
+        let choose = gtk4::Button::builder()
+            .label(ctx.t("replace.another"))
+            .css_classes(["pill"])
+            .build();
         let leave = gtk4::Button::builder()
             .label(ctx.t("add.leave"))
             .css_classes(["pill"])
@@ -121,6 +139,7 @@ impl AddDisk {
         );
         let buttons = gtk4::Box::builder().spacing(style::px(8)).build();
         buttons.append(&retry);
+        buttons.append(&choose);
         buttons.append(&leave);
         let col = column(8);
         col.add_css_class("one-card");
@@ -129,6 +148,7 @@ impl AddDisk {
             line.upcast_ref(),
             bar.upcast_ref(),
             detail.upcast_ref(),
+            keep.upcast_ref(),
             buttons.upcast_ref(),
         ] {
             col.append(w);
@@ -140,6 +160,13 @@ impl AddDisk {
             ctx: ctx.clone(),
             offer,
             joining,
+            refused,
+            why,
+            offer_row: row,
+            add: add.clone(),
+            replaces: RefCell::new(None),
+            keep,
+            choose: choose.clone(),
             row: run_row,
             line,
             bar,
@@ -152,6 +179,8 @@ impl AddDisk {
         });
         let m = me.clone();
         add.connect_clicked(move |_| m.open());
+        let m = me.clone();
+        choose.connect_clicked(move |_| m.open());
         let m = me.clone();
         leave.connect_clicked(move |b| m.go_back(b));
         let m = me.clone();
@@ -177,6 +206,10 @@ impl AddDisk {
             self.follow(&r, w);
         }
         self.offer.set_visible(view::offered(w));
+        let why = view::refusal_note(&self.ctx.texts, w);
+        self.refused.set_visible(why.is_some());
+        self.why.set(&why.unwrap_or_default());
+        self.name_offer(view::replaces(&w["archive"]));
         let p = view::progress(&self.ctx.texts, w);
         if *self.last.borrow() == p {
             return;
@@ -203,10 +236,42 @@ impl AddDisk {
                 .update_property(&[gtk4::accessible::Property::Label(&p.detail)]);
             self.detail.set_label(&p.detail);
             self.detail.set_visible(!p.detail.is_empty());
+            self.keep.set_label(&p.keep);
+            self.keep.set_visible(!p.keep.is_empty());
+            self.choose.set_visible(p.choose);
             self.leave.set_visible(p.can_leave);
             self.retry.set_visible(p.can_retry);
         }
         *self.last.borrow_mut() = p;
+    }
+
+    /// The row says "Add", or "Replace" with the broken disk's name.
+    fn name_offer(&self, old: Option<String>) {
+        if *self.replaces.borrow() == old {
+            return;
+        }
+        let ctx = &self.ctx;
+        let (title, about, go, icon) = match &old {
+            Some(o) => (
+                "replace.row.t",
+                ctx.fill("replace.row.d", &[("old", o)]),
+                "replace.go",
+                "view-refresh-symbolic",
+            ),
+            None => (
+                "add.row.t",
+                ctx.t("add.row.d"),
+                "add.row",
+                "list-add-symbolic",
+            ),
+        };
+        self.offer_row.set_title(&ctx.t(title));
+        self.offer_row.set_subtitle(&esc(&about));
+        if let Some(c) = self.add.child().and_downcast::<adw::ButtonContent>() {
+            c.set_label(&ctx.t(go));
+            c.set_icon_name(icon);
+        }
+        *self.replaces.borrow_mut() = old;
     }
 
     /// "Go back to one hard disk": what it means, then the password.
@@ -311,17 +376,29 @@ impl AddDisk {
                 }),
             )
         };
+        let warn = cards
+            .disks
+            .iter()
+            .filter_map(|c| Some((c.disk.clone(), look.smaller(&ctx.texts, &c.disk)?)))
+            .collect();
+        list.set_warnings(warn);
         list.show_cards(cards, Page::SecondDisk);
         let refresh = style::button("view-refresh-symbolic", &ctx.t("add.refresh"), &["pill"]);
         let me = self.clone();
         refresh.connect_clicked(move |_| me.open());
         let col = column(12);
-        col.append(&style::text(&ctx.t("add.title"), &["title-1"], false));
-        col.append(&style::text(
-            &ctx.fill("add.lead", &[("first", &look.first)]),
-            &["dim-label"],
-            false,
-        ));
+        let (title, lead) = match &look.replaces {
+            Some(old) => (
+                ctx.fill("replace.title", &[("old", old)]),
+                ctx.fill("replace.lead", &[("old", old)]),
+            ),
+            None => (
+                ctx.t("add.title"),
+                ctx.fill("add.lead", &[("first", &look.first)]),
+            ),
+        };
+        col.append(&style::text(&title, &["title-1"], false));
+        col.append(&style::text(&lead, &["dim-label"], false));
         if nothing {
             let need = alp_screen::model::home::size(look.needed);
             let none = style::Note::new("warn", &ctx.fill("add.none", &[("needed", &need)]));
@@ -378,19 +455,25 @@ impl AddDisk {
         let ctx = &self.ctx;
         let hero = style::hero("alp:exthdd", Tone::Blue);
         let title = style::text(
-            &ctx.fill(
-                "add.confirm.title",
-                &[("disk", &pick.title), ("size", &pick.size)],
-            ),
+            &match &checked.replaces {
+                Some(old) => ctx.fill("replace.title", &[("old", old)]),
+                None => ctx.fill(
+                    "add.confirm.title",
+                    &[("disk", &pick.title), ("size", &pick.size)],
+                ),
+            },
             &["title-1"],
             true,
         );
         let know = adw::PreferencesGroup::new();
-        for l in checked.lines(&ctx.texts, &pick, &look.first) {
+        for l in checked.lines(&ctx.texts, &pick, &look.first, look.words) {
             let r = crate::icon_row(&esc(&l), "dialog-information-symbolic", Tone::Blue);
             r.set_title_lines(0);
             know.add(&r);
         }
+        let smaller = checked
+            .smaller(&ctx.texts)
+            .map(|s| style::Note::new("warn", &s));
         let (sheet, words) = crate::setup::word_sheet(&ctx.texts);
         let words = Rc::new(words);
         let secret = |label: &str| {
@@ -405,7 +488,11 @@ impl AddDisk {
         let note = Rc::new(style::Note::new("bad", ""));
         let go = style::button(
             "list-add-symbolic",
-            &ctx.t("add.go"),
+            &ctx.t(if checked.replaces.is_some() {
+                "replace.go"
+            } else {
+                "add.go"
+            }),
             &["suggested-action", "pill"],
         );
         let words_line = style::text(&ctx.t("add.words"), &["heading"], true);
@@ -416,6 +503,7 @@ impl AddDisk {
         let back = self.back();
         let mut all: Vec<&gtk4::Widget> =
             vec![hero.upcast_ref(), title.upcast_ref(), know.upcast_ref()];
+        all.extend(smaller.iter().map(|n| n.root.upcast_ref::<gtk4::Widget>()));
         if look.words {
             all.push(words_line.upcast_ref());
             all.push(sheet.upcast_ref());
@@ -488,6 +576,13 @@ impl AddDisk {
         let failed = {
             let me = self.clone();
             move |e: &alp_screen::api::ApiError| {
+                // Another disk may have broken meanwhile: what the page says
+                // is old, so choose again.
+                if e.key == "format.confirm_stale" {
+                    me.open();
+                    me.ctx.note.say("warn", &me.ctx.err_text(e));
+                    return;
+                }
                 note.say("bad", &me.ctx.err_text(e));
                 go.set_sensitive(true);
             }
@@ -497,10 +592,16 @@ impl AddDisk {
             pick.check_body(),
             move |r| match r {
                 Ok(v) => {
-                    let body = pick.start_body(&Checked::read(&v), &pass, &words, &extra);
+                    let c = Checked::read(&v);
+                    // Not the disk the page named: ask again.
+                    if c.replaces != pick.replaces {
+                        me.open();
+                        return;
+                    }
+                    let body = pick.start_body(&c, &pass, &words, &extra);
                     let me2 = me.clone();
                     me.ctx.post(PATH, body, move |r| match r {
-                        Ok(_) => me2.progress(&pick.title),
+                        Ok(_) => me2.progress(&pick.title, pick.replaces.as_deref()),
                         Err(e) => failed(&e),
                     });
                 }
@@ -509,17 +610,23 @@ impl AddDisk {
         );
     }
 
-    fn progress(self: &Rc<Self>, disk: &str) {
+    fn progress(self: &Rc<Self>, disk: &str, replaces: Option<&str>) {
         let ctx = &self.ctx;
         let hero = style::hero("alp:exthdd", Tone::Blue);
-        let title = style::text(
-            &ctx.fill("add.job.title", &[("disk", disk)]),
-            &["title-1"],
-            true,
-        );
+        let (title, wait) = match replaces {
+            Some(old) => (
+                ctx.fill("replace.job.title", &[("old", old)]),
+                ctx.t("replace.job.wait"),
+            ),
+            None => (
+                ctx.fill("add.job.title", &[("disk", disk)]),
+                ctx.t("add.job.wait"),
+            ),
+        };
+        let title = style::text(&title, &["title-1"], true);
         let bar = gtk4::ProgressBar::builder().fraction(0.02).build();
         bar.set_accessible_role(gtk4::AccessibleRole::Img);
-        let line = style::text(&ctx.t("add.job.wait"), &["lead"], true);
+        let line = style::text(&wait, &["lead"], true);
         let done = style::button(
             "object-select-symbolic",
             &ctx.t("common.done"),
@@ -554,6 +661,7 @@ impl AddDisk {
             line,
             done,
             again,
+            replacing: replaces.is_some(),
             seen: Cell::new(false),
             fin: Cell::new(false),
         }));
@@ -583,17 +691,13 @@ impl AddDisk {
         r.fin.set(true);
         r.bar.set_visible(false);
         r.done.set_visible(true);
-        let ok = j.state == "done";
-        r.again.set_visible(!ok);
-        r.title.set_label(
-            &self
-                .ctx
-                .t(if ok { "add.job.done" } else { "add.job.failed" }),
-        );
-        r.line.set_label(&if ok {
-            self.ctx.t("add.job.done.d")
-        } else {
-            j.error.unwrap_or(j.message)
+        let error = w["archive"]["job"]["error"]["key"].as_str();
+        let end = view::job_end(r.replacing, j.state == "done", error.unwrap_or_default());
+        r.again.set_visible(end.again);
+        r.title.set_label(&self.ctx.t(end.title));
+        r.line.set_label(&match end.line {
+            Some(k) => self.ctx.t(k),
+            None => j.error.unwrap_or(j.message),
         });
     }
 }

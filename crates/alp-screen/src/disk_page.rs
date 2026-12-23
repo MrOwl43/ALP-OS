@@ -29,6 +29,8 @@ pub struct DiskPage {
     list: gtk4::Box,
     texts: Rc<Texts>,
     on_pick: OnPick,
+    /// Warnings shown right under a disk's card, by disk name.
+    warnings: std::cell::RefCell<Vec<(String, String)>>,
 }
 
 fn chip(c: Chip) -> gtk4::Box {
@@ -344,7 +346,13 @@ impl DiskPage {
             list,
             texts,
             on_pick,
+            warnings: Default::default(),
         })
+    }
+
+    /// Set before the cards are drawn.
+    pub fn set_warnings(&self, w: Vec<(String, String)>) {
+        *self.warnings.borrow_mut() = w;
     }
 
     /// Draws the cards of `page` for `disks`.
@@ -505,6 +513,9 @@ impl DiskPage {
                         }
                     }
                     None => self.list.append(&self.card(c, classes)),
+                }
+                for (_, w) in self.warnings.borrow().iter().filter(|w| w.0 == c.disk) {
+                    self.list.append(&style::Note::new("warn", w).root);
                 }
             }
         }
