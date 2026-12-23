@@ -25,6 +25,15 @@ status=/run/alp/immich/load-status
 tmp=/var/lib/alp-store/tmp
 mkdir -p "$tmp" && chmod 700 "$tmp" && export TMPDIR="$tmp"
 work=$(mktemp -d)
+# Can the blobs of an image wait in memory instead (the user's own RAM
+# folder)? With 6 GB of memory available and room for them there. On a USB
+# stick that is half the writing: the staged copy is about as big as what is
+# unpacked from it (0.2.95 laptop test: 14 minutes, ADR 0015).
+fits_ram() { # <bytes>
+    a=$(grep -o '^MemAvailable: *[0-9]*' /proc/meminfo | grep -o '[0-9]*$')
+    f=$(df -k --output=avail "${XDG_RUNTIME_DIR:-/nowhere}" 2>/dev/null | tail -n 1)
+    [ "${a:-0}" -ge 6291456 ] && [ "${f:-0}" -gt $(($1 / 1024 + 102400)) ]
+}
 say() { { [ -w "$status" ] && printf '%s\n' "$@" >"$status"; } 2>/dev/null || true; }
 trap 'say state=failed; rm -rf "$work"' EXIT
 # The store's own list of finished layers (containers/storage: an entry
@@ -73,6 +82,8 @@ while read -r name ref _index _amd64 config; do
     # known"); the units keep other podman commands away (immich.pod), this
     # covers what is left. The second try starts where the first stopped.
     for try in 1 2; do
+        TMPDIR=$tmp
+        if [ "$try" = 1 ] && fits_ram "${size:-0}"; then TMPDIR=$XDG_RUNTIME_DIR; fi
         podman pull -q "dir:$dir/$name" >"$work/out" &
         pid=$!
         while kill -0 "$pid" 2>/dev/null; do
