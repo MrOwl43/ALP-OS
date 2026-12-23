@@ -1433,14 +1433,17 @@ impl Live {
                 "Photos go to the trash here. Emptying the trash needs the password.",
             );
         }
-        let ids: Vec<String> = b
-            .get("ids")
-            .and_then(Value::as_array)
+        let list = b.get("ids").and_then(Value::as_array);
+        let ids: Vec<String> = list
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect();
+        // All or nothing: one id that is not text refuses the whole list.
+        if list.is_some_and(|l| l.len() != ids.len()) {
+            return no(400, "Nothing to delete.");
+        }
         if ids.is_empty() || ids.len() > 1000 {
             return no(400, "Choose 1 to 1000 photos.");
         }
@@ -9030,6 +9033,7 @@ mod tests {
             assert!(v["message"].as_str().unwrap().contains("trash"));
         }
         assert_eq!(ask("DELETE", r#"{"ids":[]}"#).status, 400);
+        assert_eq!(ask("DELETE", r#"{"ids":[1,"a"]}"#).status, 400);
         assert_eq!(ask("DELETE", "not json").status, 400);
         let many = json!({"ids": vec!["a"; 1001]}).to_string();
         assert_eq!(ask("DELETE", &many).status, 400);
