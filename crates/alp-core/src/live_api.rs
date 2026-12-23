@@ -4930,8 +4930,9 @@ impl Live {
         // by the names the user saw in the installer (ALP-STO-001).
         let missing = pool::missing_disks();
         let degraded = pool::is_degraded();
-        let saving = !degraded && pool::record().is_some_and(|r| missing.len() <= r.can_lose());
-        let disk_error = disk_add::missing_fail(pool::record().as_ref(), &missing, degraded)
+        let rec = pool::record();
+        let saving = !degraded && rec.as_ref().is_some_and(|r| missing.len() <= r.can_lose());
+        let disk_error = disk_add::missing_fail(rec.as_ref(), &missing, degraded, repair::noted())
             .unwrap_or_else(|| {
                 look_only_fail(&missing, pool::look_only()).or_else(|| {
                     disk_missing_fail(

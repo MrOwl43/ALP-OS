@@ -15,7 +15,10 @@
 //!
 //! The first disk always holds everything ([`alp_storage::grow`]). So the
 //! person can go back to one disk at any time ([`leave`]), and a new disk
-//! that breaks or is pulled out takes nothing with it.
+//! that breaks or is pulled out takes nothing with it. Should the first one
+//! drop out for a while, only the new one has what was written then. Copying
+//! waits until the first one has it too ([`behind`]), and until then nobody
+//! can go back to it alone or choose another new disk.
 //!
 //! **A broken disk of a mirror is replaced** (ADR 0068) the same way, by a
 //! disk chosen in the same place. The archive is open only to look then, so
@@ -153,6 +156,9 @@ struct Watch {
     held: Option<Instant>,
     /// The new disk as plugged in when the archive was last opened again.
     reopened: Option<String>,
+    /// Both disks as plugged in when it was opened again to repair the first
+    /// one ([`behind`]), and when.
+    mended: Option<(String, Instant)>,
     /// btrfs' error count of the new disk when it was first looked at.
     errors: Option<u64>,
     /// Bytes on both disks over the time copying really worked.
@@ -209,6 +215,7 @@ impl Watch {
             started: false,
             held: None,
             reopened: None,
+            mended: None,
             errors: None,
             meter: Meter::new(Duration::from_secs(20 * 60)),
             worked: Duration::ZERO,
@@ -269,7 +276,7 @@ pub fn refusal(rec: Option<&Record>, s: &Seen) -> Option<&'static str> {
         None => Some("folder"),
         // Open only to look, with a disk lost: nothing is ever written to it.
         Some(r) if r.lost > 0 => Some("look_only"),
-        Some(r) if r.replacing() => (!s.again).then_some("adding"),
+        Some(r) if r.replacing() && !s.again => Some("adding"),
         Some(r) if let Some(lost) = replaced(r, s.missing) => {
             if !open {
                 return Some("not_open");
@@ -278,6 +285,8 @@ pub fn refusal(rec: Option<&Record>, s: &Seen) -> Option<&'static str> {
             if r.adding.is_some() && lost == 0 {
                 return Some("copy_unknown");
             }
+            // While one is replaced too: the first one may have missed what
+            // the new disk took ([`behind`]).
             match (s.holds)(&r.members[1 - lost]) {
                 Holds::Newest => None,
                 Holds::Older => Some("older_copy"),
@@ -579,6 +588,16 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
         return Ok(());
     }
     let mut watch = lock(&WATCH);
+    // What this disk counted in the years before says nothing about the copy,
+    // which reads every file again. Before the record: from then on a write it
+    // missed counts ([`repair`]). Not cleared: read twice at the end.
+    if let Err(e) = grow::clear_errors(TOP_MNT, &mut System) {
+        eprintln!("ALP-OS: disk.add: {e}");
+    }
+    repair::forget().map_err(|e| {
+        close_mapping(at);
+        stop("joining", format!("{e}; your archive is as it was"))
+    })?;
     // From here on every start knows about the new disk, whether btrfs
     // counts it yet or not.
     let new = joining(&rec, &part, disk_name_of(&part));
@@ -587,11 +606,6 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
         stop("joining", e)
     })?;
     write_opened_with(&part.partuuid);
-    // What this disk counted in the years before says nothing about the copy,
-    // which reads every file again. Not cleared: read twice at the end.
-    if let Err(e) = grow::clear_errors(TOP_MNT, &mut System) {
-        eprintln!("ALP-OS: disk.add: {e}");
-    }
     if let Err(e) = grow::add(TOP_MNT, &member, &mut System) {
         let one = grow::devices(TOP_MNT, &mut System).is_ok_and(|d| d.len() == 1);
         if one && pool::save_record(&rec).is_ok() {
@@ -687,7 +701,7 @@ fn lock_like_first(
 }
 
 /// Where btrfs has member `i` of the record.
-fn by_member(rec: &Record, i: usize) -> Option<String> {
+pub(crate) fn by_member(rec: &Record, i: usize) -> Option<String> {
     if rec.encrypted {
         Some(mapping(i))
     } else {
@@ -775,6 +789,14 @@ fn write_opened_with(part: &str) {
     }
 }
 
+/// Is the new disk plugged in as it was when the pool was opened with it?
+/// Another plug-in than that is not in use any more.
+pub(crate) fn as_opened(rec: &Record) -> bool {
+    let with = fs::read_to_string(OPENED_WITH).unwrap_or_default();
+    let now = rec.adding.as_ref().and_then(|a| key_now(&a.part));
+    now.is_some_and(|k| k == with.trim())
+}
+
 /// The pool was opened while a disk joins or leaves (`pool::open`, another
 /// process than alpd). `whole`: with the new disk.
 pub(crate) fn opened(a: &Adding, whole: bool) {
@@ -858,11 +880,24 @@ fn members(rec: &Record) -> Vec<String> {
         .collect()
 }
 
+/// The first disk missed something that only the new one has ([`behind`]).
+pub const FIRST_BEHIND: &str = "the newest files are only on the new disk yet";
+
+/// May the person go back to one disk now? Not when the first one missed
+/// something. Asked of btrfs, not of the last look.
+pub fn may_leave() -> bool {
+    repair::look();
+    !repair::noted()
+}
+
 /// Go back to one disk: the first one has everything. Takes effect when the
 /// archive is opened again ([`reopen`]); the caller does that next, and
 /// [`tick`] if it did not come to it.
 pub fn leave() -> Result<(), String> {
     let mut watch = lock(&WATCH);
+    if !may_leave() {
+        return Err(FIRST_BEHIND.into());
+    }
     let mut rec = pool::record().ok_or("no archive")?;
     let Some(a) = rec.adding.as_mut().filter(|a| a.step == AddStep::Copy) else {
         return Err("no disk is being added".into());
@@ -952,7 +987,7 @@ pub fn tick(working: bool) -> bool {
         return false;
     };
     if RETRY.swap(false, Ordering::Relaxed) {
-        (w.trouble, w.reopened, w.held) = (None, None, None);
+        (w.trouble, w.reopened, w.held, w.mended) = (None, None, None, None);
         w.pace = Pace::default();
     }
     if a.step == AddStep::Check {
@@ -982,6 +1017,9 @@ pub fn tick(working: bool) -> bool {
         _ => Way::Both,
     };
     let there = way != Way::One;
+    if there && !may_leave() {
+        return behind(w, &rec, &a, working);
+    }
     let list = if way == Way::Replace {
         grow::usage(TOP_MNT, r)
     } else {
@@ -1172,6 +1210,8 @@ pub fn tick(working: bool) -> bool {
                 return true;
             }
         }
+        // It may have dropped out since this look began.
+        Step::Finish if there && !may_leave() => {}
         Step::Finish => {
             if let Err(e) = finish(&rec, way, &list, missed) {
                 eprintln!("alpd: second disk: {e}");
@@ -1184,6 +1224,74 @@ pub fn tick(working: bool) -> bool {
         }
     }
     false
+}
+
+/// The first disk missed something, and only the new one has it (ADR 0058,
+/// 0068). Copying stands still until the first one has everything again:
+/// btrfs takes it back only when the archive is opened anew, and then the
+/// damage check copies to it what it missed ([`crate::repair`]). True: open
+/// the archive again now. Once for each time a disk is plugged in, then every
+/// hour ([`AGAIN`]) or when the person asks.
+fn behind(w: &mut Watch, rec: &Record, a: &Adding, working: bool) -> bool {
+    // Everything is read once more at the end.
+    if !a.missed && !note_missed(rec) {
+        return false;
+    }
+    if grow::balance(TOP_MNT, &mut System) == Some(Balance::Running) {
+        systemctl(&["stop", "--no-block", UNITS]);
+    }
+    // Counted anew afterwards.
+    (w.started, w.errors) = (false, None);
+    let keys: Option<Vec<String>> = rec.members.iter().map(|m| key_now(m)).collect();
+    let keys = keys.map(|k| k.join(" "));
+    let (reopen, why) = mend(
+        keys.as_deref(),
+        w.mended.as_ref().map(|(k, t)| (k.as_str(), t.elapsed())),
+        repair::turn() && as_opened(rec),
+        repair::state() == Some(repair::Repair::Failed),
+        working,
+    );
+    if let Some(l) = &w.line {
+        match why {
+            Some("away") => l.waits(Wait::Disk),
+            _ => l.waits(Wait::OtherWork),
+        }
+    }
+    set_say(Some(Say {
+        part: a.part.clone(),
+        state: "repairing",
+        why,
+        ..Say::default()
+    }));
+    if let Some(k) = keys.filter(|_| reopen) {
+        eprintln!("alpd: second disk: the first disk missed something; it is repaired first");
+        w.mended = Some((k, Instant::now()));
+    }
+    reopen
+}
+
+/// Open the archive again to repair the first disk, and what stands in the
+/// way (pure). `keys`: both disks as plugged in; `None`: one is away. `last`:
+/// the same when it was opened again for this, and how long ago. `works`: the
+/// repair can work as things are.
+fn mend(
+    keys: Option<&str>,
+    last: Option<(&str, Duration)>,
+    works: bool,
+    failed: bool,
+    working: bool,
+) -> (bool, Option<&'static str>) {
+    let Some(keys) = keys else {
+        return (false, Some("away"));
+    };
+    if works {
+        return (false, None);
+    }
+    let due = last.is_none_or(|(k, ago)| k != keys || ago >= AGAIN);
+    if due && !working {
+        return (true, None);
+    }
+    (false, (failed && !due).then_some("failed"))
 }
 
 /// Bytes already where they belong.
@@ -1299,7 +1407,8 @@ fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result
         Way::Both | Way::Replace => {
             // A mirror from here on, and open: an unclean stop counts.
             crate::poolcheck::in_use();
-            // It was about the disk that is gone.
+            // It was about the disk that is gone: one about the first disk
+            // is repaired before it comes to this ([`behind`]).
             repair::forget()?;
             new.data_profile = "raid1".into();
             if let Some(a) = new.adding.as_mut().filter(|_| missed) {
@@ -1362,11 +1471,13 @@ pub fn json(rec: Option<&Record>) -> Value {
     let Some((rec, a)) = rec.and_then(|r| Some((r, r.adding.as_ref()?))) else {
         return Value::Null;
     };
+    // Only the new disk has the newest files. The last look may not know yet.
+    let behind = repair::noted();
     let s = lock(&SAY)
         .clone()
-        .filter(|s| s.part == a.part)
+        .filter(|s| s.part == a.part && (!behind || s.state == "repairing"))
         .unwrap_or(Say {
-            state: "starting",
+            state: if behind { "repairing" } else { "starting" },
             ..Say::default()
         });
     json!({
@@ -1378,11 +1489,11 @@ pub fn json(rec: Option<&Record>) -> Value {
         "seconds_left": s.left,
         "disk": a.name,
         "first": rec.name(0),
-        "can_leave": a.step == AddStep::Copy,
+        "can_leave": a.step == AddStep::Copy && !behind,
         // The broken disk this one takes the place of, and whether another
         // one can be chosen instead of it.
         "replaces": a.replaces,
-        "can_choose": can_choose(a),
+        "can_choose": can_choose(a) && !behind,
     })
 }
 
@@ -1555,7 +1666,39 @@ mod tests {
         // One is being replaced: another one only when that one fails.
         let on = replacing(&rec, 0, &part(), "New".into());
         assert_eq!(ask(&on, &[], false, new, false), Some("adding"));
-        assert_eq!(ask(&on, &["bbbb"], true, Holds::Unknown, true), None);
+        assert_eq!(ask(&on, &["cccc"], true, new, true), None);
+        // The good one missed what the new one took: that is not let go.
+        for (holds, why) in [
+            (Holds::Older, "older_copy"),
+            (Holds::Unknown, "copy_unknown"),
+        ] {
+            assert_eq!(ask(&on, &["cccc"], true, holds, true), Some(why));
+        }
+    }
+
+    #[test]
+    fn the_first_disk_is_repaired_before_copying_goes_on() {
+        let min = |m: u64| Duration::from_secs(60 * m);
+        // One is away: nothing can be done but connect it.
+        assert_eq!(mend(None, None, false, false, false), (false, Some("away")));
+        let k = Some("a1 b1");
+        // Both here: opened again at once, but not under other work.
+        assert_eq!(mend(k, None, false, false, false), (true, None));
+        assert_eq!(mend(k, None, false, false, true), (false, None));
+        // It is being repaired: left alone.
+        assert_eq!(mend(k, None, true, false, false), (false, None));
+        let last = |ago| Some(("a1 b1", min(ago)));
+        assert_eq!(mend(k, last(300), true, false, false), (false, None));
+        // It did not work: again in an hour, or once a disk was plugged in.
+        assert_eq!(
+            mend(k, last(5), false, true, false),
+            (false, Some("failed"))
+        );
+        assert_eq!(mend(k, last(61), false, true, false), (true, None));
+        assert_eq!(
+            mend(Some("a2 b1"), last(5), false, true, false),
+            (true, None)
+        );
     }
 
     #[test]

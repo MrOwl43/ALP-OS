@@ -158,6 +158,14 @@ impl Record {
             .is_some_and(|a| a.step == AddStep::Replace)
     }
 
+    /// Does only the first disk have everything: a second one joins, or a
+    /// broken one is being replaced?
+    pub fn only_first(&self) -> bool {
+        self.adding
+            .as_ref()
+            .is_some_and(|a| matches!(a.step, AddStep::Copy | AddStep::Replace))
+    }
+
     pub fn to_toml(&self) -> String {
         let mut t = toml::Table::new();
         let (mut members, mut names) = (self.members.clone(), self.names.clone());
@@ -1576,7 +1584,13 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
         }
         Opened::Full
     } else {
-        wait_until(|| by_partuuid(&a.part).is_some(), NEW_DISK_WAIT_SECS, nap);
+        // The newest files are only on the new one then ([`crate::repair`]).
+        let wait = if crate::repair::noted() {
+            MEMBER_WAIT_SECS
+        } else {
+            NEW_DISK_WAIT_SECS
+        };
+        wait_until(|| by_partuuid(&a.part).is_some(), wait, nap);
         let new = by_partuuid(&a.part);
         let (new_dev, key, r) = (new.as_deref(), key.as_ref(), &mut System);
         let opened = if a.step == AddStep::Replace {
@@ -1600,6 +1614,7 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
 }
 
 /// Seconds a joining disk is waited for; the archive opens without it then.
+/// Longer when the first one missed something.
 const NEW_DISK_WAIT_SECS: u32 = 20;
 
 /// The leaving partition `dev` of an unencrypted pool loses our mark, so it

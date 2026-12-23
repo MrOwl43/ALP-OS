@@ -50,6 +50,10 @@ const UNCLEAN: &str = "pool-unclean";
 const MARKS: &str = "/var/lib/alp";
 /// One unit per way to run it: `start` or `resume`.
 const UNITS: &str = "alp-pool-check@*.service";
+/// What the unit reads: `ON=` the pool, or one disk of it. While a lost disk
+/// is still part of the pool a check of all its disks never ends well: btrfs
+/// calls it aborted.
+const ON: &str = "/run/alp/pool-check.on";
 /// Damage without a good copy.
 pub const CODE: &str = "ALP-STO-127";
 
@@ -192,6 +196,8 @@ struct Watch {
     notes: Notes,
     /// The person stopped it: it does not go on by itself for [`HELD`].
     held: Option<Instant>,
+    /// It runs once more, because the end of the last run was doubtful.
+    again: bool,
 }
 
 /// What the state says of it, without waiting for `btrfs`.
@@ -252,18 +258,18 @@ pub fn ask() -> Result<(), Fail> {
             "One of your photo disks is missing. Its copy has to be put right first; then the files can be checked.",
         ));
     }
-    // `look` would drop it without a word (ADR 0063).
-    if crate::repair::noted() {
-        return Err(Fail::new(
-            "check.repairing",
-            "The second copy of your photos has to be put right first. That happens after a restart; then the files can be checked.",
-        ));
-    }
     // It would wait for days without a word (ADR 0058).
     if pool::record().is_some_and(|r| waits_for_copy(&r)) {
         return Err(Fail::new(
             "check.copying",
             "Your archive is being copied to or from a second hard disk. The files can be checked when that is done.",
+        ));
+    }
+    // `look` would drop it without a word (ADR 0063).
+    if crate::repair::noted() {
+        return Err(Fail::new(
+            "check.repairing",
+            "The second copy of your photos has to be put right first. That happens after a restart; then the files can be checked.",
         ));
     }
     STOPPED.store(false, Ordering::Relaxed);
@@ -370,8 +376,10 @@ fn look(working: bool, every_days: u32) {
     }
     // While files are copied to or from a second disk (ADR 0058) the check
     // waits. A copy that missed something is checked right after it; when
-    // the person stops that check, a day later, as any other.
-    if waits_for_copy(&rec) {
+    // the person stops that check, a day later, as any other. What the first
+    // disk missed meanwhile is repaired now: the copy waits for that.
+    let repairing = crate::repair::noted();
+    if waits_for_copy(&rec) && !repairing {
         ASKED.store(false, Ordering::Relaxed);
         if let Some(w) = watch().as_mut() {
             w.running = false;
@@ -380,7 +388,6 @@ fn look(working: bool, every_days: u32) {
     }
     // A disk of the mirror missed something. That is put right first, and
     // only after the next start with every disk (ADR 0063).
-    let repairing = crate::repair::noted();
     if repairing && !crate::repair::turn() {
         ASKED.store(false, Ordering::Relaxed);
         if watch()
@@ -391,7 +398,7 @@ fn look(working: bool, every_days: u32) {
         }
         return;
     }
-    let recheck = rec.adding.is_some();
+    let recheck = rec.adding.is_some() && !waits_for_copy(&rec);
     let here = btrfs_note(&rec.fs_uuid);
     let mut guard = watch();
     let w = guard.get_or_insert_with(|| Watch {
@@ -419,6 +426,8 @@ fn look(working: bool, every_days: u32) {
     let Some(status) = scrub::status(TOP_MNT, &mut System) else {
         return;
     };
+    let doubtful = status.doubtful;
+    let status = status.or_again(w.again || !w.notes.open);
 
     let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
     let now = Load::read(&read("/proc/stat"), &read("/proc/net/dev"));
@@ -485,6 +494,7 @@ fn look(working: bool, every_days: u32) {
                 w.notes.open = false;
                 return;
             }
+            w.again = doubtful;
             begin(w, "start");
         }
         Step::Resume => begin(w, "resume"),
@@ -665,6 +675,12 @@ fn forget(at: &Path) {
 
 fn begin(w: &mut Watch, how: &str) {
     w.started = Some(Instant::now());
+    let on = crate::repair::only().unwrap_or_else(|| TOP_MNT.into());
+    let on = format!("ON={on}\n");
+    if let Err(e) = pool::write_atomic(Path::new(ON), on.as_bytes(), 0o644) {
+        eprintln!("alpd: damage check: not started: {e}");
+        return;
+    }
     let unit = format!("alp-pool-check@{how}.service");
     let ok = systemctl(&["start", "--no-block", &unit]);
     eprintln!(
@@ -760,6 +776,7 @@ mod tests {
                 lost: 0,
                 done_bytes: 1,
                 total_bytes: 2,
+                doubtful: false,
             },
             open: false,
             last: Some(1_000_000),
@@ -847,6 +864,7 @@ mod tests {
                         lost: 0,
                         done_bytes: 1,
                         total_bytes: 2,
+                        doubtful: false,
                     },
                     open: n.open,
                     last: n.last,

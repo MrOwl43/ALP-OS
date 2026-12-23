@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use alp_hw::{DiskId, PoolMember, PoolPlan, Protection, RaidProfile};
 use alp_storage::grow::{self, Balance, Facts, Step, Way};
 use alp_storage::pool::{self, Opened, Out, Run, System};
+use alp_storage::scrub::{self, Phase};
 
 const GIB: u64 = 1 << 30;
 
@@ -1165,4 +1166,142 @@ fn sh_key(lab: &Lab, dev: &str, key: &alp_crypto::keys::PoolKey) {
     let r = &mut lab.guard();
     pool::open(&[gone, (dev.to_string(), true)], 1, key, &lab.mnt, r).unwrap();
     sh("umount", &[&lab.mnt]);
+}
+
+/// The disk that has everything stops taking writes for a while (its file is
+/// on a file system that is full), and files are saved meanwhile: only the
+/// new disk has them. Repaired as `alp-pool-check@` does it while files are
+/// copied, stopped half way and gone on with, it alone has every file again;
+/// without the repair it does not (`alp_live::repair`).
+#[test]
+#[ignore = "needs root, btrfs and loop devices; see the top of the file"]
+fn the_good_disk_misses_files_and_gets_them_back() {
+    for way in [Way::Both, Way::Replace] {
+        let lab = Lab::new(if way == Way::Both {
+            "behind"
+        } else {
+            "rbehind"
+        });
+        let r = &mut lab.guard();
+        let (a, id) = if way == Way::Both {
+            let (a, _) = one_disk(&lab, 30);
+            lab.close();
+            (a, String::new())
+        } else {
+            let (a, b, id, _) = mirror(&lab, 30);
+            lab.detach(&b);
+            (a, id)
+        };
+        lab.detach(&a);
+        let small = lab.attach(&lab.file("small.img", 1800 << 20));
+        lab.own(&small);
+        // Full means full, and empty again right after: no groups of its own.
+        sh("mkfs.btrfs", &["-q", "--mixed", &small]);
+        let place = lab.outer.join("small");
+        fs::create_dir(&place).unwrap();
+        let place = &*place.to_string_lossy();
+        sh("mount", &["-t", "btrfs", &small, place]);
+        let (from, file) = (lab.disk("a.img"), format!("{place}/a.img"));
+        sh("cp", &["--sparse=always", &from.to_string_lossy(), &file]);
+        let a = lab.attach(Path::new(&file));
+        let new = lab.make_disk("c.img", HARD);
+        let open = |a: &str, new: Option<&str>| {
+            let r = &mut lab.guard();
+            if way == Way::Both {
+                pool::open_joining(a, new, None, &lab.mnt, r)
+            } else {
+                pool::open_replacing(a, new, None, &id, &lab.mnt, r)
+            }
+        };
+        assert_eq!(open(&a, Some(&new)).unwrap(), Opened::Full);
+        if way == Way::Both {
+            grow::add(&lab.mnt, &new, r).unwrap();
+            to_the_end(&lab, way);
+        } else {
+            // What btrfs keeps about the files was moved, and the places with
+            // room: every new file goes to the new disk too.
+            let list = grow::usage(&lab.mnt, r).unwrap();
+            let lost = grow::strays(&list, &[a.clone(), new.clone()])[0].id;
+            let what = format!("-mdevid={lost}");
+            sh(
+                "btrfs",
+                &["balance", "start", &what, "-dusage=95", &lab.mnt],
+            );
+        }
+        grow::clear_errors(&lab.mnt, r).unwrap();
+
+        let fill = format!(
+            "dd if=/dev/zero of={place}/fill bs=1M; sync -f {place}; \
+             dd if=/dev/zero of={place}/fill2 bs=4k; sync -f {place}"
+        );
+        sh_may("sh", &["-c", &fill]);
+        for i in 0..20 {
+            lab.write(&format!("while-away{i}"), 4);
+        }
+        sh("btrfs", &["filesystem", "sync", &lab.mnt]);
+        let again = format!("rm -f {place}/fill {place}/fill2; sync -f {place}");
+        sh("sh", &["-c", &again]);
+        // What `repair::look` sees, and nothing on the new disk.
+        let missed = grow::errors(&lab.mnt, &a, r).unwrap();
+        assert!(missed > 0, "{way:?}: it took everything");
+        assert_eq!(grow::errors(&lab.mnt, &new, r), Some(0));
+        let sums = lab.sums();
+        lab.close();
+        lab.detach(&new);
+
+        // The first disk as it is now, alone: the last files are not there.
+        let copy = lab.disk("copy.img");
+        lab.detach(&a);
+        sh("cp", &["--sparse=always", &file, &copy.to_string_lossy()]);
+        let c = lab.attach(&copy);
+        let how = open(&c, None);
+        let whole = how.is_ok() && {
+            fs::write("/proc/sys/vm/drop_caches", "3").unwrap();
+            lab.sums_or("true") == sums
+        };
+        eprintln!("{way:?}: {missed} errors; alone, not repaired: {how:?}");
+        assert!(!whole, "{way:?}: nothing was missing");
+        sh_may("umount", &[&lab.mnt]);
+        lab.detach(&c);
+        fs::remove_file(&copy).unwrap();
+
+        let a = lab.attach(Path::new(&file));
+        let new = lab.attach(&lab.disk("c.img"));
+        assert_eq!(open(&a, Some(&new)).unwrap(), Opened::Full);
+        let run_scrub = |how: &str| {
+            lab.own(&a);
+            let args = ["scrub", how, "-B", "-c", "3", &a];
+            Command::new("btrfs").args(args).spawn().unwrap()
+        };
+        let mut p = run_scrub("start");
+        std::thread::sleep(Duration::from_millis(100));
+        sh_may("btrfs", &["scrub", "cancel", &lab.mnt]);
+        p.wait().unwrap();
+        let status = || scrub::status(&lab.mnt, &mut lab.guard()).unwrap();
+        // Stopped, but btrfs may say "finished".
+        let stopped = status();
+        assert!(stopped.doubtful, "{stopped:?}");
+        let how = match stopped.or_again(false).phase {
+            Phase::Stopped => "resume",
+            Phase::Never => "start",
+            _ => panic!("{stopped:?}"),
+        };
+        eprintln!("{way:?}: stopped, {how} next: {stopped:?}");
+        assert!(run_scrub(how).wait().unwrap().success());
+        let end = status();
+        assert_eq!((end.phase, end.lost), (Phase::Finished, 0), "{end:?}");
+        lab.close();
+        lab.detach(&new);
+
+        if way == Way::Both {
+            // The way back to one disk.
+            pool::open_without(&a, None, None, &lab.mnt, r).unwrap();
+        } else {
+            open(&a, None).unwrap();
+        }
+        lab.check(&sums, "the first disk alone, repaired");
+        lab.close();
+        lab.detach(&a);
+        sh("umount", &[place]);
+    }
 }
