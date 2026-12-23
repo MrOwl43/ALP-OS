@@ -28,7 +28,7 @@ import vmctl  # noqa: E402
 PAGE = (1270, 300)           # the page's empty right edge
 BAR = (1275, 795)            # the bottom bar, right of its buttons
 BACK_FILL = (30, 745)        # empty bar on Welcome, the grey Back button on Network
-CONTINUE_FILL = (1055, 740)  # the blue Continue button, left of its word
+CONTINUE_FILL = (1104, 745)  # the blue Continue button, left of its word
 CONTINUE = (1150, 762)
 BACK = (77, 762)
 
