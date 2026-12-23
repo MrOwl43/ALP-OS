@@ -346,7 +346,7 @@ sleep 15
 opened
 btrfs filesystem df \$P | sed 's/^/M2-DF=/'
 echo "M2-MEMBERS \$(btrfs filesystem show \$P | grep -c devid)"
-echo "M2-ON \$(lsblk -no PKNAME "\$(cryptsetup status alp-pool-0 | sed -n 's/^ *device: *//p')") \$(disk ALPDATA24)"
+echo "M2-ON \$(lsblk -dno PKNAME "\$(cryptsetup status alp-pool-0 | sed -n 's/^ *device: *//p')") \$(disk ALPDATA24)"
 owed ONE
 echo "M2-NOTE \$(cat /var/lib/alp/pool-repair 2>/dev/null || echo none)"
 echo 3 > /proc/sys/vm/drop_caches
