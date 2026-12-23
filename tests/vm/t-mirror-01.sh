@@ -17,7 +17,7 @@
 #    live archive close) nor as a shutdown does (the unit); its note stays.
 # 3. Started with disk 1 only (the one that was out): read-only, and both
 #    files are intact, so it got what it had missed.
-# Not covered: a USB disk or bridge that resets, a drop shorter than alpd's
+# Not covered: closing while the photo service loads its images, a USB disk or bridge that resets, a drop shorter than alpd's
 # 5 s look, a disk that refuses the repair's writes (unit tests and ADR 0063).
 # The password never shows in the output.
 #
@@ -123,6 +123,9 @@ expect "1: the alert stays and asks for a restart" '^M1-ALERT-BACK .*Restart the
 read -r -d '' guest <<GUEST || true
 $common
 note START
+# Without the photo service: stopped while it loads its images, it now and then
+# leaves the pool held with no repair involved (seen on 0.2.94, not this test's).
+systemctl mask --runtime alp-immich.service alp-immich-images.service
 signin '$pw'
 opened
 for _ in \$(seq 150); do [ -e \$MARK ] || break; sleep 2; done
@@ -132,8 +135,10 @@ alert DONE
 btrfs device stats -c /run/alp/pool >/dev/null; echo "M1-STATS \$?"
 journalctl -b -u alp-pool-repair.service -o cat --no-pager | grep -E 'mirror repair|kipped' | sed 's/^/M1-LOG /'
 sums
-for _ in \$(seq 60); do [ -d /var/lib/alp-index/immich/postgres ] && break; sleep 2; done
+alpctl live immich prepare
 echo "M1-DB-FLAGS \$(lsattr -d /var/lib/alp-index/immich/postgres | cut -d' ' -f1)"
+alpctl live immich cleanup
+alpctl live immich cleanup-store
 echo "M1-VERSIONS \$(uname -r) \$(btrfs --version | head -1)"
 # A repair that would take a minute does not hold the archive open.
 slow() {
@@ -145,15 +150,11 @@ slow() {
     echo "M1-SLOW-\$1 \$(systemctl is-active alp-pool-repair.service)"
 }
 held() { echo "M1-HELD-\$1 \$(find /dev/mapper -name 'alp-pool-*' | wc -l) \$(systemctl is-active alp-pool-repair.service)"; }
-systemctl stop alp-immich.service
-systemctl stop alp-immich-images.service
 slow DIRECT
 alert RUNNING
 alpctl live archive close; echo "M1-CLOSE-DIRECT \$?"
 held DIRECT
 systemctl restart alp-live-archive.service
-systemctl stop alp-immich.service
-systemctl stop alp-immich-images.service
 slow UNIT
 systemctl stop alp-live-archive.service; echo "M1-CLOSE-UNIT \$?"
 held UNIT

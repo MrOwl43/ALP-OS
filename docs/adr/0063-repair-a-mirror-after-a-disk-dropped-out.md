@@ -10,7 +10,8 @@ A two-disk archive is Btrfs RAID1. When one disk vanishes while the pool is moun
 bridge that resets), Btrfs goes on with the other. When the disk came back, the alert cleared, and nothing ever
 copied what it had missed: the owner believed in a second copy that was not there.
 
-Tried with btrfs-progs 6.17.1 (Ubuntu 26.04) on kernel 7.0.14, two dm devices, one switched to the `error` target:
+Tried with btrfs-progs 6.17.1 and 6.14 (the image's) on kernel 7.0.14, and as a whole on the image's kernel 6.12
+(T-MIRROR-01). Two dm devices, one switched to the `error` target:
 
 - Writes go on, the mount stays read-write without `degraded`, `sync` succeeds. Only the disk's error counters show
   it. They are stored in the file system and were still not zero after a remount (58 before, 35 after).
