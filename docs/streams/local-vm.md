@@ -40,6 +40,9 @@ Defaults: 4G RAM (the ALP-OS minimum, `ALP_RAM`), SSH on `127.0.0.1:3622` (`ALP_
 `ALP_TPM=1` for a virtual TPM. Same machine as the Windows `ALP-OS-Unet.cmd`.
 Every disk gets a serial number (`ALPSYS001`, `ALPDATA001`, `ALPDATA002`): without it the guest has no
 `/dev/disk/by-id` names and the installer stops at step 0 with ALP-INST-403 ("disk vdb has no by-id name").
+`ALP_DISKS="1 3:72G"` starts with data disk 2 left out (as if broken) and a smaller third disk;
+the files of the disks left out are kept. A checkpoint: stop the VM and copy the state folder
+(`cp -Rc` on macOS costs no space), put it back to repeat a step.
 Data disks default to 80G because the Welcome step refuses a computer whose largest disk is under 64 GB.
 Tested: headless boot to the lock screen, `--reset`. Not tested: the window (`cocoa`) mode, TPM.
 
@@ -97,3 +100,23 @@ when `flock` is missing (after a `kill -9`, remove `/tmp/alp-os-locks/*.d`).
   `t-core`, `t-format-01`, `t-immich-01/02`, `t-inst-02/04`, `t-net-01`, `t-pair-01`,
   `t-screen-*`, `t-term-01`, `t-ui-01`, `t-upd-01`).
 - Never meaningful in a VM: Wi-Fi hardware, real USB sticks, real disks, Secure Boot keys.
+
+## Unit tests inside a guest
+
+`tests/vm/run-unit-in-vm.sh <vm-dir> <cargo-target-volume> [filter]` runs the alp-live, alp-core
+and alp-storage tests in a Debian x86_64 guest. First run downloads and prepares the guest.
+`grow_loop` did not finish within its 3000 s limit in software emulation (4 of 10 passed by then).
+
+## Restart-loop proof (2026-12-23)
+
+Method: clock at 2020-01-01 at power-on, cable out, in again 20 s after alpd armed the timer.
+
+- 0.2.95, weekly Sunday 03:00 saved: clock sync, then "scheduled restart: restarting now" within
+  1 s; 5 restarts in about 8.5 min, stopped by hand.
+- 0.2.95 with the fix (3c4ef550) put into alpd: "scheduled restart skipped: this computer started
+  only a moment ago"; no restart; timer armed for Sun 2026-12-27 03:00 UTC.
+- 0.9.1 (USB-stick mode, two USB disks), same steps: the timer fired at the clock sync, alpd
+  logged "scheduled restart skipped: this computer started only a moment ago", no restart, the
+  computer stayed at the lock screen, timer armed for Sun 2026-12-27 03:00 UTC. Proof done.
+- Separate fault (0.2.95 with the fix): after "Restart now" with the clock still at October, the
+  archive did not open by itself: "planned-restart unlock not used (the ticket is out of time)".

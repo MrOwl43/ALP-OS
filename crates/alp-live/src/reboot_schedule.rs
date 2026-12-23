@@ -259,6 +259,8 @@ pub fn run_args(s: &Schedule, zone: Option<&str>) -> Vec<String> {
         // A time missed while the computer was off is not caught up.
         "--timer-property=Persistent=false".to_string(),
         "--timer-property=AccuracySec=1min".to_string(),
+        // 1: alpd answered "not now" ([`cli`]); that is no failed service.
+        "--property=SuccessExitStatus=1".to_string(),
         "--collect".to_string(),
     ];
     a.extend(COMMAND.iter().map(|c| c.to_string()));
@@ -569,6 +571,7 @@ mod tests {
         assert_eq!(a[0], "--unit=alp-scheduled-reboot");
         assert!(a.contains(&"--on-calendar=*-*-* 03:15:00 UTC".to_string()));
         assert!(a.contains(&"--timer-property=Persistent=false".to_string()));
+        assert!(a.contains(&"--property=SuccessExitStatus=1".to_string()));
         assert_eq!(a[a.len() - 4..], COMMAND.map(String::from));
         // An unknown or odd zone is not passed to systemd.
         assert_eq!(zone_for_timer(Some("../../etc/passwd")), None);

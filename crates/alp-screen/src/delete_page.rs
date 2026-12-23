@@ -316,7 +316,7 @@ impl DeletePage {
                 ticks.append(&t1);
                 ticks.append(&t2);
                 inner.append(&ticks);
-                // The slide (or Enter held for two seconds) reaches the
+                // The slide (or Enter held for five seconds) reaches the
                 // end: the last confirmation. Locked until both ticks; the
                 // wizard itself refuses without them too.
                 let slide = {

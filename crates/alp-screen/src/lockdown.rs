@@ -180,6 +180,9 @@ mod tests {
         crate::lockalert::the_same_rows_are_not_rebuilt(&ctx);
         crate::termwin::closing_ends_the_pty(&ctx);
 
+        crate::keytests::run(&ctx, win);
+        win.set_content(Some(&stack));
+
         open.set(false);
         ctx.show_page("danger", &gtk4::Label::new(None));
         ctx.show_page("format", &gtk4::Label::new(None));

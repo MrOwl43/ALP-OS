@@ -507,69 +507,21 @@ impl Slide {
                 glib::Propagation::Stop
             });
         }
-        // Enter or Space held for two seconds fills it (demo 0.28); let go
-        // early, it goes back.
-        let since: Rc<Cell<Option<std::time::Instant>>> = Rc::new(Cell::new(None));
-        let hold = gtk4::EventControllerKey::new();
-        {
-            let (w, since) = (Rc::downgrade(&s), since.clone());
-            hold.connect_key_pressed(move |_, key, _, _| {
-                use alp_screen::holdkey;
-                use gtk4::gdk::Key;
-                let Some(s2) = w.upgrade() else {
-                    return glib::Propagation::Proceed;
-                };
-                if !matches!(key, Key::Return | Key::KP_Enter | Key::space) {
-                    return glib::Propagation::Proceed;
-                }
-                // Enter still down from the page before is not a new press.
-                if s2.done.get() || since.get().is_some() || !style::held::fresh() {
-                    return glib::Propagation::Stop;
-                }
-                since.set(Some(std::time::Instant::now()));
-                // Never out of sight while it fills.
-                style::reveal(&s2.root);
-                let (w, since) = (Rc::downgrade(&s2), since.clone());
-                glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
-                    // A page the lock took away never confirms.
-                    let shown = w.upgrade().filter(|s| s.root.is_mapped());
-                    let (Some(s3), Some(t)) = (shown, since.get()) else {
-                        since.set(None);
-                        return glib::ControlFlow::Break;
-                    };
-                    let ms = t.elapsed().as_millis() as u64;
-                    s3.set(holdkey::value_after(ms) / 100.0);
-                    if holdkey::confirmed(ms) {
-                        since.set(None);
-                        s3.finish();
-                        return glib::ControlFlow::Break;
-                    }
-                    glib::ControlFlow::Continue
-                });
-                glib::Propagation::Stop
-            });
-        }
-        let let_go = {
-            let (w, since) = (Rc::downgrade(&s), since);
-            move || {
-                if since.take().is_some()
-                    && let Some(s2) = w.upgrade()
-                    && !s2.done.get()
-                {
-                    s2.set(0.0);
-                }
-            }
-        };
-        {
-            let f = let_go.clone();
-            hold.connect_key_released(move |_, _, _, _| f());
-        }
-        // Away from the knob, or the page gone: the hold is over.
-        let focus = gtk4::EventControllerFocus::new();
-        focus.connect_leave(move |_| let_go());
         knob.add_controller(keys);
-        knob.add_controller(hold);
-        knob.add_controller(focus);
+        let (a, b) = (Rc::downgrade(&s), Rc::downgrade(&s));
+        style::hold_keys(
+            &knob,
+            move || a.upgrade().is_some_and(|s| s.done.get()),
+            move |v| {
+                let Some(s2) = b.upgrade().filter(|s| !s.done.get()) else {
+                    return;
+                };
+                s2.set(v / 100.0);
+                if v >= 100.0 {
+                    s2.finish();
+                }
+            },
+        );
         s
     }
 
@@ -578,6 +530,11 @@ impl Slide {
         self.track.set_sensitive(open);
         if !open && !self.done.get() {
             self.set(0.0);
+        }
+        // Ticking the last box leaves the focus on the box: Enter must
+        // reach the slide.
+        if open && !self.done.get() {
+            self.knob.grab_focus();
         }
     }
 

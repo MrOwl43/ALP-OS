@@ -263,7 +263,7 @@ impl WhereUi {
             .build();
         let back = gtk4::Button::builder()
             .label(t.t("common.back"))
-            .css_classes(["flat", "pill"])
+            .css_classes(["flat", "pill", "way-back"])
             .visible(false)
             .build();
         let later_note = style::Note::new("", &t.t("where.later.note"));

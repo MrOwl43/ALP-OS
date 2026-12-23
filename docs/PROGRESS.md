@@ -11,9 +11,13 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   broken disk" and then "Go on with one hard disk for now" (`docs/plans/replace-disk.md`, a smaller disk warns twice); keep
   the "recovery words were replaced" warning 14 days, also after a restart and after Close; compare both disks after an
   unclean stop, two-disk archives only, on `poolcheck.rs`; updates of installed computers wait for the rescue stick.
-- Built on M/replace-disk, not reviewed or merged yet: comparing both disks after an unclean stop (ADR 0063), and replacing
-  a broken disk without its screens (ADR 0068; T-MIRROR-02 has never run, it needs CI group `installed-g`).
-- Next: full CI with the VM groups, a review of the merge, the screens for replacing, "Go on with one hard disk for now". No version bump, no image.
+- Merged 2026-12-23: replacing a broken disk with its screens (ADR 0068), comparing both disks after an unclean stop
+  (ADR 0063), and the fixes for the 0.2.95 notes (keyboard setup, pairing waits for the gallery, restart loop, logs).
+- **Do not merge to main yet:** the blocker of the second review ("back to one disk" could lose the newest files unseen)
+  is fixed here (ADR 0068), but the fix still needs its review check and a first pass of T-MIRROR-02.
+- Open for the owner: a first disk that missed files, then the new disk dies: today the archive only opens to look.
+- Next: that check, T-MIRROR-02 (CI group `installed-g`, has never passed), "Go on with one hard disk for now"
+  (M/one-disk-for-now). No version bump, no image before the owner's 0.2.95 checklist is done.
 
 ## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
 
@@ -120,7 +124,7 @@ Decisions (owner, 2026-12-09 to 2026-12-12):
 - Two resets (plan in `resetplan.rs`): Reset ALP-OS Settings (yellow) and Delete everything (red). alpd checks the
   password in the same request; Delete everything also needs a single-use last-chance token (`reset/confirm`,
   switched on when the screen sends it).
-- Accessibility: names for every top bar button, 40 px targets, better contrast, hold Enter or Space for two seconds
+- Accessibility: names for every top bar button, 40 px targets, better contrast, hold Enter or Space for five seconds
   as a keyboard way to confirm a slide.
 
 Done in code: pure logic with tests (setup flow, resets, privacy line, overload, minimal lock screen, first screen,

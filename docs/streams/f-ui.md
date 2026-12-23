@@ -1,6 +1,15 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Stream F (screen and console UI): notes
 
+## Keyboard-only setup and the five second hold (branch M/fix-0295-screens)
+
+Owner, 0.2.95 laptop test. `keynav.rs`: a safe focus when a page has none, never a deleting button when GTK
+picks by itself, Escape presses Back or Cancel (a Back with words only carries `way-back`).
+`style/held.rs`: a held Enter presses no button. Tests, from the display test in `lockdown.rs`: `keytests.rs`
+(the rules) and `keywalk.rs` (the real setup pages: every control reached, ring, first focus, Back, the delete
+wizard's Tab block). Limits: keys are GTK's signals sent by hand, no real keyboard; Enter and Space on a focused
+button are GTK's own and not simulated; pages are filled with made-up data, not reached one from the next.
+
 ## Screens for replacing a broken disk (branch M/replace-screens, ADR 0068)
 
 The "Add a hard disk" pages do both; `add_disk_view.rs` decides (unit tests), `add_disk.rs` draws. A smaller new disk is
