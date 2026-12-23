@@ -294,9 +294,21 @@ system (`/sys/fs/btrfs/<uuid>/bdi/max_bytes` with `strict_limit`): the same save
 64 MB gave 18 to 63 s; dm-crypt's `no_write_workqueue` alone 50 to 62 s. Pausing the unpack was not needed.
 
 The limit alone makes the unpack slower: podman's staged copies, some of which were deleted before they reached the
-stick, are now always written (model of a pull of 300 MB: 242 s instead of 180 s). So the loader stages in the user's
-RAM folder when 6 GB of memory is available and the image fits there (same model: 117 s, half the bytes written); otherwise, and for the try
-after a failed pull, next to the store as before.
+stick, are now always written. So the loader also stages in the user's RAM folder when 6 GB of memory is available and
+the image fits there; otherwise, and for the try after a failed pull, next to the store as before. Same model, a pull of
+300 MB (two runs each, except the limit alone):
 
-VERIFY on a laptop with a real stick (its speed, cache and flush times are not modelled): seconds from "Create" to the
-words during the first setup, and the "unpacked in" lines (0.2.95: 583, 173 and 58 s).
+| | a save during the unpack | unpacked | all on the stick |
+|---|---|---|---|
+| 0.2.95 | 158 and 169 s | 180 and 195 s | 224 and 227 s |
+| limit alone (little memory) | 0.6 to 0.7 s | 242 s | 243 s |
+| RAM staging alone | 104 s twice | 5 and 6 s | 127 and 129 s |
+| both (16 GB laptop) | 0.2 to 5.2 s | 117 s | 118 s |
+
+Both are kept: RAM staging alone still makes the owner wait minutes for the words. It does say "unpacked" much earlier,
+because the data still waits in memory; the model does not unpack anything, so how much of that a real podman gains is
+not known. On a computer with little memory the photo service starts about a third later, in return for the words.
+
+VERIFY on a laptop with a real stick (its speed, cache and flush times are not modelled): the line "recovery code made:
+password check N s, saving it N s" (0.2.95 logged nothing there, so the cause is shown in the model, not by its log),
+and the "unpacked in" lines (0.2.95: 583, 173 and 58 s).
