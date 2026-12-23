@@ -37,6 +37,8 @@
 #    alpd's shutdown line ("opens-by-itself yes", in its log and on the
 #    stick's ALP-REPORT drive, read again in A3); a page seen saying the
 #    password is needed fails.
+# A, A2, A3, C run with the hardware clock in 2020 (ADR 0024): A3 also needs
+#    the clock to start no earlier than the last known time.
 # A3. After that planned restart, with no password typed: the index opens
 #    by itself, both members and the pool follow, the marker is intact, the
 #    one-time slot 31 and the ticket are gone, slot 30 stays. The run is
@@ -148,6 +150,8 @@ out=
 run() { # disks part guest-script timeout: sets $out (the run's output)
     local args status=0
     args="-drive if=none,id=m1,format=raw,file=$work/$1-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
+    # The encrypted part runs on a computer without a working clock.
+    [[ $1 != enc ]] || args+=" -rtc base=2020-01-01"
     args+=" -drive if=none,id=m2,format=raw,file=$work/$1-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
     # The stick needs a by-id name: keeping it writes the seed onto its own
     # state (ALP-INST-403 without one). Same overlay for both boots of a
@@ -231,6 +235,14 @@ echo "S4-SLOT30 \$slot30"
 ( journalctl -f -n0 -o cat -u alpd.service | grep -m1 --line-buffered 'opens-by-itself' |
     sed -u 's/.*opens-by-itself \([a-z]*\).*/S4-ARMED-LOG \1/' ) &
 sleep 1
+# ADR 0024: the hardware clock says 2020, so each start begins at the image's
+# date. The time is right by the network or by the person's answer (409 once
+# synced); the next start must not fall behind it (A3). The wait makes this
+# start longer than the next one's, so that without the kept time the ticket
+# would be "from the future".
+echo "S4-CLOCK-SET \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/clock/base" -d '{"local":false}')"
+up=\$(cut -d. -f1 /proc/uptime)
+(( up >= 300 )) || sleep \$((300 - up))
 echo "S4-RESTART \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/power/off" -d '{"restart":true}')"
 # Each is printed when seen: the restart may cut the probe off any time.
 seen=no msg=
@@ -250,6 +262,7 @@ GUEST
 status=0
 args="-drive if=none,id=m1,format=raw,file=$work/enc-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
 args+=" -drive if=none,id=m2,format=raw,file=$work/enc-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
+args+=" -rtc base=2020-01-01"
 ALP_OVERLAY="$work/stick-enc.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
     ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/a2.log" \
     "$here/run-vm.sh" "$image" 900 >"$work/a2.out" 2>&1 || status=$?
@@ -298,6 +311,8 @@ idx=\$(cryptsetup status alp-index | awk '\$1 == "device:" { print \$2 }')
 slots=\$(cryptsetup luksDump "\$idx" | grep -oE '^ +[0-9]+: luks2' | tr -d ' ' | cut -d: -f1 | tr '\n' ' ')
 echo "S4-SLOTS \$slots"
 [ -e /var/lib/alp/live/restart-unlock ] && echo "S4-TICKET kept" || echo "S4-TICKET gone"
+last=\$(cat /var/lib/alp/live/last-time 2>/dev/null || echo 0)
+(( last > 0 && \$(date -u +%s) >= last )) && echo "S4-CLOCK kept" || echo "S4-CLOCK behind \$last"
 journalctl -b -o cat --no-pager | grep -c 'opened once by itself' | sed 's/^/S4-OPENED-LOG /'
 st | grep -o '"console": *{[^}]*}' | head -1 | sed 's/^/S4-CONSOLE /'
 # A2's shutdown line, which alpd wrote on the stick's ALP-REPORT drive before
@@ -307,6 +322,7 @@ flock -w 60 /run/alp/report.lock sh -c 'mount -o ro /dev/disk/by-partlabel/ALP-R
     { tr -d "\r" </run/s4-rep/shutdown-log.txt | grep " reboot: " | tail -n 1 | sed "s/^/S4-A2-SHUTDOWN /"; umount /run/s4-rep; }'
 GUEST
 run enc A3 "$guest" 900
+expect "A3: the clock starts at the last known time, not before" '^S4-CLOCK kept' "$out"
 expect "A3: the pool opened with no password typed" '^S4-FILES yes' "$out"
 mirror_checks A3 "$out"
 expect "A3: both members are unlocked" '^S4-MAPPINGS 2$' "$out"
