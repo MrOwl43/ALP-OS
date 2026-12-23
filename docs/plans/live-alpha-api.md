@@ -1080,7 +1080,9 @@ the archive's disk; allowed file systems only).
   `409 archive.not_open`, `409 check.degraded`, `409 check.repairing` (a mirror's disk still has to be put right,
   ADR 0063), `409 check.copying`. `POST archive/check/stop {}` → 200: it keeps its place, and does not go on
   by itself for a day (`held`). Both only wake the watch; no request looks at the disks. `state.archive.check`:
-  `{state: "none" | "running" | "paused", asked, held, percent, last, repaired, lost}`.
+  `{state: "none" | "running" | "paused", asked, held, unclean_stop, percent, last, repaired, lost}`. `unclean_stop`: a
+  two-disk archive was not closed (a power cut), so both disks are compared at the next quiet moment (ADR 0063); true
+  until that is finished.
 - **Single files (feature `pick_files`, demo 0.28 Finder and Gallery).** The screen never gets every name of a large
   archive. `files/list` with `flat: true` answers without folders; each file then has an `id` (16 hex digits), its
   `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:

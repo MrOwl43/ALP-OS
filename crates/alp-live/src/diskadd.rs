@@ -1003,6 +1003,8 @@ fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result
     let mut new = rec.clone();
     match way {
         Way::Both => {
+            // A mirror from here on, and open: an unclean stop counts.
+            crate::poolcheck::in_use();
             new.data_profile = "raid1".into();
             if let Some(a) = new.adding.as_mut().filter(|_| missed) {
                 a.step = AddStep::Check;

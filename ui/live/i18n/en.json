@@ -2509,6 +2509,7 @@
  "look.paper.slate": "Slate",
  "picker.photo": "Choose a photo",
  "picker.photo.use": "Use this photo",
+ "check3.unclean": "The computer was not turned off properly. ALP-OS compares both hard disks to be sure that they are the same.",
  "check3.held": "You stopped the check of all files at {pct}%. The button goes on from there.",
  "set.homebg": "Home background",
  "set.homebg.d": "The picture behind the home screen.",

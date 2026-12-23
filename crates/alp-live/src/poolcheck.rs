@@ -8,6 +8,11 @@
 //! for anything else and goes on later from the same place. `btrfs` keeps
 //! that place in [`BTRFS_NOTES`], which a restart empties, so it is copied
 //! to the state partition and put back before the check goes on.
+//!
+//! The same check compares both disks of a mirror after an unclean stop (a
+//! power cut, a crash, an empty battery): what was being written then may be
+//! on one of them only, and nothing else ever looks ([`opening`]). It begins
+//! at the next quiet moment, not at the month's end.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,6 +34,16 @@ const BTRFS_NOTES: &str = "/var/lib/btrfs";
 /// Our copy of it, and our own notes ([`Notes`]).
 const PLACE: &str = "/var/lib/alp/pool-check.place";
 const NOTES: &str = "/var/lib/alp/pool-check";
+/// There while a mirror is open for writing. Still there at the next open:
+/// it was not closed.
+const OPEN: &str = "pool-open";
+/// Both disks have to be compared: `new` until a check from the beginning was
+/// made ready, then `begun` until its end. An unclean stop meanwhile makes it
+/// `new` again: files were written behind the check. One file, so any number
+/// of unclean stops is one compare.
+const UNCLEAN: &str = "pool-unclean";
+/// Where both are.
+const MARKS: &str = "/var/lib/alp";
 /// One unit per way to run it: `start` or `resume`.
 const UNITS: &str = "alp-pool-check@*.service";
 /// Damage without a good copy.
@@ -177,6 +192,8 @@ struct Shown {
     percent: Option<u8>,
     notes: Notes,
     held: bool,
+    /// Both disks are compared after an unclean stop.
+    unclean: bool,
 }
 
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
@@ -327,6 +344,7 @@ pub fn tick(working: bool, every_days: u32) {
         percent: w.percent,
         notes: w.notes.clone(),
         held: w.held.is_some_and(|t| t.elapsed() < HELD),
+        unclean: owed().is_some(),
     });
     *open(&SHOWN) = shown;
 }
@@ -373,6 +391,20 @@ fn look(working: bool, every_days: u32) {
     if w.notes.pool != rec.fs_uuid {
         w.notes = Notes::read("", &rec.fs_uuid);
     }
+    let unclean = owed();
+    if unclean.as_deref() == Some("new") {
+        w.notes.open = false;
+        if !keep(&w.notes) {
+            return;
+        }
+        let _ = fs::remove_file(&here);
+        let _ = fs::remove_file(PLACE);
+        if let Err(e) = note(Path::new(MARKS), UNCLEAN, "begun") {
+            eprintln!("alpd: damage check: not started over: {e}");
+            return;
+        }
+        eprintln!("alpd: damage check: the archive was not closed; both disks are compared");
+    }
     // After a restart: put the place back before anything is asked.
     if w.notes.open && !here.exists() {
         copy_place(Path::new(PLACE), &here);
@@ -415,7 +447,7 @@ fn look(working: bool, every_days: u32) {
             status,
             open: w.notes.open,
             last: w.notes.last,
-            missed: recheck || missed > w.notes.missed,
+            missed: recheck || unclean.is_some() || missed > w.notes.missed,
             now: events::now(),
             every_days,
             idle: !held
@@ -464,8 +496,11 @@ fn look(working: bool, every_days: u32) {
             w.notes.lost = status.lost;
             w.notes.missed = if settle_counters(&rec) { 0 } else { missed };
             w.percent = None;
-            if keep(&w.notes) && recheck {
-                crate::diskadd::checked();
+            if keep(&w.notes) {
+                compared();
+                if recheck {
+                    crate::diskadd::checked();
+                }
             }
             let _ = fs::remove_file(PLACE);
             eprintln!(
@@ -517,9 +552,79 @@ fn settle_counters(rec: &pool::Record) -> bool {
     !crate::repair::noted() && pool::run("btrfs", &["device", "stats", "-z", TOP_MNT]).is_ok()
 }
 
-/// Is a check of the pool `uuid` begun and its end not noted yet?
+/// Is a check of the pool `uuid` begun and its end not noted yet, or owed
+/// after an unclean stop?
 pub(crate) fn unfinished(uuid: &str) -> bool {
-    Notes::read(&fs::read_to_string(NOTES).unwrap_or_default(), uuid).open
+    owed().is_some() || Notes::read(&fs::read_to_string(NOTES).unwrap_or_default(), uuid).open
+}
+
+fn note(dir: &Path, name: &str, word: &str) -> Result<(), String> {
+    pool::write_atomic(&dir.join(name), format!("{word}\n").as_bytes(), 0o644)
+}
+
+/// What [`UNCLEAN`] says.
+fn owed() -> Option<String> {
+    owed_at(Path::new(MARKS))
+}
+
+fn owed_at(dir: &Path) -> Option<String> {
+    let t = fs::read_to_string(dir.join(UNCLEAN)).ok()?;
+    Some(t.trim().to_string())
+}
+
+/// Before the pool is mounted: was it closed the last time? Durable before
+/// anything is written to it. Never a reason not to open the archive.
+pub(crate) fn opening(rec: &pool::Record) {
+    // Open already: a close that did not work, not an unclean stop.
+    if rec.can_lose() == 0 || rec.lost > 0 || pool::top_is_there() {
+        return;
+    }
+    opening_at(Path::new(MARKS));
+}
+
+fn opening_at(dir: &Path) {
+    if !dir.join(OPEN).exists() {
+        in_use_at(dir);
+    } else if let Err(e) = note(dir, UNCLEAN, "new") {
+        eprintln!("alp-live: an unclean stop could not be noted: {e}");
+    }
+}
+
+/// The mirror is written to from here on.
+pub(crate) fn in_use() {
+    in_use_at(Path::new(MARKS));
+}
+
+fn in_use_at(dir: &Path) {
+    if let Err(e) = note(dir, OPEN, "open") {
+        eprintln!("alp-live: an unclean stop now would not be noticed: {e}");
+    }
+}
+
+/// Closed as it should be, or never written to.
+pub(crate) fn closed() {
+    forget(&Path::new(MARKS).join(OPEN));
+}
+
+/// Both disks were read whole since the last unclean stop.
+pub(crate) fn compared() {
+    forget(&Path::new(MARKS).join(UNCLEAN));
+}
+
+/// The marks are about a pool that is no more.
+pub(crate) fn forget_marks() {
+    closed();
+    compared();
+}
+
+fn forget(at: &Path) {
+    match fs::remove_file(at) {
+        Ok(()) => {
+            let _ = pool::sync_parent(at);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("alp-live: {}: {e}", at.display()),
+    }
 }
 
 fn begin(w: &mut Watch, how: &str) {
@@ -591,6 +696,8 @@ pub fn json() -> Value {
             "asked": ASKED.load(Ordering::Relaxed),
             // The person stopped it: not again by itself for a day.
             "held": w.held,
+            // Why it runs, or is about to: the archive was not closed.
+            "unclean_stop": w.unclean,
             "percent": w.percent,
             "last": w.notes.last,
             "repaired": w.notes.repaired,
@@ -638,6 +745,37 @@ mod tests {
             scrub::next(facts(owed(false), true, false, None)),
             Step::Start
         );
+    }
+
+    /// A power cut is one compare, however often it happens; one that comes
+    /// while both disks are compared starts that over, a restart does not.
+    #[test]
+    fn an_unclean_stop_is_compared_once() {
+        let d = std::env::temp_dir().join(format!("alp-unclean-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let close = || forget(&d.join(OPEN));
+        opening_at(&d);
+        assert_eq!(owed_at(&d), None, "the first open");
+        close();
+        opening_at(&d);
+        assert_eq!(owed_at(&d), None, "closed as it should be");
+        // Twice cut off before anybody looked.
+        opening_at(&d);
+        opening_at(&d);
+        assert_eq!(owed_at(&d).as_deref(), Some("new"));
+        // The check was made ready; restarted: it goes on.
+        note(&d, UNCLEAN, "begun").unwrap();
+        close();
+        opening_at(&d);
+        assert_eq!(owed_at(&d).as_deref(), Some("begun"));
+        // Cut off again: from the beginning.
+        opening_at(&d);
+        assert_eq!(owed_at(&d).as_deref(), Some("new"));
+        forget(&d.join(UNCLEAN));
+        close();
+        opening_at(&d);
+        assert_eq!(owed_at(&d), None, "nothing owed after its end");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

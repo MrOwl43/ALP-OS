@@ -27,7 +27,7 @@ Tried with btrfs-progs 6.17.1 and 6.14 (the image's) on kernel 7.0.14, and as a 
 
 ## Decision
 
-1. **Note the drop durably:** `/var/lib/alp/pool-repair` beside the pool record (temporary file, fsync, rename,
+1. **Note the drop durably, and which disk missed writes:** `/var/lib/alp/pool-repair` beside the pool record (temporary file, fsync, rename,
    folder fsync). Written when a mirror that was opened with every disk has a disk missing or any error counter above
    zero: checked at each open and every 5 s by the thread that already watches the archive's disk (sysfs only).
 2. **Repair after the next open with every disk:** `alp-pool-repair.service` (wanted by the archive's unit, skipped
@@ -40,6 +40,29 @@ Tried with btrfs-progs 6.17.1 and 6.14 (the image's) on kernel 7.0.14, and as a 
 5. **No `chattr +C` for a new gallery database on a mirror.** It costs some speed; a wrong old page costs the gallery.
 
 Unchanged: a pool with a disk missing is never mounted read-write.
+
+## Which disk missed writes (2026-12-23, for ADR 0068)
+
+The note is `needed` or `failed`, then the partition UUIDs of the disks that missed writes: gone while the pool was
+written to, or with write, generation or checksum errors counted. `none`: only read errors, nobody missed anything.
+`unknown`: it could not be told. A disk that drops out before the repair is done is added, so a disk that is **not**
+named has everything. A note from before this (no name) gets the name when the disk is out or its counters say so.
+
+## After an unclean stop (2026-12-23, owner: two-disk archives only)
+
+A power cut, a crash or an empty battery can leave what was being written on one disk only, and the drop of a disk in the
+last 5 s without a note (open point below). So both disks are compared after it.
+
+- `/var/lib/alp/pool-open` is written, synced with its folder, before a mirror is mounted, and removed when it was
+  closed. Still there at the next open: `/var/lib/alp/pool-unclean` is written. Opening with a disk missing writes nothing to the
+  pool, so it leaves no `pool-open`; `pool-unclean` waits for both disks.
+- The compare is the damage check (`poolcheck`, `alp-pool-check@.service`): one `btrfs scrub` that repairs from the good
+  copy, begun at the next quiet moment, at idle priority, stopped for other work and "Stop", resumed over restarts.
+- Any number of unclean stops is one compare. One that comes while it runs starts it over: files were written behind it.
+- Not beside a repair (it waits for the note to go; a finished repair read both disks whole and settles this too) nor
+  beside a second disk's copying. What it puts right makes no repair note, only a write that did not arrive does.
+- The page "Check all files for damage" says why it runs (`archive.check.unclean_stop`).
+- Not seen: an unclean stop of an archive that is then opened on another computer (restore), where nothing knows of it.
 
 ## Not chosen
 
@@ -55,7 +78,7 @@ Unchanged: a pool with a disk missing is never mounted read-write.
 - **Databases made before this change keep `+C`** until the photo service's next start with both disks: 0.3 copies the
   folder once then, also after a second disk joined later (ADR 0058, `immich::checksums_again`).
 - A disk that drops out less than about 5 s before the whole machine loses power may leave neither a note nor
-  counters; the old copy is then found only when something reads it.
+  counters; the compare after an unclean stop (above) puts the old copy right.
 - A disk that keeps making errors is repaired at every start and the alert returns: it should be replaced.
 
 ## With 0.3 (2026-12-23)

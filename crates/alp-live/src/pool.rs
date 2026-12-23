@@ -288,6 +288,25 @@ pub fn missing_disks() -> Vec<String> {
     record().map_or_else(Vec::new, |r| r.missing(&|u| usable(u).is_some()))
 }
 
+/// The same as partition UUIDs.
+pub(crate) fn missing_members(rec: &Record) -> Vec<String> {
+    let gone = |u: &&String| usable(u).is_none();
+    rec.members.iter().filter(gone).cloned().collect()
+}
+
+/// Which member btrfs has at `path`: the partition, or its LUKS mapping.
+pub(crate) fn member_at(rec: &Record, path: &str) -> Option<usize> {
+    let real = |p: &str| fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    let at = real(path);
+    (0..rec.members.len()).find(|i| {
+        if rec.encrypted {
+            at == real(&format!("/dev/mapper/{}{i}", pool::MAPPER_PREFIX))
+        } else {
+            by_partuuid(&rec.members[*i]).is_some_and(|p| at == Path::new(&p))
+        }
+    })
+}
+
 /// Is one of [`missing_disks`] connected, but could not be read?
 pub fn has_broken_disk() -> bool {
     record().is_some_and(|r| {
@@ -577,6 +596,7 @@ pub fn create(without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), HwErr
     // A repair noted for an earlier archive (an older version's Start over
     // does not know the note).
     let _ = fs::remove_file(crate::repair::MARK);
+    crate::poolcheck::forget_marks();
     let text = fs::read_to_string(SEED).map_err(|e| fail(format!("no first-boot seed: {e}")))?;
     let seed = FirstbootSeed::from_toml(&text).map_err(fail)?;
     if seed.choose_archive {
@@ -651,6 +671,9 @@ pub fn create(without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), HwErr
         adding: None,
     };
     fs::create_dir_all(STATE_DIR).map_err(|e| fail(e.to_string()))?;
+    if rec.can_lose() > 0 {
+        crate::poolcheck::in_use();
+    }
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644).map_err(fail)?;
     // Contract rule 4: the seed goes only once the pool exists.
     fs::remove_file(SEED).map_err(|e| fail(e.to_string()))?;
@@ -1331,6 +1354,9 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
         go_on_copying(&mut rec, devs)?;
     }
     fs::create_dir_all(STATE_DIR).map_err(|e| e.to_string())?;
+    if rec.can_lose() > 0 {
+        crate::poolcheck::in_use();
+    }
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)?;
     fs::remove_file(SEED).map_err(|e| e.to_string())?;
     Ok(())
@@ -1406,8 +1432,18 @@ fn adopted_record(
 pub fn open() -> Result<Opened, String> {
     let rec = record().ok_or("no pool set up yet")?;
     let _ = fs::remove_file(BROKEN);
+    crate::poolcheck::opening(&rec);
+    let opened = open_recorded(&rec);
+    // Not mounted, or only to look: nothing is written to it.
+    if !top_is_there() || is_degraded() {
+        crate::poolcheck::closed();
+    }
+    opened
+}
+
+fn open_recorded(rec: &Record) -> Result<Opened, String> {
     if let Some(a) = rec.adding.clone().filter(|a| a.step != AddStep::Check) {
-        return open_changing(&rec, &a);
+        return open_changing(rec, &a);
     }
     // Field report 0.2.89: on a real computer a USB photos disk shows up
     // seconds after the internal disk, after alpd had already asked for
@@ -1420,7 +1456,7 @@ pub fn open() -> Result<Opened, String> {
         || std::thread::sleep(std::time::Duration::from_secs(1)),
     );
     if rec.lost > 0 {
-        look::open(&left_disks(&rec)?, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+        look::open(&left_disks(rec)?, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
         show_left()?;
         return Ok(Opened::Degraded {
             missing: Vec::new(),
@@ -1442,7 +1478,7 @@ pub fn open() -> Result<Opened, String> {
         pool::open_plain(&members, rec.can_lose(), TOP_MNT, &mut System)
     }
     .map_err(|e| e.to_string())?;
-    note_broken(&rec, &members, &opened);
+    note_broken(rec, &members, &opened);
     show_opened(&opened)?;
     Ok(opened)
 }
@@ -2027,7 +2063,12 @@ pub fn close() -> Result<(), String> {
         }
     }
     // Both mappings, also while a disk leaves (it is no member then).
+    let was_open = top_is_there();
     pool::close(rec.members.len().max(2), TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+    // Not after an unclean stop with nothing opened since.
+    if was_open {
+        crate::poolcheck::closed();
+    }
     if rec.lost > 0
         && let Ok(left) = left_disks(&rec)
     {
@@ -2352,6 +2393,7 @@ fn forget_record() -> Result<(), String> {
     for f in [crate::archive::OPEN_ERROR, BROKEN] {
         let _ = fs::remove_file(f);
     }
+    crate::poolcheck::forget_marks();
     Ok(())
 }
 

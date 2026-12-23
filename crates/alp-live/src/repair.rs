@@ -8,12 +8,16 @@
 //! copies whole. Checked on kernel 7.0 with btrfs-progs 6.17.1.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
+
+use alp_storage::grow;
+use alp_storage::pool::System;
 
 use crate::pool::{self, Record, TOP_MNT};
 
-/// The note: `needed`, or `failed` after a repair that did not work.
+/// The note ([`Note`]).
 pub const MARK: &str = "/var/lib/alp/pool-repair";
 /// Runs [`run`] after each open of the archive while [`MARK`] exists;
 /// systemd stops it before the archive closes.
@@ -28,15 +32,94 @@ pub enum Repair {
     Failed,
 }
 
-fn state_of(mark: Option<&str>, running: bool) -> Option<Repair> {
-    let mark = mark?;
+/// Only errors while reading were counted: every disk has everything.
+const NOBODY: &str = "none";
+/// A disk missed something and it could not be told which one.
+const UNKNOWN: &str = "unknown";
+
+/// What the file says: `needed`, or `failed` after a repair that did not
+/// work, then the partition UUIDs of the disks that missed writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Note {
+    failed: bool,
+    /// Empty in a note from before the names (0.2.95).
+    who: Vec<String>,
+}
+
+impl Note {
+    fn parse(text: &str) -> Self {
+        let mut w = text.split_whitespace();
+        Self {
+            failed: w.next() == Some("failed"),
+            who: w.map(str::to_string).collect(),
+        }
+    }
+
+    fn read() -> Option<Self> {
+        Some(Self::parse(&fs::read_to_string(MARK).ok()?))
+    }
+
+    fn write(&self) -> Result<(), String> {
+        let word = if self.failed { "failed" } else { "needed" };
+        let text = format!("{word} {}\n", self.who.join(" "));
+        pool::write_atomic(Path::new(MARK), text.as_bytes(), 0o644)
+    }
+
+    /// With `who` in it as well; `None`: it says so already.
+    fn with(old: Option<Self>, who: Vec<String>) -> Option<Self> {
+        let mut new = old.clone().unwrap_or_default();
+        new.who.extend(who);
+        new.who.sort();
+        new.who.dedup();
+        if new.who.len() > 1 {
+            new.who.retain(|w| w != NOBODY);
+        }
+        (old.as_ref() != Some(&new)).then_some(new)
+    }
+}
+
+fn state_of(note: Option<&Note>, running: bool) -> Option<Repair> {
+    let note = note?;
     Some(if running {
         Repair::Running
-    } else if mark.trim() == "failed" {
+    } else if note.failed {
         Repair::Failed
     } else {
         Repair::Needed
     })
+}
+
+/// Does one disk of a mirror have the newest files?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holds {
+    Newest,
+    /// It missed writes that the other one got.
+    Older,
+    Unknown,
+}
+
+fn holds_of(note: Option<&Note>, member: &str, stale: bool) -> Holds {
+    match note {
+        Some(n) if n.who.iter().any(|w| w == member) => Holds::Older,
+        Some(n) if n.who.is_empty() || n.who.iter().any(|w| w == UNKNOWN) => Holds::Unknown,
+        Some(_) => Holds::Newest,
+        None if stale => Holds::Unknown,
+        None => Holds::Newest,
+    }
+}
+
+/// Does the member `uuid` hold the newest files, with the other disk gone
+/// (ADR 0068)? Without a note the counters of what is left are asked: a drop
+/// right before a power cut leaves no note, but old blocks where new ones
+/// should be.
+pub fn holds(rec: &Record, uuid: &str) -> Holds {
+    let dir = devinfo(rec);
+    let gone = |id: u64| {
+        fs::read_to_string(dir.join(id.to_string()).join("missing")).is_ok_and(|v| v.trim() != "0")
+    };
+    let stale =
+        errors(rec).is_none_or(|all| all.iter().any(|(id, e)| !gone(*id) && e.write + e.old > 0));
+    holds_of(Note::read().as_ref(), uuid, stale)
 }
 
 /// Does a mirror wait for its repair? Without a mirror the note is a
@@ -51,7 +134,7 @@ pub fn state() -> Option<Repair> {
     if !noted() {
         return None;
     }
-    state_of(fs::read_to_string(MARK).ok().as_deref(), running())
+    state_of(Note::read().as_ref(), running())
 }
 
 fn running() -> bool {
@@ -73,12 +156,16 @@ pub fn stop() {
     }
 }
 
-/// Btrfs' error counters, summed over the pool's disks. They are kept in
-/// the file system, so they survive a restart.
+/// Btrfs' error counters of a disk, or summed over the pool's disks. They
+/// are kept in the file system, so they survive a restart.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Errors {
     /// Writes that did not reach a disk.
     write: u64,
+    /// Blocks from before a write it missed.
+    old: u64,
+    /// Contents that do not fit their checksum: old ones, or damage.
+    bad: u64,
     all: u64,
 }
 
@@ -89,24 +176,110 @@ impl Errors {
             let mut w = l.split_whitespace();
             if let (Some(name), Some(Ok(n))) = (w.next(), w.next().map(str::parse::<u64>)) {
                 self.all += n;
-                if matches!(name, "write_errs" | "flush_errs") {
-                    self.write += n;
+                match name {
+                    "write_errs" | "flush_errs" => self.write += n,
+                    "generation_errs" => self.old += n,
+                    "corruption_errs" => self.bad += n,
+                    _ => {}
                 }
             }
         }
     }
 }
 
-/// From sysfs: no program to start every few seconds, no disk woken.
-fn errors(rec: &Record) -> Option<Errors> {
-    let dir = Path::new("/sys/fs/btrfs")
+fn devinfo(rec: &Record) -> PathBuf {
+    Path::new("/sys/fs/btrfs")
         .join(&rec.fs_uuid)
-        .join("devinfo");
-    let mut e = Errors::default();
-    for d in fs::read_dir(dir).ok()?.flatten() {
+        .join("devinfo")
+}
+
+/// Of each disk, by btrfs' number for it. From sysfs: no program to start
+/// every few seconds, no disk woken.
+fn errors(rec: &Record) -> Option<Vec<(u64, Errors)>> {
+    let mut all = Vec::new();
+    for d in fs::read_dir(devinfo(rec)).ok()?.flatten() {
+        let mut e = Errors::default();
         e.add(&fs::read_to_string(d.path().join("error_stats")).ok()?);
+        all.push((d.file_name().to_str()?.parse().ok()?, e));
     }
-    Some(e)
+    Some(all)
+}
+
+fn sum(all: Option<Vec<(u64, Errors)>>) -> Option<Errors> {
+    Some(all?.iter().fold(Errors::default(), |s, (_, e)| Errors {
+        write: s.write + e.write,
+        old: s.old + e.old,
+        bad: s.bad + e.bad,
+        all: s.all + e.all,
+    }))
+}
+
+/// btrfs' number of each member (its partition UUID). The one a disk that
+/// vanished had is the one left over.
+fn numbers(list: &[grow::Device], rec: &Record) -> Vec<(u64, String)> {
+    let at = |d: &grow::Device| pool::member_at(rec, d.path.as_deref()?);
+    let mut all: Vec<(u64, String)> = list
+        .iter()
+        .filter_map(|d| Some((d.id, rec.members[at(d)?].clone())))
+        .collect();
+    let nameless: Vec<u64> = list
+        .iter()
+        .map(|d| d.id)
+        .filter(|id| !all.iter().any(|(i, _)| i == id))
+        .collect();
+    let left: Vec<&String> = rec
+        .members
+        .iter()
+        .filter(|m| !all.iter().any(|(_, u)| u == *m))
+        .collect();
+    if let ([id], [m]) = (nameless.as_slice(), left.as_slice()) {
+        all.push((*id, (*m).clone()));
+    }
+    all
+}
+
+/// [`numbers`] of the open pool, asked once: they stay the same.
+fn numbers_now(rec: &Record) -> Vec<(u64, String)> {
+    type Seen = (Vec<String>, Vec<(u64, String)>);
+    static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, n)) = seen.as_ref().filter(|(m, _)| *m == rec.members) {
+        return n.clone();
+    }
+    let n = grow::devices(TOP_MNT, &mut System).map_or_else(|_| Vec::new(), |l| numbers(&l, rec));
+    *seen = Some((rec.members.clone(), n.clone()));
+    n
+}
+
+/// The disks that missed writes: those gone now, and those with errors that
+/// say so.
+fn who(
+    missing: Vec<String>,
+    errors: &[(u64, Errors)],
+    numbers: impl FnOnce() -> Vec<(u64, String)>,
+    checked: bool,
+) -> Vec<String> {
+    let mut who = missing;
+    let stale: Vec<u64> = errors
+        .iter()
+        .filter(|(_, e)| e.write > 0 || (!checked && e.old + e.bad > 0))
+        .map(|(id, _)| *id)
+        .collect();
+    if !stale.is_empty() {
+        let numbers = numbers();
+        who.extend(stale.iter().map(|id| {
+            numbers
+                .iter()
+                .find(|(i, _)| i == id)
+                .map_or_else(|| UNKNOWN.into(), |(_, u)| u.clone())
+        }));
+    }
+    if who.is_empty() {
+        who.push(NOBODY.into());
+    }
+    who
 }
 
 /// Did a disk of a mirror miss something? `opened_full`: opened with every
@@ -125,26 +298,40 @@ fn dropped(
     mirror && opened_full && (missing || counted)
 }
 
-/// Note a disk that dropped out. The counters also show a drop shorter
-/// than the time between two looks.
+/// Note a disk that dropped out, and which one. The counters also show a
+/// drop shorter than the time between two looks. A note that is there gets
+/// the names of others that drop out before the repair is done, and its own
+/// if it has none: only a disk that is not named holds everything.
 pub fn look() {
-    if Path::new(MARK).exists() {
-        return;
-    }
     let Some(rec) = pool::record() else {
         return;
     };
+    let old = Note::read();
+    let missing = pool::missing_members(&rec);
+    let counted = errors(&rec);
+    // A repair counts what it puts right, as the damage check does.
+    let checked =
+        old.is_some() || rec.adding.is_some() || crate::poolcheck::unfinished(&rec.fs_uuid);
     if !dropped(
         rec.can_lose() > 0,
         pool::opened_full(),
-        !pool::missing_disks().is_empty(),
-        errors(&rec),
-        rec.adding.is_some() || crate::poolcheck::unfinished(&rec.fs_uuid),
+        !missing.is_empty(),
+        sum(counted.clone()),
+        checked,
     ) {
         return;
     }
-    match pool::write_atomic(Path::new(MARK), b"needed\n", 0o644) {
-        Ok(()) => eprintln!("alp-live: a disk of the mirror dropped out; repair noted"),
+    let who = who(
+        missing,
+        &counted.unwrap_or_default(),
+        || numbers_now(&rec),
+        checked,
+    );
+    let Some(note) = Note::with(old, who) else {
+        return;
+    };
+    match note.write() {
+        Ok(()) => eprintln!("alp-live: a disk of the mirror dropped out; repair noted {note:?}"),
         Err(e) => eprintln!("alp-live: a mirror repair could not be noted: {e}"),
     }
 }
@@ -172,19 +359,25 @@ pub fn run() -> Result<(), String> {
         return Ok(());
     }
     eprintln!("alp-live: mirror repair started");
-    let before = errors(&rec);
+    let before = sum(errors(&rec));
     let code = Command::new("btrfs")
         .args(["scrub", "start", "-B", TOP_MNT])
         .stdout(Stdio::null())
         .status()
         .ok()
         .and_then(|s| s.code());
-    if !repaired(code, before, errors(&rec)) {
+    if !repaired(code, before, sum(errors(&rec))) {
         eprintln!("alp-live: mirror repair failed (scrub exit code {code:?})");
-        return pool::write_atomic(Path::new(MARK), b"failed\n", 0o644);
+        return Note {
+            failed: true,
+            ..Note::read().unwrap_or_default()
+        }
+        .write();
     }
     // The counters first: cut off between the two, it only runs once more.
     pool::run("btrfs", &["device", "stats", "-z", TOP_MNT])?;
+    // It read both disks whole since the last start: nothing to compare.
+    crate::poolcheck::compared();
     fs::remove_file(MARK).map_err(|e| e.to_string())?;
     eprintln!("alp-live: mirror repair done");
     pool::sync_parent(Path::new(MARK))
@@ -197,7 +390,10 @@ mod tests {
     #[test]
     fn a_drop_is_noted_only_on_a_mirror_that_is_written_to() {
         let none = Some(Errors::default());
-        let some = Some(Errors { write: 0, all: 1 });
+        let some = Some(Errors {
+            all: 1,
+            ..Errors::default()
+        });
         assert!(!dropped(true, true, false, none, false));
         assert!(dropped(true, true, true, none, false), "gone now");
         assert!(dropped(true, true, false, some, false), "back already");
@@ -209,7 +405,11 @@ mod tests {
         );
         // The damage check put something right; that is no drop, but a write
         // that did not arrive meanwhile, or a disk that is gone, is.
-        let lost = Some(Errors { write: 1, all: 1 });
+        let lost = Some(Errors {
+            write: 1,
+            all: 1,
+            ..Errors::default()
+        });
         assert!(!dropped(true, true, false, some, true));
         assert!(dropped(true, true, false, lost, true));
         assert!(dropped(true, true, true, none, true));
@@ -221,7 +421,7 @@ mod tests {
         before.add(
             "write_errs 35\nread_errs 2\nflush_errs 1\ncorruption_errs 0\ngeneration_errs 0\n",
         );
-        assert_eq!(before, Errors { write: 36, all: 38 });
+        assert_eq!((before.write, before.all), (36, 38));
         // What a good scrub finds and corrects is counted as corruption.
         let mut after = before;
         after.add("corruption_errs 25600\ngeneration_errs 12\n");
@@ -235,11 +435,89 @@ mod tests {
 
     #[test]
     fn the_note_stays_until_repaired() {
+        let is = |t: &str, running| state_of(Some(&Note::parse(t)), running);
         assert_eq!(state_of(None, true), None);
-        assert_eq!(state_of(Some("needed\n"), false), Some(Repair::Needed));
-        assert_eq!(state_of(Some("failed\n"), false), Some(Repair::Failed));
-        assert_eq!(state_of(Some("failed\n"), true), Some(Repair::Running));
+        assert_eq!(is("needed\n", false), Some(Repair::Needed));
+        assert_eq!(is("needed aa bb\n", false), Some(Repair::Needed));
+        assert_eq!(is("failed aa\n", false), Some(Repair::Failed));
+        assert_eq!(is("failed\n", true), Some(Repair::Running));
         // A file cut short is still a note.
-        assert_eq!(state_of(Some(""), false), Some(Repair::Needed));
+        assert_eq!(is("", false), Some(Repair::Needed));
+    }
+
+    fn e(write: u64, bad: u64) -> Errors {
+        Errors {
+            write,
+            bad,
+            all: write + bad + 1,
+            ..Errors::default()
+        }
+    }
+
+    /// Only the disk that was there all the time may replace the other one.
+    #[test]
+    fn the_note_names_the_disk_that_missed_writes() {
+        let ids = || vec![(1, "aa".to_string()), (3, "bb".to_string())];
+        let none = [(1, e(0, 0)), (3, e(0, 0))];
+        assert_eq!(who(vec!["bb".into()], &none, Vec::new, false), ["bb"]);
+        assert_eq!(
+            who(vec![], &[(1, e(0, 0)), (3, e(4, 0))], ids, true),
+            ["bb"]
+        );
+        // Old contents say it too, unless a check is putting them right.
+        let old = [(1, e(0, 7)), (3, e(0, 0))];
+        assert_eq!(who(vec![], &old, ids, false), ["aa"]);
+        assert_eq!(who(vec![], &old, ids, true), [NOBODY]);
+        // Weak sectors only: nobody missed anything.
+        assert_eq!(who(vec![], &none, Vec::new, false), [NOBODY]);
+        assert_eq!(who(vec![], &[(9, e(1, 0))], ids, false), [UNKNOWN]);
+
+        let is = |t: &str| holds_of(Some(&Note::parse(t)), "aa", false);
+        assert_eq!(is("needed bb"), Holds::Newest);
+        assert_eq!(is("failed aa"), Holds::Older);
+        assert_eq!(is("needed aa bb"), Holds::Older);
+        assert_eq!(is("needed none"), Holds::Newest);
+        assert_eq!(is("needed unknown"), Holds::Unknown);
+        assert_eq!(is("needed bb unknown"), Holds::Unknown);
+        // From before the names.
+        assert_eq!(is("needed"), Holds::Unknown);
+        assert_eq!(holds_of(None, "aa", false), Holds::Newest);
+        assert_eq!(holds_of(None, "aa", true), Holds::Unknown);
+    }
+
+    #[test]
+    fn a_note_gets_every_name_and_loses_none() {
+        let n = |t: &str| Some(Note::parse(t));
+        let with = |old, who: &str| Note::with(old, vec![who.to_string()]);
+        assert_eq!(with(None, "bb"), n("needed bb"));
+        assert_eq!(with(n("needed"), "bb"), n("needed bb"));
+        assert_eq!(with(n("failed bb"), "aa"), n("failed aa bb"));
+        assert_eq!(with(n("needed none"), "aa"), n("needed aa"));
+        for same in ["needed bb", "failed aa bb"] {
+            assert_eq!(with(n(same), "bb"), None);
+        }
+        assert_eq!(with(n("needed bb"), NOBODY), None);
+    }
+
+    #[test]
+    fn a_vanished_disk_has_the_number_left_over() {
+        let rec = Record {
+            fs_uuid: "f".into(),
+            data_profile: "raid1".into(),
+            members: vec!["aa".into(), "bb".into()],
+            names: Vec::new(),
+            encrypted: true,
+            lost: 0,
+            adding: None,
+        };
+        let d = |id, path: Option<&str>| grow::Device {
+            id,
+            size: 0,
+            taken: 0,
+            path: path.map(str::to_string),
+        };
+        let got = numbers(&[d(1, None), d(3, Some("/dev/mapper/alp-pool-0"))], &rec);
+        assert_eq!(got, [(3, "aa".to_string()), (1, "bb".to_string())]);
+        assert!(numbers(&[d(1, None), d(3, None)], &rec).is_empty());
     }
 }
