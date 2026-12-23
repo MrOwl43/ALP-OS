@@ -13,6 +13,12 @@
 //! (or was killed) is forgotten by btrfs, and new files could then go to the
 //! new disk alone. [`next`] therefore never leaves the pool without one
 //! ([`Step::Hold`]: started and paused at once).
+//!
+//! **Replacing a broken disk of a mirror** (ADR 0068, [`Way::Replace`]) is
+//! the same with other pieces: the disk that is left holds everything, the
+//! new one joins it, and what was on the lost one is moved to the two
+//! ([`move_off`]). A piece that was on the lost disk has room left, so a new
+//! file can still go there and be kept once until the piece is moved.
 
 use alp_crypto::keys::PoolKey;
 use alp_hw::{HwError, Result};
@@ -78,6 +84,21 @@ impl Kept {
     /// Nothing is kept as `raid1` any more.
     pub fn single(&self) -> bool {
         self.both_room == 0 && self.one_room > 0
+    }
+
+    /// `df` calls everything `raid1` while a disk is replaced. Of `taken`
+    /// bytes on the disk that is left, the second copy of `left` was on a
+    /// disk that is gone.
+    pub fn without(&self, left: u64, taken: u64) -> Self {
+        let all = u128::from(self.all());
+        let one = all * u128::from(left.min(taken)) / u128::from(taken.max(1));
+        let one = u64::try_from(one).unwrap_or(u64::MAX);
+        Self {
+            both: self.all() - one,
+            one,
+            one_room: self.one_room + left,
+            ..*self
+        }
     }
 
     /// 0 to 99 of the way to both disks (100 only once it is finished).
@@ -187,6 +208,69 @@ pub fn devices(mnt: &str, r: &mut dyn Run) -> Result<Vec<Device>> {
     })
 }
 
+/// `btrfs device usage --raw`. Unlike [`parse_devices`] it knows the size of
+/// a disk that is missing, and what is still kept on it. `None`: not that.
+pub fn parse_usage(text: &str) -> Option<Vec<Device>> {
+    let mut list: Vec<Device> = Vec::new();
+    for line in text.lines() {
+        if let Some((path, id)) = line.split_once(", ID: ") {
+            list.push(Device {
+                id: id.trim().parse().ok()?,
+                size: 0,
+                taken: 0,
+                path: path.starts_with('/').then(|| path.to_string()),
+            });
+            continue;
+        }
+        let Some((what, n)) = line.trim().split_once(':') else {
+            continue;
+        };
+        let d = list.last_mut()?;
+        // "Data,RAID1", "Unallocated"; "Device size" is 0 for a missing one.
+        if what.contains(',') || what == "Unallocated" {
+            let n: u64 = n.trim().parse().ok()?;
+            d.size += n;
+            if what != "Unallocated" {
+                d.taken += n;
+            }
+        }
+    }
+    (!list.is_empty()).then_some(list)
+}
+
+pub fn usage(mnt: &str, r: &mut dyn Run) -> Result<Vec<Device>> {
+    let out = btrfs(r, &["device", "usage", "--raw", mnt])?;
+    parse_usage(&out).ok_or_else(|| HwError {
+        code: CODE,
+        detail: "btrfs device usage said something else than expected".into(),
+    })
+}
+
+/// Do both names stand for one device (`/dev/mapper/x`, `/dev/dm-1`)?
+pub fn same_dev(a: &str, b: &str) -> bool {
+    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    a == b || real(a) == real(b)
+}
+
+/// The disk of the pool at `dev`.
+pub fn at<'a>(list: &'a [Device], dev: &str) -> Option<&'a Device> {
+    list.iter()
+        .find(|d| d.path.as_deref().is_some_and(|p| same_dev(p, dev)))
+}
+
+/// The disks of the pool that are none of `ours`: the lost one, a new one
+/// that broke before it had everything. Not by "missing": btrfs takes that
+/// back when a disk is plugged in again, and still does not use it.
+pub fn strays<'a>(list: &'a [Device], ours: &[String]) -> Vec<&'a Device> {
+    list.iter()
+        .filter(|d| {
+            !ours
+                .iter()
+                .any(|o| d.path.as_deref().is_some_and(|p| same_dev(p, o)))
+        })
+        .collect()
+}
+
 /// Errors btrfs counted on the disk at `path` while writing to it (kept on
 /// the disks over a restart): it may lack what the other disk has.
 pub fn errors_of(stats: &str, path: &str) -> u64 {
@@ -224,12 +308,18 @@ fn any_error_of(stats: &str, devs: &[String]) -> bool {
     })
 }
 
-/// Set the error counters of every disk to zero, one that is gone apart.
+/// Set the error counters of every disk to zero, one that is gone apart, for
+/// good: by itself btrfs keeps the zeros in memory until something else is
+/// written, and after a close without that the old counts are back.
 pub fn clear_errors(mnt: &str, r: &mut dyn Run) -> Result<()> {
     for dev in devices(mnt, r)?.iter().filter_map(|d| d.path.as_deref()) {
         btrfs(r, &["device", "stats", "-z", dev])?;
     }
-    Ok(())
+    let out = r.run("touch", &owned(&[mnt]), None);
+    if !out.ok {
+        return Err(failed("touch", &out));
+    }
+    btrfs(r, &["filesystem", "sync", mnt]).map(drop)
 }
 
 /// The conversion, as `btrfs balance status` has it.
@@ -271,6 +361,8 @@ pub enum Way {
     /// Back to one disk: one copy of the files, two of the metadata
     /// (ADR 0055), as a new archive on one disk has it.
     One,
+    /// From a disk that is gone to a new one ([`move_off`]).
+    Replace,
 }
 
 /// `btrfs balance` with what is left to convert (`soft` skips what is done,
@@ -281,12 +373,110 @@ pub fn start_args(way: Way, background: bool, mnt: &str) -> Vec<String> {
         a.push("--bg".into());
     }
     a.extend(match way {
-        Way::Both => owned(&["-dconvert=raid1,soft", "-mconvert=raid1,soft"]),
+        // The last step of a replacement: what was written while the new disk
+        // had not joined yet.
+        Way::Both | Way::Replace => owned(&["-dconvert=raid1,soft", "-mconvert=raid1,soft"]),
         // Fewer copies than now: btrfs wants to hear that it is meant.
         Way::One => owned(&["-f", "-dconvert=single,soft", "-mconvert=dup,soft"]),
     });
     a.push(mnt.into());
     a
+}
+
+/// `btrfs balance` that moves the pieces of one kind (`d`ata or `m`etadata)
+/// off the disk `id`, only those that begin before `below` when it is given.
+fn move_args(kind: &str, id: u64, below: Option<u64>, mnt: &str) -> Vec<String> {
+    let only = below.map_or_else(String::new, |n| format!(",vrange=0..{n}"));
+    let mut a = owned(&["balance", "start"]);
+    a.push(format!("-{kind}devid={id}{only}"));
+    a.push(mnt.into());
+    a
+}
+
+/// `btrfs inspect-internal list-chunks --raw`: where the last piece of the
+/// kind begins that is on the disk `id`, before `below`. A balance works
+/// from the last piece to the first, so that is the one it stopped at.
+fn last_piece(text: &str, id: u64, kind: &str, below: Option<u64>) -> Option<u64> {
+    let of = |t: &str| match t.split('/').next() {
+        Some("Data") => "d",
+        Some("Metadata" | "System") => "m",
+        _ => "",
+    };
+    text.lines()
+        .filter_map(|l| {
+            // Devid PNumber Type/profile PStart Length PEnd LNumber LStart Usage%
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let mine = w.first()?.parse() == Ok(id) && of(w.get(2)?) == kind;
+            mine.then(|| w.get(7)?.parse().ok())?
+        })
+        .filter(|at| below.is_none_or(|b| *at < b))
+        .max()
+}
+
+/// Paused or canceled because somebody asked for it: nothing went wrong.
+pub fn by_user(out: &Out) -> bool {
+    out.stderr.contains("by user") || out.stdout.contains("by user")
+}
+
+/// Move everything that was kept on the disks `ids` too, to the disks the
+/// pool has now. Each piece is on both of those before the old place is let
+/// go, so the disk that is left has everything at any moment.
+///
+/// The metadata first: with little room, files moved before it took the last
+/// piece, btrfs then had none for the metadata and made the pool read-only
+/// (kernel 7.0, 800 MB disks, three times of three).
+///
+/// A piece that cannot be read is left behind and the rest goes on; the
+/// error comes at the end. `Ok(false)`: paused.
+pub fn move_off(mnt: &str, ids: &[u64], r: &mut dyn Run) -> Result<bool> {
+    let mut unreadable = None;
+    for kind in ["m", "d"] {
+        for id in ids {
+            let mut below = None;
+            loop {
+                let out = r.run("btrfs", &move_args(kind, *id, below, mnt), None);
+                if by_user(&out) {
+                    return Ok(false);
+                }
+                if out.ok {
+                    break;
+                }
+                let why = failed("btrfs balance start", &out);
+                if !out.stderr.contains("Input/output error") {
+                    return Err(why);
+                }
+                unreadable = Some(why);
+                let list = btrfs(r, &["inspect-internal", "list-chunks", "--raw", mnt])?;
+                below = last_piece(&list, *id, kind, below);
+                if below.is_none_or(|b| b == 0) {
+                    break;
+                }
+            }
+        }
+    }
+    unreadable.map_or(Ok(true), Err)
+}
+
+/// Is there room to work in on the disk that holds everything? A disk that
+/// was full once has none, though files were deleted since: half empty
+/// pieces are packed first.
+pub fn make_room(mnt: &str, first: &str, r: &mut dyn Run) -> Result<bool> {
+    let room = |r: &mut dyn Run| -> Result<bool> {
+        let list = usage(mnt, r)?;
+        let d = at(&list, first).ok_or_else(|| HwError {
+            code: CODE,
+            detail: "the archive's disk was not found".into(),
+        })?;
+        Ok(d.size - d.taken >= room_to_work(d.size))
+    };
+    if room(r)? {
+        return Ok(true);
+    }
+    // Best effort: what counts is the room afterwards.
+    if let Err(e) = pack(mnt, r) {
+        eprintln!("ALP-OS: {e}");
+    }
+    room(r)
 }
 
 /// Start the conversion and pause it at once: from here on every new file
@@ -368,18 +558,12 @@ pub fn remove(mnt: &str, id: u64, r: &mut dyn Run) -> Result<()> {
 
 /// Free whole pieces of the first disk by packing half empty ones, so that
 /// the conversion has a place to work (at most `limit` pieces of 1 GiB).
+///
+/// Only pieces with files: on a full disk, moving the metadata made btrfs
+/// stop all writing (kernel 7.0). `..10`, not `10`: the kernel reads that as
+/// "at least 10" too, and does nothing on an archive with fewer pieces.
 pub fn pack(mnt: &str, r: &mut dyn Run) -> Result<()> {
-    btrfs(
-        r,
-        &[
-            "balance",
-            "start",
-            "-dusage=60,limit=10",
-            "-musage=30,limit=2",
-            mnt,
-        ],
-    )
-    .map(drop)
+    btrfs(r, &["balance", "start", "-dusage=60,limit=..10", mnt]).map(drop)
 }
 
 /// Take our file system's mark off a partition that left the pool, so it is
@@ -423,6 +607,8 @@ pub enum Step {
     /// Close and open the archive: the new disk was away and is back, or
     /// the pool was opened without it.
     Reopen,
+    /// Nothing is kept on the lost disk any more: out of the pool with it.
+    Drop,
     /// Everything is on both disks (or back on one): write it down.
     Finish,
 }
@@ -431,8 +617,12 @@ pub enum Step {
 #[derive(Debug, Clone, Copy)]
 pub struct Facts {
     pub way: Way,
-    /// Disks in the pool now, missing ones too.
+    /// Disks in the pool now, missing ones too. While one is replaced: how
+    /// many of the two that stay.
     pub disks: usize,
+    /// Bytes still kept on a disk that is gone ([`strays`]); `None`: there is
+    /// no such disk in the pool.
+    pub leaving: Option<u64>,
     pub kept: Kept,
     pub balance: Balance,
     /// The new disk is connected.
@@ -454,19 +644,44 @@ pub fn next(f: Facts) -> Step {
     match f.way {
         Way::Both => next_both(f),
         Way::One => next_one(f),
+        Way::Replace => next_replace(f),
+    }
+}
+
+/// The new disk is away, or was: copying onto a disk that is not there would
+/// only look finished.
+fn next_away(f: Facts) -> Step {
+    if f.balance == Balance::Running {
+        Step::Pause
+    } else if f.here && !f.working && !f.reopened {
+        Step::Reopen
+    } else {
+        Step::Wait
+    }
+}
+
+/// Never [`Step::Resume`]: btrfs goes on with a filter of its own then
+/// (`usage=90`) and leaves full pieces behind without a word. Starting again
+/// skips what is moved. Never [`Step::Hold`] either: with both disks there,
+/// the kernel sets new pieces aside on both without a conversion.
+fn next_replace(f: Facts) -> Step {
+    // It joins where the pool is opened, before anything else can write.
+    if !f.here || f.lost || f.disks < 2 {
+        return next_away(f);
+    }
+    match (f.balance, f.leaving) {
+        (Balance::Running, _) if f.may_work => Step::Wait,
+        (Balance::Running, _) => Step::Pause,
+        (_, Some(0)) if !f.working => Step::Drop,
+        (Balance::None, None) if f.kept.mirrored() => Step::Finish,
+        _ if f.may_work => Step::Start,
+        _ => Step::Wait,
     }
 }
 
 fn next_both(f: Facts) -> Step {
     if !f.here || f.lost {
-        // Copying onto a disk that is not there would only look finished.
-        return if f.balance == Balance::Running {
-            Step::Pause
-        } else if f.here && !f.working && !f.reopened {
-            Step::Reopen
-        } else {
-            Step::Wait
-        };
+        return next_away(f);
     }
     if f.disks < 2 {
         return if f.working { Step::Wait } else { Step::Join };
@@ -617,6 +832,7 @@ mod tests {
         Facts {
             way: Way::Both,
             disks: 2,
+            leaving: None,
             kept: Kept {
                 both: 1,
                 one: 1,
@@ -701,6 +917,213 @@ mod tests {
             ..both(Balance::Paused)
         };
         assert_eq!(next(back), Step::Reopen);
+    }
+
+    fn replacing(balance: Balance, leaving: Option<u64>) -> Facts {
+        Facts {
+            way: Way::Replace,
+            leaving,
+            kept: if leaving.is_some() {
+                both(balance).kept
+            } else {
+                MIRROR
+            },
+            ..both(balance)
+        }
+    }
+
+    #[test]
+    fn a_replacement_moves_drops_the_lost_disk_and_ends() {
+        let f = |b, l| next(replacing(b, l));
+        assert_eq!(f(Balance::None, Some(9)), Step::Start);
+        assert_eq!(f(Balance::Paused, Some(9)), Step::Start);
+        assert_eq!(f(Balance::Running, Some(9)), Step::Wait);
+        assert_eq!(f(Balance::None, Some(0)), Step::Drop);
+        assert_eq!(f(Balance::Paused, Some(0)), Step::Drop);
+        assert_eq!(f(Balance::None, None), Step::Finish);
+        // Pieces written before the new disk joined.
+        let single = Facts {
+            kept: both(Balance::None).kept,
+            ..replacing(Balance::None, None)
+        };
+        assert_eq!(next(single), Step::Start);
+        // Not in the pool although the archive is open.
+        let out = Facts {
+            disks: 1,
+            ..replacing(Balance::None, Some(9))
+        };
+        assert_eq!(next(out), Step::Reopen);
+    }
+
+    /// Over every state: it never goes on by `resume` (btrfs would skip full
+    /// pieces), never works while it should not, and never ends early.
+    #[test]
+    fn a_replacement_in_any_state() {
+        for b in ALL {
+            for leaving in [None, Some(0), Some(9)] {
+                for n in 0..64u8 {
+                    let on = |i: u8| n & (1 << i) != 0;
+                    let f = Facts {
+                        here: on(0),
+                        lost: on(1),
+                        reopened: on(2),
+                        may_work: on(3),
+                        working: on(4),
+                        disks: if on(5) { 2 } else { 1 },
+                        ..replacing(b, leaving)
+                    };
+                    let s = next(f);
+                    assert!(
+                        !matches!(s, Step::Resume | Step::Hold | Step::Join),
+                        "{f:?}"
+                    );
+                    if !(f.here && !f.lost && f.disks == 2) {
+                        assert!(matches!(s, Step::Pause | Step::Wait | Step::Reopen));
+                    }
+                    if s == Step::Start {
+                        assert!(f.may_work && b != Balance::Running, "{f:?}");
+                    }
+                    if s == Step::Drop {
+                        assert!(leaving == Some(0) && !f.working, "{f:?}");
+                    }
+                    if s == Step::Finish {
+                        assert!(leaving.is_none() && b == Balance::None, "{f:?}");
+                    }
+                    if b == Balance::Running && !f.may_work {
+                        assert_eq!(s, Step::Pause, "{f:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    const USAGE: &str = "missing, ID: 1\n   Device size:                   0\n\
+        \x20  Device slack:                  0\n   Data,RAID1:            100\n\
+        \x20  Metadata,RAID1:        20\n   System,RAID1:            3\n   Unallocated:          877\n\n\
+        /dev/loop1, ID: 3\n   Device size:          500\n   Data,single:            7\n   Unallocated:           493\n\n";
+
+    #[test]
+    fn the_size_and_the_rest_on_a_lost_disk_are_known() {
+        let l = parse_usage(USAGE).unwrap();
+        assert_eq!((l[0].id, l[0].size, l[0].taken), (1, 1000, 123));
+        assert_eq!(l[0].path, None);
+        assert_eq!((l[1].id, l[1].size, l[1].taken), (3, 500, 7));
+        assert_eq!(parse_usage(""), None);
+        assert_eq!(parse_usage(&USAGE.replace("877", "much")), None);
+        // The lost one is not ours, plugged in again or not.
+        let ours = ["/dev/loop1".to_string()];
+        let ids = |l: &[Device]| strays(l, &ours).iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!(ids(&l), [1]);
+        let back = parse_usage(&USAGE.replace("missing, ID", "/dev/loop0, ID")).unwrap();
+        assert_eq!(ids(&back), [1]);
+        assert_eq!(at(&l, "/dev/loop1").unwrap().id, 3);
+        let k = Kept {
+            both: 1000,
+            ..MIRROR
+        };
+        assert_eq!(k.without(25, 100).percent(), 75);
+        assert_eq!(k.without(0, 0).one, 0);
+    }
+
+    /// `btrfs balance` that fails at the pieces in `bad`.
+    #[derive(Default)]
+    struct Moves {
+        /// Kind, disk, where it begins.
+        pieces: Vec<(char, u64, u64)>,
+        bad: Vec<u64>,
+        no_room: bool,
+        pause: bool,
+        seen: Vec<String>,
+    }
+
+    impl Run for Moves {
+        fn run(&mut self, _: &str, args: &[String], _: Option<&[u8]>) -> Out {
+            let out = |ok, stdout: String, stderr: &str| Out {
+                ok,
+                code: Some(i32::from(!ok)),
+                stdout,
+                stderr: stderr.into(),
+            };
+            if args[1] == "list-chunks" {
+                let line = |(k, id, at): &(char, u64, u64)| {
+                    let k = if *k == 'd' { "Data" } else { "Metadata" };
+                    format!("{id} 1 {k}/RAID1 1 1 1 1 {at} 9.0\n")
+                };
+                return out(true, self.pieces.iter().map(line).collect(), "");
+            }
+            let what = args[2].clone();
+            self.seen.push(what.clone());
+            if self.pause {
+                // Its exit code says nothing about it.
+                return out(true, String::new(), "balance paused by user");
+            }
+            if self.no_room {
+                return out(false, String::new(), "ERROR: No space left on device");
+            }
+            let kind = what.chars().nth(1).unwrap();
+            let (id, below): (u64, u64) = match what[8..].split_once(",vrange=0..") {
+                Some((id, b)) => (id.parse().unwrap(), b.parse().unwrap()),
+                None => (what[8..].parse().unwrap(), u64::MAX),
+            };
+            self.pieces.sort_by_key(|p| std::cmp::Reverse(p.2));
+            while let Some(i) = self
+                .pieces
+                .iter()
+                .position(|p| p.0 == kind && p.1 == id && p.2 < below)
+            {
+                if self.bad.contains(&self.pieces[i].2) {
+                    return out(false, String::new(), "ERROR: x: Input/output error");
+                }
+                self.pieces.remove(i);
+            }
+            out(true, String::new(), "")
+        }
+    }
+
+    #[test]
+    fn metadata_moves_first_and_one_bad_piece_does_not_stop_the_rest() {
+        let pieces = vec![
+            ('d', 1, 10),
+            ('m', 1, 20),
+            ('d', 1, 30),
+            ('d', 1, 40),
+            ('d', 2, 50),
+        ];
+        let mut r = Moves {
+            pieces: pieces.clone(),
+            ..Moves::default()
+        };
+        assert!(move_off("/m", &[1, 2], &mut r).unwrap());
+        assert_eq!(r.seen, ["-mdevid=1", "-mdevid=2", "-ddevid=1", "-ddevid=2"]);
+        assert!(r.pieces.is_empty());
+
+        let mut r = Moves {
+            pieces: pieces.clone(),
+            bad: vec![40, 10],
+            ..Moves::default()
+        };
+        let e = move_off("/m", &[1], &mut r).unwrap_err();
+        assert!(e.detail.contains("Input/output error"), "{e}");
+        assert_eq!(r.pieces, [('d', 2, 50), ('d', 1, 40), ('d', 1, 10)]);
+        let ways = [
+            "-mdevid=1",
+            "-ddevid=1",
+            "-ddevid=1,vrange=0..40",
+            "-ddevid=1,vrange=0..10",
+        ];
+        assert_eq!(r.seen, ways);
+
+        // No room, or paused: nothing more is begun.
+        for (no_room, pause) in [(true, false), (false, true)] {
+            let mut r = Moves {
+                pieces: pieces.clone(),
+                no_room,
+                pause,
+                ..Moves::default()
+            };
+            assert_eq!(move_off("/m", &[1], &mut r).ok(), pause.then_some(false));
+            assert_eq!(r.seen, ["-mdevid=1"]);
+        }
     }
 
     #[test]

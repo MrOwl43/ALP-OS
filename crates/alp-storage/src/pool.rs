@@ -16,6 +16,8 @@ use alp_crypto::keys::PoolKey;
 use alp_hw::{HwError, PoolId, PoolPlan, Result};
 use zeroize::Zeroizing;
 
+use crate::grow;
+
 /// Mapper names: `/dev/mapper/alp-pool-<n>`, n = member index.
 pub const MAPPER_PREFIX: &str = "alp-pool-";
 /// LUKS2 label and Btrfs label of every pool.
@@ -421,14 +423,19 @@ fn mount(
     if !out.ok {
         return Err(err(code, "btrfs device scan", &out));
     }
+    let opts = if degraded { WITHOUT_A_DISK } else { RW_OPTS };
+    mount_at(r, &maps[0], mnt, opts, code)
+}
+
+/// Mount what the kernel knows of the pool on `dev`.
+fn mount_at(r: &mut dyn Run, dev: &str, mnt: &str, opts: &str, code: &'static str) -> Result<()> {
     let out = r.run("mkdir", &owned(&["-p", mnt]), None);
     if !out.ok {
         return Err(err(code, &format!("mkdir {mnt}"), &out));
     }
-    let opts = if degraded { WITHOUT_A_DISK } else { RW_OPTS };
     let out = r.run(
         "mount",
-        &owned(&["-t", "btrfs", "-o", opts, &maps[0], mnt]),
+        &owned(&["-t", "btrfs", "-o", opts, dev, mnt]),
         None,
     );
     if !out.ok {
@@ -447,6 +454,13 @@ const RW_OPTS: &str = "noatime,skip_balance";
 /// disk alone, and nothing copies it to the other one later (ADR 0065).
 /// `nologreplay`: not one byte is written.
 const WITHOUT_A_DISK: &str = "noatime,degraded,ro,rescue=nologreplay";
+
+/// Read-write without a disk that is leaving the pool for good.
+const WRITABLE_WITHOUT: &str = "noatime,skip_balance,degraded";
+
+/// Mappings a pool ever has at once: its members', and one for a disk that is
+/// made ready to replace one of them.
+pub const MAPPINGS: usize = 3;
 
 /// How an opened pool is mounted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -639,20 +653,7 @@ pub fn open_without(
     mnt: &str,
     r: &mut dyn Run,
 ) -> Result<()> {
-    let dev = match key {
-        Some(key) => {
-            if let Some(why) = unlock(r, first, &mapper(0), &key_bytes(key))? {
-                return Err(why);
-            }
-            format!("/dev/mapper/{}", mapper(0))
-        }
-        None => {
-            if !holds_ours(r, first, "btrfs") {
-                return Err(not_ours(first));
-            }
-            first.to_string()
-        }
-    };
+    let dev = open_first(first, key, r)?;
     if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
         return Ok(());
     }
@@ -660,26 +661,137 @@ pub fn open_without(
         // Not known to the kernel is as good.
         r.run("btrfs", &owned(&["device", "scan", "--forget", left]), None);
     }
-    let out = r.run("mkdir", &owned(&["-p", mnt]), None);
-    if !out.ok {
-        return Err(err(CODE_OPEN, &format!("mkdir {mnt}"), &out));
+    mount_at(r, &dev, mnt, WRITABLE_WITHOUT, CODE_OPEN)
+}
+
+/// The disk that holds everything, as member 0: where its file system is.
+fn open_first(first: &str, key: Option<&PoolKey>, r: &mut dyn Run) -> Result<String> {
+    let Some(key) = key else {
+        return if holds_ours(r, first, "btrfs") {
+            Ok(first.to_string())
+        } else {
+            Err(not_ours(first))
+        };
+    };
+    match unlock(r, first, &mapper(0), &key_bytes(key))? {
+        Some(why) => Err(why),
+        None => Ok(format!("/dev/mapper/{}", mapper(0))),
     }
-    let out = r.run(
-        "mount",
-        &owned(&[
-            "-t",
-            "btrfs",
-            "-o",
-            &format!("{RW_OPTS},degraded"),
-            &dev,
-            mnt,
-        ]),
-        None,
-    );
-    if !out.ok {
-        return Err(err(CODE_OPEN, "mount", &out));
+}
+
+/// Open a mirror whose lost disk is being replaced (ADR 0068): writable on
+/// `good`, which holds everything, together with `new`, which joins here when
+/// btrfs does not count it yet, before anything else can write. The lost disk
+/// is neither opened nor asked for. Without the new disk, or when anything
+/// about it does not work, only to look, as a mirror with a disk missing is.
+pub fn open_replacing(
+    good: &str,
+    new: Option<&str>,
+    key: Option<&PoolKey>,
+    fs_uuid: &str,
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Result<Opened> {
+    let without = |why: &HwError| {
+        eprintln!("ALP-OS: opening without the new disk: {why}");
+        match new {
+            Some(new) => Opened::Degraded {
+                missing: vec![],
+                broken: vec![new.to_string()],
+            },
+            None => Opened::Degraded {
+                missing: vec!["the new disk".into()],
+                broken: vec![],
+            },
+        }
+    };
+    let error = |detail: &str| HwError {
+        code: CODE_OPEN,
+        detail: detail.into(),
+    };
+    // Still open from before the replacement (a close that did not work):
+    // which disks are under these names is not known then.
+    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+        return Ok(without(&error("the archive was not closed")));
     }
-    Ok(())
+    // The names stand for other disks now: a mapping left open under one of
+    // them could be the lost disk's.
+    for i in 0..MAPPINGS {
+        close_mapping(r, i)?;
+    }
+    let dev = open_first(good, key, r)?;
+    let joined = match new {
+        Some(new) => open_with_new(&dev, new, key, fs_uuid, mnt, r),
+        None => Err(error("it is not connected")),
+    };
+    let Err(why) = joined else {
+        return Ok(Opened::Full);
+    };
+    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+        unmount(r, mnt)?;
+    }
+    close_mapping(r, 1)?;
+    r.run("btrfs", &owned(&["device", "scan", "--forget"]), None);
+    mount_at(r, &dev, mnt, WITHOUT_A_DISK, CODE_OPEN)?;
+    Ok(without(&why))
+}
+
+/// The writable part of [`open_replacing`]; on an error the pool may still
+/// be mounted.
+fn open_with_new(
+    dev: &str,
+    new: &str,
+    key: Option<&PoolKey>,
+    fs_uuid: &str,
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Result<()> {
+    let new = match key {
+        Some(key) => {
+            if let Some(why) = unlock(r, new, &mapper(1), &key_bytes(key))? {
+                return Err(why);
+            }
+            format!("/dev/mapper/{}", mapper(1))
+        }
+        None => {
+            grow::may_join(new, fs_uuid, r)?;
+            new.to_string()
+        }
+    };
+    let ours = [dev.to_string(), new.clone()];
+    // The lost disk of an unencrypted archive may be plugged in again, and
+    // udev tells the kernel about every disk it sees. Mounted with it, old
+    // and new contents would mix: look after the mount, and try again.
+    for _ in 0..3 {
+        r.run("btrfs", &owned(&["device", "scan", "--forget"]), None);
+        // Not one of the pool's yet: it says so, and joins below.
+        r.run("btrfs", &owned(&["device", "scan", &new]), None);
+        // Once the lost disk is out of the pool it opens as a whole one, and
+        // only that tells that nothing is missing any more.
+        mount_at(r, dev, mnt, RW_OPTS, CODE_OPEN)
+            .or_else(|_| mount_at(r, dev, mnt, WRITABLE_WITHOUT, CODE_OPEN))?;
+        let list = grow::devices(mnt, r)?;
+        if grow::strays(&list, &ours).iter().all(|d| d.path.is_none()) {
+            return match grow::at(&list, &new) {
+                Some(_) => Ok(()),
+                None => grow::add(mnt, &new, r),
+            };
+        }
+        unmount(r, mnt)?;
+    }
+    Err(HwError {
+        code: CODE_OPEN,
+        detail: "a disk that was replaced keeps coming back".into(),
+    })
+}
+
+fn unmount(r: &mut dyn Run, mnt: &str) -> Result<()> {
+    let out = r.run("umount", &owned(&[mnt]), None);
+    if out.ok {
+        Ok(())
+    } else {
+        Err(err(CODE_OPEN, "umount", &out))
+    }
 }
 
 /// Close the pool mounted at `mnt` with `members` containers: unmount,
@@ -687,10 +799,7 @@ pub fn open_without(
 /// a container is never closed under a mounted filesystem.
 pub fn close(members: usize, mnt: &str, r: &mut dyn Run) -> Result<()> {
     if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
-        let out = r.run("umount", &owned(&[mnt]), None);
-        if !out.ok {
-            return Err(err(CODE_OPEN, "umount", &out));
-        }
+        unmount(r, mnt)?;
     }
     for i in 0..members {
         close_mapping(r, i)?;

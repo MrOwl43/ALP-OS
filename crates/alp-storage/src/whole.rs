@@ -26,6 +26,8 @@ pub struct Member {
     pub id: String,
     /// Goes up with every change of the archive.
     pub age: u64,
+    /// The ids of the disks that hold its chunk tree (a mirror of two: both).
+    pub named: Vec<String>,
 }
 
 /// The secret an encrypted member is opened with.
@@ -50,7 +52,7 @@ fn error(detail: String) -> HwError {
     }
 }
 
-/// `btrfs inspect-internal dump-super`.
+/// `btrfs inspect-internal dump-super -f`.
 fn parse(text: &str) -> Option<Member> {
     let value = |k: &str| {
         text.lines().find_map(|l| {
@@ -64,15 +66,28 @@ fn parse(text: &str) -> Option<Member> {
         number: value("dev_item.devid")?.parse().ok()?,
         id: value("dev_item.uuid")?.to_ascii_lowercase(),
         age: value("generation")?.parse().ok()?,
+        named: named(text),
     };
     (m.of > 0).then_some(m)
+}
+
+/// `dev_uuid`s of the superblock's list of system chunks.
+fn named(text: &str) -> Vec<String> {
+    let mut ids: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("dev_uuid"))
+        .map(|u| u.trim().to_ascii_lowercase())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 /// Read a member without encryption, or an opened one.
 pub fn member(r: &mut dyn Run, dev: &str) -> Result<Member> {
     let out = r.run(
         "btrfs",
-        &owned(&["inspect-internal", "dump-super", dev]),
+        &owned(&["inspect-internal", "dump-super", "-f", dev]),
         None,
     );
     if !out.ok {
@@ -143,7 +158,9 @@ fn close(r: &mut dyn Run) -> Result<()> {
 
 /// Of `found` (a name and what it says), the ones of `archive`, and how
 /// many of its disks are not there. A disk that left the archive (ADR 0058)
-/// still says that it is one of two: what the newest one says counts.
+/// still says that it is one of two: what the newest one says counts. A disk
+/// that was replaced (ADR 0068) has a number of its own, so a mirror also
+/// says by their ids which two it is made of.
 pub fn of_archive(
     archive: &str,
     found: &[(String, Member)],
@@ -151,6 +168,13 @@ pub fn of_archive(
     let mut ours: Vec<_> = found.iter().filter(|(_, m)| m.archive == archive).collect();
     ours.sort_by_key(|(_, m)| std::cmp::Reverse(m.age));
     let of = ours.first().map_or(0, |(_, m)| m.of);
+    // Not while a disk joins or leaves, nor in an archive on more disks.
+    if let Some(named) = ours.first().map(|(_, m)| m.named.clone())
+        && named.len() == of
+        && of > 1
+    {
+        ours.retain(|(_, m)| named.contains(&m.id));
+    }
     let mut kept: Vec<&(String, Member)> = Vec::new();
     for o in ours.into_iter().filter(|(_, m)| m.of == of) {
         match kept.iter().find(|k| k.1.number == o.1.number) {
@@ -191,6 +215,7 @@ mod tests {
             number,
             id: format!("{archive}{number}"),
             age: 9,
+            named: Vec::new(),
         }
     }
 
@@ -272,6 +297,36 @@ mod tests {
             of_archive("a", &pair),
             Ok((vec!["sda".into(), "sdc".into()], 0))
         );
+    }
+
+    /// ADR 0068: disk 2 was replaced by disk 3. Counted by numbers alone, the
+    /// old one would be a third of two, or the second one while 3 is away.
+    #[test]
+    fn a_replaced_disk_is_no_part_of_the_archive() {
+        let of = |n: u64| {
+            let mut m = m("a", 2, n);
+            m.named = vec!["a1".into(), "a3".into()];
+            (format!("sd{n}"), m)
+        };
+        let mut old = of(2);
+        old.1.age = 5;
+        old.1.named = vec!["a1".into(), "a2".into()];
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let all = [old.clone(), of(1), of(3)];
+        assert_eq!(of_archive("a", &all), Ok((names(&["sd1", "sd3"]), 0)));
+        assert_eq!(of_archive("a", &all[..2]), Ok((names(&["sd1"]), 1)));
+        assert_eq!(missing(&[of(1).1, old.1.clone()]), None);
+        assert_eq!(missing(&[of(1).1, of(3).1]), Some(0));
+        // By itself it still opens to look, if everything else is lost.
+        assert_eq!(missing(&[old.1]), Some(1));
+        // Half way, three are counted and the list names two: no guess.
+        let mut half = [of(1), of(2), of(3)];
+        half.iter_mut().for_each(|(_, m)| m.of = 3);
+        assert_eq!(of_archive("a", &half).unwrap().1, 0);
+        let text = "\t\t\tstripe 0 devid 1 offset 9\n\t\t\tdev_uuid AB-1\n\
+                    \t\t\tstripe 1 devid 3 offset 9\n\t\t\tdev_uuid cd-2\n";
+        let m = parse(&format!("{SUPER}{text}")).unwrap();
+        assert_eq!(m.named, ["ab-1", "cd-2"]);
     }
 
     /// Slot 3 opens with "right".
