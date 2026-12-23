@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
 use crate::live_media::{
-    TEXT_MAX, content_type, dest_ok, file_headers, path_names, query_param, small_picture,
+    CHUNK, TEXT_MAX, byte_range, content_type, dest_ok, file_headers, path_names, query_param,
+    small_picture,
 };
 
 /// The gallery is asked for changes at most this often.
@@ -393,7 +394,7 @@ fn shown(
         .map(|f| {
             let mut v = json!({"name": f.name, "kind": f.kind.word(), "size_bytes": f.size,
                 "day": f.day.map(layout::Day::day_folder), "device": f.device,
-                "key": key(&f.key)});
+                "folder": f.folder(), "key": key(&f.key)});
             more(f, &mut v);
             v
         })
@@ -402,7 +403,9 @@ fn shown(
         "folders": p.folders.iter().map(|(n, c)| json!({"name": n, "files": c})).collect::<Vec<_>>(),
         "files": files, "all": p.all, "bytes": p.bytes, "more": p.more,
         "offset": a.offset, "next": a.offset + p.files.len(),
-        "formats": p.formats, "devices": p.devices, "dirs": p.dirs,
+        "formats": p.formats, "devices": p.devices,
+        "device_kinds": p.device_kinds.iter().map(|k| k.word()).collect::<Vec<_>>(),
+        "dirs": p.dirs,
     })
 }
 
@@ -501,6 +504,123 @@ pub fn view(req: &Request) -> Result<Response, Fail> {
     archive_view(&at, small)
 }
 
+/// The video last played from the gallery and where it is in the photo
+/// service's store: a video is read in many ranges, the service is asked
+/// once.
+static PLAYING: Mutex<Option<(String, PathBuf)>> = Mutex::new(None);
+
+/// `GET files/play?gallery=<id>` or `?at=<JSON list>` with `Range`: a video
+/// of the archive for the large preview, in byte ranges of at most
+/// [`CHUNK`], never read whole into memory (demo 0.35 video playback).
+/// Read only; only videos, by an allow-list of extensions; only from the
+/// person's own folders or the photo service's store.
+pub fn play(req: &Request) -> Result<Response, Fail> {
+    if !dest_ok(req) {
+        return Err(Fail::new(
+            "request.forbidden",
+            "This request is only allowed from the ALPArchive screen.",
+        ));
+    }
+    let (root, at) = if let Some(id) = query_param(&req.query, "gallery") {
+        let known = lock_playing().clone().filter(|(i, _)| *i == id);
+        let at = match known {
+            Some((_, at)) => at,
+            None => {
+                let (name, at) = immich::asset_file(&id).ok_or_else(no_view)?;
+                video_type(&name)?;
+                *lock_playing() = Some((id, at.clone()));
+                at
+            }
+        };
+        (Path::new(immich::ORIGINALS), at)
+    } else {
+        let at = query_param(&req.query, "at")
+            .and_then(|p| serde_json::from_str::<Value>(&p).ok())
+            .ok_or_else(no_view)
+            .and_then(|v| place(&v))?;
+        (Path::new(archive::FILES_MNT), at)
+    };
+    let ct = video_type(&at.file_name().unwrap_or_default().to_string_lossy())?;
+    let unreadable = |e: std::io::Error| {
+        eprintln!("alpd: files: video not readable: {}", e.kind());
+        Fail::new("media.unreadable", "This file could not be read.")
+    };
+    let mut f = import::open_file(root, &at).map_err(unreadable)?;
+    let size = f.metadata().map_err(unreadable)?.len();
+    ranged(&mut f, ct, size, req.header("range")).map_err(unreadable)
+}
+
+fn lock_playing() -> std::sync::MutexGuard<'static, Option<(String, PathBuf)>> {
+    PLAYING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The content type of a video the screen plays, from its name only.
+fn video_type(name: &str) -> Result<&'static str, Fail> {
+    content_type(name)
+        .filter(|c| c.starts_with("video/"))
+        .ok_or_else(no_view)
+}
+
+/// One range of `f` (`Range` is needed past [`CHUNK`]): 206 with the range,
+/// 200 with a small file whole, 416 for a range that is not there.
+fn ranged(
+    f: &mut (impl Read + std::io::Seek),
+    ct: &'static str,
+    size: u64,
+    range: Option<&str>,
+) -> std::io::Result<Response> {
+    let range = match byte_range(range, size, CHUNK) {
+        Ok(r) => r,
+        Err(()) => {
+            let mut r =
+                Response::error(416, "media.range", "That part of the file does not exist.");
+            r.headers.push(("Content-Range", format!("bytes */{size}")));
+            return Ok(r);
+        }
+    };
+    let (start, len) = match range {
+        Some((s, e)) => (s, e - s + 1),
+        None if size <= CHUNK => (0, size),
+        None => {
+            let mut r = Response::error(416, "media.range", "Ask for this file in parts.");
+            r.headers.push(("Content-Range", format!("bytes */{size}")));
+            return Ok(r);
+        }
+    };
+    f.seek(std::io::SeekFrom::Start(start))?;
+    let mut body = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+    f.take(len).read_to_end(&mut body)?;
+    Ok(Response {
+        status: if range.is_some() { 206 } else { 200 },
+        content_type: ct,
+        headers: file_headers(size, range),
+        body,
+    })
+}
+
+/// `GET files/info?gallery=<id>` or `?at=<JSON list>`: what the photo
+/// service read of a photo or video (its size in pixels, length, camera
+/// and place) for the information panel; `{}` when it has nothing.
+pub fn info(req: &Request) -> Result<Response, Fail> {
+    let id = match query_param(&req.query, "gallery") {
+        Some(id) => Some(id),
+        None => {
+            let at = query_param(&req.query, "at")
+                .and_then(|p| serde_json::from_str::<Value>(&p).ok())
+                .ok_or_else(no_view)
+                .and_then(|v| place(&v))?;
+            let name = at.file_name().unwrap_or_default().to_string_lossy();
+            matches!(Kind::of(&name), Kind::Photo | Kind::Video)
+                .then(|| gallery().id_of(&at))
+                .flatten()
+        }
+    };
+    let facts = id.and_then(|id| immich::asset_facts(&id));
+    Ok(Response::json(200, &facts.unwrap_or_else(|| json!({}))))
+}
+
 /// A picture of one file of the archive's list; never one of the Secret
 /// folder, whose files are on no list outside it.
 pub fn picture(k: &Key) -> Result<Response, Fail> {
@@ -589,6 +709,37 @@ mod tests {
             json!({"search": "x".repeat(2000)}),
         ] {
             assert!(ask(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn videos_are_played_in_ranges() {
+        let data: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+        let mut f = std::io::Cursor::new(data.clone());
+        let r = ranged(&mut f, "video/mp4", 1000, Some("bytes=10-19")).unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (206, &data[10..20]));
+        assert!(
+            r.headers
+                .iter()
+                .any(|(k, v)| *k == "Content-Range" && v == "bytes 10-19/1000")
+        );
+        let r = ranged(&mut f, "video/mp4", 1000, None).unwrap();
+        assert_eq!((r.status, r.body.len()), (200, 1000));
+        let r = ranged(&mut f, "video/mp4", 1000, Some("bytes=5000-")).unwrap();
+        assert_eq!(r.status, 416);
+        // A large video only in parts, each at most CHUNK.
+        let big = CHUNK * 3;
+        let r = ranged(
+            &mut std::io::Cursor::new(Vec::new()),
+            "video/mp4",
+            big,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r.status, 416);
+        assert!(video_type("clip.MOV").is_ok());
+        for bad in ["a.jpg", "a.txt", "a.mkv.exe", "noext"] {
+            assert!(video_type(bad).is_err(), "{bad}");
         }
     }
 

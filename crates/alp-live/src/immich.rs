@@ -1126,6 +1126,52 @@ pub fn asset_file(id: &str) -> Option<(String, PathBuf)> {
     ))
 }
 
+/// What the large preview's information panel shows of one photo or video
+/// (demo 0.35): its size in pixels, how long a video is, the camera and
+/// the place, as the photo service read them. Text anyone could have
+/// written: the screen shows it as plain text only.
+pub fn asset_facts(id: &str) -> Option<Value> {
+    let id = safe_id(&json!(id))?;
+    let k = family_key()?;
+    let r = call("GET", &format!("/assets/{id}"), &api_key_header(&k), None).ok()?;
+    let v = r.json().filter(|_| r.status == 200)?;
+    Some(facts_of(&v))
+}
+
+/// [`asset_facts`] from the photo service's answer.
+fn facts_of(v: &Value) -> Value {
+    let e = &v["exifInfo"];
+    let text = |x: &Value| {
+        x.as_str()
+            .map(|s| s.trim().chars().take(80).collect::<String>())
+            .filter(|s| !s.is_empty())
+    };
+    let (mut w, mut h) = (e["exifImageWidth"].as_u64(), e["exifImageHeight"].as_u64());
+    // Turned on its side by the camera.
+    let turned = match &e["orientation"] {
+        Value::String(o) => matches!(o.as_str(), "5" | "6" | "7" | "8"),
+        o => matches!(o.as_u64(), Some(5..=8)),
+    };
+    if turned {
+        std::mem::swap(&mut w, &mut h);
+    }
+    // "0:01:35.000000"; photos say 0.
+    let seconds = v["duration"].as_str().and_then(|d| {
+        let mut s = 0.0;
+        for part in d.split(':') {
+            s = s * 60.0 + part.parse::<f64>().ok()?;
+        }
+        (s > 0.0).then_some(s)
+    });
+    let camera = crate::layout::camera_name(e["make"].as_str(), e["model"].as_str());
+    json!({
+        "width": w, "height": h, "seconds": seconds, "camera": camera,
+        "f_number": e["fNumber"].as_f64(), "exposure": text(&e["exposureTime"]),
+        "iso": e["iso"].as_u64(), "city": text(&e["city"]), "state": text(&e["state"]),
+        "country": text(&e["country"]),
+    })
+}
+
 /// A photo or a picture of a video, as large as a screen: what it is and
 /// its bytes. The photo service made it, so also of HEIC and RAW.
 pub fn asset_preview(id: &str) -> Result<(&'static str, Vec<u8>), Fail> {
@@ -2182,6 +2228,30 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn facts_for_the_information_panel() {
+        use super::facts_of;
+        use serde_json::json;
+        let v = json!({"duration": "0:01:35.500000", "exifInfo": {"exifImageWidth": 4032,
+            "exifImageHeight": 3024, "orientation": "6", "make": "Google", "model": "Pixel 8",
+            "fNumber": 1.7, "exposureTime": "1/320", "iso": 50, "city": "Dor", "state": null,
+            "country": "  "}});
+        let f = facts_of(&v);
+        assert_eq!(
+            (f["width"].as_u64(), f["height"].as_u64()),
+            (Some(3024), Some(4032))
+        );
+        assert_eq!(f["seconds"].as_f64(), Some(95.5));
+        assert_eq!(f["camera"], "Google Pixel 8");
+        assert_eq!(
+            (f["iso"].as_u64(), f["exposure"].as_str()),
+            (Some(50), Some("1/320"))
+        );
+        assert!(f["country"].is_null() && f["state"].is_null());
+        let photo = facts_of(&json!({"duration": "0:00:00.00000", "exifInfo": null}));
+        assert!(photo["seconds"].is_null() && photo["width"].is_null());
+    }
+
     /// The ALP-OS Password never reaches the photo service (audit 0.2.89,
     /// H4): the family account is set with no password argument, and what
     /// phones are given is made by `easy_password`.

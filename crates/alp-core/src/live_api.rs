@@ -3931,6 +3931,14 @@ impl Live {
             "files/view" if req.method == "GET" => {
                 self.need_open().and_then(|()| live_files::view(req))
             }
+            // A video in byte ranges, and what the gallery knows of a file,
+            // for the large preview (demo 0.35).
+            "files/play" if req.method == "GET" => {
+                self.need_open().and_then(|()| live_files::play(req))
+            }
+            "files/info" if req.method == "GET" => {
+                self.need_open().and_then(|()| live_files::info(req))
+            }
             // The person's own photos behind Home (demo 0.28 Display).
             "home/background" if post => self
                 .need_open()
@@ -4204,6 +4212,8 @@ impl Live {
             | "media/eject"
             | "files/list"
             | "files/view"
+            | "files/play"
+            | "files/info"
             | "home/background"
             | "home/background/photo"
             | "files/export/find"
@@ -11229,6 +11239,8 @@ mod tests {
             "log/save",
             "files/list",
             "files/view",
+            "files/play",
+            "files/info",
             "files/export/find",
             "files/export/start",
             "media/import/list",

@@ -1042,12 +1042,21 @@ the archive's disk; allowed file systems only).
   - `POST media/import/look {…, into: "secret"}`: look for what the open folder lacks; the start after it copies into it.
 - `POST files/list {path, search, kind, format, device, sort, offset}` (feature `archive_files`,
   demo 0.28 Files) → 200 `{folders [{name, files}], files [{name, kind, size_bytes, day, device,
-  key}], all, bytes, more, offset, next, formats, devices, reading}`: one page (200) of the archive's own
+  folder, key}], all, bytes, more, offset, next, formats, devices, device_kinds, reading}`: one page (200) of the archive's own
   files. `path`: folders as the page shows them (`Photos`, `Videos`, `Documents`, `Other`, `Imported`:
   device, year, month, day; `Files from devices` the same; a day is `2026-12-10`), empty for all. `kind`: `photo`, `video`,
   `document`, `other`; `sort`: `name`, `date`, `kind`, `size`. With `search`, `format` or `device` the
   files come without folders. `key`: `{gallery: <id>}` or `{at: [names]}`, for `files/view`.
   `reading`: the gallery is read for the first time and the list still grows (photos so far).
+  `folder`: the file's folder on the page (`Photos`, device, year, month, day). `devices` come in the side list's
+  order (demo 0.35): phones, cameras, action cameras, computers, then `Other phones` (gallery photos whose phone
+  names no model), `Other cameras` and `Other devices`; `device_kinds` names each: `phone`, `camera`, `action`,
+  `computer`. There is no "Unknown device" any more.
+- `GET files/play?gallery=<id>` or `?at=<JSON list>` with `Range: bytes=…` → 206: one part (at most 4 MiB) of a
+  video (`mp4`, `m4v`, `mov`, `webm`) for the large preview; without `Range` only a video up to 4 MiB (else 416).
+  Read only, never read whole into memory; the gallery's video from the photo service's store.
+- `GET files/info?gallery=<id>` or `?at=<JSON list>` → 200 `{width, height, seconds, camera, f_number, exposure,
+  iso, city, state, country}` as the photo service read them, any of them null, or `{}`.
 - `GET files/view?gallery=<id>` or `?at=<JSON list, URL-encoded>` → a picture of a photo or video
   (`image/jpeg`, `image/png`, `image/webp`), or the first 256 KiB of a text file. `422 media.type`: nothing to show.
 - `POST files/export/find {path, search, kind, format, device}` → 200 `{files, bytes, devices}`: what an export would copy.

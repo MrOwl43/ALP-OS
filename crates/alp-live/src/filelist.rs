@@ -19,8 +19,13 @@ use crate::layout::{self, Day};
 use crate::pick::short;
 
 pub const DEVICES: &str = "Files from devices";
-/// Files of a camera or phone that says nothing about itself.
-const NO_DEVICE: &str = layout::UNKNOWN_DEVICE;
+/// Photos and videos of the gallery whose phone names no model (demo
+/// 0.35: no "Unknown" device; the gallery's photos come from phones).
+pub const OTHER_PHONES: &str = "Other phones";
+/// Imported photos and videos of a camera that names no model.
+pub const OTHER_CAMERAS: &str = "Other cameras";
+/// Other files of a device nobody named (a drop into the Inbox).
+pub const OTHER_DEVICES: &str = "Other devices";
 /// The folder of files without a day.
 const NO_DATE: &str = "No date";
 /// Rows of one page, and how far down a person can go.
@@ -126,7 +131,61 @@ pub struct File {
     pub live: Option<String>,
 }
 
+/// What kind of device a file came from, for the side list's groups and
+/// icons (demo 0.35): phones, cameras, action cameras, computers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DeviceKind {
+    Phone,
+    Camera,
+    Action,
+    Computer,
+}
+
+impl DeviceKind {
+    pub fn word(self) -> &'static str {
+        match self {
+            DeviceKind::Phone => "phone",
+            DeviceKind::Camera => "camera",
+            DeviceKind::Action => "action",
+            DeviceKind::Computer => "computer",
+        }
+    }
+}
+
+/// An action camera has an identity of its own (demo 0.35: GoPro).
+fn action_camera(name: &str) -> bool {
+    let l = name.to_lowercase();
+    ["gopro", "insta360", "osmo action", "dji action"]
+        .iter()
+        .any(|w| l.contains(w))
+}
+
+/// The devices in the side list's order: by kind, the named ones first
+/// and the "Other" groups last, then by name.
+fn device_order(devices: BTreeMap<String, DeviceKind>) -> Vec<(String, DeviceKind)> {
+    let mut v: Vec<(String, DeviceKind)> = devices.into_iter().collect();
+    let other = |n: &str| [OTHER_PHONES, OTHER_CAMERAS, OTHER_DEVICES].contains(&n);
+    v.sort_by_key(|(n, k)| (other(n), *k, n.to_lowercase()));
+    v
+}
+
 impl File {
+    /// The kind of its device: from the archive's top folder, the gallery's
+    /// from a phone.
+    pub fn device_kind(&self) -> DeviceKind {
+        if action_camera(&self.device) {
+            return DeviceKind::Action;
+        }
+        match &self.key {
+            Key::Gallery(_) => DeviceKind::Phone,
+            Key::Archive(at) => match at.iter().next().and_then(|t| t.to_str()) {
+                Some(layout::PHONES) => DeviceKind::Phone,
+                Some(layout::CAMERAS) => DeviceKind::Camera,
+                _ => DeviceKind::Computer,
+            },
+        }
+    }
+
     /// Its number in the picker ([`crate::pick`]).
     pub fn id(&self) -> u64 {
         match &self.key {
@@ -331,6 +390,8 @@ pub struct Page {
     /// For the menus: every format and device of the archive.
     pub formats: Vec<String>,
     pub devices: Vec<String>,
+    /// The kind of each of `devices`, in the same order.
+    pub device_kinds: Vec<DeviceKind>,
     /// Folders of the picker's menu, when asked for.
     pub dirs: Vec<Vec<String>>,
 }
@@ -344,11 +405,11 @@ pub fn cataloged(catalog: &Path, say: &mut dyn FnMut(File)) {
         let Some(name) = at.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             return;
         };
-        let device = at
-            .iter()
-            .nth(1)
-            .map(|d| d.to_string_lossy().into_owned())
-            .unwrap_or_else(|| NO_DEVICE.into());
+        let device = match at.iter().nth(1).map(|d| d.to_string_lossy()) {
+            Some(d) if d == layout::UNKNOWN_CAMERA => OTHER_CAMERAS.into(),
+            Some(d) if d != layout::UNKNOWN_DEVICE => d.into_owned(),
+            _ => OTHER_DEVICES.into(),
+        };
         say(File {
             kind: Kind::of(&name),
             key: Key::Archive(at),
@@ -375,7 +436,7 @@ pub fn each(catalog: &Path, gallery: &List, say: &mut dyn FnMut(File)) {
                 size: a.size,
                 day: a.day,
                 device: if a.device.is_empty() {
-                    NO_DEVICE.into()
+                    OTHER_PHONES.into()
                 } else {
                     a.device
                 },
@@ -395,7 +456,7 @@ pub fn page(ask: &Ask, each: Each) -> Page {
     let mut p = Page::default();
     let mut folders: BTreeMap<String, u64> = BTreeMap::new();
     let mut formats = BTreeSet::new();
-    let mut devices = BTreeSet::new();
+    let mut devices = BTreeMap::new();
     let mut best: Vec<File> = Vec::new();
     let mut dirs = Dirs {
         depth: MENU_DEPTH,
@@ -415,8 +476,8 @@ pub fn page(ask: &Ask, each: Each) -> Page {
                 formats.insert(x);
             }
         }
-        if devices.len() < MOST_NAMES && !devices.contains(&f.device) {
-            devices.insert(f.device.clone());
+        if devices.len() < MOST_NAMES && !devices.contains_key(&f.device) {
+            devices.insert(f.device.clone(), f.device_kind());
         }
         // Where it is below the open folder.
         let rest = match f.below(&ask.path) {
@@ -459,7 +520,7 @@ pub fn page(ask: &Ask, each: Each) -> Page {
     p.folders = folders.into_iter().collect();
     p.folders.sort_by_key(|(n, _)| n.to_lowercase());
     p.formats = formats.into_iter().collect();
-    p.devices = devices.into_iter().collect();
+    (p.devices, p.device_kinds) = device_order(devices).into_iter().unzip();
     p.dirs = dirs.list.into_iter().collect();
     p
 }
@@ -503,7 +564,7 @@ mod tests {
             f("VID.mp4", false, 100, "2026-11-01", "Pixel"),
             f("R6.CR3", true, 30, "2026-12-10", "Canon EOS"),
             f("Letter.pdf", true, 1, "2025-01-02", "WD Elements"),
-            f("old.jpg", false, 2, "", "Unknown device"),
+            f("old.jpg", false, 2, "", OTHER_PHONES),
         ]
     }
 
@@ -535,7 +596,7 @@ mod tests {
         );
         assert_eq!(
             get(&ask("Photos")).0,
-            ["Canon EOS 1", "Pixel 2", "Unknown device 1"]
+            ["Canon EOS 1", "Other phones 1", "Pixel 2"]
         );
         assert_eq!(get(&ask("Photos/Pixel")).0, ["2026 2"]);
         assert_eq!(get(&ask("Photos/Pixel/2026")).0, ["12 2"]);
@@ -547,7 +608,7 @@ mod tests {
             get(&ask("Photos/Pixel/2026/12/2026-12-11")),
             (none.clone(), vec!["img_1.jpg".into()])
         );
-        assert_eq!(get(&ask("Photos/Unknown device/No date")).1, ["old.jpg"]);
+        assert_eq!(get(&ask("Photos/Other phones/No date")).1, ["old.jpg"]);
         assert_eq!(
             get(&ask("Imported/Canon EOS/2026/12/2026-12-10")).1,
             ["R6.CR3"]
@@ -562,6 +623,31 @@ mod tests {
             ["VID.mp4"]
         );
         assert_eq!(get(&ask("Secrets")), (none.clone(), none));
+    }
+
+    #[test]
+    fn devices_by_kind_and_no_unknown_one() {
+        let mut all = files();
+        all.push(f("GOPR0231.mp4", true, 9, "2026-08-02", "GoPro HERO12"));
+        all.push(f("DSCF0042.jpg", true, 9, "2026-03-09", OTHER_CAMERAS));
+        let p = page(&ask(""), &mut |say| all.clone().into_iter().for_each(say));
+        let kinds: Vec<&str> = p.device_kinds.iter().map(|k| k.word()).collect();
+        assert_eq!(
+            p.devices,
+            [
+                "Pixel",
+                "Canon EOS",
+                "WD Elements",
+                "GoPro HERO12",
+                "Other phones",
+                "Other cameras"
+            ]
+        );
+        // The test's imported files are all under Cameras.
+        assert_eq!(
+            kinds,
+            ["phone", "camera", "camera", "action", "phone", "camera"]
+        );
     }
 
     #[test]
