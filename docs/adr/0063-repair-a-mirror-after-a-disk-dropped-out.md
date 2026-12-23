@@ -38,6 +38,7 @@ Tried with btrfs-progs 6.17.1 and 6.14 (the image's) on kernel 7.0.14, and as a 
 4. **The alert stays until repaired** (`ALP-STO-001`): disk out (photos saved, without a second copy), back but needs a
    restart, being repaired, repair failed.
 5. **No `chattr +C` for a new gallery database on a mirror.** It costs some speed; a wrong old page costs the gallery.
+   Nor for the Terminal user's home (ADR 0047), on any archive: a second disk can join later.
 
 Unchanged: a pool with a disk missing is never mounted read-write.
 

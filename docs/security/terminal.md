@@ -104,8 +104,8 @@ This is accepted, for three reasons:
 - **The pty.** The screen holds `/dev/pts/N` until alpd answered; each
   terminal unit's `alp-pty-check` refuses a pty whose other end is not held
   only by `alp-kiosk` (review S1).
-- **Size limit (owner decision 2026-12-18).** The home is a sparse,
-  nodatacow file of 10 % of the pool, fixed when it is made: at the limit
+- **Size limit (owner decision 2026-12-18).** The home is a sparse
+  file of 10 % of the pool, fixed when it is made: at the limit
   the user gets "No space left on device", the photos keep the rest. The
   file is root's (0600) in root's `@apps` (0711), under `/run/alp` (hidden
   from the user), so the user never touches the file system's raw bytes.

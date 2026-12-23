@@ -137,10 +137,12 @@ impl Ctx {
         }
     }
 
-    /// Back to Settings, on the category `cat`.
+    /// Back to Settings, on the category `cat`; never over the lock page.
     pub fn back_to(&self, cat: &str) {
-        self.stack.set_visible_child_name("settings");
-        self.open_cat(cat);
+        self.go("settings");
+        if self.open.get() {
+            self.open_cat(cat);
+        }
     }
 }
 

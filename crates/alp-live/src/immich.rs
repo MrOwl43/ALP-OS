@@ -1837,10 +1837,10 @@ pub fn prepare() -> Result<(), String> {
     let two_disks = crate::pool::record().is_some_and(|r| r.members.len() > 1);
     // First: a copy that was cut off may have left the database under its
     // other name, and `settle_database` would take that for a missing one.
-    // Never under a database that runs (`prepare` can run again).
-    if two_disks
-        && !running
-        && let Err(e) = checksums_again(data, &no_checksums, &copy_folder)
+    // Also with one disk (the second one may have left since), where nothing
+    // is copied. Never under a database that runs (`prepare` can run again).
+    if !running
+        && let Err(e) = checksums_again(data, &|p| two_disks && no_checksums(p), &copy_folder)
     {
         // The database stays as it was and works.
         eprintln!("alp: the gallery's database keeps no checksums yet: {e}");
