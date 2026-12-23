@@ -100,3 +100,22 @@ when `flock` is missing (after a `kill -9`, remove `/tmp/alp-os-locks/*.d`).
   `t-core`, `t-format-01`, `t-immich-01/02`, `t-inst-02/04`, `t-net-01`, `t-pair-01`,
   `t-screen-*`, `t-term-01`, `t-ui-01`, `t-upd-01`).
 - Never meaningful in a VM: Wi-Fi hardware, real USB sticks, real disks, Secure Boot keys.
+
+## Unit tests inside a guest
+
+`tests/vm/run-unit-in-vm.sh <vm-dir> <cargo-target-volume> [filter]` runs the alp-live, alp-core
+and alp-storage tests in a Debian x86_64 guest. First run downloads and prepares the guest.
+`grow_loop` did not finish within its 3000 s limit in software emulation.
+
+## Restart-loop proof (2026-12-23)
+
+Method: clock at 2020-01-01 at power-on, cable out, in again 20 s after alpd armed the timer.
+
+- 0.2.95, weekly Sunday 03:00 saved: clock sync, then "scheduled restart: restarting now" within
+  1 s; 5 restarts in about 8.5 min, stopped by hand.
+- 0.2.95 with the fix (3c4ef550) put into alpd: "scheduled restart skipped: this computer started
+  only a moment ago"; no restart; timer armed for Sun 2026-12-27 03:00 UTC.
+- 0.9.1 (USB-stick mode, two USB disks): first setup done, unlocked, at Settings > Advanced.
+  Weekly restart NOT yet saved, loop steps NOT yet run. No result for 0.9.1 yet.
+- Separate fault (0.2.95 with the fix): after "Restart now" with the clock still at October, the
+  archive did not open by itself: "planned-restart unlock not used (the ticket is out of time)".
