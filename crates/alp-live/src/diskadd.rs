@@ -26,6 +26,11 @@
 //! the new disk joins ([`store::open_replacing`]); what was on the broken one
 //! is copied to the new one in the background. The broken disk is never
 //! opened or written to again.
+//!
+//! **Or the archive goes on with the good disk alone** ([`alone`]): the broken
+//! one is out of the record for good, the archive is opened again without it,
+//! and what was kept for two disks is turned into an archive on one. After
+//! that a new disk is added like to any other.
 
 use std::fs;
 use std::path::Path;
@@ -214,7 +219,7 @@ pub fn put_off() {
 
 impl Watch {
     fn put_off(&mut self) {
-        (self.reopened, self.mended) = (None, None);
+        (self.reopened, self.mended, self.held) = (None, None, None);
     }
 
     fn new(a: &Adding) -> Self {
@@ -233,7 +238,7 @@ impl Watch {
             worked: Duration::ZERO,
             line: match a.step {
                 AddStep::Copy | AddStep::Replace => Some(work::begin(Kind::BackupDisk)),
-                AddStep::Leave => Some(work::begin(Kind::OneDisk)),
+                AddStep::Leave | AddStep::Alone => Some(work::begin(Kind::OneDisk)),
                 // The damage check has a line of its own.
                 AddStep::Check => None,
             },
@@ -305,6 +310,7 @@ pub fn refusal(rec: Option<&Record>, s: &Seen) -> Option<&'static str> {
                 Holds::Unknown => Some("copy_unknown"),
             }
         }
+        Some(r) if at(r, AddStep::Alone) => Some("alone"),
         Some(r) if r.adding.is_some() => Some("adding"),
         // Opened without a disk that is back: the next start takes it again.
         Some(r) if r.members.len() == 2 && open && degraded && s.missing.is_empty() => {
@@ -881,9 +887,11 @@ pub fn copy_cli(how: &str) -> Result<(), String> {
     if how == "replace" {
         return copy_replace().map_err(|e| said(&e));
     }
+    if how == "one" {
+        return copy_one().map_err(|e| said(&e));
+    }
     let args: Vec<String> = match how {
-        "both" => grow::start_args(Way::Both, false, TOP_MNT),
-        "one" => grow::start_args(Way::One, false, TOP_MNT),
+        "both" => grow::start_args(false, TOP_MNT),
         "resume" => ["balance", "resume", TOP_MNT].map(String::from).to_vec(),
         _ => return Err("pool-copy both | one | replace | resume".into()),
     };
@@ -892,6 +900,15 @@ pub fn copy_cli(how: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(said(&out.stderr))
+}
+
+/// One copy of everything on the disk that stays ([`grow::to_one`]).
+fn copy_one() -> Result<(), String> {
+    let first = pool::record().and_then(|r| by_member(&r, 0));
+    let first = first.ok_or("the archive's disk was not found")?;
+    grow::to_one(TOP_MNT, &first, &mut System)
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 /// What was on the broken disk goes to the new one ([`grow::move_off`]).
@@ -987,6 +1004,46 @@ pub fn leave() -> Result<(), String> {
     Ok(())
 }
 
+/// The record of an archive that goes on without its member `lost` (pure).
+fn going_alone(rec: &Record, lost: usize) -> Record {
+    let good = 1 - lost;
+    Record {
+        members: vec![rec.members[good].clone()],
+        names: vec![rec.name(good)],
+        data_profile: "single".into(),
+        adding: Some(Adding {
+            part: rec.members[lost].clone(),
+            name: rec.name(lost),
+            step: AddStep::Alone,
+            missed: false,
+            replaces: None,
+            out: false,
+        }),
+        ..rec.clone()
+    }
+}
+
+/// Go on with one disk for now: the broken or missing disk `part` is out of
+/// the archive for good, before anything is written without it. Takes effect
+/// when the archive is opened again ([`reopen`]), as with [`leave`].
+pub fn alone(part: &str) -> Result<(), String> {
+    let mut watch = lock(&WATCH);
+    let rec = pool::record().ok_or("no archive")?;
+    // Writable while one is replaced: the good one may have missed something.
+    if !repair::look() && rec.replacing() {
+        return Err(NOT_KNOWN.into());
+    }
+    if replaces_part_now().as_deref() != Some(part) {
+        return Err("the hard disks changed; nothing was changed".into());
+    }
+    let lost = rec.members.iter().position(|m| m == part);
+    let new = going_alone(&rec, lost.ok_or("the hard disk was not found")?);
+    pool::save_record(&new)?;
+    forget(&mut watch, Work::stopped);
+    event(&new, "alone");
+    Ok(())
+}
+
 /// Did the opening after [`leave`] go on without the new disk?
 pub fn left() -> Result<(), String> {
     match pool::record() {
@@ -1043,11 +1100,6 @@ fn uptime_secs() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-/// The disk that joined last has the highest number.
-fn newest(list: &[grow::Device]) -> Option<&grow::Device> {
-    (list.len() > 1).then(|| list.iter().max_by_key(|d| d.id))?
-}
-
 /// Called by alpd every [`EVERY`]. `working`: something of ours uses the
 /// disks (a job, an import, switching off). Returns true when the archive
 /// has to be opened again ([`reopen`]).
@@ -1093,7 +1145,7 @@ pub fn tick(working: bool) -> bool {
     }
     let r = &mut System;
     let way = match a.step {
-        AddStep::Leave => Way::One,
+        AddStep::Leave | AddStep::Alone => Way::One,
         AddStep::Replace => Way::Replace,
         _ => Way::Both,
     };
@@ -1126,9 +1178,14 @@ pub fn tick(working: bool) -> bool {
     }
     let key = key_now(&a.part);
     let opened_with = fs::read_to_string(OPENED_WITH).unwrap_or_default();
-    // The pool still has the new disk although it is to leave: it was not
-    // opened again yet.
-    let to_reopen = way == Way::One && newest(&list).is_some_and(|d| d.path.is_some()) && !working;
+    // Opened with the disk that is to leave, or only to look: it has to be
+    // opened again first. A disk that does not stay writable is not opened
+    // again and again.
+    let not_yet = way == Way::One && (pool::opened_full() || pool::is_degraded());
+    if way == Way::One && !not_yet {
+        w.held = None;
+    }
+    let to_reopen = not_yet && !working && w.held.is_none_or(|t| t.elapsed() >= AGAIN);
     let lost = there && key.as_deref() != Some(opened_with.trim());
 
     // Anything counted since the copy began, reading errors and the first
@@ -1189,6 +1246,8 @@ pub fn tick(working: bool) -> bool {
 
     let step = if to_reopen {
         Step::Reopen
+    } else if not_yet {
+        Step::Wait
     } else {
         grow::next(Facts {
             way,
@@ -1208,7 +1267,7 @@ pub fn tick(working: bool) -> bool {
         w.worked += since;
         w.meter.add(w.worked, moved(way, &kept));
     }
-    let words = say(
+    let mut words = say(
         &a,
         way,
         &kept,
@@ -1218,6 +1277,9 @@ pub fn tick(working: bool) -> bool {
         w,
         working,
     );
+    if not_yet && !working && !to_reopen {
+        words.why = Some(Trouble::Other.key());
+    }
     if let Some(l) = &w.line {
         report(l, &words);
     }
@@ -1282,6 +1344,9 @@ pub fn tick(working: bool) -> bool {
         }
         Step::Reopen => {
             w.reopened = key;
+            if way == Way::One {
+                w.held = Some(Instant::now());
+            }
             return true;
         }
         // Opened as an archive with a disk missing. Before the record says
@@ -1480,6 +1545,19 @@ fn note_missed(rec: &Record) -> bool {
     }
 }
 
+/// The members that go when the archive is on `ours` alone (pure). Never one
+/// that btrfs still uses, and none when the disk that stays is not found.
+fn to_drop(list: &[grow::Device], ours: &[String]) -> Result<Vec<u64>, String> {
+    if !ours.first().is_some_and(|p| grow::at(list, p).is_some()) {
+        return Err("the archive's disk was not found".into());
+    }
+    let gone = grow::strays(list, ours);
+    if gone.iter().any(|d| d.path.is_some()) {
+        return Err("the disk that leaves is still in use".into());
+    }
+    Ok(gone.iter().map(|d| d.id).collect())
+}
+
 /// Everything is where it belongs: say so in the record.
 fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result<(), String> {
     let mut new = rec.clone();
@@ -1507,11 +1585,9 @@ fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result
             }
         }
         Way::One => {
-            if let Some(d) = newest(list) {
-                if d.path.is_some() {
-                    return Err("the disk that leaves is still in use".into());
-                }
-                grow::remove(TOP_MNT, d.id, &mut System).map_err(|e| e.to_string())?;
+            let ours = members(rec);
+            for id in to_drop(list, &ours)? {
+                grow::remove(TOP_MNT, id, &mut System).map_err(|e| e.to_string())?;
             }
             new.data_profile = "single".into();
             new.adding = None;
@@ -1563,9 +1639,15 @@ pub fn json(rec: Option<&Record>) -> Value {
             state: if behind { "repairing" } else { "starting" },
             ..Say::default()
         });
+    // Nothing is copied to another disk then: words of its own.
+    let (state, why) = match (a.step, s.state) {
+        (AddStep::Alone, "closed") => ("alone", Some("closed")),
+        (AddStep::Alone, _) => ("alone", s.why),
+        (_, state) => (state, s.why),
+    };
     json!({
-        "state": s.state,
-        "why": s.why,
+        "state": state,
+        "why": why,
         "percent": s.percent,
         "bytes_done": s.done,
         "bytes_total": s.total,
@@ -1620,6 +1702,50 @@ mod tests {
         assert!(stands_still(true, || Err(FIRST_BEHIND)));
         assert!(!stands_still(true, || Err(NOT_KNOWN)));
         assert!(!stands_still(false, || Err(FIRST_BEHIND)));
+    }
+
+    /// Either disk of a mirror can be the lost one, or the new disk of a
+    /// replacement: only the good one stays, and it is never removed.
+    #[test]
+    fn going_on_alone_keeps_the_good_disk() {
+        for lost in [0, 1] {
+            let rec = mirror();
+            let new = going_alone(&rec, lost);
+            assert_eq!(new.members, [rec.members[1 - lost].clone()]);
+            assert_eq!(new.names, [rec.name(1 - lost)]);
+            let a = new.adding.as_ref().unwrap();
+            assert_eq!((&a.part, &a.name), (&rec.members[lost], &rec.name(lost)));
+            assert_eq!((new.can_lose(), new.data_profile.as_str()), (0, "single"));
+            // No other disk can be added until it is a normal archive again.
+            let seen = Seen {
+                open: true,
+                degraded: false,
+                missing: &[],
+                holds: &|_| Holds::Newest,
+                again: false,
+            };
+            assert_eq!(refusal(Some(&new), &seen), Some("alone"));
+            let v = json(Some(&new));
+            assert_eq!(
+                (&v["state"], &v["can_leave"]),
+                (&json!("alone"), &json!(false))
+            );
+        }
+
+        let d = |id: u64, path: Option<&str>| grow::Device {
+            id,
+            size: 1,
+            taken: 1,
+            path: path.map(str::to_string),
+        };
+        let ours = ["/dev/good".to_string()];
+        let list = [d(1, None), d(2, Some("/dev/good")), d(3, None)];
+        assert_eq!(to_drop(&list, &ours), Ok(vec![1, 3]));
+        assert_eq!(to_drop(&list[1..2], &ours), Ok(vec![]));
+        assert!(to_drop(&list, &[]).is_err());
+        assert!(to_drop(&list, &["/dev/other".to_string()]).is_err());
+        let used = [d(1, Some("/dev/old")), d(2, Some("/dev/good"))];
+        assert!(to_drop(&used, &ours).is_err());
     }
 
     fn one_disk() -> Record {

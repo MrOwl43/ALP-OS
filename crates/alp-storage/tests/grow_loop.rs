@@ -223,11 +223,11 @@ impl Lab {
     }
 
     /// `btrfs balance` as the unit runs it.
-    fn balance(&self, what: &str, way: Way) -> std::process::Child {
+    fn balance(&self, what: &str) -> std::process::Child {
         let args = if what == "resume" {
             vec!["balance".into(), "resume".into(), self.mnt.clone()]
         } else {
-            grow::start_args(way, false, &self.mnt)
+            grow::start_args(false, &self.mnt)
         };
         Command::new("btrfs").args(args).spawn().unwrap()
     }
@@ -426,8 +426,14 @@ fn to_the_end(lab: &Lab, way: Way) {
         assert!(t.elapsed() < Duration::from_secs(60), "never finished");
         match grow::next(facts(lab, way)) {
             Step::Finish => return,
-            Step::Start => assert!(lab.balance("start", way).wait().unwrap().success()),
-            Step::Resume => assert!(lab.balance("resume", way).wait().unwrap().success()),
+            Step::Start if way == Way::One => {
+                let r = &mut lab.guard();
+                let list = grow::devices(&lab.mnt, r).unwrap();
+                let first = list.into_iter().find_map(|d| d.path).unwrap();
+                assert!(grow::to_one(&lab.mnt, &first, r).unwrap());
+            }
+            Step::Start => assert!(lab.balance("start").wait().unwrap().success()),
+            Step::Resume => assert!(lab.balance("resume").wait().unwrap().success()),
             s => panic!("{s:?} while finishing"),
         }
     }
@@ -463,7 +469,7 @@ fn a_second_disk_joins_is_pulled_out_comes_back_and_holds_everything() {
 
     // The program is killed half way: btrfs forgets the conversion, and
     // the next step starts it again.
-    let mut p = lab.balance("resume", Way::Both);
+    let mut p = lab.balance("resume");
     std::thread::sleep(Duration::from_millis(150));
     p.kill().unwrap();
     p.wait().unwrap();
@@ -519,7 +525,7 @@ fn going_back_to_one_disk_loses_nothing() {
     let b = lab.make_disk("b.img", 3 * GIB);
     let r = &mut lab.guard();
     grow::add(&lab.mnt, &b, r).unwrap();
-    let mut p = lab.balance("start", Way::Both);
+    let mut p = lab.balance("start");
     std::thread::sleep(Duration::from_millis(300));
     r.run(
         "btrfs",
@@ -606,7 +612,7 @@ fn a_power_cut_at_any_moment_loses_nothing() {
         cut(n);
     }
     adding.join().unwrap();
-    let mut p = lab.balance("start", Way::Both);
+    let mut p = lab.balance("start");
     let mut cuts = 3;
     while p.try_wait().unwrap().is_none() && cuts < 14 {
         cut(cuts);
@@ -778,7 +784,7 @@ fn replace_to_the_end(lab: &Lab, ours: &[String]) {
                 if f.leaving.is_some() {
                     assert!(copy_replace(lab, ours).unwrap());
                 } else {
-                    let p = lab.balance("start", Way::Both).wait().unwrap();
+                    let p = lab.balance("start").wait().unwrap();
                     assert!(p.success());
                 }
             }
@@ -1034,11 +1040,12 @@ fn is_mounted_with(lab: &Lab) -> String {
 /// does it. `false`: no room to work now, or it ran out of room on the way.
 fn alone_to_the_end(lab: &Lab, good: &str) -> bool {
     let r = &mut lab.guard();
-    if grow::next(facts(lab, Way::One)) == Step::Start
-        && !(grow::make_room(&lab.mnt, good, r).unwrap()
-            && lab.balance("start", Way::One).wait().unwrap().success())
-    {
-        return false;
+    if grow::next(facts(lab, Way::One)) == Step::Start {
+        match grow::to_one(&lab.mnt, good, r) {
+            Ok(done) => assert!(done),
+            Err(e) if e.detail.contains("No space left") => return false,
+            Err(e) => panic!("{e}"),
+        }
     }
     to_the_end(lab, Way::One);
     let list = grow::usage(&lab.mnt, r).unwrap();
@@ -1107,10 +1114,12 @@ fn going_on_with_one_disk_whichever_was_lost() {
         }
         sh_may("btrfs", &["device", "scan", &old]);
         // A part of the way, then the power goes.
-        let mut p = lab.balance("start", Way::One);
-        std::thread::sleep(Duration::from_millis(150));
-        sh_may("btrfs", &["balance", "pause", &lab.mnt]);
-        p.wait().unwrap();
+        std::thread::scope(|s| {
+            let p = s.spawn(|| grow::to_one(&lab.mnt, &good, &mut lab.guard()));
+            std::thread::sleep(Duration::from_millis(150));
+            sh_may("btrfs", &["balance", "pause", &lab.mnt]);
+            p.join().unwrap().unwrap();
+        });
         lab.write("between", 10);
         let sums = format!("{sums}\n{}", lab.sums());
         lab.close();
@@ -1201,17 +1210,20 @@ fn a_power_cut_while_going_on_alone_loses_nothing() {
     eprintln!("{cuts} cuts, next steps seen: {seen:?}");
 }
 
-/// Almost full: it waits and stays writable, and goes on once something is
-/// deleted.
+/// Almost full when the disk is lost: it waits and stays writable, and goes
+/// on once something is deleted.
 #[test]
 #[ignore = "needs root, btrfs and loop devices; see the top of the file"]
 fn an_almost_full_archive_goes_on_alone() {
     let lab = Lab::new("afull");
     let (a, b, _, _) = mirror(&lab, 60);
-    lab.detach(&b);
-    pool::open_without(&a, None, &lab.mnt, &mut lab.guard()).unwrap();
+    let both = [(a.clone(), true), (b.clone(), true)];
+    pool::open_plain(&both, 1, &lab.mnt, &mut lab.guard()).unwrap();
     let n = lab.fill();
     let sums = lab.sums();
+    lab.close();
+    lab.detach(&b);
+    pool::open_without(&a, None, &lab.mnt, &mut lab.guard()).unwrap();
     let mut waited = 0;
     while !alone_to_the_end(&lab, &a) {
         let how = is_mounted_with(&lab);
