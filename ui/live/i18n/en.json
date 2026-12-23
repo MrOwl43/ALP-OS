@@ -760,6 +760,7 @@
  "where.pool": "Erase a disk for ALPArchive",
  "where.pool.sub": "Another way: everything on the chosen disk is erased. Your photos are kept encrypted, and with two disks a copy is kept on each.",
  "recovery.making": "Making your recovery code...",
+ "recovery.making.slow": "Still working. Your code is shown only when it is safely saved; that can take a minute while ALPArchive is busy.",
  "progress.step.disk_check": "Checking the disk...",
  "home.gallery.starting": "The photo service is starting. Your gallery opens when it is ready.",
  "gallery.back": "Back to home",

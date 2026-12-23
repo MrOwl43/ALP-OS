@@ -3891,10 +3891,25 @@ impl SetupUi {
         self.standalone.get() || self.setup_pw.borrow().is_none()
     }
 
+    /// "Making your recovery code...", and after 10 s why it can take longer.
+    fn say_making(&self) {
+        let making = self.texts.t("recovery.making");
+        self.rec_note.say("", &making);
+        let (line, slow) = (
+            self.rec_note.label.clone(),
+            self.texts.t("recovery.making.slow"),
+        );
+        gtk4::glib::timeout_add_seconds_local_once(10, move || {
+            if line.label() == making {
+                line.set_label(&slow);
+            }
+        });
+    }
+
     fn make_recovery(&self) {
         if self.install_words.get() && !self.standalone.get() {
             self.rec_make.set_sensitive(false);
-            self.rec_note.say("", &self.texts.t("recovery.making"));
+            self.say_making();
             self.call(|c| SetupMsg::RecoveryMade(c.post("live/install/words", &json!({}))));
             return;
         }
@@ -3911,7 +3926,7 @@ impl SetupUi {
         }
         self.rec_pw.set_text("");
         self.rec_make.set_sensitive(false);
-        self.rec_note.say("", &self.texts.t("recovery.making"));
+        self.say_making();
         self.call(move |c| {
             SetupMsg::RecoveryMade(
                 c.post_slow("live/recovery/create", &json!({"password": pw.as_str()})),
