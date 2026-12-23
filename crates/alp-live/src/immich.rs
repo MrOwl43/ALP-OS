@@ -1399,7 +1399,10 @@ pub fn prepare() -> Result<(), String> {
     // A new index on an archive that already holds a gallery: its backup is
     // put back once the photo service runs (ADR 0025).
     let restore = pg_new;
-    if pg_new {
+    // Never on a mirror: files without copy-on-write have no checksums, so a
+    // repair cannot tell which disk holds the old copy and the database would
+    // be read from either (ADR 0063).
+    if pg_new && crate::pool::record().is_none_or(|r| r.can_lose() == 0) {
         // No copy-on-write for the database on btrfs (fewer writes on the
         // stick; Postgres has its own checksums). Best effort.
         let _ = Command::new("chattr").arg("+C").arg(&pg).output();
