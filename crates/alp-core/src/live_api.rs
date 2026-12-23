@@ -360,7 +360,7 @@ pub struct Live {
     require_reset_confirm: bool,
     /// The archive disk's own health from the last background check
     /// (`healthy`, `wear`, `failing`; None: unknown). Set and cleared only
-    /// by that check (review R7).
+    /// by that check (review R7); no answer keeps what the disk said last.
     archive_health: Mutex<Option<&'static str>>,
     /// The storage calls behind the recovery code (replaced in unit tests).
     rec: RecoveryStore,
@@ -2240,20 +2240,18 @@ impl Live {
 
     /// T54: the archive disk's health (SMART, every 5 minutes) and the
     /// phone-upload pause while the status is critical (review R6, R7: set
-    /// by these checks only, cleared only when a later check passes).
+    /// by these checks only, cleared only when a later check passes: a disk
+    /// that does not answer did not pass, [`disks::ArchiveHealth`]).
     pub fn watch_status(self: &Arc<Self>) {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let mut paused_uploads = false;
             let mut n = 0u32;
+            let mut health = disks::ArchiveHealth::default();
             loop {
                 std::thread::sleep(Duration::from_secs(60));
                 if n.is_multiple_of(5) {
-                    let h = if archive::is_open() {
-                        disks::archive_disk_health()
-                    } else {
-                        None
-                    };
+                    let h = health.look(archive::is_open());
                     let mut cur = lock(&me.archive_health);
                     if *cur != h {
                         eprintln!("alpd: archive disk health: {}", h.unwrap_or("unknown"));
