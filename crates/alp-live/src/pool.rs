@@ -1577,8 +1577,7 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
     let opened = if a.step == AddStep::Leave {
         let left = by_partuuid(&a.part);
         let left = left.as_deref().filter(|_| !rec.encrypted);
-        pool::open_without(&dev, left, key.as_ref(), TOP_MNT, &mut System)
-            .map_err(|e| e.to_string())?;
+        pool::open_without(&dev, key.as_ref(), TOP_MNT, &mut System).map_err(|e| e.to_string())?;
         if let Some(left) = left {
             forget_left(left)?;
         }
