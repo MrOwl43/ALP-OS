@@ -88,7 +88,7 @@ technician = "systemd-repart, udevadm settle or the partition read-back failed, 
 severity = "action"
 title = "ALP-OS could not be copied to the disk"
 action = "The installation stopped while copying ALP-OS. Disks you did not choose were not touched. Restart from the USB stick and try again."
-technician = "systemd-sysupdate (install-time transfer definitions) or bootctl install failed on the system disk. Logs: journalctl -b -t alp-installer; journalctl -b -u systemd-sysupdate."
+technician = "The start file or loader.conf was not found on the start stick (its ESP, or alp-boot after an update in place), or bootctl install or a copy failed on the system disk. At step 0 nothing was erased or written. Logs: journalctl -b -t alp-installer."
 
 [ALP-INST-406]
 severity = "action"

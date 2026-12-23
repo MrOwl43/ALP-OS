@@ -464,9 +464,17 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
                 "disk {name} is not an archive that can be opened again"
             )));
         }
-        steps.push(Step::FindArchive {
-            disk: a.disk.name.clone(),
-        });
+        // Looked at before the first disk is erased.
+        let at = steps
+            .iter()
+            .position(|s| matches!(s, Step::Partition { .. }))
+            .unwrap_or(steps.len());
+        steps.insert(
+            at,
+            Step::FindArchive {
+                disk: a.disk.name.clone(),
+            },
+        );
         let part: u64 = a.disk.partitions.iter().map(|p| p.size_bytes).sum();
         members.push((a.disk.name.clone(), part));
     }
@@ -602,11 +610,12 @@ mod tests {
         assert_eq!(
             p.steps,
             vec![
+                // Checked before the first disk is erased.
+                Step::FindArchive { disk: "sde".into() },
                 Step::Partition {
                     disk: "sda".into(),
                     layouts: vec![Layout::System]
                 },
-                Step::FindArchive { disk: "sde".into() },
                 Step::CopySystem { disk: "sda".into() },
                 Step::WriteSeed {
                     state_disk: "sda".into(),
