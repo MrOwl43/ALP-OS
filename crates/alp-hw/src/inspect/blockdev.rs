@@ -516,16 +516,20 @@ fn partition_systems(p: &Partition, windows_disk: bool, out: &mut Vec<System>) {
 
 /// An install of ALP-OS that stopped before its last step: the ESP still
 /// carries [`UNFINISHED_LABEL`], every partition is one the installer makes,
-/// and nothing is encrypted (a finished system's index and archive are
-/// LUKS; an unfinished one never got that far). The next try may erase it
-/// (strong confirmation), instead of the disk being greyed out for good.
+/// and its index and photo partitions are still blank. The next try may
+/// erase it (strong confirmation), instead of the disk being greyed out for
+/// good. The mark alone proves nothing: a power cut right before the last
+/// step leaves it on a system that works, and its first start then puts an
+/// index and photos there, encrypted or not. A partition udev could not
+/// read has no label either, so it is not "ours" and the disk stays greyed.
 pub fn unfinished_install(d: &Disk) -> bool {
     let ours = |p: &Partition| {
         let l = p.label.as_str();
         (l == UNFINISHED_LABEL && gpt(p) == Some(ESP))
             || (l.starts_with("alp-os_") && in_list(gpt(p), LINUX_SYSTEM))
             || (l == "_empty" && in_list(gpt(p), LINUX_SYSTEM))
-            || matches!(l, "alp-state" | "alp-index" | "alp-data")
+            || l == "alp-state"
+            || (matches!(l, "alp-index" | "alp-data") && p.fstype.is_empty())
             || (l == "ALP-REPORT" && gpt(p) == Some(LINUX_GENERIC))
     };
     d.table == "gpt"
@@ -1280,6 +1284,38 @@ mod tests {
         let l = discover(&unfinished, &ctx(Some("sdc"))).unwrap();
         let (_, contents) = usable(&l, "sda");
         assert!(contents.will_erase_files(), "strong confirmation");
+        // The power was cut before the last step only: the system works and
+        // holds an index or photos, without encryption too. The last one
+        // is a partition nothing could be read about.
+        let with = |parts: &[(&str, &str)]| {
+            let mut d = l
+                .iter()
+                .find(|a| a.disk.name == "sda")
+                .unwrap()
+                .disk
+                .clone();
+            let blank = d.partitions.last().unwrap().clone();
+            d.partitions
+                .extend(parts.iter().map(|(label, fstype)| Partition {
+                    label: (*label).into(),
+                    fstype: (*fstype).into(),
+                    ..blank.clone()
+                }));
+            assess(vec![d], &ctx(Some("sdc")))
+        };
+        for parts in [
+            [("alp-index", "btrfs"), ("alp-data", "btrfs")],
+            [("alp-index", ""), ("alp-data", "btrfs")],
+            [("alp-index", "btrfs"), ("alp-data", "")],
+            [("alp-index", ""), ("", "")],
+        ] {
+            assert_eq!(
+                reason_of(&with(&parts), "sda"),
+                Reason::HoldsSystem(System::AlpOs),
+                "{parts:?}"
+            );
+        }
+        usable(&with(&[("alp-index", ""), ("alp-data", "")]), "sda");
         // The mark alone is not enough: something encrypted stays greyed.
         let luks = fixture("alp").replacen(
             "\"partlabel\": \"esp\"",
