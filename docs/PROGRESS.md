@@ -7,7 +7,11 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 - main (0.3) with M/audit-fixes-2 merged in: findings 1-9 and 11-19 now also hold on 0.3's own paths (adding a disk,
   going back to one, delete pages, import/export, Secret folder, 12 words, new gallery restore). Not on main yet.
 - ADR 0051 is the folder layout; the planned restart is ADR 0053. "Encrypt later" stays switched off (ADR 0018).
-- Next: full CI with the VM groups, then a review of the merge. No version bump, no image.
+- Owner's decisions 2026-12-23: the next test image is 0.3 with these fixes, after the 0.2.95 checklist; build "replace a
+  broken disk" and then "Go on with one hard disk for now" (`docs/plans/replace-disk.md`, a smaller disk warns twice); keep
+  the "recovery words were replaced" warning 14 days, also after a restart and after Close; compare both disks after an
+  unclean stop, two-disk archives only, on `poolcheck.rs`; updates of installed computers wait for the rescue stick.
+- Next: full CI with the VM groups, a review of the merge, then those features. No version bump, no image.
 
 ## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
 

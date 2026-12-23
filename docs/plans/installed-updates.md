@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # Plan: updates for an installed computer (spec block 2, audit finding 10)
 
-Status: plan only, 2026-12-23. Nothing here is built. Waits for the owner's decisions (last section).
+Status: plan only, 2026-12-23. Nothing here is built. Owner, 2026-12-23: decision 1 is yes, updates of installed
+computers wait for the rescue stick. The other decisions in the last section are open.
 **[not verified]** marks behaviour nobody has tried yet; "tried" means tried for this plan in a Debian trixie container
 (systemd 257, kernel 7.0.14) on small virtual disks.
 
