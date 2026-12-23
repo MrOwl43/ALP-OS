@@ -28,7 +28,7 @@ pub enum Loss {
     Files,
     OldArchive,
     Unknown,
-    /// Settings > Advanced > Empty the photo trash (demo 0.31): how many
+    /// Settings > Advanced > Empty the recycle bin (demo 0.31): how many
     /// photos and videos are in it (`None`: not known).
     PhotoTrash(Option<u64>),
 }
@@ -155,7 +155,7 @@ impl Wizard {
         Some(w)
     }
 
-    /// Settings > Advanced > Empty the photo trash (demo 0.31): the popup,
+    /// Settings > Advanced > Empty the recycle bin (demo 0.31): the popup,
     /// STOP! and LAST CHANCE!, then the ALP-OS Password.
     pub fn photo_trash(count: Option<u64>) -> Wizard {
         let action = serde_json::json!({"do": "delete",
@@ -167,17 +167,17 @@ impl Wizard {
         w
     }
 
-    /// The photo trash, not a disk.
+    /// The recycle bin, not a disk.
     pub fn is_trash(&self) -> bool {
         matches!(self.loss, Loss::PhotoTrash(_))
     }
 
-    /// "all 12 photos and videos in the photo trash".
+    /// "all 12 photos and videos in the recycle bin".
     fn trash_words(n: Option<u64>) -> String {
         match n {
-            Some(1) => "the 1 photo or video in the photo trash".into(),
-            Some(n) => format!("all {n} photos and videos in the photo trash"),
-            None => "all photos and videos in the photo trash".into(),
+            Some(1) => "the 1 file in the recycle bin".into(),
+            Some(n) => format!("all {n} files in the recycle bin"),
+            None => "all files in the recycle bin".into(),
         }
     }
 
@@ -284,7 +284,7 @@ impl Wizard {
                 format!("You are about to delete *all files on {disk}*. This cannot be undone."),
             ),
             Loss::PhotoTrash(n) => (
-                "Empty the photo trash?".into(),
+                "Empty the recycle bin?".into(),
                 format!(
                     "You are about to permanently delete *{}*. Without this step they would be removed automatically after 160 days. This cannot be undone.",
                     Self::trash_words(*n)
@@ -309,9 +309,8 @@ pub mod text {
         "I understand that everything will be deleted and cannot be restored";
     pub const TICK_NOT_BACKUP: &str = "This is NOT the disk I want to back up";
     pub const TICK_TRASH_CHECKED: &str =
-        "I have checked the photo trash and there is nothing in it that I need";
-    pub const STOP_TRASH: &str =
-        "Photos and videos deleted from the trash can never be brought back.";
+        "I have checked the recycle bin and there is nothing in it that I need";
+    pub const STOP_TRASH: &str = "Files deleted from the recycle bin can never be brought back.";
     pub const SLIDE: &str = "Slide to confirm";
     pub const HOLD_ENTER: &str = "Or hold Enter for two seconds";
     pub const LIVE_TITLE: &str = "This computer needs the ALP-OS USB stick to start";

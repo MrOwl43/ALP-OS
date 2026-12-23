@@ -1430,7 +1430,7 @@ impl Live {
         if b.get("force").is_some_and(|f| f != &Value::Bool(false)) {
             return no(
                 403,
-                "Photos go to the trash here. Emptying the trash needs the password.",
+                "Deleted files go to the recycle bin here. Emptying the recycle bin needs the password.",
             );
         }
         let list = b.get("ids").and_then(Value::as_array);
@@ -1454,7 +1454,7 @@ impl Live {
                 eprintln!("alpd: gallery: moving to the trash failed ({})", e.key);
                 no(
                     502,
-                    "The photos could not be moved to the trash. Please try again.",
+                    "The files could not be moved to the recycle bin. Please try again.",
                 )
             }
         }
@@ -9030,7 +9030,7 @@ mod tests {
             let r = ask("DELETE", forced);
             assert_eq!(r.status, 403, "{forced}");
             let v: Value = serde_json::from_slice(&r.body).unwrap();
-            assert!(v["message"].as_str().unwrap().contains("trash"));
+            assert!(v["message"].as_str().unwrap().contains("recycle bin"));
         }
         assert_eq!(ask("DELETE", r#"{"ids":[]}"#).status, 400);
         assert_eq!(ask("DELETE", r#"{"ids":[1,"a"]}"#).status, 400);

@@ -67,7 +67,7 @@ fn scene(disk: &str) -> gtk4::Box {
     s.root
 }
 
-/// The disk's files into the bin; for the photo trash, the bin alone
+/// The disk's files into the bin; for the recycle bin, the bin alone
 /// (demo 0.31).
 fn picture_of(w: &Wizard) -> gtk4::Widget {
     if w.is_trash() {

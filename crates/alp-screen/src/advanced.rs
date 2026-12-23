@@ -126,7 +126,7 @@ pub struct AdvancedUi {
     files_row: adw::ActionRow,
     term_row: adw::ActionRow,
     secret_row: adw::ActionRow,
-    /// Demo 0.31: Phones and gallery > Photo trash.
+    /// Demo 0.31: Phones and gallery > Recycle bin.
     trash_row: adw::ActionRow,
     trash_count: Cell<Option<u64>>,
     /// Demo 0.32: "Delete everything" (Destroy archive), only while
@@ -282,7 +282,7 @@ impl AdvancedUi {
         });
         people.row().set_visible(false);
         phones_group.add(people.row());
-        // Demo 0.31: the photo trash keeps deleted photos 160 days; emptying
+        // Demo 0.31: the recycle bin keeps deleted photos 160 days; emptying
         // it sooner takes three screens and the password.
         let trash_row = row(
             &ctx.t("trash.title"),
@@ -624,7 +624,7 @@ impl AdvancedUi {
             .set_visible(secret_view(w).phase != Phase::None);
         self.destroy_row
             .set_visible(set::ResetArchive::from_state(w).asks());
-        // The photo trash: while the gallery is there (archive open).
+        // The recycle bin: while the gallery is there (archive open).
         let gallery = alp_screen::model::setup::phones_can_connect(w);
         let was = self.trash_row.is_visible();
         self.trash_row.set_visible(gallery);
@@ -685,9 +685,9 @@ impl AdvancedUi {
 
     // -------------------------------------------------------- Secret folder
 
-    // ---------------------------------------------------------- photo trash
+    // ---------------------------------------------------------- recycle bin
 
-    /// "In the trash now: 12 items." under the Photo trash row.
+    /// "In the recycle bin now: 12 items." under the Recycle bin row.
     fn load_trash_count(self: &Rc<Self>) {
         let m = self.clone();
         self.ctx.run(
