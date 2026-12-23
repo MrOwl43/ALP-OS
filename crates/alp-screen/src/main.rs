@@ -1858,6 +1858,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         // is given, the list stays where it was.
         let shown = Rc::new(RefCell::new(String::from(alp_screen::settings_tabs::FIRST)));
         let adv = adv.clone();
+        let note = ctx.note.clone();
         list.connect_row_selected(move |l, row| {
             let Some(row) = row else { return };
             let key = row.widget_name().to_string();
@@ -1877,6 +1878,11 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
             if locked {
                 adv.extend();
             }
+            // A message belongs to the page it came from (QA 0.3.0 #3:
+            // "Not found." stayed on every page after one failed switch).
+            if *shown.borrow() != key {
+                note.set("");
+            }
             *shown.borrow_mut() = key.clone();
             pages.set_visible_child_name(&key);
             if let Some((_, n)) = names.iter().find(|(k, _)| *k == key) {
@@ -1887,7 +1893,11 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     {
         // Coming back to Settings after the password ran out: not on Advanced.
         let (adv, list) = (adv.clone(), list.clone());
+        let note = ctx.note.clone();
         ctx.stack.connect_visible_child_notify(move |s| {
+            if s.visible_child_name().as_deref() != Some("settings") {
+                note.set("");
+            }
             if s.visible_child_name().as_deref() == Some("settings")
                 && !adv.is_open()
                 && list.selected_row().is_some_and(|r| {
