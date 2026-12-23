@@ -3456,6 +3456,8 @@ impl Live {
             "features": features(),
             "prefs": lock(&self.prefs).json(),
             "clock": clock_json(),
+            // What alpd did (the screen warns about the important ones).
+            "events": events::recent_json()["events"],
             "update": self.update_json(),
             "install": live_install::state_json(),
             "display": display::state_json(),
@@ -7369,6 +7371,21 @@ mod tests {
                 .any(|e| e["kind"] == "recovery.replace" && e["result"] == "done"),
             "replacing the words is logged"
         );
+        // The state carries it in the shape the screen's test reads.
+        let screen: Value = serde_json::from_str(include_str!(
+            "../../alp-screen/tests/data/state-events.json"
+        ))
+        .unwrap();
+        let (_, st) = call(&l, "GET", "state", "");
+        let mut sent = st["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "recovery.replace")
+            .expect("the state carries the event")
+            .clone();
+        sent["at"] = screen[0]["at"].clone();
+        assert_eq!(sent, screen[0]);
         assert_eq!(
             key(&call(&l, "POST", "recovery/commit", &answer(true))),
             (409, Some("recovery.no_pending"))

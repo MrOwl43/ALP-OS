@@ -1,0 +1,7 @@
+[
+  {"at": 1000, "kind": "recovery.replace", "disk": "", "size_bytes": 0, "mode": null, "fs": null, "result": "done", "code": null},
+  {"at": 1001, "kind": "encryption.on", "disk": "", "size_bytes": 0, "mode": null, "fs": null, "result": "done", "code": null},
+  {"at": 1002, "kind": "admin_shell", "disk": "", "size_bytes": 0, "mode": null, "fs": null, "result": "started", "code": null},
+  {"at": 1003, "kind": "admin_shell", "disk": "", "size_bytes": 0, "mode": null, "fs": null, "result": "stopped", "code": null},
+  {"at": 1004, "kind": "disk.check", "disk": "", "size_bytes": 0, "mode": null, "fs": null, "result": "done", "code": null}
+]
