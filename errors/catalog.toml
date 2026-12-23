@@ -368,6 +368,18 @@ title = "The old archive could not be opened"
 action = "Check that every archive disk is connected and that you typed the 15 recovery words of this archive. Nothing on the disks was erased; you can try again."
 technician = "Job archive.reopen (crates/alp-live/src/pool.rs reopen, plan 0.2.8-reopen-archive): the words did not open every member (cryptsetup open --test-passphrase), a member was missing, luksKillSlot/luksAddKey on slot 0 failed (the recovery slots stay, a retry finishes it), or btrfs filesystem show counted another number of devices. Secrets are never logged. Logs: journalctl -u alpd; cryptsetup luksDump on each alp-data partition."
 
+[ALP-STO-127]
+severity = "now"
+title = "Some saved files are damaged"
+action = "Keep the originals on your phone or computer. Open the photos you care about most, and copy damaged ones again from where they came from. If it happens again, replace the disk. An archive on two disks with a second copy repairs such damage by itself; one copy cannot be repaired."
+technician = "The monthly btrfs scrub (crates/alp-live/src/poolcheck.rs, unit alp-pool-check@.service) found blocks whose checksum is wrong and no good second copy. The files: journalctl -k | grep -E 'checksum error|unable to fixup'. Counts: btrfs scrub status /run/alp/pool. Check the disk's SMART values and its cable."
+
+[ALP-STO-128]
+severity = "action"
+title = "The second hard disk was not added, or copying to it stopped"
+action = "Your photos are safe on the first hard disk. Check that both hard disks are connected and that the first one has some free space, then try again in Settings > Backup Disk."
+technician = "btrfs device add or balance (convert to raid1, or back to single) failed (crates/alp-live/src/diskadd.rs, ADR 0058). The first disk holds everything at any moment. Logs: journalctl -b -u 'alp-pool-copy@*' -u alpd; /run/alp/pool-copy.failed; btrfs balance status and btrfs device stats on /run/alp/pool."
+
 # ----------------------------------------------------------------- KEY
 
 [ALP-KEY-001]
@@ -393,6 +405,12 @@ severity = "now"
 title = "Your server could not save its keys"
 action = "Restart the server. If this message comes back, write down this code and ask for help. Your photos are not affected."
 technician = "Writing a sealed blob to state failed (disk full, I/O error or permissions). Logs: journalctl -t alpd; df and smartctl for the system disk."
+
+[ALP-KEY-200]
+severity = "action"
+title = "The password could not be changed"
+action = "Your old password still works. Try again; if this message comes back, write down this code and ask for help. Your photos are not affected."
+technician = "password/change (ADR 0054, crates/alp-storage/src/password_change.rs): the index key slots were not changed in order: the proof key (slot 29 or 30) did not open, luksAddKey of the new slot failed, the new slot did not open with the new password (it is removed again), or luksKillSlot of an older password slot failed (both passwords open until the next sign-in, which settles keys/password-change). Secrets are never logged. Logs: journalctl -u alpd; cryptsetup luksDump on the index partition."
 
 # ----------------------------------------------------------------- NET
 
@@ -449,6 +467,30 @@ severity = "note"
 title = "The photo app could not be updated and was kept at its previous version"
 action = "Nothing to do. Your photos are safe."
 technician = "Immich/PostgreSQL migration failed; the pre-migration snapshot was restored (spec Section 2.1). Logs: podman logs; alpd migration report."
+
+[ALP-APP-100]
+severity = "note"
+title = "People in photos is not in this version"
+action = "Nothing to do. This version of ALP-OS cannot recognise people in photos. Your photos are not affected."
+technician = "faces.missing: /usr/bin/alp-faces is not in the image (ADR 0052; installed profile only, crates/alp-core/src/live_faces.rs). The state does not announce the feature 'faces'. Logs: journalctl -u alpd."
+
+[ALP-APP-101]
+severity = "note"
+title = "People in photos did not answer"
+action = "Try again in a moment. If this message comes back, write down this code and ask for help. Your photos are not affected."
+technician = "faces.failed: alp-faces ended with an error, ran past its time limit, or its answer was not JSON or too long (crates/alp-core/src/live_faces.rs); or a background 'alp-faces off' did not finish (alpd tries it again every 10 minutes while the photo service runs). Names are never logged. Logs: journalctl -u alpd -u alp-faces-sync.service."
+
+[ALP-APP-102]
+severity = "note"
+title = "Smart search did not start"
+action = "Searching by what is in the photos does not work for now; everything else does. Turn Smart search off and on again in Settings > Advanced. If this message comes back, write down this code and ask for help. Your photos are not affected."
+technician = "A step of turning smart search on failed (crates/alp-core/src/live_ml.rs, alp_ml::switch::plan_on): writing /run/alp/ml.env or /run/alp/immich/immich.json, starting alp-ml.service, restarting immich-server, or starting the photo service's smartSearch job (PUT /api/jobs/smartSearch with alpd's key). Logs: journalctl -u alpd -u alp-ml.service; journalctl --user -M immich@ -u immich-server."
+
+[ALP-APP-103]
+severity = "note"
+title = "Smart search is not in this version"
+action = "Nothing to do. This version of ALP-OS cannot search photos by what is in them. Your photos are not affected."
+technician = "ml.missing: /usr/bin/alp-ml is not in the image (installed profile only, ADR 0056). The state does not announce the feature 'smart_search'. Logs: journalctl -u alpd."
 
 # ----------------------------------------------------------------- PWR
 
