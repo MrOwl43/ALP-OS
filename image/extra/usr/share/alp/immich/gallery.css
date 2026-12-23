@@ -22,3 +22,14 @@ a[href="/explore"], a[href^="/explore/"],
 a[href="/auth/login"], a[href^="/auth/"] {
   display: none !important;
 }
+
+/* The sidebar's "Server Online/Offline" line and version (v3.3.3,
+   side-bar/ServerStatus.svelte). It follows the live connection, which
+   accepts only a key with every right; the console's family key has fewer
+   on purpose, so the line always said "Server Offline" in red although
+   the gallery works (QA 0.3.0 #4). New photos show after the page is
+   opened again, not live. */
+div.min-w-52.justify-between.ps-5.pe-1:has(div.rounded-full.bg-red-500),
+div.min-w-52.justify-between.ps-5.pe-1:has(div.rounded-full.bg-green-500) {
+  display: none !important;
+}
