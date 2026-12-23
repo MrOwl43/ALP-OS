@@ -2077,7 +2077,14 @@ impl HomeTiles {
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        self.phones.set(&phones, &note, false);
+        let again = !t.pair_again.is_empty();
+        let note = if again {
+            let names = model::home::names_line(&t.pair_again, 2);
+            texts.fill("home.phones.again", &[("names", &names)])
+        } else {
+            note
+        };
+        self.phones.set(&phones, &note, again);
         let bad = t.health != "ok";
         self.health
             .set(&texts.t(&format!("health.{}", t.health)), "", bad);

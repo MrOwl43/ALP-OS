@@ -53,6 +53,8 @@ pub struct Paired {
     pub connected: bool,
     /// RFC 3339, when its sign-in was last used.
     pub last_seen: Option<String>,
+    /// `soon` or `ended`: its certificate, so pair it again.
+    pub pair_again: Option<String>,
 }
 
 /// Remote access (feature `tunnel`, ADR 0033): the switch and its status.
@@ -183,6 +185,7 @@ impl Phones {
                             added: s(&d["added"]).filter(|a| !a.is_empty()),
                             connected: d["connected"].as_bool().unwrap_or(false),
                             last_seen: s(&d["last_seen"]),
+                            pair_again: s(&d["pair_again"]),
                         })
                     })
                     .collect()
