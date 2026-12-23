@@ -22,7 +22,8 @@
 //! **The last known time** (ADR 0024, 2026-12-23): an empty hardware clock
 //! starts every time at the image's date. [`remember`] keeps a time that was
 //! right in this start ([`LAST`], on the state partition) and [`restore`]
-//! moves a clock that is behind it up to it, never back.
+//! moves an empty clock (no later than the image's date) up to it. A clock
+//! that reads later than that is never touched by the kept time.
 //!
 //! Not timesyncd's own clock file (v257): `load_clock_timestamp` writes the
 //! current clock into it at every start before any sync (`advance_tstamp`),
@@ -52,6 +53,9 @@ const IMAGE: &str = "/usr/lib/os-release";
 /// A kept time further past the image's date is damage (systemd's own valid
 /// range is 15 years).
 const MAX_AHEAD: u64 = 15 * 365 * 86_400;
+/// An empty clock reads at most this far past the image's date when
+/// [`restore`] runs: systemd moved it to that date a few seconds earlier.
+const EMPTY_SLACK: u64 = 600;
 const ZONEINFO: &str = "/usr/share/zoneinfo";
 /// No zone is further from UTC than this (tzdata: -12:00 to +14:00).
 const MAX_OFFSET: i64 = 14 * 3600;
@@ -146,6 +150,18 @@ fn floor() -> Option<i64> {
     fs::read_to_string(FLOOR).ok()?.trim().parse().ok()
 }
 
+/// What a start does with the hardware reading `raw`: the clock to set, and
+/// the kept time minus `raw` where the kept time counts. It counts only for
+/// an empty clock. A working one, also in local time or a bit behind, is
+/// left to the zone's answer alone: the kept time may be wrong, and the
+/// restart ticket's age is judged on this clock (ADR 0053).
+fn at_start(raw: u64, image: u64, last: Option<u64>, offset: i64) -> (u64, Option<i64>) {
+    let d = last
+        .filter(|_| raw < image.saturating_add(EMPTY_SLACK))
+        .map(|t| t as i64 - raw as i64);
+    (based(raw, offset, d), d)
+}
+
 /// The kept time, if the file holds one that can be believed.
 fn remembered(file: &Path, image: u64) -> Option<u64> {
     let t: u64 = fs::read_to_string(file).ok()?.trim().parse().ok()?;
@@ -188,12 +204,12 @@ pub fn restore(local: bool, zone: Option<&str>) {
         return;
     }
     let raw = now();
-    let last = remembered(Path::new(LAST), image_date());
-    let d = last.map(|t| t as i64 - raw as i64);
+    let image = image_date();
+    let last = remembered(Path::new(LAST), image);
     let offset = zone
         .filter(|_| local)
         .and_then(|z| zone_offset(z, raw).ok());
-    let to = based(raw, offset.unwrap_or(0), d);
+    let (to, d) = at_start(raw, image, last, offset.unwrap_or(0));
     if to != raw {
         if let Err(e) = set_clock(to) {
             eprintln!("ALP-OS: clock: {e}");
@@ -397,7 +413,7 @@ mod tests {
 
     /// The system clock after a start: what `restore` sets.
     fn start(raw: u64, last: Option<u64>, offset: i64) -> u64 {
-        based(raw, offset, last.map(|t| t as i64 - raw as i64))
+        at_start(raw, IMAGE_DATE, last, offset).0
     }
 
     /// A working clock in UTC is left exactly as it is, so the restart
@@ -438,7 +454,7 @@ mod tests {
     /// clock back correctly and still never goes behind the kept time.
     #[test]
     fn an_answer_given_later_reads_the_hardware_clock_back() {
-        for (raw, last) in [(IMAGE_DATE, TRUE), (TRUE - 5 * H as u64, TRUE - 600)] {
+        for (raw, last) in [(IMAGE_DATE, TRUE), (IMAGE_DATE - 86_400, TRUE - 600)] {
             let d = Some(last as i64 - raw as i64);
             for before in [0, 7 * H, -5 * H] {
                 let clock = based(raw, before, d);
@@ -448,6 +464,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A working clock that is behind the kept time stays: west of UTC and
+    /// never answered, a time server once a year ahead, "local" answered and
+    /// not yet changed for summer time, a date some weeks behind.
+    #[test]
+    fn only_an_empty_clock_takes_the_kept_time() {
+        let west = TRUE - 5 * H as u64;
+        assert_eq!(start(west, Some(TRUE - 600), 0), west);
+        assert_eq!(start(TRUE, Some(TRUE + 365 * 86_400), 0), TRUE);
+        let winter = TRUE + H as u64;
+        assert_eq!(start(winter, Some(TRUE - 600), 2 * H), TRUE - H as u64);
+        let behind = TRUE - 60 * 86_400;
+        assert_eq!(start(behind, Some(TRUE), 0), behind);
+        for empty in [IMAGE_DATE - 90 * 86_400, IMAGE_DATE, IMAGE_DATE + 599] {
+            assert_eq!(start(empty, Some(TRUE), 0), TRUE, "{empty}");
+        }
+        assert_eq!(start(IMAGE_DATE + 600, Some(TRUE), 0), IMAGE_DATE + 600);
     }
 
     #[test]

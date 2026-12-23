@@ -116,8 +116,10 @@ What follows on such a computer, until the network answers (and for good without
   alpd leaves a value at most a minute old.
 - Applied by `alpctl live archive state-mount` right after the state partition is mounted (before
   `sysinit.target`, so before alpd, certificates and timers), together with the kept "local time" answer:
-  `clock = max(hardware - zone offset, remembered)`. The clock only moves forward past the remembered time; the
-  zone's offset is never taken off a remembered time. The hardware clock is still never written.
+  `clock = max(hardware - zone offset, remembered)` **only when the clock is empty**: it reads earlier than the
+  image's date plus 10 minutes (where systemd puts an empty one). Any other clock is never touched by the
+  remembered time, so a working clock behaves as before and a wrong remembered time cannot keep it in the future.
+  The zone's offset is never taken off a remembered time. The hardware clock is still never written.
 - A missing or damaged file, or a time more than 15 years past the image's date, is ignored. A failure never
   stops a start. A wrong later time (a bad time server) is replaced at the next network sync, downwards too.
 - Not timesyncd's clock file (v257): `load_clock_timestamp` writes the current clock into it at every start
@@ -130,10 +132,9 @@ By case, at a start without a network:
 |---|---|
 | right, UTC | unchanged |
 | local time, answer kept | hardware minus the zone's offset (as before) |
-| local time east of UTC, never answered | unchanged (ahead by the offset, as before) |
-| local time west of UTC, never answered | the remembered time if the computer was off for less than the offset |
-| empty or old | the remembered time: behind by the time the computer was off |
-| set into the future | unchanged; never remembered until the network corrects it |
+| local time, never answered | unchanged (off by the offset, as before) |
+| empty, or earlier than the image's date | the remembered time: behind by the time the computer was off |
+| wrong but later than the image's date (behind or ahead) | unchanged; never remembered until the network corrects it |
 
 A computer that never reaches a network and is never answered for remembers nothing and behaves as before.
 An empty-clock computer that loses the network keeps starting at the same remembered time (ADR 0053's

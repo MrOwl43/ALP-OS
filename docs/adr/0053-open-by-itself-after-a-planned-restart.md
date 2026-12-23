@@ -128,13 +128,12 @@ A skip costs nothing: systemd re-arms the timer from the moment it fired, so the
 that daylight saving jumps over, or one in the first 10 minutes after a start, is skipped.
 
 **The ticket's age on a computer without a working clock (2026-12-23).** Each start there began at the image's
-date, so the ticket was always "out of time" and a planned restart asked for the password. ALP-OS now moves the
-clock up to the last known time (ADR 0024); the ticket's checks are unchanged. Accepted by the owner: on such a
+date, so the ticket was always "out of time" and a planned restart asked for the password. ALP-OS now moves such
+a clock up to the last known time (ADR 0024); the ticket's checks are unchanged. Accepted by the owner: on such a
 computer a ticket left by a cut-off planned restart can still open the archive at the next start, once, even days
-later, because no time passes for it while the computer is off. With a working clock the start is unchanged (the
-clock moves only when it is behind the last known time). The same holds in part for a hardware clock that runs
-behind the true time (also: local time west of UTC that nobody answered for): a ticket can look younger by at
-most that much.
+later, because no time passes for it while the computer is off. "Without a working clock" means: it reads no later
+than the image's date (plus 10 minutes). Any other clock is not touched by the last known time, so nothing is
+weaker there.
 
 ## Consequences
 
