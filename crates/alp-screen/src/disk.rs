@@ -18,7 +18,7 @@ use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
 #[path = "add_disk.rs"]
-mod add_disk;
+pub mod add_disk;
 mod files_check;
 mod health;
 use files_check::FilesCheck;
