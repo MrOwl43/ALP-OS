@@ -1,5 +1,16 @@
 # Stream B notes: storage and keys
 
+## Go on with one hard disk for now (branch M/one-disk-for-now, 2026-12-23)
+
+ADR 0068, addendum of the same name. No new error code, unit or dependency. Plan and order:
+
+1. `alp-storage`: `Kept::single()` is exact for metadata too; `pool::open_without` closes every mapping first (the good
+   disk can be number 1). It opens good writable without old, and `Way::One` turns what is left into a normal archive:
+   metadata first, alone and only with room for it (`grow::to_one`), as one go left almost full disks read-only.
+2. `alp-live`: `AddStep::Alone` in the record, `diskadd::alone`; `tick` and `finish` share the way of `Leave`.
+3. `alp-core`: `POST archive/disk/alone`, `replaces_part` in the state. Then the screen: one more row, texts.
+4. Loop tests, one at a time: each disk lost, power cuts, almost full, a failed replacement, encrypted.
+
 ## Replace a broken disk, the backend (branch M/replace-disk, 2026-12-23)
 
 ADR 0068 holds the rules and what the kernel does; plan `docs/plans/replace-disk.md`. Short:
@@ -16,9 +27,6 @@ ADR 0068 holds the rules and what the kernel does; plan `docs/plans/replace-disk
   opening both disks say who has more (`pool::first_is_older`); older good means "keep both, repair first". What is not
   known counts as no (`diskadd::may_leave`). Plan and order: this, the drop before a power cut, tests that fail without
   each check, T-MIRROR-02 part 6, the limits in ADR 0068.
-- **"Go on with one hard disk for now" still needs:** a writable open without a new disk (`open_replacing` opens only to
-  look then), a step in the record for it, the mark that the old disk is out for good, the words, and "Add hard disk"
-  afterwards. Taking old out of the pool needs good converted to one copy first (`Way::One` does that).
 
 ## Audit findings 8, 14, 15, 19 (branch M/audit-store, 2026-12-23)
 

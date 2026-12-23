@@ -3997,6 +3997,7 @@ impl Live {
             "archive/disk/add/leave" if post => {
                 self.need_open().and_then(|()| self.disk_add_leave(req))
             }
+            "archive/disk/alone" if post => self.need_open().and_then(|()| self.disk_alone(req)),
             // Installing from the start stick (0.2.8): signed in, or first start
             // before a password (`need_install`); the
             // installer program checks the disks again before writing.
@@ -4306,6 +4307,7 @@ impl Live {
             | "archive/disk/add/check"
             | "archive/disk/add/retry"
             | "archive/disk/add/leave"
+            | "archive/disk/alone"
             | "disks/format/estimate"
             | "disks/format"
             | "install/disks"
@@ -5073,6 +5075,7 @@ impl Live {
                 "add_disk_refused": diskadd::refusal_now(),
                 // The broken disk a new one can replace now (`null`: none).
                 "replaces": diskadd::replaces_now(),
+                "replaces_part": diskadd::replaces_part_now(),
                 // One disk or two, and whether damage can be repaired from
                 // a second copy (`null` without a pool: a folder on a disk).
                 // Nothing to say either while a disk of it is lost: that is
@@ -9336,6 +9339,16 @@ mod tests {
             Some("disk_add.none")
         );
         assert_eq!(call(&l, "GET", "archive/disk/add/leave", "").0, 405);
+        // Going on with one disk: the password first, then a disk that is lost.
+        for (pw, why) in [
+            ("no", "password.wrong"),
+            ("right password", "disk_add.folder"),
+        ] {
+            let b = json!({"password": pw, "lost": "u"}).to_string();
+            let said = call(&l, "POST", "archive/disk/alone", &b);
+            assert_eq!(key(&said).1, Some(why));
+        }
+        assert_eq!(call(&l, "GET", "archive/disk/alone", "").0, 405);
         assert!(lock(&l.archive_job).is_none(), "no job was started");
         let locked = Live::new(chain::Store::new(
             std::env::temp_dir().join("alpd-add-locked"),

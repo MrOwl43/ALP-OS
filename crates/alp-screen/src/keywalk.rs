@@ -179,6 +179,7 @@ fn walk(win: &adw::ApplicationWindow, page: &str, scope: &gtk4::Widget, bad: &mu
         "phone [",
         "installed",
         "disk cards",
+        "one disk",
     ];
     if back.is_none() && !none.iter().any(|n| page.starts_with(n)) {
         bad.push(format!("{page}: no Back for Escape"));
@@ -453,6 +454,45 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
             }
         }
     }
+
+    // A broken disk: "Go on with one hard disk for now" by keyboard, up to
+    // the password.
+    let second = crate::disk::add_disk::AddDisk::new(&ctx);
+    stack.add_named(&second.offer, Some("broken disk"));
+    second.update(
+        &json!({"archive": {"state": "open", "add_disk_refused": null, "adding": null,
+        "replaces": "Old disk", "replaces_part": "u-1"}}),
+    );
+    stack.set_visible_child_name("broken disk");
+    spin(500);
+    let mut all = Vec::new();
+    keynav::reachable(second.offer.upcast_ref(), &mut all);
+    gtk4::prelude::GtkWindowExt::set_focus(&win, None::<&gtk4::Widget>);
+    let on_it = (0..all.len() * 3 + 10).any(|_| {
+        press(&win, Dir::TabForward);
+        focus(&win).is_some_and(|f| f.is::<gtk4::Button>() && name(&f).contains("Go on with one"))
+    });
+    if on_it {
+        focus(&win).unwrap().activate();
+        spin(600);
+    }
+    match win.visible_dialog() {
+        None => bad.push("broken disk: Tab and Enter do not open the question".into()),
+        Some(d) => {
+            walk(&win, "one disk, question", d.upcast_ref(), &mut bad);
+            let mut all = Vec::new();
+            keynav::reachable(d.upcast_ref(), &mut all);
+            if let Some(b) = all.iter().find(|w| name(w).contains("Go on with one")) {
+                b.activate();
+            }
+            spin(1000);
+            match win.visible_dialog().filter(|p| *p != d) {
+                Some(p) => walk(&win, "one disk, password", p.upcast_ref(), &mut bad),
+                None => bad.push("one disk: Enter does not lead to the password".into()),
+            }
+        }
+    }
+
     win.close();
     settings.set_gtk_enable_animations(animated);
 

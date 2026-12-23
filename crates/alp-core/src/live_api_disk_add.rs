@@ -12,7 +12,10 @@
 //!   Copying starts right after and is in `state.archive.adding`;
 //! - `POST archive/disk/add/retry`: try again now after a problem;
 //! - `POST archive/disk/add/leave {password}`: the job `disk.leave`, back to
-//!   one disk. Nothing is erased.
+//!   one disk. Nothing is erased;
+//! - `POST archive/disk/alone {password, lost}`: the job `disk.alone`, on with
+//!   the good disk of a mirror alone (ADR 0068). `lost` is the disk that goes,
+//!   as `state.archive.replaces_part` named it. Nothing is erased.
 //!
 //! The same routes replace a broken disk of a mirror (ADR 0068): `replaces`
 //! then says which one, and the `confirm` is good for that one only.
@@ -43,10 +46,13 @@ use crate::live_install;
 
 const ADD: &str = "disk.add";
 const LEAVE: &str = "disk.leave";
+const ALONE: &str = "disk.alone";
+
+const NOT_OPEN: &str = "restart ALP-OS to open your ALP-Archive";
 
 /// The archive stays open and in use while this job runs.
 pub(super) fn keeps_open(job: &str) -> bool {
-    job == ADD || job == LEAVE
+    [ADD, LEAVE, ALONE].contains(&job)
 }
 
 /// Not everything is on the new disk yet.
@@ -73,6 +79,10 @@ fn refused(why: &str) -> Fail {
         "adding" => (
             "disk_add.running",
             "Files are being copied to a new hard disk already.",
+        ),
+        "alone" => (
+            "disk_add.alone",
+            "ALP-OS is still getting your ALP-Archive ready for one hard disk. Then you can add a second one.",
         ),
         "two_disks" => (
             "disk_add.two_disks",
@@ -149,6 +159,14 @@ pub(super) fn failed(id: &str, message: &str) -> Fail {
             ),
         );
     }
+    if id == ALONE {
+        return Fail::new(
+            "disk_add.alone_failed",
+            format!(
+                "ALP-OS could not go on with one hard disk: {message}. Nothing was deleted from your ALP-Archive."
+            ),
+        );
+    }
     Fail::new(
         "disk_add.failed",
         format!("The new hard disk is not used: {message}. Your ALP-Archive is as it was."),
@@ -172,6 +190,10 @@ pub(super) fn missing_fail(
     degraded: bool,
     behind: bool,
 ) -> Option<Option<Fail>> {
+    // The lost disk is out of the record: there is none to connect.
+    if rec?.goes_alone() && missing.is_empty() {
+        return Some(None);
+    }
     let a = rec?.adding.as_ref().filter(|a| copying(a))?;
     if behind {
         // Open with both, [`alert_of`] says what to connect.
@@ -227,6 +249,16 @@ pub(super) fn alert_of(adding: &Value) -> Option<Value> {
                 _ => ("action", "They are copied to it now. Keep both hard disks connected."),
             };
             ("disk_add.behind", level, format!("{newest} {then}"))
+        }
+        ("alone", why) => {
+            let first = adding["first"].as_str().unwrap_or("the hard disk that is left");
+            let (key, level, words) = match why? {
+                "no_room" => ("disk_add.alone_no_room", "action", format!("Your ALP-Archive goes on with one hard disk, and ALP-OS needs a little free space on it to finish: {first}. Delete some files; it goes on by itself.")),
+                "damaged" => ("disk_add.alone_damaged", "now", format!("A file on {first} cannot be read, and there is no second copy. Save your most important files somewhere else now, then look at Settings > Backup Disk.")),
+                "new_disk" | "other" => ("disk_add.alone_stopped", "action", "ALP-OS could not finish getting your ALP-Archive ready for one hard disk. It tries again in an hour; you can try now in Settings > Backup Disk. If new photos are not saved, restart ALP-OS.".into()),
+                _ => return None,
+            };
+            (key, level, words)
         }
         ("away", _) => (
             "disk_add.unplugged",
@@ -535,7 +567,52 @@ impl Live {
         }
         self.disk_add_free()?;
         diskadd::may_leave().map_err(|e| failed(LEAVE, e))?;
-        let job = Job::start(LEAVE, "reopening", "Going back to one hard disk…", None);
+        self.to_one_disk(LEAVE, "Going back to one hard disk…", || {
+            diskadd::leave()?;
+            diskadd::reopen();
+            if archive::is_open() {
+                diskadd::left()
+            } else {
+                Err(NOT_OPEN.into())
+            }
+        })
+    }
+
+    pub(super) fn disk_alone(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        let pw = password_field(req)?;
+        self.check_password(&pw)?;
+        if let Some(why) = diskadd::refusal_now() {
+            return Err(refused(why));
+        }
+        let b = body(req)?;
+        let lost = field(&b, "lost")?.as_str().unwrap_or("").to_string();
+        // Another disk may have broken since the screen asked.
+        if diskadd::replaces_part_now().is_none_or(|p| p != lost) {
+            return Err(Fail::new(
+                "disk_add.disks_changed",
+                "The hard disks of your ALP-Archive changed meanwhile. Nothing was done. Please look at them again.",
+            ));
+        }
+        self.disk_add_free()?;
+        self.to_one_disk(ALONE, "Going on with one hard disk…", move || {
+            diskadd::alone(&lost)?;
+            diskadd::reopen();
+            if archive::is_open() && !pool::is_degraded() {
+                Ok(())
+            } else {
+                Err(NOT_OPEN.into())
+            }
+        })
+    }
+
+    /// The job `id`: `work` writes the record and opens the archive again.
+    fn to_one_disk(
+        self: &Arc<Self>,
+        id: &'static str,
+        words: &str,
+        work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<Response, Fail> {
+        let job = Job::start(id, "reopening", words, None);
         {
             let mut j = lock(&self.archive_job);
             if Job::running(&j) {
@@ -545,18 +622,8 @@ impl Live {
         }
         let me = Arc::clone(self);
         std::thread::spawn(move || {
-            let res = me.drive(LEAVE, |_| {
-                diskadd::leave().map_err(|e| job::End::failed(diskadd::CODE, "reopening", e))?;
-                diskadd::reopen();
-                if archive::is_open() {
-                    diskadd::left().map_err(|e| job::End::failed(diskadd::CODE, "reopening", e))
-                } else {
-                    Err(job::End::failed(
-                        diskadd::CODE,
-                        "reopening",
-                        "restart ALP-OS to open your ALP-Archive".to_string(),
-                    ))
-                }
+            let res = me.drive(id, |_| {
+                work().map_err(|e| job::End::failed(diskadd::CODE, "reopening", e))
             });
             me.finish(&res);
         });
@@ -752,6 +819,15 @@ mod tests {
         assert_eq!(missing_fail(None, &new, true, false), None);
         let r = joining(AddStep::Check);
         assert_eq!(missing_fail(Some(&r), &new, true, false), None);
+        // Going on alone: the lost disk is not one to connect any more, but
+        // the good one is.
+        let r = Record {
+            members: vec!["a".into()],
+            names: vec!["Old".into()],
+            ..joining(AddStep::Alone)
+        };
+        assert_eq!(missing_fail(Some(&r), &[], true, false), Some(None));
+        assert_eq!(missing_fail(Some(&r), &["Old".into()], true, false), None);
         // One that replaces a broken disk: there is no way back to it.
         let r = joining(AddStep::Replace);
         assert_eq!(holds_all(Some(&r)), ["Old"]);
@@ -789,7 +865,13 @@ mod tests {
     /// Every reason of [`diskadd::refusal`] that has words of its own.
     #[test]
     fn a_refused_replacement_says_what_to_do() {
-        for why in ["connected_again", "older_copy", "copy_unknown", "two_disks"] {
+        for why in [
+            "alone",
+            "connected_again",
+            "older_copy",
+            "copy_unknown",
+            "two_disks",
+        ] {
             let f = refused(why);
             assert_eq!(f.key, format!("disk_add.{why}"));
         }
@@ -826,6 +908,16 @@ mod tests {
         ] {
             assert!(a(ok, Value::Null).is_none(), "{ok}");
         }
+        // One copy only, and no new disk: never the words of a second one.
+        for why in ["no_room", "damaged", "other", "new_disk"] {
+            let v = json!({"state": "alone", "why": why, "disk": "Broken", "first": "Good"});
+            let said = alert_of(&v).unwrap().to_string();
+            assert!(said.contains("disk_add.alone_"), "{said}");
+            assert!(!said.contains("safe") && !said.contains("new hard disk"));
+            assert!(!said.contains("Broken"), "{said}");
+        }
+        assert!(a("alone", Value::Null).is_none());
+        assert!(a("alone", json!("closed")).is_none());
         assert!(a("paused", json!("busy")).is_none());
         assert!(a("leaving", json!("work")).is_none());
         assert!(alert_of(&Value::Null).is_none());

@@ -978,6 +978,7 @@ mod tests {
         assert!(waits_for_copy(&at(add(AddStep::Copy))));
         assert!(waits_for_copy(&at(add(AddStep::Leave))));
         assert!(waits_for_copy(&at(add(AddStep::Replace))));
+        assert!(waits_for_copy(&at(add(AddStep::Alone))));
         assert!(!waits_for_copy(&at(add(AddStep::Check))));
         assert!(!waits_for_copy(&at(None)));
         assert!(stands_back(&at(add(AddStep::Copy)), false));

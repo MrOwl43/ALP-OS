@@ -103,6 +103,9 @@ pub enum AddStep {
     /// (or about to be), and not everything is on it yet. The members are the
     /// disk that has everything and this one.
     Replace,
+    /// The person goes on with one disk (ADR 0068): this one, a mirror's
+    /// broken or missing disk, is out for good. It is never opened again.
+    Alone,
 }
 
 impl AddStep {
@@ -112,6 +115,7 @@ impl AddStep {
             AddStep::Check => "check",
             AddStep::Leave => "leave",
             AddStep::Replace => "replace",
+            AddStep::Alone => "alone",
         }
     }
 }
@@ -139,6 +143,7 @@ impl Adding {
             AddStep::Check,
             AddStep::Leave,
             AddStep::Replace,
+            AddStep::Alone,
         ]
         .into_iter()
         .find(|s| Some(s.name()) == t.get("step").and_then(toml::Value::as_str))?;
@@ -163,6 +168,13 @@ impl Record {
         self.adding
             .as_ref()
             .is_some_and(|a| a.step == AddStep::Replace)
+    }
+
+    /// Does the archive go on with one disk of a mirror?
+    pub fn goes_alone(&self) -> bool {
+        self.adding
+            .as_ref()
+            .is_some_and(|a| a.step == AddStep::Alone)
     }
 
     /// Does only the first disk have everything: a second one joins, or a
@@ -195,9 +207,16 @@ impl Record {
                 *n = a.replaces.clone().unwrap_or_default();
             }
         }
+        // For an ALP-OS from before: a mirror with a disk missing, too.
+        let mut profile = self.data_profile.clone();
+        if let Some(a) = self.adding.as_ref().filter(|_| self.goes_alone()) {
+            names = vec![self.name(0), a.name.clone()];
+            members.push(REPLACED.into());
+            profile = "raid1".into();
+        }
         t.insert("format_version".into(), 1.into());
         t.insert("fs_uuid".into(), self.fs_uuid.clone().into());
-        t.insert("data_profile".into(), self.data_profile.clone().into());
+        t.insert("data_profile".into(), profile.into());
         t.insert(
             "members".into(),
             toml::Value::Array(members.into_iter().map(Into::into).collect()),
@@ -269,12 +288,22 @@ impl Record {
             }
             adding = Some(a);
         }
+        let mut data_profile = t.get("data_profile")?.as_str()?.to_string();
+        if let Some(a) = adding.take_if(|a| a.step == AddStep::Alone)
+            && members.len() == 2
+            && lost == 0
+        {
+            members.truncate(1);
+            names.truncate(1);
+            data_profile = "single".into();
+            adding = Some(a);
+        }
         Some(Self {
             encrypted,
             lost,
             adding,
             fs_uuid: t.get("fs_uuid")?.as_str()?.to_string(),
-            data_profile: t.get("data_profile")?.as_str()?.to_string(),
+            data_profile,
             members,
             names,
         })
@@ -453,13 +482,13 @@ pub fn look_only() -> bool {
 /// because the mount does not change by itself.
 ///
 /// A pool that goes back to one disk (ADR 0058), or whose broken disk is
-/// replaced (ADR 0068), is mounted `degraded` and writable on purpose: nothing
+/// replaced or done without (ADR 0068), is mounted `degraded` and writable on purpose: nothing
 /// is missing from it.
 pub fn is_degraded() -> bool {
     record().is_some_and(|r| {
         fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
             let m = match r.adding {
-                Some(a) if matches!(a.step, AddStep::Leave | AddStep::Replace) => {
+                Some(a) if matches!(a.step, AddStep::Leave | AddStep::Replace | AddStep::Alone) => {
                     m.replace(",degraded", "")
                 }
                 _ => m,
@@ -1582,9 +1611,9 @@ fn open_recorded(rec: &Record) -> Result<Opened, String> {
 }
 
 /// Every start while a second disk joins or leaves (ADR 0058) or replaces a
-/// broken one (ADR 0068). The first disk has everything, so only that one is
-/// waited for in full; a new disk that is away, slow or broken never keeps
-/// the archive closed.
+/// broken one (ADR 0068), or the archive goes on without one. The first disk
+/// has everything, so only that one is waited for in full; a new disk that is
+/// away, slow or broken never keeps the archive closed.
 fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
     let first = rec.members.first().ok_or("no disk in the pool's record")?;
     let nap = || std::thread::sleep(std::time::Duration::from_secs(1));
@@ -1595,7 +1624,9 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
         pool::DISKS_MISSING
     ))?;
     let key = rec.encrypted.then(|| pool_key(false)).transpose()?;
-    if !a.out {
+    // Its old disk is not looked at, whatever it says of itself.
+    let alone = a.step == AddStep::Alone;
+    if !a.out && !alone {
         // The newest files are only on the new one then ([`crate::repair`]).
         let wait = if crate::repair::noted() {
             MEMBER_WAIT_SECS
@@ -1604,7 +1635,7 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
         };
         wait_until(|| by_partuuid(&a.part).is_some(), wait, nap);
     }
-    let mut new = by_partuuid(&a.part);
+    let mut new = by_partuuid(&a.part).filter(|_| !alone);
     // Also one nobody saw: the first disk dropped out right before the power.
     let older = new
         .as_deref()
@@ -1637,7 +1668,18 @@ fn open_changing(rec: &Record, a: &Adding) -> Result<Opened, String> {
         }
         None => (rec, a),
     };
-    let opened = if a.step == AddStep::Leave {
+    let opened = if alone {
+        let (key, r) = (key.as_ref(), &mut System);
+        match pool::open_without(&dev, key, TOP_MNT, r) {
+            Ok(()) => Opened::Full,
+            // Only to look, as before the person chose this.
+            Err(e) => {
+                eprintln!("ALP-OS: one disk alone does not open writable: {e}");
+                pool::open_replacing(&dev, None, key, &rec.fs_uuid, TOP_MNT, r)
+                    .map_err(|e| e.to_string())?
+            }
+        }
+    } else if a.step == AddStep::Leave {
         pool::open_without(&dev, key.as_ref(), TOP_MNT, &mut System).map_err(|e| e.to_string())?;
         if !a.out {
             let mut rec = rec.clone();
@@ -2681,6 +2723,35 @@ mod tests {
         rec.members.pop();
         rec.names.pop();
         let odd = rec.to_toml() + "\n[adding]\npart = \"cc\"\nstep = \"replace\"\n";
+        assert_eq!(Record::from_toml(&odd), Some(rec));
+    }
+
+    /// Going on with one disk: after a restart the lost one is no member any
+    /// more, and an ALP-OS from before opens the good one only to look.
+    #[test]
+    fn the_lost_disk_is_out_of_the_record_for_good() {
+        let mut rec = mirror();
+        rec.members.pop();
+        rec.names.pop();
+        rec.data_profile = "single".into();
+        rec.adding = Some(Adding {
+            part: "bb".into(),
+            name: "SanDisk (31 GB)".into(),
+            step: AddStep::Alone,
+            missed: false,
+            replaces: None,
+            out: false,
+        });
+        let text = rec.to_toml();
+        assert_eq!(Record::from_toml(&text), Some(rec.clone()));
+        assert_eq!((rec.can_lose(), rec.safety()), (0, ("one_disk", false)));
+        let old = Record::from_toml(&text.replace("\"alone\"", "\"unheard of\"")).unwrap();
+        assert_eq!(old.members, ["aa", "replaced"]);
+        assert_eq!(old.names, ["WDC (500 GB)", "SanDisk (31 GB)"]);
+        assert_eq!((old.adding.as_ref(), old.can_lose()), (None, 1));
+        // Nonsense changes nothing.
+        rec.adding = None;
+        let odd = rec.to_toml() + "\n[adding]\npart = \"cc\"\nstep = \"alone\"\n";
         assert_eq!(Record::from_toml(&odd), Some(rec));
     }
 

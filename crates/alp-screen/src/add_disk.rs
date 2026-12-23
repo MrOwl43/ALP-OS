@@ -54,6 +54,11 @@ pub struct AddDisk {
     why: style::Note,
     offer_row: adw::ActionRow,
     add: gtk4::Button,
+    /// "Go on with one hard disk": its row, and its button while a new disk
+    /// that fails is being put in.
+    alone_row: adw::ActionRow,
+    alone: gtk4::Button,
+    lost: RefCell<Option<(String, Value)>>,
     replaces: RefCell<Option<String>>,
     keep: gtk4::Label,
     choose: gtk4::Button,
@@ -104,6 +109,16 @@ impl AddDisk {
         add.set_valign(gtk4::Align::Center);
         row.add_suffix(&add);
         offer.add(&row);
+        let alone_row = crate::icon_row(&ctx.t("alone.row.t"), "alp:exthdd", Tone::Blue);
+        alone_row.set_subtitle(&ctx.t("alone.row.d"));
+        alone_row.set_subtitle_lines(0);
+        let go_alone = gtk4::Button::builder()
+            .label(ctx.t("alone.go"))
+            .valign(gtk4::Align::Center)
+            .build();
+        alone_row.add_suffix(&go_alone);
+        alone_row.set_visible(false);
+        offer.add(&alone_row);
         offer.set_visible(false);
         let refused = adw::PreferencesGroup::new();
         let why = style::Note::new("warn", "");
@@ -128,6 +143,10 @@ impl AddDisk {
             .label(ctx.t("replace.another"))
             .css_classes(["pill"])
             .build();
+        let alone = gtk4::Button::builder()
+            .label(ctx.t("alone.go"))
+            .css_classes(["pill"])
+            .build();
         let leave = gtk4::Button::builder()
             .label(ctx.t("add.leave"))
             .css_classes(["pill"])
@@ -140,6 +159,7 @@ impl AddDisk {
         let buttons = gtk4::Box::builder().spacing(style::px(8)).build();
         buttons.append(&retry);
         buttons.append(&choose);
+        buttons.append(&alone);
         buttons.append(&leave);
         let col = column(8);
         col.add_css_class("one-card");
@@ -164,6 +184,9 @@ impl AddDisk {
             why,
             offer_row: row,
             add: add.clone(),
+            alone_row,
+            alone: alone.clone(),
+            lost: RefCell::new(None),
             replaces: RefCell::new(None),
             keep,
             choose: choose.clone(),
@@ -183,6 +206,10 @@ impl AddDisk {
         choose.connect_clicked(move |_| m.open());
         let m = me.clone();
         leave.connect_clicked(move |b| m.go_back(b));
+        for b in [go_alone, alone] {
+            let m = me.clone();
+            b.connect_clicked(move |b| m.go_alone(b));
+        }
         let m = me.clone();
         retry.connect_clicked(move |b| {
             b.set_sensitive(false);
@@ -210,6 +237,10 @@ impl AddDisk {
         self.refused.set_visible(why.is_some());
         self.why.set(&why.unwrap_or_default());
         self.name_offer(view::replaces(&w["archive"]));
+        let lost = view::alone(w);
+        self.alone_row.set_visible(lost.is_some());
+        self.alone.set_visible(lost.is_some());
+        *self.lost.borrow_mut() = lost;
         let p = view::progress(&self.ctx.texts, w);
         if *self.last.borrow() == p {
             return;
@@ -277,30 +308,56 @@ impl AddDisk {
     /// "Go back to one hard disk": what it means, then the password.
     fn go_back(self: &Rc<Self>, from: &gtk4::Button) {
         let (disk, first) = self.names.borrow().clone();
-        let ctx = &self.ctx;
-        let d = adw::AlertDialog::new(
-            Some(&ctx.t("add.leave.pw")),
-            Some(&ctx.fill("add.leave.q", &[("first", &first), ("disk", &disk)])),
+        let said = self
+            .ctx
+            .fill("add.leave.q", &[("first", &first), ("disk", &disk)]);
+        self.ask(
+            from,
+            "add.leave",
+            &said,
+            "live/archive/disk/add/leave",
+            json!({}),
         );
+    }
+
+    /// "Go on with one hard disk for now".
+    fn go_alone(self: &Rc<Self>, from: &gtk4::Button) {
+        let Some((old, body)) = self.lost.borrow().clone() else {
+            return;
+        };
+        let said = self.ctx.fill("alone.q", &[("old", &old)]);
+        self.ask(from, "alone.go", &said, "live/archive/disk/alone", body);
+    }
+
+    /// What it means (`said`), then the password, then alpd. `go`: the key of
+    /// the button; its question is `<go>.pw`.
+    fn ask(
+        self: &Rc<Self>,
+        from: &gtk4::Button,
+        go: &'static str,
+        said: &str,
+        path: &'static str,
+        body: Value,
+    ) {
+        let ctx = &self.ctx;
+        let d = adw::AlertDialog::new(Some(&ctx.t(&format!("{go}.pw"))), Some(said));
         d.add_response("cancel", &ctx.t("common.cancel"));
-        d.add_response("go", &ctx.t("add.leave"));
+        d.add_response("go", &ctx.t(go));
         d.set_default_response(Some("cancel"));
         d.set_close_response("cancel");
         let (me, parent) = (self.clone(), from.clone());
         d.connect_response(Some("go"), move |_, _| {
-            let c = me.ctx.clone();
-            dialogs::ask_password(&me.ctx, &parent, "add.leave", move |pw| {
+            let (c, body) = (me.ctx.clone(), body.clone());
+            dialogs::ask_password(&me.ctx, &parent, go, move |pw| {
                 let c2 = c.clone();
-                c.post(
-                    "live/archive/disk/add/leave",
-                    json!({"password": pw.as_str()}),
-                    move |r| {
-                        if let Err(e) = r {
-                            c2.fail(&e);
-                        }
-                        c2.refresh();
-                    },
-                );
+                let mut body = body.clone();
+                body["password"] = json!(pw.as_str());
+                c.post(path, body, move |r| {
+                    if let Err(e) = r {
+                        c2.fail(&e);
+                    }
+                    c2.refresh();
+                });
             });
         });
         d.present(Some(from));

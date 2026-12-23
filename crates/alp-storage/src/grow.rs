@@ -69,6 +69,10 @@ pub struct Kept {
     pub one_room: u64,
     /// Room set aside as `raid1`.
     pub both_room: u64,
+    /// Room for metadata that is not kept twice on one disk: as `raid1`, or
+    /// once (a mirror that is written to with a disk missing sets that
+    /// aside).
+    pub meta_left: u64,
 }
 
 impl Kept {
@@ -81,9 +85,9 @@ impl Kept {
         self.one_room == 0 && self.both_room > 0
     }
 
-    /// Nothing is kept as `raid1` any more.
+    /// Nothing is kept as `raid1` any more, and the metadata twice.
     pub fn single(&self) -> bool {
-        self.both_room == 0 && self.one_room > 0
+        self.both_room == 0 && self.one_room > 0 && self.meta_left == 0
     }
 
     /// `df` calls everything `raid1` while a disk is replaced. Of `taken`
@@ -146,6 +150,9 @@ pub fn parse_kept(text: &str) -> Option<Kept> {
         } else {
             k.one += used;
             k.one_room += total;
+        }
+        if kind != "Data" && !profile.eq_ignore_ascii_case("dup") {
+            k.meta_left += total;
         }
     }
     (kinds >= 2).then_some(k)
@@ -358,27 +365,20 @@ pub fn balance(mnt: &str, r: &mut dyn Run) -> Option<Balance> {
 pub enum Way {
     /// One disk to two copies on two disks.
     Both,
-    /// Back to one disk: one copy of the files, two of the metadata
-    /// (ADR 0055), as a new archive on one disk has it.
+    /// Back to one disk ([`to_one`]).
     One,
     /// From a disk that is gone to a new one ([`move_off`]).
     Replace,
 }
 
-/// `btrfs balance` with what is left to convert (`soft` skips what is done,
-/// so it can be started again at any time).
-pub fn start_args(way: Way, background: bool, mnt: &str) -> Vec<String> {
+/// `btrfs balance` with what is not on both disks yet (`soft` skips what is
+/// done, so it can be started again at any time).
+pub fn start_args(background: bool, mnt: &str) -> Vec<String> {
     let mut a = owned(&["balance", "start"]);
     if background {
         a.push("--bg".into());
     }
-    a.extend(match way {
-        // The last step of a replacement: what was written while the new disk
-        // had not joined yet.
-        Way::Both | Way::Replace => owned(&["-dconvert=raid1,soft", "-mconvert=raid1,soft"]),
-        // Fewer copies than now: btrfs wants to hear that it is meant.
-        Way::One => owned(&["-f", "-dconvert=single,soft", "-mconvert=dup,soft"]),
-    });
+    a.extend(owned(&["-dconvert=raid1,soft", "-mconvert=raid1,soft"]));
     a.push(mnt.into());
     a
 }
@@ -457,17 +457,60 @@ pub fn move_off(mnt: &str, ids: &[u64], r: &mut dyn Run) -> Result<bool> {
     unreadable.map_or(Ok(true), Err)
 }
 
+/// Back to one disk: one copy of the files, two of the metadata (ADR 0055),
+/// as a new archive on one disk has it. Can be started again at any time.
+///
+/// The metadata first and alone, and only with room for its second copy: in
+/// one go, the files took the last piece on an almost full disk, the metadata
+/// found none, and btrfs made the pool read-only (kernel 7.0, 1 and 3 GB
+/// disks, twelve times of twelve).
+///
+/// `Ok(false)`: paused.
+pub fn to_one(mnt: &str, first: &str, r: &mut dyn Run) -> Result<bool> {
+    for step in ["-mconvert=dup,soft", "-dconvert=single,soft"] {
+        let left = kept(mnt, r)?.meta_left;
+        let want = |size: u64| match left {
+            0 => room_to_work(size),
+            // On a small disk a piece is a tenth of it, twice for metadata.
+            n => (3 * GIB).min(size / 10 * 3) + n,
+        };
+        if !room_for(mnt, first, want, r)? {
+            return Err(HwError {
+                code: CODE,
+                detail: "No space left to work on the first disk".into(),
+            });
+        }
+        // `-f`: fewer copies than now, btrfs wants to hear that it is meant.
+        let out = r.run(
+            "btrfs",
+            &owned(&["balance", "start", "-f", step, mnt]),
+            None,
+        );
+        if by_user(&out) {
+            return Ok(false);
+        }
+        if !out.ok {
+            return Err(failed("btrfs balance start", &out));
+        }
+    }
+    Ok(true)
+}
+
 /// Is there room to work in on the disk that holds everything? A disk that
 /// was full once has none, though files were deleted since: half empty
 /// pieces are packed first.
 pub fn make_room(mnt: &str, first: &str, r: &mut dyn Run) -> Result<bool> {
+    room_for(mnt, first, room_to_work, r)
+}
+
+fn room_for(mnt: &str, first: &str, want: impl Fn(u64) -> u64, r: &mut dyn Run) -> Result<bool> {
     let room = |r: &mut dyn Run| -> Result<bool> {
         let list = usage(mnt, r)?;
         let d = at(&list, first).ok_or_else(|| HwError {
             code: CODE,
             detail: "the archive's disk was not found".into(),
         })?;
-        Ok(d.size - d.taken >= room_to_work(d.size))
+        Ok(d.size - d.taken >= want(d.size))
     };
     if room(r)? {
         return Ok(true);
@@ -482,7 +525,7 @@ pub fn make_room(mnt: &str, first: &str, r: &mut dyn Run) -> Result<bool> {
 /// Start the conversion and pause it at once: from here on every new file
 /// goes to both disks, and the copying itself waits.
 pub fn hold(mnt: &str, r: &mut dyn Run) -> Result<()> {
-    let out = r.run("btrfs", &start_args(Way::Both, true, mnt), None);
+    let out = r.run("btrfs", &start_args(true, mnt), None);
     if !out.ok {
         return Err(failed("btrfs balance start", &out));
     }
@@ -740,6 +783,9 @@ mod tests {
         let one = "Data, single: total=1, used=1\nSystem, DUP: total=1, used=1\n\
                    Metadata, DUP: total=1, used=1\n";
         assert!(parse_kept(one).unwrap().single());
+        // Written while a disk was missing: some of the metadata once.
+        let once = format!("{one}Metadata, single: total=1, used=1\n");
+        assert!(!parse_kept(&once).unwrap().single());
         // Words nobody expected decide nothing.
         assert_eq!(parse_kept(""), None);
         assert_eq!(parse_kept("Data, single: total=x, used=1"), None);
@@ -754,6 +800,7 @@ mod tests {
             one: 0,
             one_room: GIB,
             both_room: GIB,
+            meta_left: 0,
         };
         assert!(!k.mirrored());
         assert_eq!(k.percent(), 99);
@@ -838,6 +885,7 @@ mod tests {
                 one: 1,
                 one_room: 1,
                 both_room: 1,
+                meta_left: 0,
             },
             balance,
             here: true,
@@ -854,6 +902,7 @@ mod tests {
         one: 0,
         one_room: 0,
         both_room: 1,
+        meta_left: 0,
     };
 
     #[test]
@@ -1126,6 +1175,65 @@ mod tests {
         }
     }
 
+    /// A disk of 100 GiB, half converted: `free` GiB untouched, 4 GiB of
+    /// metadata as `raid1` until it is converted.
+    struct Back {
+        free: u64,
+        pause: bool,
+        seen: Vec<String>,
+    }
+
+    impl Run for Back {
+        fn run(&mut self, _: &str, args: &[String], _: Option<&[u8]>) -> Out {
+            let meta = !self.seen.iter().any(|s| s.starts_with("-m"));
+            let mut stderr = "";
+            let stdout = match args[1].as_str() {
+                "df" => format!(
+                    "Data, RAID1: total={GIB}, used=1\nMetadata, {}: total={}, used=1\n",
+                    if meta { "RAID1" } else { "DUP" },
+                    4 * GIB
+                ),
+                "usage" => format!(
+                    "/dev/a, ID: 1\n   Device size: {}\n   Data,RAID1: {}\n   Unallocated: {}\n",
+                    100 * GIB,
+                    (100 - self.free) * GIB,
+                    self.free * GIB
+                ),
+                _ => {
+                    self.seen.push(args[args.len() - 2].clone());
+                    stderr = if self.pause { "paused by user" } else { "" };
+                    String::new()
+                }
+            };
+            Out {
+                ok: true,
+                code: Some(0),
+                stdout,
+                stderr: stderr.into(),
+            }
+        }
+    }
+
+    #[test]
+    fn back_to_one_disk_the_metadata_goes_first_and_only_with_room_for_it() {
+        let go = |free, pause| {
+            let mut r = Back {
+                free,
+                pause,
+                seen: Vec::new(),
+            };
+            let how = to_one("/m", "/dev/a", &mut r).map_err(|e| e.detail);
+            (how, r.seen)
+        };
+        let (meta, data) = ("-mconvert=dup,soft", "-dconvert=single,soft");
+        assert_eq!(go(7, false), (Ok(true), vec![meta.into(), data.into()]));
+        assert_eq!(go(7, true), (Ok(false), vec![meta.into()]));
+        // 3 to work in is not enough: the metadata needs 4 more.
+        let (how, seen) = go(6, false);
+        assert!(how.unwrap_err().contains("No space left"));
+        assert_eq!(seen, ["-dusage=60,limit=..10"]);
+    }
+
     #[test]
     fn a_disk_that_btrfs_does_not_count_yet_joins() {
         let f = Facts {
@@ -1192,6 +1300,7 @@ mod tests {
             one: 1,
             one_room: 1,
             both_room: 0,
+            meta_left: 0,
         };
         assert_eq!(next(Facts { kept: single, ..f }), Step::Finish);
         assert_eq!(
