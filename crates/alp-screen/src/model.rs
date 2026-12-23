@@ -2045,6 +2045,8 @@ pub mod bar {
         pub level: Level,
         /// "alpha 0.2.8" from the release name.
         pub version: Option<String>,
+        /// The status window is on (demo 0.36): the bar has no bell then.
+        pub status_window: bool,
     }
 
     impl Bar {
@@ -2119,6 +2121,7 @@ pub mod bar {
                 free_bytes: ar["free_bytes"].as_u64().unwrap_or(0),
                 level: Level::from_wire(w["status"]["level"].as_str().unwrap_or("ok")),
                 version: version_tag(release),
+                status_window: crate::status_view::Placement::from_state(w).on,
             }
         }
     }

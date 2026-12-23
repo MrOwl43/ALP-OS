@@ -30,6 +30,8 @@ pub enum What {
     /// Reading and writing of these disks.
     Reading(Vec<String>),
     Writing(Vec<String>),
+    /// The busiest of these disks' share of busy time, 0-100 (only words).
+    Busy(Vec<String>),
 }
 
 #[derive(Clone)]
@@ -45,6 +47,13 @@ impl What {
             What::Network => (p.rate.rx_bps + p.rate.tx_bps) as f64,
             What::Reading(d) => meter::disk_speed(&p.rate, d).0 as f64,
             What::Writing(d) => meter::disk_speed(&p.rate, d).1 as f64,
+            What::Busy(d) => p
+                .rate
+                .disks
+                .iter()
+                .filter(|r| d.contains(&r.name))
+                .map(|r| f64::from(r.busy))
+                .fold(0.0, f64::max),
         }
     }
 
@@ -52,6 +61,7 @@ impl What {
     fn number(&self, p: &Point) -> String {
         match self {
             What::Cpu => format!("{:.0}", p.cpu * 100.0),
+            What::Busy(_) => format!("{:.0}", self.value(p)),
             _ => meter::speed(self.value(p) as u64),
         }
     }
@@ -62,13 +72,16 @@ impl What {
             What::Network => "spark-teal",
             What::Reading(_) => "spark-green",
             What::Writing(_) => "spark-orange",
+            What::Busy(_) => "spark-blue",
         }
     }
 }
 
 struct Shown {
-    area: glib::WeakRef<gtk4::DrawingArea>,
-    label: glib::WeakRef<gtk4::Label>,
+    /// The graph; `None` for words alone ([`words`]).
+    area: Option<glib::WeakRef<gtk4::DrawingArea>>,
+    /// The words; `None` for a graph alone ([`disk_use`]).
+    label: Option<glib::WeakRef<gtk4::Label>>,
     what: What,
     words: Rc<dyn Fn(&str) -> String>,
 }
@@ -109,18 +122,73 @@ pub fn graph(
         draw(a, cr, (f64::from(width), f64::from(height)), &points, &w);
     });
     let s = Shown {
-        area: area.downgrade(),
-        label: label.downgrade(),
+        area: Some(area.downgrade()),
+        label: Some(label.downgrade()),
         what,
         words: Rc::new(words),
     };
-    // Something is there before the first second is over.
-    match live.points.borrow().back() {
-        Some(p) => label.set_label(&(s.words)(&s.what.number(p))),
-        None => label.set_label(&(s.words)("…")),
-    }
-    live.shown.borrow_mut().push(s);
-    if !live.on.replace(true) {
+    live.show(s);
+    (area, label)
+}
+
+/// Words alone that follow the counters every second (the status window's
+/// lines): `words` gets the number as text.
+pub fn words(what: What, words: impl Fn(&str) -> String + 'static) -> gtk4::Label {
+    let label = style::text("", &[], false);
+    LIVE.with(Rc::clone).show(Shown {
+        area: None,
+        label: Some(label.downgrade()),
+        what,
+        words: Rc::new(words),
+    });
+    label
+}
+
+/// The disk window's graph (demo 0.36 "Live use"): reading in blue and
+/// writing in green on one scale, the last minute.
+pub fn disk_use(disks: Vec<String>, height: i32) -> gtk4::DrawingArea {
+    let area = gtk4::DrawingArea::builder()
+        .content_height(style::px(height))
+        .hexpand(true)
+        .css_classes(["spark", "disk-live-graph"])
+        .accessible_role(gtk4::AccessibleRole::Presentation)
+        .build();
+    let live = LIVE.with(Rc::clone);
+    let l = live.clone();
+    let (r, w) = (What::Reading(disks.clone()), What::Writing(disks));
+    area.set_draw_func(move |_, cr, width, height| {
+        let points = l.points.borrow();
+        let size = (f64::from(width), f64::from(height));
+        let top = points
+            .iter()
+            .map(|p| r.value(p).max(w.value(p)))
+            .fold(FLOOR, f64::max);
+        line(cr, size, &points, &r, top, (0.384, 0.627, 0.918));
+        line(cr, size, &points, &w, top, (0.341, 0.890, 0.537));
+    });
+    live.show(Shown {
+        area: Some(area.downgrade()),
+        label: None,
+        what: What::Cpu,
+        words: Rc::new(|n| n.to_string()),
+    });
+    area
+}
+
+impl Live {
+    fn show(self: Rc<Self>, s: Shown) {
+        // Something is there before the first second is over.
+        if let Some(l) = s.label.as_ref().and_then(|l| l.upgrade()) {
+            match self.points.borrow().back() {
+                Some(p) => l.set_label(&(s.words)(&s.what.number(p))),
+                None => l.set_label(&(s.words)("…")),
+            }
+        }
+        self.shown.borrow_mut().push(s);
+        let live = self;
+        if live.on.replace(true) {
+            return;
+        }
         glib::timeout_add_local(Duration::from_secs(1), move || {
             let go_on = live.tick();
             live.on.set(go_on);
@@ -131,22 +199,32 @@ pub fn graph(
             }
         });
     }
-    (area, label)
 }
 
 impl Live {
     /// One second on. `false`: no graph is left.
     fn tick(&self) -> bool {
-        let on_screen: Vec<(gtk4::DrawingArea, usize)> = {
+        let on_screen: Vec<(Option<gtk4::DrawingArea>, usize)> = {
             let mut shown = self.shown.borrow_mut();
-            shown.retain(|s| s.area.upgrade().is_some());
+            shown.retain(|s| match &s.area {
+                Some(a) => a.upgrade().is_some(),
+                None => s.label.as_ref().is_some_and(|l| l.upgrade().is_some()),
+            });
             if shown.is_empty() {
                 return false;
             }
             shown
                 .iter()
                 .enumerate()
-                .filter_map(|(n, s)| s.area.upgrade().filter(|a| a.is_mapped()).map(|a| (a, n)))
+                .filter_map(|(n, s)| match &s.area {
+                    Some(a) => a.upgrade().filter(|a| a.is_mapped()).map(|a| (Some(a), n)),
+                    None => s
+                        .label
+                        .as_ref()
+                        .and_then(|l| l.upgrade())
+                        .filter(|l| l.is_mapped())
+                        .map(|_| (None, n)),
+                })
                 .collect()
         };
         if on_screen.is_empty() {
@@ -177,15 +255,41 @@ impl Live {
         drop(points);
         let shown = self.shown.borrow();
         for (a, n) in on_screen {
-            a.queue_draw();
+            if let Some(a) = a {
+                a.queue_draw();
+            }
             if let Some(s) = shown.get(n)
-                && let Some(l) = s.label.upgrade()
+                && let Some(l) = s.label.as_ref().and_then(|l| l.upgrade())
             {
                 l.set_label(&(s.words)(&s.what.number(&p)));
             }
         }
         true
     }
+}
+
+/// One line of [`disk_use`] in its own colour, `top` the graph's top.
+fn line(
+    cr: &gtk4::cairo::Context,
+    (w, h): (f64, f64),
+    points: &VecDeque<Point>,
+    what: &What,
+    top: f64,
+    (r, g, b): (f64, f64, f64),
+) {
+    cr.set_source_rgba(r, g, b, 1.0);
+    cr.set_line_width(2.0);
+    cr.set_line_join(gtk4::cairo::LineJoin::Round);
+    let y = |v: f64| h - 2.0 - (v / top).clamp(0.0, 1.0) * (h - 4.0);
+    let step = w / (SHOWN - 1) as f64;
+    let v: Vec<f64> = points.iter().map(|p| what.value(p)).collect();
+    let from = w - step * v.len().saturating_sub(1) as f64;
+    cr.move_to(0.0, y(0.0));
+    cr.line_to(if v.is_empty() { w } else { from }, y(0.0));
+    for (n, v) in v.iter().enumerate() {
+        cr.line_to(from + step * n as f64, y(*v));
+    }
+    let _ = cr.stroke();
 }
 
 fn draw(

@@ -1002,6 +1002,53 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
 .pick-side listview > row { border-radius: 10px; padding: 7px 6px; min-height: 0; }
 .pick-side listview > row:hover { background-color: @a_surf2; }
 .pick-frame { border: 1px solid @a_acc; border-radius: 4px; background-color: alpha(@a_acc, 0.15); }
+
+/* The status window on Home (demo 0.36 .sbub): half-transparent, left */
+.status-win { padding: 14px 12px 12px 12px; border-radius: 16px; font-size: 0.8em;
+  background-color: alpha(@a_surf, 0.58); border: 1px solid alpha(@a_txt, 0.16);
+  box-shadow: 0 6px 22px rgba(0,0,0,0.33); color: @a_txt; }
+.status-win label { color: @a_txt; }
+.status-win .status-head { font-weight: 700; font-size: 1.08em; }
+.status-dot { min-width: 10px; min-height: 10px; border-radius: 999px; background-color: #57e389;
+  box-shadow: 0 0 0 3px alpha(#57e389, 0.22); }
+.status-dot.warn { background-color: #ffa348; box-shadow: 0 0 0 3px alpha(#ffa348, 0.22); }
+.alp button.status-min { min-width: 24px; min-height: 24px; padding: 0; border-radius: 8px; font-size: 1.1em;
+  background-color: alpha(@a_txt, 0.14); color: @a_txt; }
+.alp button.status-item { padding: 6px 4px; border-radius: 8px; background: none; min-height: 0; }
+.alp button.status-item:hover { background-color: alpha(@a_txt, 0.1); }
+.status-item .status-sub { font-size: 0.9em; opacity: 0.85; color: @a_sub; font-weight: 400; }
+.status-item .status-bell { color: #f5c211; }
+.status-info { border-top: 1px solid alpha(@a_txt, 0.14); padding-top: 4px; }
+.status-info .status-key { color: @a_sub; }
+.status-info .status-val { font-weight: 600; font-size: 1.1em; }
+.status-info image { color: @a_sub; }
+.green-dot { min-width: 10px; min-height: 10px; border-radius: 999px; background-color: #33d17a;
+  box-shadow: 0 0 0 3px alpha(#33d17a, 0.25); }
+.alp button.status-pill { min-width: 46px; min-height: 46px; padding: 0; border-radius: 22px;
+  background-color: alpha(@a_surf, 0.58); border: 1px solid alpha(@a_txt, 0.16);
+  box-shadow: 0 6px 22px rgba(0,0,0,0.33); color: @a_txt; }
+.status-pill .green-dot { margin: 7px; }
+
+/* Settings > Display, where an information item stands (demo .locg) */
+.alp button.place-btn { padding: 7px 12px; min-height: 0; }
+.alp button.place-btn:checked { background-color: #3584e4; color: #ffffff; }
+.alp button.place-btn:not(:checked) label, .alp button.plain-txt label { color: @a_txt; }
+
+/* Settings > Mouse and touchpad: the "Try it" box (demo .scrolltry) */
+.scroll-try { background-color: @a_surf; border-radius: 12px; border: 1px solid @a_line; }
+.scroll-try label { margin: 4px 16px; }
+
+/* The disk window's "Live use" (demo .dlive) */
+.disk-live { margin-top: 12px; padding: 14px 16px; border-radius: 14px; background-color: @a_surf; }
+.disk-live-num { font-size: 1.25em; font-weight: 700; min-width: 4.5em; }
+.disk-live-graph { background-color: alpha(@a_txt, 0.06); border-radius: 8px; }
+
+/* Ctrl+Alt+R: the veil over the whole screen and the short message */
+.refresh-veil { background-color: rgba(0,0,0,0.8); }
+.refresh-box { min-width: 480px; background-color: @a_surf; border-radius: 16px; padding: 26px; }
+.refresh-box .dim-label { color: @a_sub; }
+.refresh-toast { background-color: @a_surf2; color: @a_txt; border-radius: 12px; padding: 12px 18px;
+  margin-bottom: 96px; box-shadow: 0 6px 22px rgba(0,0,0,0.33); }
 "#;
 
 /// Opens a done setup step again (main.rs), with the words for its

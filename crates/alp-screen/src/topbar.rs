@@ -474,7 +474,9 @@ impl TopBar {
 
         // Notifications: only on app pages; they lead into Settings, so
         // only when signed in.
-        self.errors.set_visible(has(Item::Bell));
+        // While the status window is on, its messages stand on Home and the
+        // bar has no bell (demo 0.36).
+        self.errors.set_visible(has(Item::Bell) && !b.status_window);
         self.errors.set_sensitive(open);
         self.keyboard.set_visible(has(Item::Keyboard));
         self.theme.set_visible(has(Item::Theme));

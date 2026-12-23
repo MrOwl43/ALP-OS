@@ -312,6 +312,8 @@
           if ("idle_lock_seconds" in body) W.console.idle_lock_seconds = body.idle_lock_seconds;
           if ("time_zone" in body) W.prefs.time_zone = body.time_zone;
           if ("lock_hide" in body) W.prefs.lock_hide = body.lock_hide;
+          if ("status_window" in body) W.prefs.status_window = !!body.status_window;
+          if ("info_window" in body) W.prefs.info_window = body.info_window;
           return { prefs: W.prefs };
         case "POST live/gallery/restore":   // feature restore_ask: the answer to "bring the gallery back?"
           if (!W.immich.restore_ask) throw E("restore.not_asked", "There is no gallery waiting to be brought back.", 409);

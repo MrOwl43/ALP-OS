@@ -36,11 +36,13 @@ mod phones;
 mod photos;
 mod power;
 mod quicklook;
+mod refresh;
 mod restore_page;
 mod saver;
 mod search_page;
 mod secret_page;
 mod setup;
+mod status_window;
 mod style;
 mod termwin;
 mod topbar;
@@ -115,6 +117,8 @@ struct Ui {
     gallery: Rc<photos::PhotosUi>,
     /// The 0.3 Home tiles (`home_view`).
     tiles: Rc<home3::Home3>,
+    /// The status window on the left of Home (demo 0.36).
+    status: Rc<status_window::StatusWin>,
     /// The Files page, with Import.
     files3: Rc<files3::FilesUi>,
     /// The Health page behind the Health tile.
@@ -209,6 +213,8 @@ struct SettingsUi {
     account: Rc<account::AccountUi>,
     disk: Rc<disk::DiskUi>,
     display: Rc<display::DisplayUi>,
+    /// Settings > Mouse and touchpad (demo 0.36).
+    mouse: Rc<display::mouse::MouseUi>,
     chain: Rc<chain::ChainUi>,
     adv: Rc<advanced::AdvancedUi>,
     /// Settings > Notifications and logs (0.3 S17).
@@ -601,6 +607,7 @@ fn build(app: &adw::Application) {
         .build();
     let behind = display::wallpaper::behind(&ctx, &home_all);
     behind.set_vexpand(true);
+    let status = status_window::StatusWin::new(&texts, &behind, &home_scroll);
     home_bars.append(&behind);
     home_bars.append(&style::foot_bar(lock_btn.upcast_ref()));
     stack.add_named(&home_bars, Some("home"));
@@ -660,6 +667,7 @@ fn build(app: &adw::Application) {
         gallery_why: RefCell::new(String::new()),
         gallery: gallery.clone(),
         tiles,
+        status,
         files3: files3::FilesUi::new(&ctx, {
             let s = stack.clone();
             move || s.set_visible_child_name("home")
@@ -1008,6 +1016,9 @@ fn build(app: &adw::Application) {
                 }
             }
         });
+        // A message in the status window: Notifications and logs.
+        let c = ctx.clone();
+        ui.status.set_on_notes(move || c.back_to("notes"));
     }
     {
         // The gallery window's own Home button.
@@ -1185,6 +1196,21 @@ fn build(app: &adw::Application) {
     over.set_child(Some(&shell));
     ui.set.adv.attach_windows(&over);
     ui.inst.cover_all(&over);
+    // Ctrl+Alt+R (demo 0.36): over everything else.
+    {
+        let c = ctx.clone();
+        let u = ui.clone();
+        refresh::attach(
+            &ui.texts,
+            &over,
+            move || c.refresh(),
+            move || {
+                let u = u.clone();
+                (u.open.get() && !u.in_setup.get())
+                    .then(|| Rc::new(move || u.power.start(true)) as Rc<dyn Fn()>)
+            },
+        );
+    }
     let win = adw::ApplicationWindow::builder()
         .application(app)
         .content(&over)
@@ -1205,6 +1231,10 @@ fn build(app: &adw::Application) {
             let held = |m: M| mods.contains(m);
             let other = mods.intersects(M::SUPER_MASK | M::HYPER_MASK | M::META_MASK);
             let letter = k.to_lower().to_unicode();
+            if refresh::keys(letter, held(M::CONTROL_MASK), held(M::ALT_MASK), other) {
+                refresh::press();
+                return glib::Propagation::Stop;
+            }
             if alp_screen::set::admin_shell_keys(
                 letter,
                 code,
@@ -1553,7 +1583,19 @@ fn handle(ui: &Ui, m: Msg) {
                 // Keyed on "files not encrypted", not on "no password" (UX
                 // gate 0.2.89 pass 6).
 
-                ui.tiles.show(&view, t.show);
+                let place = alp_screen::status_view::Placement::from_state(&w);
+                let elsewhere: Vec<&str> = alp_screen::status_view::ITEMS
+                    .into_iter()
+                    .filter(|i| place.in_window(i))
+                    .collect();
+                ui.tiles.show(&view, t.show, &elsewhere);
+                ui.status.show_state(
+                    &w,
+                    &view,
+                    &ui.home.title.label(),
+                    view.banner.attention || tone != Tone::Ok,
+                );
+                ui.status.show_msgs(&ui.errs.borrow().list, dialogs::now());
                 work_panel::update(&w);
                 let url = model::gallery::url(&w);
                 // Photos is always there; without a gallery yet it opens a
@@ -1587,6 +1629,7 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.set.disk.update(&w);
                 ui.set.chain.update(&w);
                 ui.set.display.update(&w, ui.local.get());
+                ui.set.mouse.update(&w);
                 show_net(&ui.set, &ui.texts, &w);
                 ui.set.net_ip.update(&w);
                 let (can_install, job) = model::install::state(&w);
@@ -1657,6 +1700,7 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Where(m) => ui.where_.handle(m),
         Msg::ErrorsChanged => {
             ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
+            ui.status.show_msgs(&ui.errs.borrow().list, dialogs::now());
             draw_alerts(ui);
             ui.msgs.changed();
             ui.log.changed();
@@ -1740,6 +1784,8 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     let disk_page = disk.page.clone();
     let display = display::DisplayUi::new(ctx);
     let display_page = display.page.clone();
+    let mouse = display::mouse::MouseUi::new(ctx);
+    let mouse_page = mouse.page.clone();
     let chain = chain::ChainUi::new(ctx);
     let chain_page = chain.page.clone();
 
@@ -1873,6 +1919,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
             "network" => &network_page,
             "sound" => &sound_page,
             "power" => &power_page,
+            "mouse" => &mouse_page,
             "about" => &about_page,
             "phones" => &phones_page,
             "password" => &password_page,
@@ -2013,6 +2060,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         account,
         disk,
         display,
+        mouse,
         chain,
         can_install: Cell::new(false),
         note,

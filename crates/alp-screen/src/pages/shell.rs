@@ -48,6 +48,7 @@ pub fn tab_icon(id: &str) -> gtk4::Image {
         "network" => ("alp:wifi", Tone::Ok),
         "sound" => ("alp:vol", Tone::Teal),
         "power" => ("alp:power", Tone::Blue),
+        "mouse" => ("alp:pc", Tone::Blue),
         "phones" => ("alp:phone", Tone::Blue),
         "password" => ("alp:pwd", Tone::Warn),
         "notes" => ("alp:bell", Tone::Blue),

@@ -55,6 +55,7 @@ pub mod slide_alt;
 pub mod slidebar;
 pub mod sound;
 pub mod start;
+pub mod status_view;
 pub mod termwindow;
 pub mod topbar_layout;
 pub mod updatecheck;

@@ -27,7 +27,7 @@ pub struct Home3 {
     /// "System information" and its three tiles.
     pub info: gtk4::Box,
     info_row: gtk4::FlowBox,
-    last: RefCell<Option<HomeView>>,
+    last: RefCell<Option<(HomeView, Vec<&'static str>)>>,
     on_go: GoHook,
 }
 
@@ -78,14 +78,31 @@ impl Home3 {
     }
 
     /// `shown`: the archive is open (else only the banner is on Home).
-    pub fn show(&self, v: &HomeView, shown: bool) {
+    /// `elsewhere`: the information items that stand in the status window
+    /// instead (Settings > Display, demo 0.36); with none left, "System
+    /// information" goes too.
+    pub fn show(&self, v: &HomeView, shown: bool, elsewhere: &[&'static str]) {
+        let info: Vec<Tile> = v
+            .info
+            .iter()
+            .filter(|t| {
+                alp_screen::status_view::item_of_tile(t.title.key)
+                    .is_none_or(|i| !elsewhere.contains(&i))
+            })
+            .cloned()
+            .collect();
         self.tiles.set_visible(shown);
-        self.info.set_visible(shown);
-        if self.last.borrow().as_ref() == Some(v) {
+        self.info.set_visible(shown && !info.is_empty());
+        let now = (v.clone(), elsewhere.to_vec());
+        if self.last.borrow().as_ref() == Some(&now) {
             return;
         }
-        *self.last.borrow_mut() = Some(v.clone());
-        for (flow, tiles) in [(&self.tiles, &v.tiles[..]), (&self.info_row, &v.info[..])] {
+        *self.last.borrow_mut() = Some(now);
+        // As many in a row as there are (demo: `repeat(n,1fr)`).
+        let n = info.len().max(1) as u32;
+        self.info_row.set_min_children_per_line(n.min(2));
+        self.info_row.set_max_children_per_line(n.min(3));
+        for (flow, tiles) in [(&self.tiles, &v.tiles[..]), (&self.info_row, &info[..])] {
             while let Some(c) = flow.first_child() {
                 flow.remove(&c);
             }
