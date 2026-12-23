@@ -22,7 +22,8 @@
 #    closed the window inside its own callback). Each time the main screen keeps the same
 #    process, never restarts, alpd answers, the unit's memory stays under
 #    its ceiling (MemoryMax set, no out-of-memory kill). After Home: no web
-#    window left. Then the archive closes (alpctl, as at shutdown) with a
+#    window left. A pop-up opened before a lock is gone after it (audit
+#    finding 12). Then the archive closes (alpctl, as at shutdown) with a
 #    service of the user running, a stray process of the user in its home
 #    and a Terminal start pressed at the same moment: the close succeeds,
 #    the home is unbound, the user's manager, sessions and processes are
@@ -137,6 +138,15 @@ for i in 1 2 3; do
     press home 8
     say "PHOTOS-HOME $i windows=$(webs '') $(facts)"
 done
+# The lock closes pop-ups (audit finding 12): one is opened, the console is
+# locked from alpd's side (as the idle lock does), then signed in again.
+press dialog 3
+say "DIALOG-OPEN $(cat "$f.status" 2>/dev/null)"
+say "LOCK $(curl --unix-socket /run/alp/api/console.sock -s -o /dev/null -w '%{http_code}' -m 20 -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8411/api/v1/live/console/lock)"
+sleep 10
+press status 3
+say "DIALOG-LOCKED $(cat "$f.status" 2>/dev/null)"
+press "signin $pw" 15
 # The Terminal's shell: its unit, the user of its bash, whether the other
 # end of its pty is held by the screen alone (the unit's own check,
 # alp-pty-check; the owner of /dev/pts/N is the unit's user, systemd gives
@@ -331,6 +341,8 @@ for i in 1 2 3; do
     expect "Terminal $i, ended by the system: no shell left, the window closed by itself, the screen the same" \
         "^SCR2 TERM-HOME $i windows=0 shells=0 terminal-window=false active=active pid=$pid restarts=$base"
 done
+expect "a pop-up is open on the signed-in screen" '^SCR2 DIALOG-OPEN .*open=true .*dialogs=1'
+expect "locking closes it" '^SCR2 DIALOG-LOCKED .*open=false .*dialogs=0'
 expect "podman's user units fail neither for the screen's user nor for the limited user" '^SCR2 PODMAN-UNITS kiosk=0 user=0 '
 expect "no program but the user's listens on 20000-29999 (its firewall ports)" '^SCR2 PORTS20K others=0$'
 expect "before the close: the home bound, the user's manager and processes running" '^SCR2 BEFORE-CLOSE home=bound manager=active procs=[1-9]'

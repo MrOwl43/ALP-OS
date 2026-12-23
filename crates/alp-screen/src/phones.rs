@@ -193,12 +193,23 @@ impl PhonesUi {
             let r = crate::icon_row(
                 &glib::markup_escape_text(&set::device_line(&line, "", &unknown)),
                 "phone-symbolic",
-                Tone::Violet,
+                if d.pair_again.is_some() {
+                    Tone::Warn
+                } else {
+                    Tone::Violet
+                },
             );
             // Paired with the app before remote access: pair again for it.
             // Signed in too (one phone, one row, ADR 0033 §17): when it
             // last backed up. Otherwise it still has to sign in.
-            let sub = if p.remote.is_some() && !d.remote {
+            // Its certificate ends (or ended): that comes first.
+            let sub = if let Some(again) = &d.pair_again {
+                t.t(if again == "ended" {
+                    "dev.again.ended"
+                } else {
+                    "dev.again.soon"
+                })
+            } else if p.remote.is_some() && !d.remote {
                 t.t("remote.repair")
             } else if d.connected {
                 let when = d

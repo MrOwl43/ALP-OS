@@ -174,6 +174,8 @@ pub struct SetupUi {
     client: Arc<Client>,
     tx: mpsc::Sender<Msg>,
     stack: gtk4::Stack,
+    /// Signed in (`Ctx::open`): new recovery words are shown only then.
+    open: Rc<Cell<bool>>,
     // Password.
     pw1: gtk4::PasswordEntry,
     pw2: gtk4::PasswordEntry,
@@ -660,6 +662,7 @@ impl SetupUi {
         client: Arc<Client>,
         tx: mpsc::Sender<Msg>,
         stack: &gtk4::Stack,
+        open: Rc<Cell<bool>>,
     ) -> Rc<Self> {
         let t = &texts;
         // 1. Password.
@@ -1576,6 +1579,8 @@ impl SetupUi {
             client,
             tx,
             stack: stack.clone(),
+            open,
+
             pw1,
             pw2,
             pw_go,
@@ -2992,6 +2997,9 @@ impl SetupUi {
     /// Settings > Password: the recovery pages, outside first-start setup.
     /// `answer` is a code just made by Replace (its words show at once).
     pub fn open_recovery(&self, answer: Option<Value>) {
+        if !self.open.get() {
+            return;
+        }
         self.standalone.set(true);
         self.rec_later_box.set_visible(true);
         self.rec_why.set_visible(false);
@@ -3035,7 +3043,7 @@ impl SetupUi {
     }
 
     /// Forget the words shown (also from the screen).
-    fn wipe_words(&self) {
+    pub fn wipe_words(&self) {
         for w in &self.rec_words {
             w.set_label("");
         }
@@ -3426,6 +3434,12 @@ impl SetupUi {
                         }
                     }
                 }
+            }
+            // Words that arrive after the lock are not shown. Nothing was
+            // replaced: the old ones work until new ones are typed back.
+            SetupMsg::RecoveryMade(Ok(_)) if !self.open.get() => {
+                self.rec_make.set_sensitive(true);
+                self.rec_note.set("");
             }
             SetupMsg::RecoveryMade(r) => {
                 self.rec_make.set_sensitive(true);

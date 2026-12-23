@@ -1296,6 +1296,11 @@ impl AdvancedUi {
     }
 
     /// This screen's reset page follows a reset that still runs.
+    /// A format to go back to after sign-in.
+    pub fn formatting(&self) -> bool {
+        self.disks.formatting()
+    }
+
     pub fn resetting(&self, w: &Value) -> bool {
         self.reset.borrow().is_some() && set::reset_running(w)
     }

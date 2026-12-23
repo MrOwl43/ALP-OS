@@ -423,7 +423,7 @@ pub const IDLE_SESSION_SECS: u64 = 60 * 24 * 3600;
 
 /// Seconds since 1970 of an ISO 8601 UTC time as the photo service writes
 /// it (`2026-10-28T10:00:00.000Z`); `None` for anything else.
-fn unix_of_iso(t: &str) -> Option<u64> {
+pub(crate) fn unix_of_iso(t: &str) -> Option<u64> {
     let b = t.as_bytes();
     if b.len() < 20
         || b[4] != b'-'

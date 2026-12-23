@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A banner shown on the lock screen when important changes occur.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::dialogs::Ctx;
@@ -13,6 +14,9 @@ pub struct LockAlert {
     ctx: Ctx,
     root: gtk4::Box,
     rows: gtk4::Box,
+    /// What the rows show (id and text): the same again changes nothing,
+    /// or every 2 s poll would take the focus and clicks away.
+    shown: RefCell<Vec<(String, String)>>,
 }
 
 impl LockAlert {
@@ -61,6 +65,7 @@ impl LockAlert {
             ctx: ctx.clone(),
             root,
             rows,
+            shown: RefCell::default(),
         })
     }
 
@@ -71,6 +76,13 @@ impl LockAlert {
 
     /// Update the banner with the given alerts.
     pub fn update(self: &Rc<Self>, alerts: &[Msg], signed_in: bool) {
+        let now: Vec<(String, String)> = alerts
+            .iter()
+            .map(|m| (m.id.clone(), m.text.clone()))
+            .collect();
+        if self.shown.replace(now.clone()) == now {
+            return;
+        }
         // Remove all existing rows.
         while let Some(child) = self.rows.first_child() {
             self.rows.remove(&child);
@@ -113,4 +125,18 @@ impl LockAlert {
         // Show or hide the banner.
         self.root.set_visible(!alerts.is_empty());
     }
+}
+
+/// Run by the display test in `lockdown.rs` (GTK stays on one thread).
+#[cfg(test)]
+pub fn the_same_rows_are_not_rebuilt(ctx: &Ctx) {
+    let alert = LockAlert::new(ctx);
+    let mut m = Msg::new("sv:1", alp_screen::set::Lv::Info, "words replaced");
+    alert.update(std::slice::from_ref(&m), true);
+    let row = alert.rows.first_child().unwrap();
+    alert.update(std::slice::from_ref(&m), true);
+    assert_eq!(alert.rows.first_child().unwrap(), row);
+    m.text = "other".into();
+    alert.update(std::slice::from_ref(&m), true);
+    assert_ne!(alert.rows.first_child().unwrap(), row);
 }

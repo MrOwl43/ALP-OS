@@ -78,10 +78,10 @@ full signed journal (beta 0.3).
 - The allowlist and the mode live in /run: `alpctl live pair write-map`
   writes them from the register before nginx starts and on every reload,
   and nginx is strict when the mode file is missing (fail closed).
-- Device certificates are valid 825 days until phones renew their own
-  (our app, 0.2.5); the allowlist decides access, so a removed phone is
-  refused whatever its certificate says. (An expired client certificate
-  makes nginx answer 400 everywhere.)
+- Device certificates end with the CA (ADR 0066; 825 days until 0.2.95);
+  the allowlist decides access, so a removed phone is refused whatever its
+  certificate says. (An expired client certificate makes nginx answer 400
+  everywhere.)
 - In compatibility mode a removed phone can still come in the temporary
   way (no certificate, the installed CA) with its Immich login: removal
   locks a phone out fully only in strict mode, and Settings says so.
