@@ -126,7 +126,7 @@ test-vm-ui:
     tests/vm/t-term-01.sh {{image}}
 
 # T-IMMICH-01 (with T-PAIR-02), T-IMMICH-02 (the gallery on a new stick),
-# T-FORMAT-01 (the format test set) and T-LIVE-03 need the photo service.
+# T-FORMAT-01 (the format test set) need the photo service; T-LIVE-03 does not.
 test-vm-immich:
     tests/vm/t-immich-01.sh {{image}}
     tests/vm/t-immich-02.sh {{image}}
@@ -185,6 +185,11 @@ test-vm-installed-d:
 # over that keeps the archive; three boots).
 test-vm-installed-e:
     tests/vm/t-screen-04.sh {{image}} plain
+
+# installed-f: T-MIRROR-01, a disk of a two-disk archive drops out and comes
+# back (ADR 0063); three boots, on a runner of its own for the same reason.
+test-vm-installed-f:
+    tests/vm/t-mirror-01.sh {{image}}
 
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
 # format) and T-LIVE-06 (read-only Files): external disks, in their own CI job.

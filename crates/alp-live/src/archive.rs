@@ -2062,12 +2062,33 @@ pub fn commit_recovery() -> Result<(), String> {
     let _one = CONF_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !pending.is_file() {
+    static UNSYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    swap_recovery(&pending, &dir.join(RECOVERY_CONF), &UNSYNCED, || {
+        sync_dir(&dir)
+    })
+}
+
+/// The two steps of [`commit_recovery`]. From the rename on the new words are
+/// the valid ones, so a failed sync must say that ([`crate::recovery::OLD_LEFT`]);
+/// `unsynced` lets the next try finish it.
+fn swap_recovery(
+    pending: &Path,
+    conf: &Path,
+    unsynced: &std::sync::atomic::AtomicBool,
+    sync: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if pending.is_file() {
+        fs::rename(pending, conf).map_err(|e| format!("{}: {e}", pending.display()))?;
+    } else if !unsynced.load(SeqCst) {
         return Err(crate::recovery::NO_PENDING.into());
     }
-    fs::rename(&pending, dir.join(RECOVERY_CONF))
-        .map_err(|e| format!("{}: {e}", pending.display()))?;
-    sync_dir(&dir)
+    let done = sync();
+    unsynced.store(done.is_err(), SeqCst);
+    done.map_err(|e| {
+        eprintln!("alp-live: the new recovery config is not on the disk for sure yet: {e}");
+        crate::recovery::OLD_LEFT.into()
+    })
 }
 
 /// Forget a pending recovery config (cancel, timeout, or a stale one after
@@ -2383,24 +2404,34 @@ pub fn encrypt_cleanup() -> Result<(), String> {
     if fs::symlink_metadata(&plain).is_ok_and(|m| m.is_dir()) {
         // Once more, now through the remounted encrypted archive (not the
         // page cache of the copy): every file the same, then delete.
-        let (mut files, mut dirs, mut other) = (Vec::new(), Vec::new(), Vec::new());
-        walk(&plain, Path::new(""), &mut files, &mut dirs, &mut other)
-            .map_err(|e| e.to_string())?;
-        for f in &files {
-            let a = file_sha256(&plain.join(f)).map_err(|e| e.to_string())?;
-            let b = file_sha256(&Path::new(FILES_MNT).join(f))
-                .map_err(|e| format!("{}: {e}; the open copy was kept", f.display()))?;
-            if a != b {
-                return Err(format!(
-                    "{} differs in the encrypted archive; the open copy was kept",
-                    f.display()
-                ));
-            }
-        }
+        same_files(&plain, Path::new(FILES_MNT))?;
         fs::remove_dir_all(&plain).map_err(|e| e.to_string())?;
     }
     let _ = fs::remove_file(dir.join(PLAIN_ID));
     sync_dir(&dir)
+}
+
+/// Is every file of the open copy `plain` the same in `encrypted`?
+fn same_files(plain: &Path, encrypted: &Path) -> Result<(), String> {
+    let (mut files, mut dirs, mut other) = (Vec::new(), Vec::new(), Vec::new());
+    walk(plain, Path::new(""), &mut files, &mut dirs, &mut other).map_err(|e| e.to_string())?;
+    for f in &files {
+        // Immich rewrites these marker files at every start, so they
+        // always differ by now; they hold no photo.
+        if f.file_name().is_some_and(|n| n == ".immich") {
+            continue;
+        }
+        let a = file_sha256(&plain.join(f)).map_err(|e| e.to_string())?;
+        let b = file_sha256(&encrypted.join(f))
+            .map_err(|e| format!("{}: {e}; the open copy was kept", f.display()))?;
+        if a != b {
+            return Err(format!(
+                "{} differs in the encrypted archive; the open copy was kept",
+                f.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Is level 3 settled: the ALP password reopens this archive from another
@@ -3658,7 +3689,6 @@ pub fn sfdisk_plan_for(dev: &str, disk_bytes: u64, linux: bool) -> (Vec<String>,
     (args, script)
 }
 
-/// Something of this disk is mounted (never erase it then).
 /// The disk or one of its partitions is held by another block device (an
 /// open LUKS mapping, RAID or LVM): an open pool disk shows no mount of its
 /// own, only this (a mirror's second disk included).
@@ -3672,15 +3702,29 @@ pub(crate) fn disk_held(disk: &str) -> bool {
         })
 }
 
+/// Something of this disk is mounted (never erase it then).
 pub(crate) fn disk_in_use(disk: &str) -> bool {
     let dev = format!("/dev/{disk}");
-    fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
-        m.lines().any(|l| {
-            l.split(" - ")
-                .nth(1)
-                .and_then(|r| r.split_whitespace().nth(1))
-                .is_some_and(|src| src.starts_with(&dev))
+    btrfs_uses(Path::new("/sys/fs/btrfs"), disk)
+        || fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
+            m.lines().any(|l| {
+                l.split(" - ")
+                    .nth(1)
+                    .and_then(|r| r.split_whitespace().nth(1))
+                    .is_some_and(|src| src.starts_with(&dev))
+            })
         })
+}
+
+/// Is the disk part of a mounted btrfs? The mount list names only one disk of
+/// several, and a file system can outlive its archive's mount (a bind mount
+/// of the photo service that is still in use).
+fn btrfs_uses(sys: &Path, disk: &str) -> bool {
+    fs::read_dir(sys).is_ok_and(|r| {
+        r.flatten()
+            .filter_map(|fs_dir| fs::read_dir(fs_dir.path().join("devices")).ok())
+            .flat_map(|devs| devs.flatten())
+            .any(|d| d.file_name().to_string_lossy().starts_with(disk))
     })
 }
 
@@ -3909,10 +3953,12 @@ pub fn cli(args: &[&str]) -> i32 {
             r
         }
         ["close"] => close(),
+        // alp-pool-repair.service (ADR 0063).
+        ["repair"] => crate::repair::run(),
         ["state-mount"] => state_mount(),
         // Installed system: make the pool from the first-boot seed.
         ["create-pool"] => crate::pool::create(&mut |m| println!("{m}")).map_err(|e| e.to_string()),
-        _ => Err("usage: alpctl live archive candidates | create <PARTUUID> | create-pool | open | close | state-mount".into()),
+        _ => Err("usage: alpctl live archive candidates | create <PARTUUID> | create-pool | open | close | repair | state-mount".into()),
     };
     match res {
         Ok(()) => 0,
@@ -5112,5 +5158,60 @@ mod tests {
             ..free(10_000_000_000)
         };
         assert!(verdict(&inside, false, Some(Ok(asleep))).is_err());
+    }
+
+    fn new_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("alp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn every_disk_of_a_mounted_btrfs_is_in_use() {
+        let sys = new_dir("btrfs-sys");
+        for f in ["features", "11-22/devices/sdb1", "11-22/devices/sdc1"] {
+            std::fs::create_dir_all(sys.join(f)).unwrap();
+        }
+        assert!(super::btrfs_uses(&sys, "sdb") && super::btrfs_uses(&sys, "sdc"));
+        assert!(!super::btrfs_uses(&sys, "sda"));
+        assert!(!super::btrfs_uses(&sys.join("none"), "sdb"));
+    }
+
+    #[test]
+    fn swapped_recovery_words_are_never_called_the_old_ones() {
+        use crate::recovery::{NO_PENDING, OLD_LEFT};
+        let d = new_dir("swap");
+        let (p, c) = (d.join("pending"), d.join("conf"));
+        let unsynced = std::sync::atomic::AtomicBool::new(false);
+        let run = |r: Result<(), String>| super::swap_recovery(&p, &c, &unsynced, || r);
+        assert_eq!(run(Ok(())), Err(NO_PENDING.into()));
+        std::fs::write(&c, "old").unwrap();
+        std::fs::write(&p, "new").unwrap();
+        // In place, but the disk failed to confirm it: keep the new words.
+        assert_eq!(run(Err("disk".into())), Err(OLD_LEFT.into()));
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), "new");
+        // Asked again: still never "nothing is waiting", then finished.
+        assert_eq!(run(Err("disk".into())), Err(OLD_LEFT.into()));
+        assert_eq!(run(Ok(())), Ok(()));
+        assert_eq!(run(Ok(())), Err(NO_PENDING.into()));
+    }
+
+    /// The check before the open copy of the photos is deleted.
+    #[test]
+    fn the_open_copy_goes_only_when_every_photo_is_the_same() {
+        let d = new_dir("same");
+        let (a, b) = (d.join("plain"), d.join("enc"));
+        for x in [&a, &b] {
+            std::fs::create_dir_all(x.join("upload")).unwrap();
+            std::fs::write(x.join("upload/1.jpg"), "photo").unwrap();
+        }
+        std::fs::write(a.join("upload/.immich"), "1").unwrap();
+        std::fs::write(b.join("upload/.immich"), "2").unwrap();
+        assert_eq!(super::same_files(&a, &b), Ok(()));
+        std::fs::write(b.join("upload/1.jpg"), "other").unwrap();
+        assert!(super::same_files(&a, &b).unwrap_err().contains("1.jpg"));
+        std::fs::remove_file(b.join("upload/1.jpg")).unwrap();
+        assert!(super::same_files(&a, &b).unwrap_err().contains("kept"));
     }
 }

@@ -288,6 +288,31 @@ impl ArchiveOn {
     }
 }
 
+/// Why a disk must stay plugged in now, if so (pure): `backup` (the open
+/// archive's: a mirror without encryption shows a mount on its first disk
+/// only) or `open`. `held`: an open LUKS mapping is on it, which shows no
+/// mount of the disk itself.
+pub fn in_use(mounted: bool, held: bool, archive: ArchiveOn) -> Option<&'static str> {
+    match archive {
+        ArchiveOn::Open => Some("backup"),
+        ArchiveOn::No => (mounted || held).then_some("open"),
+        ArchiveOn::Locked | ArchiveOn::Closed => (mounted || held).then_some("backup"),
+    }
+}
+
+/// [`in_use`] of the disk `name`, looked up now.
+fn in_use_now(name: &str) -> Option<&'static str> {
+    let parts = archive::partitions();
+    let mine: Vec<&Part> = parts.iter().filter(|p| p.disk == name).collect();
+    let on = ArchiveOn::of(
+        holds_archive(&mine, &archive::archive_partuuids()),
+        archive::is_open(),
+        crate::index::is_open(),
+        !crate::index::plain(),
+    );
+    in_use(archive::disk_in_use(name), archive::disk_held(name), on)
+}
+
 /// Why a disk cannot be changed now, most important first: the stick, the
 /// open archive's disk, write-protected, the archive's disk while the
 /// archive waits for the password or is closed, open (mounted). Each value
@@ -372,7 +397,6 @@ pub fn list_json() -> Value {
             let key = archive::disk_key(name);
             let mine: Vec<&Part> = parts.iter().filter(|p| p.disk == name).collect();
             let backup = holds_archive(&mine, &archive_parts);
-            let open = archive::disk_in_use(name);
             let write_protected = archive::hw_read_only(name);
             let role = match (class, backup) {
                 (Class::Stick, _) => "system",
@@ -380,7 +404,12 @@ pub fn list_json() -> Value {
                 _ => "other",
             };
             let archive = ArchiveOn::of(backup, archive_open, index_open, encrypted);
-            let lock = lock_reason(class, archive, write_protected, open);
+            let used = in_use(
+                archive::disk_in_use(name),
+                archive::disk_held(name),
+                archive,
+            );
+            let lock = lock_reason(class, archive, write_protected, used.is_some());
             let s = smart(name, &key, d.transport == DiskTransport::Usb);
             let level = health_level(s.health, backup);
             json!({
@@ -392,7 +421,7 @@ pub fn list_json() -> Value {
                 "role": role,
                 "locked": lock.is_some(),
                 "lock": lock,
-                "safe_to_remove": class == Class::External && !open,
+                "safe_to_remove": class == Class::External && used.is_none(),
                 "health": s.health,
                 "temperature_c": s.temperature_c,
                 "level": level,
@@ -496,8 +525,12 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
     if !is_external(&name) {
         return Err(fail("this is the computer's own disk or the stick".into()));
     }
-    if archive::disk_in_use(&name) {
-        return Err(fail("the disk is open; eject it in Files first".into()));
+    match in_use_now(&name) {
+        Some("backup") => {
+            return Err(fail("this disk holds your archive and is in use".into()));
+        }
+        Some(_) => return Err(fail("the disk is open; eject it in Files first".into())),
+        None => {}
     }
     let parts: Vec<Part> = archive::partitions()
         .into_iter()
@@ -574,8 +607,8 @@ pub fn eject(disk_id: &str) -> Result<(), &'static str> {
     if !is_external(&name) {
         return Err("locked");
     }
-    if archive::disk_in_use(&name) {
-        return Err("open");
+    if let Some(why) = in_use_now(&name) {
+        return Err(why);
     }
     let _ = std::process::Command::new("sync").output();
     let _ = std::process::Command::new("blockdev")
@@ -688,6 +721,22 @@ mod tests {
         let mut sd = disk("mmcblk0", DiskTransport::Other, false);
         sd.removable = true;
         assert_eq!(class_of(&sd, true), Class::Internal);
+    }
+
+    #[test]
+    fn a_disk_of_the_open_archive_stays_plugged_in() {
+        use ArchiveOn::*;
+        // Encrypted: mounted from /dev/mapper, so only held. A mirror's
+        // second disk without encryption: neither, but the archive is open.
+        assert_eq!(in_use(false, true, Open), Some("backup"));
+        assert_eq!(in_use(false, false, Open), Some("backup"));
+        // Closed with a mapping left open.
+        assert_eq!(in_use(false, true, Closed), Some("backup"));
+        assert_eq!(in_use(true, false, No), Some("open"));
+        assert_eq!(in_use(false, true, No), Some("open"));
+        for on in [No, Locked, Closed] {
+            assert_eq!(in_use(false, false, on), None);
+        }
     }
 
     #[test]

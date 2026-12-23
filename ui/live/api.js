@@ -197,7 +197,6 @@
       } catch (e) { if (e instanceof ApiError) throw e; throw new ApiError("api.unreachable", "", null, 0); }
       finally { clearTimeout(timer); }
     },
-    encryptArchive: (password) => raw("POST", "live/archive/encrypt", { password }),
     recoveryCheck: (words, passphrase) => raw("POST", "live/recovery/check", passphrase ? { recovery_key: words, passphrase } : { recovery_key: words }),
     reopenWithPassword: (partuuid, alp_password) => raw("POST", "live/archive/recover", { partuuid, alp_password }),
     recoverArchive: (partuuid, recovery_key, passphrase) => raw("POST", "live/archive/recover", passphrase ? { partuuid, recovery_key, passphrase } : { partuuid, recovery_key }),

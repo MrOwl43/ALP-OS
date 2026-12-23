@@ -1,5 +1,16 @@
 # Stream B notes: storage and keys
 
+## Three audited faults (branch M/audit-disks, 2026-12-23)
+
+- **Recovery words:** `recovery_commit` checks every member before it writes "commit"; once confirmed, an old slot that
+  cannot be removed answers `recovery.old_left` (keep the new words), and asking again finishes it (`commit_steps`).
+  The slot that goes next never counts as a working code (`going_slot`).
+- **Safe to unplug:** `disks::in_use` counts held disks and every disk of the open archive; list, eject and check use it.
+- **A mirror's disk that drops out and returns:** ADR 0063, `alp-live/src/repair.rs`, `alp-pool-repair.service`,
+  T-MIRROR-01 (CI group `installed-f`).
+- Open: a gallery database made before this keeps `chattr +C`, so a drop can leave it with two different copies that a
+  scrub cannot tell apart (ADR 0063, open points).
+
 ## Plan: Start over keeps the archive unless asked (owner decision 2026-12-21, branch M/f094-reset)
 
 Owner: Start over always resets ALP-OS and its settings; the person is asked whether to also erase the

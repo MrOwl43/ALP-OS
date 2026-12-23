@@ -209,17 +209,30 @@ pub fn is_degraded() -> bool {
         && fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| mountinfo_degraded(&m, TOP_MNT))
 }
 
-fn mountinfo_degraded(mountinfo: &str, at: &str) -> bool {
-    mountinfo.lines().any(|l| {
+/// Was the pool opened with every disk there (and is still mounted)? Then
+/// writes go on when a mirror's disk drops out.
+pub fn opened_full() -> bool {
+    fs::read_to_string("/proc/self/mountinfo")
+        .is_ok_and(|m| mount_words(&m, TOP_MNT).is_some_and(|w| !w.contains(&"degraded")))
+}
+
+/// The options of the mount at `at` and of its file system.
+fn mount_words<'a>(mountinfo: &'a str, at: &str) -> Option<Vec<&'a str>> {
+    mountinfo.lines().find_map(|l| {
         let f: Vec<&str> = l.split_whitespace().collect();
-        let Some(sep) = f.iter().position(|x| *x == "-") else {
-            return false;
-        };
-        f.get(4) == Some(&at)
-            && (f.get(5).is_some_and(|o| o.split(',').any(|x| x == "ro"))
-                || f.get(sep + 3)
-                    .is_some_and(|o| o.split(',').any(|x| x == "degraded" || x == "ro")))
+        let sep = f.iter().position(|x| *x == "-")?;
+        (f.get(4) == Some(&at)).then(|| {
+            [f.get(5), f.get(sep + 3)]
+                .into_iter()
+                .flatten()
+                .flat_map(|o| o.split(','))
+                .collect()
+        })
     })
+}
+
+fn mountinfo_degraded(mountinfo: &str, at: &str) -> bool {
+    mount_words(mountinfo, at).is_some_and(|w| w.contains(&"ro") || w.contains(&"degraded"))
 }
 
 /// A disk's screen name from its `/dev/disk/by-id` name and size, e.g.
@@ -245,7 +258,7 @@ pub fn disk_name(by_id: &str, size_bytes: u64) -> String {
     }
 }
 
-fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -319,7 +332,7 @@ fn by_partuuid(uuid: &str) -> Option<String> {
     Some(target.to_string_lossy().into_owned())
 }
 
-fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
+pub(crate) fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
     let out = std::process::Command::new(cmd)
         .args(args)
         .output()
@@ -389,6 +402,9 @@ pub fn create(say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     if record().is_some() {
         return open().map(drop).map_err(fail);
     }
+    // A repair noted for an earlier archive (an older version's Start over
+    // does not know the note).
+    let _ = fs::remove_file(crate::repair::MARK);
     let text = fs::read_to_string(SEED).map_err(|e| fail(format!("no first-boot seed: {e}")))?;
     let seed = FirstbootSeed::from_toml(&text).map_err(fail)?;
     if seed.choose_archive {
@@ -804,6 +820,9 @@ pub fn open() -> Result<Opened, String> {
     if matches!(opened, Opened::Full) {
         crate::userhome::show(TOP_MNT);
     }
+    // A disk of the mirror that missed something: noted now, repaired by
+    // the service that starts after this open.
+    crate::repair::look();
     // A new recovery code a restart interrupted (pending or commit).
     if matches!(opened, Opened::Full)
         && let Err(e) = recovery_settle()
@@ -862,7 +881,7 @@ fn set_recovery_state(step: Option<RecoveryStep>) -> Result<(), String> {
     }
 }
 
-fn sync_parent(path: &Path) -> Result<(), String> {
+pub(crate) fn sync_parent(path: &Path) -> Result<(), String> {
     match path.parent() {
         Some(dir) => fs::File::open(dir)
             .and_then(|d| d.sync_all())
@@ -879,13 +898,23 @@ fn other_slot(n: u8) -> u8 {
     }
 }
 
+/// The slot [`recovery_settle`] removes: a new code not confirmed, or the
+/// old one once the new one is. It never counts as a code that works.
+fn going_slot(step: RecoveryStep) -> u8 {
+    match step {
+        RecoveryStep::Pending(n) => n,
+        RecoveryStep::Commit(n) => other_slot(n),
+    }
+}
+
 /// Every member's device; refused while one is missing, so a code always
 /// opens every disk.
 fn all_members(rec: &Record) -> Result<Vec<String>, String> {
     let missing = rec.missing(&|u| by_partuuid(u).is_some());
     if !missing.is_empty() {
         return Err(format!(
-            "connect every disk of the archive first (missing: {})",
+            "{}{}",
+            crate::recovery::DISK_MISSING,
             missing.join(", ")
         ));
     }
@@ -902,12 +931,8 @@ pub fn recovery_settle() -> Result<(), String> {
         return Ok(());
     };
     let devs = all_members(&rec)?;
-    let drop_slot = match step {
-        RecoveryStep::Pending(n) => n,
-        RecoveryStep::Commit(n) => other_slot(n),
-    };
     for d in &devs {
-        pool::remove_recovery(&mut System, d, drop_slot).map_err(|e| e.to_string())?;
+        pool::remove_recovery(&mut System, d, going_slot(step)).map_err(|e| e.to_string())?;
     }
     set_recovery_state(None)
 }
@@ -923,21 +948,18 @@ pub fn recovery_has() -> bool {
     committed_recovery(&dev)
 }
 
-/// A committed recovery slot on `dev` (a slot still pending is not one).
+/// A committed recovery slot on `dev` (a [`going_slot`] is not one).
 /// A disk whose slots cannot be read has none that can be counted on.
 fn committed_recovery(dev: &str) -> bool {
-    let pending = match recovery_state() {
-        Some(RecoveryStep::Pending(n)) => Some(n),
-        _ => None,
-    };
-    pool::keyslots(&mut System, dev).is_ok_and(|slots| has_committed(&slots, pending))
+    let going = recovery_state().map(going_slot);
+    pool::keyslots(&mut System, dev).is_ok_and(|slots| has_committed(&slots, going))
 }
 
 /// Pure part of [`committed_recovery`].
-fn has_committed(slots: &[u8], pending: Option<u8>) -> bool {
+fn has_committed(slots: &[u8], going: Option<u8>) -> bool {
     pool::RECOVERY_SLOTS
         .iter()
-        .any(|s| slots.contains(s) && Some(*s) != pending)
+        .any(|s| slots.contains(s) && Some(*s) != going)
 }
 
 /// Could the pool be opened again after a Start over that keeps it (owner
@@ -952,29 +974,22 @@ pub fn opens_after_keep() -> KeepCheck {
     if !rec.encrypted {
         return KeepCheck::Opens;
     }
-    let pending = match recovery_state() {
-        Some(RecoveryStep::Pending(n)) => Some(n),
-        _ => None,
-    };
+    let going = recovery_state().map(going_slot);
     let slots = rec
         .members
         .iter()
         .find_map(|u| by_partuuid(u))
         .map(|dev| pool::keyslots(&mut System, &dev).map_err(drop));
-    keep_check(true, slots.as_ref().map(|r| r.as_deref()), pending)
+    keep_check(true, slots.as_ref().map(|r| r.as_deref()), going)
 }
 
 /// Pure part of [`opens_after_keep`]: `slots` of the first member
 /// connected (`None`: none connected; `Err`: not readable).
-fn keep_check(
-    encrypted: bool,
-    slots: Option<Result<&[u8], &()>>,
-    pending: Option<u8>,
-) -> KeepCheck {
+fn keep_check(encrypted: bool, slots: Option<Result<&[u8], &()>>, going: Option<u8>) -> KeepCheck {
     match (encrypted, slots) {
         (false, _) => KeepCheck::Opens,
         (true, None | Some(Err(_))) => KeepCheck::Unknown,
-        (true, Some(Ok(s))) if has_committed(s, pending) => KeepCheck::Opens,
+        (true, Some(Ok(s))) if has_committed(s, going) => KeepCheck::Opens,
         (true, Some(Ok(_))) => KeepCheck::Never,
     }
 }
@@ -1008,13 +1023,51 @@ pub fn recovery_bind(secret: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Second step: the new code stays, the old one is removed.
+/// Second step: the new code stays, the old one is removed. Asked again
+/// after [`crate::recovery::OLD_LEFT`], it removes the old one.
 pub fn recovery_commit() -> Result<(), String> {
-    let Some(RecoveryStep::Pending(n)) = recovery_state() else {
-        return Err(crate::recovery::NO_PENDING.into());
-    };
-    set_recovery_state(Some(RecoveryStep::Commit(n)))?;
-    recovery_settle()
+    commit_steps(
+        recovery_state(),
+        || all_members(&record().ok_or(crate::recovery::NOT_OPEN)?).map(drop),
+        |s| set_recovery_state(Some(s)),
+        recovery_state,
+        recovery_settle,
+    )
+}
+
+/// The order of [`recovery_commit`]. Up to the durable "commit" a failure
+/// leaves the old code the valid one; from then on only the new one stays,
+/// so a failure must say that ([`crate::recovery::OLD_LEFT`]).
+fn commit_steps(
+    step: Option<RecoveryStep>,
+    ready: impl FnOnce() -> Result<(), String>,
+    mut set: impl FnMut(RecoveryStep) -> Result<(), String>,
+    now: impl FnOnce() -> Option<RecoveryStep>,
+    settle: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    match step {
+        None => return Err(crate::recovery::NO_PENDING.into()),
+        Some(RecoveryStep::Pending(n)) => {
+            ready()?;
+            if let Err(e) = set(RecoveryStep::Commit(n)) {
+                // Maybe in place but not durable: back to what the caller
+                // is told, the old code stays.
+                if set(RecoveryStep::Pending(n)).is_ok() || now() != Some(RecoveryStep::Commit(n)) {
+                    return Err(e);
+                }
+                return Err(old_left(e));
+            }
+        }
+        // Durable first: a power cut back to "pending" after the old code
+        // is removed would remove the new one too.
+        Some(c @ RecoveryStep::Commit(_)) => set(c).map_err(old_left)?,
+    }
+    settle().map_err(old_left)
+}
+
+fn old_left(e: String) -> String {
+    eprintln!("alp-live: the old recovery code is not removed yet: {e}");
+    crate::recovery::OLD_LEFT.into()
 }
 
 /// Forget a new code that was not confirmed; the current one stays.
@@ -1036,14 +1089,11 @@ pub fn recovery_check(secret: &str) -> Result<bool, String> {
         .iter()
         .find_map(|u| by_partuuid(u))
         .ok_or("no disk of the archive is connected")?;
-    let pending = match recovery_state() {
-        Some(RecoveryStep::Pending(n)) => Some(n),
-        _ => None,
-    };
+    let going = recovery_state().map(going_slot);
     let used = pool::keyslots(&mut System, &dev).map_err(|e| e.to_string())?;
     for s in pool::RECOVERY_SLOTS {
         if used.contains(&s)
-            && Some(s) != pending
+            && Some(s) != going
             && pool::test_recovery(&mut System, &dev, secret, s).map_err(|e| e.to_string())?
         {
             return Ok(true);
@@ -1057,6 +1107,7 @@ pub fn close() -> Result<(), String> {
     let Some(rec) = record() else {
         return Ok(());
     };
+    crate::repair::stop();
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();
@@ -1354,14 +1405,15 @@ fn still_open(rec: &Record) -> bool {
         || (0..rec.members.len()).any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
 }
 
-/// Remove any seed and the pool record, durably; the open error goes too.
+/// Remove any seed, the pool record and a noted repair, durably; the open
+/// error goes too.
 ///
 /// Review S3: the seed goes first and durably, then the record. A power cut
 /// between them leaves a record without a seed (the pool opens as before,
 /// Start over runs again), never a seed without a record, which the next
 /// start would take as disks to make a new pool on.
 fn forget_record() -> Result<(), String> {
-    for f in [SEED, RECORD] {
+    for f in [SEED, crate::repair::MARK, RECORD] {
         match fs::remove_file(f) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1868,6 +1920,75 @@ mod tests {
         );
     }
     #[test]
+    fn a_confirmed_code_is_never_called_the_old_one() {
+        use crate::recovery::{NO_PENDING, OLD_LEFT};
+        let run_all = |step, ready: Result<(), String>, set_fails: usize, now, settle| {
+            let mut sets = Vec::new();
+            let r = commit_steps(
+                step,
+                || ready,
+                |s| {
+                    sets.push(s);
+                    if sets.len() <= set_fails {
+                        Err("disk full".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+                || now,
+                || settle,
+            );
+            (r, sets)
+        };
+        let run = |step, ready, set_fails: bool, settle| {
+            run_all(step, ready, usize::from(set_fails), None, settle)
+        };
+        let gone = || Err("a disk is missing".to_string());
+        let (p, c) = (RecoveryStep::Pending(2), RecoveryStep::Commit(2));
+        assert_eq!(run(Some(p), Ok(()), false, Ok(())), (Ok(()), vec![c]));
+        // A member is gone: nothing is written, the old code stays.
+        assert_eq!(run(Some(p), gone(), false, Ok(())), (gone(), vec![]));
+        // The state file could not be written: put back.
+        assert_eq!(
+            run(Some(p), Ok(()), true, Ok(())),
+            (Err("disk full".into()), vec![c, p])
+        );
+        // Committed, the old slot still there: the new words are the ones.
+        assert_eq!(
+            run(Some(p), Ok(()), false, gone()),
+            (Err(OLD_LEFT.into()), vec![c])
+        );
+        // Not put back either: what the file says now is what counts.
+        assert_eq!(
+            run_all(Some(p), Ok(()), 2, Some(c), Ok(())),
+            (Err(OLD_LEFT.into()), vec![c, p])
+        );
+        assert_eq!(
+            run_all(Some(p), Ok(()), 2, Some(p), Ok(())),
+            (Err("disk full".into()), vec![c, p])
+        );
+        // Asked again: finished, and never "nothing is waiting"; the old
+        // code is not touched before "commit" is durable.
+        assert_eq!(run(Some(c), gone(), false, Ok(())), (Ok(()), vec![c]));
+        assert_eq!(
+            run(Some(c), gone(), true, Ok(())),
+            (Err(OLD_LEFT.into()), vec![c])
+        );
+        assert_eq!(
+            run(Some(c), gone(), false, gone()),
+            (Err(OLD_LEFT.into()), vec![c])
+        );
+        assert_eq!(
+            run(None, Ok(()), false, Ok(())),
+            (Err(NO_PENDING.into()), vec![])
+        );
+        // The slot that goes next never counts as a code that works.
+        assert_eq!((going_slot(p), going_slot(c)), (2, 1));
+        assert!(!has_committed(&[0, 1], Some(going_slot(c))));
+        assert!(has_committed(&[0, 1, 2], Some(going_slot(c))));
+    }
+
+    #[test]
     fn recovery_state_file() {
         assert_eq!(
             parse_recovery_state("pending 2\n"),
@@ -1906,6 +2027,10 @@ mod tests {
         assert!(mountinfo_degraded(ro, "/run/alp/pool"));
         assert!(!mountinfo_degraded(rw, "/run/alp/pool"));
         assert!(!mountinfo_degraded(ro, "/elsewhere"));
+        // Btrfs that went read-only by itself was still opened in full.
+        let forced = "40 30 0:52 / /run/alp/pool rw,relatime - btrfs /dev/mapper/alp-pool-0 ro\n";
+        let full = |m| mount_words(m, "/run/alp/pool").is_some_and(|w| !w.contains(&"degraded"));
+        assert_eq!((full(ro), full(rw), full(forced)), (false, true, true));
     }
 
     #[test]

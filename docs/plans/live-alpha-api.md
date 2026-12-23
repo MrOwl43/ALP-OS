@@ -841,7 +841,7 @@ Body `{"disk_id": "sdb-12"}`.
 - **Errors:**
   - `403 disk.locked` (the stick or an internal disk);
   - `404 disk.not_found`;
-  - `409 disk.open` (close it in Files first);
+  - `409 disk.open` (close it in Files first, or a disk of the open archive: shut down first);
   - `409 archive.busy`;
   - `500 disk.eject_failed`.
 - **Event:** `disk.eject done`.
@@ -1021,9 +1021,11 @@ skips the "where" step and calls this instead.
 
 With a pool, `archive` gains `missing_disks`: the screen names (from the
 installer's disk list, else "disk N of M") of the pool's disks not
-connected now. An open pool with missing disks is read-only and carries
+connected now. A pool opened with missing disks is read-only and carries
 `error` `archive.disk_missing` (`ALP-STO-001`, level `now`), so the home
-screen names the disk; a pool that could not open says which disks to
+screen names the disk. A mirror whose disk drops out while it is open stays
+writable: the same error says so, then `archive.disk_repair` (same code)
+until the second copy is repaired (ADR 0063); a pool that could not open says which disks to
 connect in its `archive.missing` message. Additive.
 
 ### `POST /api/v1/live/archive/reopen-pool` → 202 `{ "job": Job }`
@@ -1370,7 +1372,9 @@ the computer usually helps.").
   "<word>"}}` checks those words and renames the pending file to
   `recovery.conf` (422 `recovery.commit_wrong`; after 5 tries 410
   `recovery.commit_gone`; 410 `recovery.expired`; 409
-  `recovery.no_pending`). `POST recovery/cancel` forgets it. Cancel,
+  `recovery.no_pending`; 409 `recovery.disk_missing`, nothing changed; 409
+  `recovery.old_left`: the new code is the valid one, the old one is not
+  removed yet, commit again finishes it). `POST recovery/cancel` forgets it. Cancel,
   timeout, console lock and an alpd restart keep the old code; a stale
   pending file is deleted when the archive opens. Unencrypted archives
   answer 409 `recovery.not_encrypted` (create and check). A committed
