@@ -371,12 +371,14 @@ other_facts() {
 }
 other_facts BEFORE
 # The backup's two LUKS2 headers (32 KiB) with the key slot area as it is
-# on the raw disk now, at the partition's old start (sectors).
+# on the raw disk now, at the partition's old start (sectors). Read past the
+# page cache: the whole disk's cache does not see what cryptsetup wrote
+# through the partition, so a buffered read can show the erased key slots.
 comb() {
     local size start
     size=\$(stat -c %s "/run/s4-hdr-\$1"); start=\$(cat "/run/s4-start-\$1")
     { head -c 32768 "/run/s4-hdr-\$1"
-      dd if="/dev/\$1" bs=512 skip="\$start" count=\$((size / 512)) status=none | tail -c +32769; } >/run/s4-comb
+      dd if="/dev/\$1" bs=1M iflag=direct,skip_bytes,count_bytes skip=\$((start * 512)) count="\$size" status=none | tail -c +32769; } >/run/s4-comb
     cryptsetup open --test-passphrase --key-file=/run/s4-key /run/s4-comb >/dev/null 2>&1
 }
 # After A3's unplanned stop the index waits for the password (ADR 0038).
@@ -683,6 +685,17 @@ for d in "\$d1" "\$d2"; do
     cryptsetup luksAddKey --key-file=/run/s4-key --key-slot 1 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 "\$(member "\$d")" /run/s4-words && echo "S4-E-SLOT added"
 done
 rm -f /run/s4-key
+# The password typed above gets its own key slot on both members in the
+# background (ADR 0041), one after the other: done before the headers are
+# compared, or the reset cuts it off between the two.
+for d in "\$d1" "\$d2"; do
+    pwslot=no
+    for _ in \$(seq 120); do
+        cryptsetup luksDump "\$(member "\$d")" | grep -qE '^ +[34]: luks2' && { pwslot=yes; break; }
+        sleep 1
+    done
+    echo "S4-E-PWSLOT \$pwslot"
+done
 hdr() {
     for d in "\$d1" "\$d2"; do
         rm -f /run/s4-h
@@ -733,6 +746,7 @@ if [[ $(grep -c '^S4-E-SLOT added$' <<<"$out") == 2 ]]; then
 else
     echo "FAIL: E: both members got the stand-in recovery slot" >&2; fail=1
 fi
+refuse "E: the typed password has its key slot on both members" '^S4-E-PWSLOT no' "$out"
 expect "E: Start over keeping the archive is accepted" '^S4-E-RESET 202$' "$out"
 expect "E: the reset ran and restarts" '^S4-E-JOB .*"step": *"restarting"' "$out"
 expect "E: the job says the disks open with the recovery words" '^S4-E-JOB .*were kept as they are, with every photo on them; they open again only with the archive' "$out"
