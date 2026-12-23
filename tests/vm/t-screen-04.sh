@@ -635,6 +635,12 @@ read -r -d '' guest <<GUEST || true
 $common
 echo "S4-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw"}')"
 make_mirror
+# The ALP-OS Password's own slot (3) comes on both disks a moment after the
+# archive opened (ADR 0041); the headers are compared only after that.
+for d in "\$d1" "\$d2"; do
+    for _ in \$(seq 60); do cryptsetup luksDump "\$(member "\$d")" | grep -qE '^  3: luks2' && break; sleep 2; done
+    cryptsetup luksDump "\$(member "\$d")" | grep -qE '^  3: luks2' && echo "S4-E-PW-SLOT yes" || echo "S4-E-PW-SLOT no"
+done
 echo s4-kept > /var/lib/alp-pool/files/s4-mark.txt && sync
 keep_key() { c -o /run/s4-body -w '%{http_code}' -X POST "\$A/reset/confirm" -d '{"password":"$pw"}'; echo " \$(grep -o '"key":"[a-z._]*"' /run/s4-body | head -1)"; }
 # Review B1: alpd sees no member connected (their by-partuuid links moved
@@ -701,6 +707,11 @@ expect "E: the start is accepted" '^S4-START 202$' "$out"
 expect "E: the pool is mounted" '^S4-FILES yes' "$out"
 expect "E: keeping a pool alpd cannot look at is refused" '^S4-E-UNKNOWN 409 "key":"reset.keep_unknown"' "$out"
 expect "E: keeping a pool with no recovery words is refused" '^S4-E-NOWORDS 409 "key":"reset.keep_unopenable"' "$out"
+if [[ $(grep -c '^S4-E-PW-SLOT yes$' <<<"$out") == 2 ]]; then
+    echo "ok:   E: both members got the ALP-OS Password's slot"
+else
+    echo "FAIL: E: both members got the ALP-OS Password's slot" >&2; fail=1
+fi
 if [[ $(grep -c '^S4-E-SLOT added$' <<<"$out") == 2 ]]; then
     echo "ok:   E: both members got the stand-in recovery slot"
 else

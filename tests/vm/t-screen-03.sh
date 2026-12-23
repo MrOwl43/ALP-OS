@@ -50,6 +50,9 @@ st() { c -m 30 "$A/state"; }
 wait_files() {
     for _ in $(seq 120); do mountpoint -q /var/lib/alp-pool/files && break; sleep 5; done
     mountpoint -q /var/lib/alp-pool/files && echo "S3-FILES yes" || echo "S3-FILES no"
+    # Mounted is not ready: the job still starts the services, and the state
+    # says "creating" until it ends.
+    for _ in $(seq 60); do st | grep -q "\"password_reopen\":" && break; sleep 2; done
 }'
 
 # Part A: a plain folder on an existing partition.

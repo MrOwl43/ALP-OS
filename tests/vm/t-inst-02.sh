@@ -197,10 +197,11 @@ grep -v '^REC-WORDLIST' <<<"$out"
 [[ $words =~ ^[a-z]+( [a-z]+){11}$ ]] || { echo "FAIL: no 12 recovery words for part 5" >&2; fail=1; }
 (( status == 0 )) || { echo "FAIL: T-INST-02 (restart failed)" >&2; exit 1; }
 expect "recovery code made (12 words)" '^REC-WORDS 12' "$out"
-expect "pending code: pool key + setup code + new slot" '^REC-SLOTS-PENDING 3' "$out"
+# The ALP-OS Password has a slot of its own on every disk (ADR 0041).
+expect "pending code: pool key + password + setup code + new slot" '^REC-SLOTS-PENDING 4' "$out"
 expect "three words typed back accepted" '^REC-COMMIT \{\}' "$out"
-if [[ $(grep -c '^REC-SLOTS 2$' <<<"$out") == 2 ]]; then
-    echo "ok:   both members hold the pool key and one recovery slot"
+if [[ $(grep -c '^REC-SLOTS 3$' <<<"$out") == 2 ]]; then
+    echo "ok:   both members hold the pool key, the password and one recovery slot"
 else
     echo "FAIL: recovery slots per member: $(grep '^REC-SLOTS' <<<"$out" | tr '\n' ' ')" >&2; fail=1
 fi
