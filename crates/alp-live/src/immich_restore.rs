@@ -132,22 +132,37 @@ fn unmark() -> Result<(), String> {
     crate::pool::sync_parent(&mark_path())
 }
 
+/// The backup named in the marker.
+fn marker_name(marker: &str) -> Option<String> {
+    let name = marker.lines().next()?.trim();
+    backup_name_ok(name).then(|| name.to_string())
+}
+
 /// The backup the pending restore is for (noted in the marker), in
 /// `backups/` again if Immich rotated it away since.
 fn marked_backup() -> Option<String> {
-    let name = fs::read_to_string(mark_path())
-        .ok()?
-        .lines()
-        .next()?
-        .trim()
-        .to_string();
-    if !backup_name_ok(&name) {
-        return None;
-    }
+    let name = marker_name(&fs::read_to_string(mark_path()).ok()?)?;
     if !real_file(&backups_dir().join(&name)) && !copy_backup(&kept_dir(), &backups_dir(), &name) {
         return None;
     }
     Some(name)
+}
+
+/// A restore waits: is the backup it was noted for on this archive? `None`:
+/// no restore waits.
+pub fn noted() -> Option<bool> {
+    pending().then(|| {
+        let marker = fs::read_to_string(mark_path()).unwrap_or_default();
+        on_archive(&marker, &backups_dir())
+    })
+}
+
+/// Is the marker's backup in `backups`, or kept aside there? Only looks: one
+/// that is there but cannot be copied back now (a full disk) is still the
+/// one to restore, never a newer one of an empty gallery.
+fn on_archive(marker: &str, backups: &Path) -> bool {
+    marker_name(marker)
+        .is_some_and(|n| real_file(&backups.join(&n)) || real_file(&backups.join(KEPT).join(&n)))
 }
 
 /// Is a restore waiting or running?
@@ -592,7 +607,8 @@ pub fn backup_due(now: u64, kept: Option<u64>) -> bool {
 struct Waiting {
     /// Photos and videos when it was asked for.
     count: u64,
-    /// The backups that were there before.
+    /// The backups that were there before, or already being written: such a
+    /// one does not hold what came in since it began.
     before: Vec<String>,
 }
 
@@ -613,10 +629,21 @@ impl Waiting {
     }
 }
 
+/// The names of the backups in `dir`, also of those Immich is writing now.
+fn names_taken(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .map(|n| n.strip_suffix(".tmp").map_or(n.clone(), str::to_string))
+        .filter(|n| backup_name_ok(n))
+        .collect()
+}
+
 /// Ask Immich for a database backup now (its own job, as from its
 /// administration page).
 fn ask_backup(auth: &str, count: u64) -> Option<Waiting> {
-    let before = all_backups(&backups_dir());
+    let before = names_taken(&backups_dir());
     immich::call(
         "POST",
         "/jobs",
@@ -812,6 +839,24 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_of_another_archive_is_told_from_a_kept_backup() {
+        let dir = std::env::temp_dir().join(format!("alp-restore-here-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(KEPT)).unwrap();
+        let name = "immich-db-backup-20261115T101500-v3.3.3-pg14.19.sql.gz";
+        let marker = format!("{name}\nask\n");
+        // This archive's own newest does not count for it.
+        let own = "immich-db-backup-20261220T101500-v3.3.3-pg14.19.sql.gz";
+        fs::write(dir.join(own), b"x").unwrap();
+        assert!(!on_archive(&marker, &dir));
+        assert!(!on_archive("", &dir), "a marker that says nothing");
+        // Rotated away by Immich, still kept aside.
+        fs::write(dir.join(KEPT).join(name), b"x").unwrap();
+        assert!(on_archive(&marker, &dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_older_kept_backup_is_never_removed() {
         let dir = std::env::temp_dir().join(format!("alp-restore-old-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -840,11 +885,16 @@ mod tests {
         // Named by a clock that was wrong before: still the new one.
         let new = "immich-db-backup-20250101T000100-v3.3.3-pg14.19.sql.gz";
         fs::write(dir.join(old), b"x").unwrap();
+        // Being written already when the new one is asked for.
+        let earlier = "immich-db-backup-20261121T020000-v3.3.3-pg14.19.sql.gz";
+        fs::write(dir.join(format!("{earlier}.tmp")), b"half").unwrap();
         let w = Waiting {
             count: 5,
-            before: all_backups(&dir),
+            before: names_taken(&dir),
         };
         assert!(!w.arrived(&dir), "only asked for");
+        fs::rename(dir.join(format!("{earlier}.tmp")), dir.join(earlier)).unwrap();
+        assert!(!w.arrived(&dir), "that one is without the newest photos");
         fs::write(dir.join(format!("{new}.tmp")), b"half").unwrap();
         fs::write(dir.join(new), b"").unwrap();
         assert!(!w.arrived(&dir), "being written, or empty");

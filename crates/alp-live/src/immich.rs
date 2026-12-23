@@ -1257,24 +1257,53 @@ fn unbind(dst: &str) -> Result<(), String> {
     Err(format!("{dst} could not be unmounted"))
 }
 
-/// Will Postgres make a new database in `pg` (missing, or still empty: the
-/// computer was turned off before its first start)? `unfinished`: a gallery
-/// waits to be brought back, so what a cut-off start or restore left there
-/// holds nothing of its own and may not even start; it is removed (ADR 0065).
-fn database_is_new(pg: &Path, unfinished: bool) -> std::io::Result<bool> {
-    if unfinished && pg.exists() {
-        eprintln!("ALP-OS Live: gallery: starting again with a new database for the restore");
-        fs::remove_dir_all(pg)?;
-    }
-    match fs::read_dir(pg) {
-        Ok(mut d) => Ok(d.next().is_none()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(e) => Err(e),
-    }
+/// What [`settle_database`] needs to know.
+struct Before {
+    /// The pool is open without one of its disks: read-only, and maybe older
+    /// than it really is (its log is not replayed), so nothing is concluded
+    /// from what is not there.
+    degraded: bool,
+    /// Postgres runs already: this start is not the first since the computer
+    /// was turned on.
+    running: bool,
+    /// A gallery waits to be brought back, and whether the backup it was
+    /// noted for is on this archive.
+    noted: Option<bool>,
 }
 
-/// Does the photo service's database run already (this start is not the
-/// first since the computer was turned on)?
+/// The database folder `pg` and the note of a restore, before Postgres can
+/// start (ADR 0065); `true`: Postgres will make a new database there. While
+/// a restore waits, what a cut-off start or restore left in the folder holds
+/// nothing of its own and may not even start: it is removed. A new database
+/// on an archive that already holds a gallery (`note` looks): its backup is
+/// put back once the photo service runs (ADR 0025).
+fn settle_database(
+    pg: &Path,
+    now: &Before,
+    note: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
+    let io = |e: std::io::Error| format!("{}: {e}", pg.display());
+    if now.degraded {
+        return Ok(false);
+    }
+    if now.noted.is_some() && !now.running && pg.exists() {
+        eprintln!("ALP-OS Live: gallery: starting again with a new database for the restore");
+        fs::remove_dir_all(pg).map_err(io)?;
+    }
+    // Empty: the computer was turned off before Postgres first started.
+    let new = match fs::read_dir(pg) {
+        Ok(mut d) => d.next().is_none(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => return Err(io(e)),
+    };
+    // Another archive than the one the note was made for: its own newest.
+    if now.noted.map_or(new, |here| !here) {
+        note()?;
+    }
+    Ok(new)
+}
+
+/// Does the photo service's database run already?
 fn postgres_running() -> bool {
     fs::read_dir("/proc")
         .into_iter()
@@ -1423,19 +1452,6 @@ pub fn prepare() -> Result<(), String> {
     bind(DATA, HOME)?;
     // Index: home, database, cache, thumbnails (btrfs, real owners).
     let data = Path::new(DATA);
-    let pg = data.join("postgres");
-    let restoring = crate::immich_restore::pending();
-    let pg_new = database_is_new(&pg, restoring && !postgres_running())
-        .map_err(|e| format!("{}: {e}", pg.display()))?;
-    ensure_dir(&pg, 0o700, UID, UID, false)?;
-    // Never on a mirror: files without copy-on-write have no checksums, so a
-    // repair cannot tell which disk holds the old copy and the database would
-    // be read from either (ADR 0063).
-    if pg_new && crate::pool::record().is_none_or(|r| r.can_lose() == 0) {
-        // No copy-on-write for the database on btrfs (fewer writes on the
-        // stick; Postgres has its own checksums). Best effort.
-        let _ = Command::new("chattr").arg("+C").arg(&pg).output();
-    }
     ensure_dir(&data.join("valkey"), 0o700, UID, UID, false)?;
     ensure_dir(&data.join("data"), 0o750, UID, UID, true)?;
     for d in ORIGINAL_DIRS {
@@ -1457,11 +1473,23 @@ pub fn prepare() -> Result<(), String> {
         return Err(format!("{ORIGINALS}: is a link, not a folder"));
     }
     bind(ORIGINALS, ORIGINALS_BIND)?;
-    // A new index on an archive that already holds a gallery: its backup is
-    // put back once the photo service runs (ADR 0025). Noted before Postgres
-    // first starts, so a power cut cannot come between the two (ADR 0065).
-    if pg_new && !restoring {
-        crate::immich_restore::mark_if_backup().map_err(|e| e.message)?;
+    let pg = data.join("postgres");
+    let now = Before {
+        degraded: crate::pool::is_degraded(),
+        running: postgres_running(),
+        noted: crate::immich_restore::noted(),
+    };
+    let pg_new = settle_database(&pg, &now, || {
+        crate::immich_restore::mark_if_backup().map_err(|e| e.message)
+    })?;
+    ensure_dir(&pg, 0o700, UID, UID, false)?;
+    // Never on a mirror: files without copy-on-write have no checksums, so a
+    // repair cannot tell which disk holds the old copy and the database would
+    // be read from either (ADR 0063).
+    if pg_new && crate::pool::record().is_none_or(|r| r.can_lose() == 0) {
+        // No copy-on-write for the database on btrfs (fewer writes on the
+        // stick; Postgres has its own checksums). Best effort.
+        let _ = Command::new("chattr").arg("+C").arg(&pg).output();
     }
     // Database password: random once, kept in the index; the file the
     // units read is in RAM, readable only by the immich user.
@@ -1556,20 +1584,96 @@ mod tests {
         assert!(!super::start_needed("ActiveState=active\n", true));
     }
 
-    #[test]
-    fn a_database_counts_only_once_postgres_began_to_make_it() {
-        let pg = std::env::temp_dir().join(format!("alp-pg-{}", std::process::id()));
+    /// `(new database, note written)`; `folder`: `None` missing, `Some(false)`
+    /// empty, `Some(true)` with a database. Then whether that is still there.
+    fn settle(folder: Option<bool>, now: super::Before) -> (bool, bool, bool) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let pg = std::env::temp_dir().join(format!("alp-pg-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&pg);
-        assert!(super::database_is_new(&pg, false).unwrap());
+        if let Some(full) = folder {
+            std::fs::create_dir(&pg).unwrap();
+            if full {
+                std::fs::write(pg.join("PG_VERSION"), "14").unwrap();
+            }
+        }
+        let mut noted = false;
+        let new = super::settle_database(&pg, &now, || {
+            noted = true;
+            Ok(())
+        })
+        .unwrap();
+        let kept = pg.join("PG_VERSION").exists();
+        let _ = std::fs::remove_dir_all(&pg);
+        (new, noted, kept)
+    }
+
+    #[test]
+    fn a_restore_is_noted_before_postgres_first_starts() {
+        let now = |noted| super::Before {
+            degraded: false,
+            running: false,
+            noted,
+        };
+        assert_eq!(settle(None, now(None)), (true, true, false));
         // Turned off after the folder was made, before Postgres started.
-        std::fs::create_dir(&pg).unwrap();
-        assert!(super::database_is_new(&pg, false).unwrap());
+        assert_eq!(settle(Some(false), now(None)), (true, true, false));
         // A database is never touched, unless a restore still waits.
-        std::fs::write(pg.join("PG_VERSION"), "14").unwrap();
-        assert!(!super::database_is_new(&pg, false).unwrap());
-        assert!(pg.join("PG_VERSION").exists());
-        assert!(super::database_is_new(&pg, true).unwrap());
-        assert!(!pg.exists());
+        assert_eq!(settle(Some(true), now(None)), (false, false, true));
+        // Then it is made new; the note (and the person's answer) stays.
+        assert_eq!(settle(Some(true), now(Some(true))), (true, false, false));
+        assert_eq!(settle(None, now(Some(true))), (true, false, false));
+        // Not noted: the photo service must not start.
+        let gone = std::env::temp_dir().join("alp-pg-never-there");
+        assert!(super::settle_database(&gone, &now(None), || Err("full".into())).is_err());
+    }
+
+    #[test]
+    fn a_running_database_or_one_on_a_mirror_without_a_disk_is_left_alone() {
+        let now = |degraded, noted| super::Before {
+            degraded,
+            running: !degraded,
+            noted,
+        };
+        assert_eq!(
+            settle(Some(true), now(false, Some(true))),
+            (false, false, true)
+        );
+        for folder in [None, Some(false), Some(true)] {
+            for noted in [None, Some(true), Some(false)] {
+                let kept = folder == Some(true);
+                assert_eq!(settle(folder, now(true, noted)), (false, false, kept));
+            }
+        }
+    }
+
+    /// Real processes: `prepare` runs again while the database is in use.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_running_postgres_is_seen() {
+        let exe = std::env::temp_dir()
+            .join(format!("alp-pg-comm-{}", std::process::id()))
+            .join("postgres");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&exe);
+        // The process is named after the link.
+        std::os::unix::fs::symlink("/bin/sleep", &exe).unwrap();
+        let mut p = std::process::Command::new(&exe).arg("60").spawn().unwrap();
+        let seen = super::postgres_running();
+        let _ = p.kill();
+        let _ = p.wait();
+        let _ = std::fs::remove_dir_all(exe.parent().unwrap());
+        assert!(seen);
+    }
+
+    #[test]
+    fn a_note_made_for_another_archive_is_made_anew() {
+        let now = super::Before {
+            degraded: false,
+            running: false,
+            noted: Some(false),
+        };
+        assert_eq!(settle(Some(true), now), (true, true, false));
     }
 
     #[test]
