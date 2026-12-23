@@ -120,7 +120,7 @@ Decisions (owner, 2026-12-09 to 2026-12-12):
 - Two resets (plan in `resetplan.rs`): Reset ALP-OS Settings (yellow) and Delete everything (red). alpd checks the
   password in the same request; Delete everything also needs a single-use last-chance token (`reset/confirm`,
   switched on when the screen sends it).
-- Accessibility: names for every top bar button, 40 px targets, better contrast, hold Enter or Space for two seconds
+- Accessibility: names for every top bar button, 40 px targets, better contrast, hold Enter or Space for five seconds
   as a keyboard way to confirm a slide.
 
 Done in code: pure logic with tests (setup flow, resets, privacy line, overload, minimal lock screen, first screen,

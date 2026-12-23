@@ -24,6 +24,8 @@ mod health;
 mod home3;
 mod import_page;
 mod install;
+#[cfg(test)]
+mod keytests;
 mod lockalert;
 mod lockdown;
 mod messages;

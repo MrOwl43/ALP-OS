@@ -253,7 +253,7 @@ pub mod text {
         "I understand that everything will be deleted and cannot be restored";
     pub const TICK_NOT_BACKUP: &str = "This is NOT the disk I want to back up";
     pub const SLIDE: &str = "Slide to confirm";
-    pub const HOLD_ENTER: &str = "Or hold Enter for two seconds";
+    pub const HOLD_ENTER: &str = "Or hold Enter for five seconds";
     pub const LIVE_TITLE: &str = "This computer needs the ALP-OS USB stick to start";
     pub const LIVE_ADVICE: &str = "Keep it safe and leave it plugged in.";
     pub const LIVE_TEXT: &str = "Your ALP-Archive will be on the internal disk.";

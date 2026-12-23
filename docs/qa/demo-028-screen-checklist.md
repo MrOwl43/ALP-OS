@@ -24,7 +24,7 @@ mirrors.
 | 5 | Install ALP-Archive (`disk`) | "Step 2: ALP-Archive", title "Where will your ALP-Archive be created?"; up to two disks; restore offer on an old archive; "system disks not connected" fold. |
 | 5x | Second disk (`twodisk`) | Optional; second copy (mirror) chosen by default, "use all the space" as the other choice. |
 | 5a | STOP (`hslide`) | Red-white frame, STOP hand; "You are about to DELETE all files on this hard disk."; Cancel and Continue; "make a backup first". |
-| 5a2 | Last chance (`hslide2`) | "LAST CHANCE!"; both ticks required; slide, or hold Enter two seconds; "Why do we ask so many times?" help. |
+| 5a2 | Last chance (`hslide2`) | "LAST CHANCE!"; both ticks required; slide, or hold Enter five seconds; "Why do we ask so many times?" help. |
 | 5a3 | Deleting (`erasing`) | Progress with percent; "do not turn off or use this computer". |
 | 5b | Restore password (`existing`) | Opens with the ALP-OS Password or the 12 recovery words (0.28; old archives keep 15). |
 | 5b2 | Remember password? (`rpw`) | After opening with words: "Yes, I remember it" or "No, set a new one". |

@@ -13,6 +13,14 @@ thread_local! {
     static DOWN: RefCell<Down> = RefCell::default();
 }
 
+#[cfg(test)]
+pub fn press(code: u32) {
+    DOWN.with_borrow_mut(|d| {
+        d.release(code);
+        d.press(code);
+    });
+}
+
 /// Watches the keys of every window, those made later too.
 pub fn watch() {
     let windows = gtk4::Window::toplevels();
