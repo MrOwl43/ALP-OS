@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0068: Replace a broken disk of a two-disk archive
 
-- **Status:** Accepted (owner 2026-12-23, `docs/plans/replace-disk.md` section 7). The backend and the screens are built;
-  T-MIRROR-02 on CI is still to come.
+- **Status:** Accepted (owner 2026-12-23, `docs/plans/replace-disk.md` section 7). The backend, the screens
+  and "Go on with one hard disk for now" (second addendum) are built; T-MIRROR-02 on CI is still to come.
 - **Date:** 2026-12-23
 - **Changes:** ADR 0058 (closes "replacing a broken disk"), ADR 0063 ("never mounted read-write without a disk"),
   ADR 0065 ("cannot be replaced from the screen yet"); closes T82
@@ -42,7 +42,8 @@
     an older ALP-OS then sees a mirror with a disk missing and opens good, only to look.
 12. **The end:** nothing is left on old, so it leaves; what was kept once becomes `raid1`; the archive is opened once more
     without `degraded`; then the record says `raid1`. If either disk missed writes, everything is read again first.
-13. **No way back to one disk** during a replacement (`can_leave` false). If new fails, another one is chosen.
+13. **No way back to one disk** during a replacement (`can_leave` false). If new fails, another one is chosen, or the
+    archive goes on with good alone (second addendum).
 14. **Good can miss writes too** (a loose cable), and then the newest files are on new only. Good is watched every 5 s like
     a disk of a mirror; copying stops at once, both disks are read and good gets what it missed, then copying goes on
     (state `repairing`). Until then nothing says that good has everything, and old is not taken out.
@@ -75,6 +76,28 @@ a word, and mounted together both disks say the same again. So before each such 
 - On an unencrypted archive the btrfs mark of the disk that left is wiped only when that disk was read, has nothing more
   than the first, and no program uses it.
 
+## Addendum: go on with one hard disk for now (2026-12-23)
+
+The owner's choice for a two-disk archive with a broken or missing disk and no new one at hand. The person asks for it and
+confirms with the ALP-OS Password (`POST archive/disk/alone`, with the disk that was meant). Also offered when new fails
+during a replacement; new is then the disk that goes.
+
+1. **Refused like a replacement** (point 8): only when good is known to have the newest photos.
+2. **The record first, in one write:** good is the only member and `[adding] step = "alone"` names old. Then the archive is
+   closed and opened. A power cut before the write leaves the two-disk archive as it was, one after it goes on alone. Old
+   is never asked, opened or mixed in again (point 3); it comes back as a new, erased disk only. An older ALP-OS reads a
+   mirror with a disk missing and opens good to look only.
+3. **Phones back up again at once:** good is mounted writable with `degraded`. In the background everything becomes what a
+   new one-disk archive has (files once, metadata twice), old's empty entry is removed, and the archive is opened once
+   more without `degraded`. Then the record says `single` and "Add hard disk" works. Until then it is refused (`alone`).
+4. **Metadata first and alone, only with room for it:** untouched room of 3 GiB (at most 3/10 of the disk) and the size of
+   the metadata; then the files with the room of ADR 0058 (3 GiB, at most 1/10). In one go, as ADR 0058 had it, an almost
+   full archive became read-only 12 times of 12. With this rule 18 of 18 stayed writable (1, 3 and 6 GB, up to 100000 small
+   files, either disk lost). Two of them (1 GB, 100000 files) never had the room and waited. The same rule now holds for
+   "Go back to one hard disk".
+5. **A piece that cannot be read** stops the end, not the archive: the state says `damaged`, and there is no second copy.
+6. **The words** say, before the password and while it runs, that there is one copy, and before it that old cannot come back.
+
 ## Limits
 
 - **Good works hard:** everything on it is read and written once. If it fails meanwhile, old is the last rescue.
@@ -87,18 +110,22 @@ a word, and mounted together both disks say the same again. So before each such 
   generation: both disks look the same, and btrfs takes the first one's log.
 - **Good missed something and new dies before it was repaired:** the archive opens to look only, from good, and nothing
   leads out of that yet. Lost is what was written after good dropped out; a way out is for the owner to decide.
-- If the system disk is lost during a replacement, the archive opens to look only on the new system.
+- If the system disk is lost during a replacement, the archive opens to look only on the new system. The same while it
+  gets ready for one disk: until the end the archive itself still says that it has two.
+- Going on alone on an almost full disk waits until files are deleted. New photos are saved meanwhile, with one copy.
 - Old still opens with the password and words it had: format it before giving it away.
 
 ## Not chosen
 
 - **Both disks connected:** safer for a disk that only warns, but another way through everything. Take it out first.
-- **New files on one disk without a new one:** decided by the owner, built next ("Go on with one hard disk for now").
+- **Go on alone without asking:** the person may only have to push a cable in, and old can never come back after it.
 
 ## Proven by
 
 - `crates/alp-storage/tests/grow_loop.rs`, on real btrfs with files as disks: each disk lost in turn, a smaller new one,
   a log at the start, a pause, old plugged in again (not a byte of it changed), an almost full archive, random
   power cuts, a new disk that dies half way and another one after it, a damaged file on good, and an encrypted mirror.
+  Going on alone: each disk lost in turn with the old one connected again, random power cuts, an almost full archive,
+  a replacement that fails, an encrypted mirror, and a new disk added after it.
 - `tests/vm/t-mirror-02.sh` (CI group `installed-g`): the whole way through the API.
 - Not proven: real disks and cables, terabytes, kernel 6.12 outside CI.

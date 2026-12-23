@@ -967,6 +967,13 @@ Errors: `404 disk.not_found`, `409 disk.changed`, `409 archive.busy`,
 - `confirm` is void when another disk broke meanwhile (`format.confirm_stale`).
 - While it runs `adding.can_leave` is false. `state.archive.replaces` is not `null` when the new disk is away or fails (`trouble`, `new_disk`): then another one can be chosen, with the same calls.
 
+**Going on with one hard disk (ADR 0068, second addendum)**
+
+- `state.archive.replaces_part`: the partition of the broken disk `replaces` names; `null` when nothing can be replaced.
+- `POST archive/disk/alone {"password", "lost"}` → 202, job `disk.alone`: the archive goes on without the disk `lost` (the value of `replaces_part`), for good. Nothing is erased. The archive is closed for up to a minute.
+- 409: as for a replacement, and `disk_add.disks_changed` when `lost` is not the broken disk any more. The job can end with `disk_add.alone_failed`.
+- Afterwards `state.archive.adding.state` is `alone` until it is a normal archive on one disk (`why`: `closed`, `no_room`, `damaged`, `other`, or `null`; `can_leave` false; `disk` is the lost one). Until then adding a disk is refused with `disk_add.alone`. Alerts: `disk_add.alone_no_room`, `disk_add.alone_damaged`, `disk_add.alone_stopped`.
+
 ### `POST /api/v1/live/disks/format` → 202 `{ "job": Job }`
 
 (2026-11-03, T49; owner: "offer quick format / secure format, explain the

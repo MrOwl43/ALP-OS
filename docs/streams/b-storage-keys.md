@@ -5,7 +5,8 @@
 ADR 0068, addendum of the same name. No new error code, unit or dependency. Plan and order:
 
 1. `alp-storage`: `Kept::single()` is exact for metadata too; `pool::open_without` closes every mapping first (the good
-   disk can be number 1). It opens good writable without old, and `Way::One` turns what is left into a normal archive.
+   disk can be number 1). It opens good writable without old, and `Way::One` turns what is left into a normal archive:
+   metadata first, alone and only with room for it (`grow::to_one`), as one go left almost full disks read-only.
 2. `alp-live`: `AddStep::Alone` in the record, `diskadd::alone`; `tick` and `finish` share the way of `Leave`.
 3. `alp-core`: `POST archive/disk/alone`, `replaces_part` in the state. Then the screen: one more row, texts.
 4. Loop tests, one at a time: each disk lost, power cuts, almost full, a failed replacement, encrypted.
