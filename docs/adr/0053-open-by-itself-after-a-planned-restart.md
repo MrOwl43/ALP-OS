@@ -111,6 +111,26 @@ opens by itself). alpd skips it, and says why in the log, while setup is not fin
 (create, format, encrypt, check, Start over), an install, or an update runs, or a restart or shutdown is already
 under way. A missed time (the computer was off) is not caught up.
 
+**Only a restart that is due (2026-12-23, field: a restart loop on 0.2.95).** A computer with an empty or old
+hardware clock starts at the image's date (ADR 0024). systemd computes the timer's next time from that date; when
+the network then moves the clock forward, it recalculates from the timer's start time (systemd v257 `timer.c`,
+`timer_time_change` and `timer_enter_waiting`), gets a time in the past and fires at once. The computer restarted
+about every 45 s. The timer firing is therefore only a question to alpd, which restarts only when all of these hold,
+and otherwise logs one line saying why not (`reboot_schedule::gate`):
+
+- the scheduled time, in the schedule's zone, lies within the last 10 minutes;
+- the computer has been up for more than 10 minutes (`/proc/uptime`, not the clock);
+- that scheduled time (local date and time, kept in `scheduled-restart` beside the preferences) was not acted on
+  already. Without a network every start begins at the same date, so the same time would come round again: with a
+  daily 03:00, 27 minutes after each start. It also gives one restart when 02:30 comes twice (end of daylight saving).
+
+A skip costs nothing: systemd re-arms the timer from the moment it fired, so the next time comes. Accepted: a time
+that daylight saving jumps over, or one in the first 10 minutes after a start, is skipped.
+
+**Known limit, not changed here.** On such a computer the one-time ticket is written with the true time and read at
+the next start with the image's date, so it counts as out of time: a planned restart asks for the password there.
+ADR 0024's addendum of 2026-12-23 gives the options.
+
 ## Consequences
 
 - A planned restart, a scheduled one, an update restart and the Restart button bring the server back with the

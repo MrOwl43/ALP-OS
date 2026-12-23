@@ -6731,7 +6731,10 @@ impl Live {
     fn power_off(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let scheduled = b.get("scheduled").and_then(Value::as_bool) == Some(true);
-        if scheduled && let Some(why) = reboot_schedule::skip_reason(&self.busy_for_restart()) {
+        if scheduled
+            && let Some(why) = reboot_schedule::skip_reason(&self.busy_for_restart())
+                .or_else(|| self.scheduled_not_due())
+        {
             // Said in the log (owner): the next time of the schedule tries again.
             eprintln!("alpd: scheduled restart skipped: {why}");
             return Err(Fail::new(
@@ -6759,6 +6762,23 @@ impl Live {
             202,
             &json!({"job": self.start_power(restart, open)}),
         ))
+    }
+
+    /// Why the timer fired without a restart being due (ADR 0053), or None:
+    /// then the scheduled time is noted and the restart goes on.
+    fn scheduled_not_due(&self) -> Option<String> {
+        let p = lock(&self.prefs).clone();
+        let Some(s) = &p.reboot else {
+            return Some("no restart is scheduled".into());
+        };
+        reboot_schedule::gate(
+            s,
+            clock::now(),
+            reboot_schedule::uptime_secs(),
+            reboot_schedule::local_in(p.time_zone.as_deref()),
+            &self.prefs_file.with_file_name(reboot_schedule::DONE_FILE),
+        )
+        .err()
     }
 
     /// What would make a scheduled restart wait (ADR 0053).
@@ -10327,6 +10347,22 @@ mod tests {
         assert_eq!(s, 409);
         assert!(e["error"]["message"].as_str().unwrap().contains("update"));
         assert!(lock(&l.power_job).is_none());
+    }
+
+    #[test]
+    fn a_timer_that_fires_at_the_wrong_time_restarts_nothing() {
+        let l = live("scheduled-not-due");
+        lock(&l.prefs)
+            .apply(&json!({"reboot_schedule":
+                {"every": "once", "time": "03:00", "date": "2000-01-01"}}))
+            .unwrap();
+        let (s, e) = call(&l, "POST", "power/off", r#"{"scheduled": true}"#);
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (409, Some("power.scheduled_skipped")),
+            "{e}"
+        );
+        assert!(lock(&l.power_job).is_none(), "no shutdown started");
     }
 
     #[test]

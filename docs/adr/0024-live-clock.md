@@ -85,3 +85,38 @@ The certificate maker (`alp-live-tls`, Live and installed) now:
    it and it is made again, under the same CA.
 
 Checked on the host by `tests/ci/check-live-tls.sh` (CI shell job).
+
+## Addendum 2026-12-23: an empty hardware clock starts every time at the image's date
+
+Field, 0.2.95 (a laptop): every start begins at 2026-10-16 02:32:45 UTC, the image's `SourceDateEpoch`, also a warm
+restart after hours with a synced clock. Why:
+
+- At start systemd moves a clock that is earlier than its epoch up to it: the newest of the built-in time,
+  `/usr/lib/clock-epoch` and `/var/lib/systemd/timesync/clock` (v257 `src/core/clock-warp.c`). So this laptop's
+  hardware clock reads earlier than the image's date (empty, reset or wrong).
+- We never write the hardware clock (decision 2), so the network time never reaches it.
+- systemd-timesyncd's own memory of the time, the clock file, is in `/var`, a tmpfs on Live and installed
+  (`systemd.volatile=state`; only `/var/lib/alp` is kept). It is lost at every restart.
+
+What follows on such a computer, until the network answers (and for good without one):
+
+- Scheduled restart: it looped; fixed in ADR 0053 ("Only a restart that is due").
+- Planned restart: the one-time unlock is judged out of time, so the password is asked (ADR 0053).
+- Certificates: nothing is renewed against an older CA (addendum 2026-11-26); one made first at such a start is
+  dated at the image's date, which phones accept.
+- Snapshots: none are taken or pruned by time today; whoever adds that must wait for a synced clock.
+- Lock waiting times use the monotonic clock: not affected.
+- Logs and file dates from the first seconds, or from a server without a network, carry the old date.
+
+**Options to remember the time (not built; owner decides).**
+
+1. Keep timesyncd's clock file on the state partition (it rewrites its date every minute once synced): a start then
+   resumes at the last known time, without touching the hardware clock. Needs: timesyncd ordered after
+   `alp-live-state` in early start, and `clock::apply_kept` changed to take no offset off a remembered time (else a
+   computer whose Windows keeps local time is moved wrongly). Needs a VM test of both starts.
+2. Write the hardware clock on the installed system, which owns its computer (already open above). Does not help
+   Live, nor a dead clock battery.
+3. Leave it; tell the owner to set the date in the computer's firmware and to replace the clock battery.
+
+Recommended: 1.
+
