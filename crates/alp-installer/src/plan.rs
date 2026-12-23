@@ -540,6 +540,7 @@ mod tests {
             json,
             &Context {
                 boot_disk: boot,
+                sd_cards: &[],
                 limits: limits(),
             },
         )

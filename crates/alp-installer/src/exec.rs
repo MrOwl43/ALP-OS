@@ -92,6 +92,8 @@ pub struct ExecConfig {
     pub running_state_root: String,
     /// Kernel name of the start stick (from `alp_hw::inspect`).
     pub boot_disk: Option<String>,
+    /// Kernel names of the memory cards (from `alp_hw::inspect::sd_cards`).
+    pub sd_cards: Vec<String>,
     pub limits: Limits,
     pub installer_version: String,
     pub profile: String,
@@ -111,6 +113,7 @@ impl ExecConfig {
             roothash: None,
             running_state_root: alp_core::state::STATE_ROOT.into(),
             boot_disk,
+            sd_cards: Vec::new(),
             limits,
             installer_version: env!("CARGO_PKG_VERSION").into(),
             profile: "generic-x86_64".into(),
@@ -339,6 +342,7 @@ pub fn execute(
     let list = x.run(CODE_DISK_LIST, "lsblk", &owned(LSBLK_LIST_ARGS), None)?;
     let ctx = Context {
         boot_disk: cfg.boot_disk.as_deref(),
+        sd_cards: &cfg.sd_cards,
         limits: cfg.limits,
     };
     let fresh = discover(&list, &ctx).map_err(|e| x.fail(e.code, e.detail))?;
@@ -918,6 +922,7 @@ mod tests {
             HOME,
             &Context {
                 boot_disk: Some("sdc"),
+                sd_cards: &[],
                 limits: limits(),
             },
         )
@@ -1326,6 +1331,7 @@ mod tests {
             &list,
             &Context {
                 boot_disk: Some("sdc"),
+                sd_cards: &[],
                 limits: limits(),
             },
         )

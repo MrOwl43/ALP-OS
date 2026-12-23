@@ -321,7 +321,8 @@ fn disks(roots: &Roots, system_disk: Option<&str>) -> Vec<DiskInfo> {
     for name in sorted_entries(&block) {
         let dir = block.join(&name);
         // Real disks have a device; loop, ram, zram and dm devices do not.
-        if !dir.join("device").exists() || name.starts_with("sr") {
+        // Neither do eMMC boot areas and CD drives count (as in the installer).
+        if !dir.join("device").exists() || blockdev::not_a_disk(&name) {
             continue;
         }
         let path = fs::canonicalize(&dir)
@@ -379,6 +380,19 @@ fn disks(roots: &Roots, system_disk: Option<&str>) -> Vec<DiskInfo> {
         });
     }
     out
+}
+
+/// Kernel names of the memory cards in the computer's own reader (`mmcblk1`).
+/// Built-in eMMC has the same kind of name and is left out: the kernel's
+/// `type` attribute of the card says `SD` or `SDcombo` for a card and `MMC`
+/// for eMMC (`type_show` in drivers/mmc/core/bus.c, 6.12).
+pub fn sd_cards(sys: &Path) -> Vec<String> {
+    let block = sys.join("block");
+    sorted_entries(&block)
+        .into_iter()
+        .filter(|n| n.starts_with("mmcblk"))
+        .filter(|n| read(&block.join(n).join("device/type")).is_some_and(|t| t.starts_with("SD")))
+        .collect()
 }
 
 /// Size from sysfs, which counts 512-byte sectors whatever the disk uses.
@@ -966,6 +980,26 @@ mod tests {
         );
         let r = inspect(&t.roots(Some(253 << 8)));
         assert!(r.disks[1].is_system_disk && !r.root_elsewhere);
+    }
+
+    #[test]
+    fn emmc_is_told_from_a_memory_card() {
+        let t = laptop();
+        for (name, kind) in [("mmcblk0", "MMC\n"), ("mmcblk1", "SD\n"), ("mmcblk2", "")] {
+            t.file(&format!("sys/block/{name}/device/type"), kind);
+            t.file(&format!("sys/block/{name}/removable"), "0\n");
+        }
+        // Its boot area is a block device of its own, not a disk.
+        t.file("sys/block/mmcblk0boot0/device/x", "");
+        assert_eq!(sd_cards(&t.roots(None).sys), ["mmcblk1"]);
+        let r = inspect(&t.roots(Some(253 << 8)));
+        let mmc: Vec<_> = r
+            .disks
+            .iter()
+            .filter(|d| d.id.0.starts_with("mmc"))
+            .collect();
+        assert_eq!(mmc.len(), 3, "no boot area");
+        assert!(is_internal(mmc[0]));
     }
 
     #[test]
