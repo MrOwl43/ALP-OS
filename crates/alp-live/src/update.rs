@@ -127,18 +127,23 @@ pub fn supported() -> bool {
 /// Why this computer cannot take a new version in place.
 pub fn unsupported() -> Fail {
     let r = inspect::inspect(&inspect::Roots::system());
-    unsupported_on(crate::target::system_disk(&r.disks).is_some_and(inspect::is_start_stick))
+    unsupported_on(crate::target::system_disk(&r.disks).map(inspect::is_start_stick))
 }
 
 /// An installed disk has another layout than the stick; updates for it do not
 /// exist yet (docs/plans/installed-updates.md), and a new stick does not help.
-fn unsupported_on(stick: bool) -> Fail {
+/// `None`: the disk ALP-OS runs from is not known.
+fn unsupported_on(stick: Option<bool>) -> Fail {
     Fail::new(
         "update.unsupported",
-        if stick {
-            "This stick has no room for a new version. Write the new version to the stick instead."
-        } else {
-            "ALP-OS installed on this computer cannot be updated yet, and a new USB stick does not update it either. Nothing was changed."
+        match stick {
+            Some(true) => {
+                "This stick has no room for a new version. Write the new version to the stick instead."
+            }
+            Some(false) => {
+                "ALP-OS installed on this computer cannot be updated yet, and a new USB stick does not update it either. Nothing was changed."
+            }
+            None => "ALP-OS cannot update itself here. Nothing was changed.",
         },
     )
 }
@@ -642,11 +647,16 @@ mod tests {
     #[test]
     fn an_installed_computer_is_not_told_to_write_a_stick() {
         assert!(
-            unsupported_on(true)
+            unsupported_on(Some(true))
                 .message
                 .contains("Write the new version")
         );
-        let f = unsupported_on(false);
+        let unknown = unsupported_on(None).message;
+        assert!(
+            !unknown.contains("stick") && !unknown.contains("installed"),
+            "{unknown}"
+        );
+        let f = unsupported_on(Some(false));
         assert_eq!(f.key, "update.unsupported");
         assert!(f.message.contains("cannot be updated yet"), "{}", f.message);
         assert!(!f.message.contains("Write"), "{}", f.message);

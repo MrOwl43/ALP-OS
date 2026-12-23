@@ -1137,8 +1137,8 @@ start, and nothing restarted.)
 - **Only from the stick** (owner's decision 2026-12-15, option A): on an
   installed computer, or when it is not known that ALP-OS runs from the
   stick, `reset` and `reset/confirm` answer `409 reset.installed` before
-  the password is checked, nothing deleted: "To start over, reinstall from
-  the USB stick." Its photos pool (`pool.toml` and the disks) has no reset
+  the password is checked, nothing deleted: "An installed ALP-OS cannot
+  be started over yet." Its photos pool (`pool.toml` and the disks) has no reset
   yet.
 - **Keep or erase the archive** (owner decision 2026-12-21): Start over always resets ALP-OS and its settings
   (the stick's index and old setup files, as above); the archive is erased only with `"erase_archive": true`

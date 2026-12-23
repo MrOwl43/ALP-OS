@@ -5693,7 +5693,8 @@ fn reset_running() -> Fail {
 /// An installed computer (or one not known to run from the stick): its
 /// pool and record would stay, still open with the recovery words, and the
 /// next setup could not finish (no key, no installer seed). The owner's
-/// decision (0.2.89 report, option A): refused, reinstall instead.
+/// decision (0.2.89 report, option A): refused. The installer does not take
+/// a disk that holds ALP-OS either, so nothing is advised instead.
 ///
 /// A pool on the stick needs no flag any more (owner decision 2026-12-21):
 /// without `erase_archive` it is kept ([`keep_refusal`]), with it erased.
@@ -5701,7 +5702,7 @@ fn reset_allowed(on_stick: Option<bool>) -> Result<(), Fail> {
     if on_stick != Some(true) {
         return Err(Fail::new(
             "reset.installed",
-            "Start over is not available on an installed ALPArchive, so nothing was deleted. To start over, reinstall from the USB stick.",
+            "Start over works only while ALP-OS runs from the USB stick. An installed ALP-OS cannot be started over yet. Nothing was deleted.",
         ));
     }
     Ok(())
@@ -8459,13 +8460,14 @@ mod tests {
     #[test]
     fn start_over_runs_only_from_the_stick() {
         // Owner's decision (0.2.89, option A): an installed computer, or one
-        // not known to run from the stick, reinstalls instead.
+        // not known to run from the stick, is refused. Reinstalling is no
+        // advice: the installer refuses a disk that holds ALP-OS.
         assert!(reset_allowed(Some(true)).is_ok());
         for on_stick in [Some(false), None] {
             let f = reset_allowed(on_stick).unwrap_err();
             assert_eq!((f.key, status_for(f.key)), ("reset.installed", 409));
             assert!(
-                f.message.contains("reinstall from the USB stick"),
+                f.message.contains("Nothing was deleted") && !f.message.contains("reinstall"),
                 "{}",
                 f.message
             );
