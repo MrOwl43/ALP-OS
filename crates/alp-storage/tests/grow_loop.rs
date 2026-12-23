@@ -305,6 +305,9 @@ fn as_udev_knows(dev: &str) {
 /// udev tells the kernel about the disk `old` right before every mount.
 struct Udev<'a> {
     old: String,
+    /// It is so new that nobody holds it back, and somebody looks into the
+    /// mount at once: it cannot be unmounted.
+    busy: bool,
     r: Guard<'a>,
 }
 
@@ -312,6 +315,16 @@ impl Run for Udev<'_> {
     fn run(&mut self, program: &str, args: &[String], stdin: Option<&[u8]>) -> Out {
         if program == "mount" {
             sh("btrfs", &["device", "scan", &self.old]);
+        }
+        if program == "lsblk" && self.busy {
+            return Out {
+                stdout: String::new(),
+                ..self.r.run(program, args, stdin)
+            };
+        }
+        if program == "umount" && self.busy {
+            let _in_it = fs::File::open(&self.r.lab.mnt).unwrap();
+            return self.r.run(program, args, stdin);
         }
         self.r.run(program, args, stdin)
     }
@@ -880,6 +893,7 @@ fn a_replaced_disk_used_elsewhere_never_comes_back() {
     let r = &mut lab.guard();
     let udev = &mut Udev {
         old: old.clone(),
+        busy: false,
         r: lab.guard(),
     };
     let sum = || sh("sha256sum", &[&lab.disk("b.img").to_string_lossy()]);
@@ -928,6 +942,20 @@ fn a_replaced_disk_used_elsewhere_never_comes_back() {
     let sums = format!("{sums}\n{}", lab.sums());
     lab.close();
     assert_eq!(sum(), was, "the old disk was written to");
+
+    // It got in, and cannot be put out at once: never taken for whole.
+    udev.busy = true;
+    let how = pool::open_plain(&both, 1, &lab.mnt, udev);
+    assert!(how.is_err(), "{how:?}");
+    assert!(pool::in_use(&old), "nothing got in: this tests nothing");
+    let is = || sh("findmnt", &["-no", "OPTIONS", &lab.mnt]);
+    assert!(is().starts_with("ro"), "{}", is());
+    // The next opening does.
+    let how = pool::open_plain(&both, 1, &lab.mnt, r).unwrap();
+    assert!(!pool::in_use(&old) && is().starts_with("rw"), "{}", is());
+    assert_eq!(how, Opened::Full);
+    lab.check(&sums, "opened once more");
+    lab.close();
     lab.detach(&old);
     whole(&lab, &ours, &sums);
 }

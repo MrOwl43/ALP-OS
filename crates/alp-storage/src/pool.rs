@@ -412,7 +412,11 @@ fn mount(
     code: &'static str,
 ) -> Result<()> {
     if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
-        return Ok(());
+        if degraded || !stray_in_use(r, maps, mnt) {
+            return Ok(());
+        }
+        // Left like that by an unmount that did not work ([`mount_only`]).
+        unmount(r, mnt)?;
     }
     let opts = if degraded { WITHOUT_A_DISK } else { RW_OPTS };
     mount_only(r, maps, mnt, &[opts], code)
@@ -456,24 +460,37 @@ fn mount_only(
         if with == [WITHOUT_A_DISK] {
             return Ok(());
         }
-        // Plugged in just now. Listed is not used: the kernel also names one
-        // that it could not open. No list: nothing says that it is so.
-        let used = |dev: &str| alone(dev).is_err_and(|e| e.raw_os_error() == Some(EBUSY));
-        let strange = grow::devices(mnt, r).is_ok_and(|l| {
-            let mut paths = grow::strays(&l, ours)
-                .into_iter()
-                .filter_map(|d| d.path.as_deref());
-            paths.any(used)
-        });
-        if !strange {
+        // Plugged in just now.
+        if !stray_in_use(r, ours, mnt) {
             return Ok(());
         }
-        unmount(r, mnt)?;
+        if let Err(e) = unmount(r, mnt) {
+            // Nothing more is written to that one.
+            r.run("mount", &owned(&["-o", "remount,ro", mnt]), None);
+            return Err(e);
+        }
     }
     Err(HwError {
         code,
         detail: "a disk that was replaced keeps coming back".into(),
     })
+}
+
+/// Is the pool at `mnt` mounted with a disk that is none of `ours`? Listed is
+/// not used: the kernel also names one that it could not open. No list:
+/// nothing says that it is so.
+fn stray_in_use(r: &mut dyn Run, ours: &[String], mnt: &str) -> bool {
+    grow::devices(mnt, r).is_ok_and(|l| {
+        let mut paths = grow::strays(&l, ours)
+            .into_iter()
+            .filter_map(|d| d.path.as_deref());
+        paths.any(in_use)
+    })
+}
+
+/// Does a file system, or anything else that wants it alone, use this disk?
+pub fn in_use(dev: &str) -> bool {
+    alone(dev).is_err_and(|e| e.raw_os_error() == Some(EBUSY))
 }
 
 /// Linux: on a disk, "for me alone". A file system in use has that too.
