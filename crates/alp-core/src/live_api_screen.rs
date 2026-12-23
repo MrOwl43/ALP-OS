@@ -131,7 +131,7 @@ mod tests {
         // The computer starts bright again; alpd brings the choice back.
         NOW.store(100, Ordering::SeqCst);
         l.restore_brightness();
-        for _ in 0..100 {
+        for _ in 0..2000 {
             if NOW.load(Ordering::SeqCst) == 35 {
                 break;
             }

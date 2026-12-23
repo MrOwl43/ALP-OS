@@ -794,7 +794,8 @@ mod tests {
 
         fn installed(&self) {
             assert_eq!(self.post("gpu/install", PW).0, 202);
-            for _ in 0..500 {
+            // Up to a minute: a busy computer writes slowly.
+            for _ in 0..6000 {
                 if lock(&self.l.cards.step).is_none() {
                     return;
                 }

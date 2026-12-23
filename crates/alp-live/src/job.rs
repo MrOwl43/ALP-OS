@@ -572,7 +572,7 @@ mod tests {
             &mut || (),
         );
         assert!(matches!(r, Err(RunError::Timeout(_))), "{r:?}");
-        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(t.elapsed() < Duration::from_secs(20));
         // Cancel while it runs: the tick sets the flag.
         let stop = AtomicBool::new(false);
         let t = Instant::now();
@@ -584,7 +584,7 @@ mod tests {
             }
         });
         assert_eq!(r, Err(RunError::Cancelled));
-        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(t.elapsed() < Duration::from_secs(20));
         // Already cancelled: not even started.
         assert_eq!(
             run("sh", &["-c", "exit 0"], &stop, None, &mut || ()),

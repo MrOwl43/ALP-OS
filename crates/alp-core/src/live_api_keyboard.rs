@@ -356,7 +356,7 @@ mod tests {
             r#"{"layouts": ["us"], "switch": "alt_shift"}"#,
         );
         assert!(!rules(&l).contains("il"));
-        for _ in 0..100 {
+        for _ in 0..1000 {
             if rules(&l).contains("il:2") {
                 break;
             }

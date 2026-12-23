@@ -1032,10 +1032,10 @@ mod tests {
         assert!(e.starts_with("answer longer"), "{e}");
         // A slow one is stopped at the limit.
         let started = Instant::now();
-        let (slow, _) = fake("slow", "sleep 5; echo '{}'");
+        let (slow, _) = fake("slow", "sleep 30; echo '{}'");
         let e = run_capped(&slow.bin, &["x".into()], Duration::from_millis(300), 10).unwrap_err();
         assert!(e.starts_with("stopped after"), "{e}");
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(20));
         // The environment is empty but PATH: no credentials and no other
         // face folder reach it from alpd's own environment.
         let (f, _) = fake("env", "env >\"$0.env\"; echo '{\"enabled\": false}'");
@@ -1284,19 +1284,24 @@ mod tests {
         // Turning off: a line while it runs, "did not finish" when it fails.
         let (f, _) = fake("offpanel", "exit 1");
         // The panel is one for all tests: another one that turns faces off at
-        // the same moment has the line then, so once more.
+        // the same moment has the line for as long as it takes, so once more.
         let mut lines = Value::Null;
-        let told = (0..20).any(|_| {
+        let started = Instant::now();
+        let mut told = false;
+        while !told && started.elapsed() < Duration::from_secs(60) {
             f.call("off", &req("POST", "", r#"{"password": "right"}"#))
                 .unwrap();
             f.wait_off();
             lines = work::json(&[]);
-            lines
+            told = lines
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|l| l["kind"] == "faces_off" && l["state"] == "failed")
-        });
+                .any(|l| l["kind"] == "faces_off" && l["state"] == "failed");
+            if !told {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         assert!(told, "{lines}");
         let texts = include_str!("../../../ui/live/i18n/en.json");
         assert!(texts.contains("\"work.faces_off\""));

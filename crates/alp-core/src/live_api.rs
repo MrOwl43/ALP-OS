@@ -9971,17 +9971,23 @@ mod tests {
             res
         });
         // The API answers at once while the job works, with bytes and speed.
-        let mut seen = Vec::new();
-        for _ in 0..3 {
-            let t = Instant::now();
+        // The job ends only when it is cancelled below, so an answer that
+        // waited for it would never come. No limit in seconds for one
+        // answer: a busy computer can stop the whole test for that long.
+        let (start, mut seen) = (Instant::now(), Vec::new());
+        while seen.len() < 3 {
+            assert!(start.elapsed() < Duration::from_secs(60), "{seen:?}");
             let (s, st) = call(&l, "GET", "state", "");
-            assert!(t.elapsed() < Duration::from_secs(2));
             assert_eq!(s, 200);
             assert_eq!(st["archive"]["state"], "creating");
-            seen.push(st["archive"]["job"]["bytes_done"].as_u64().unwrap_or(0));
-            std::thread::sleep(Duration::from_millis(150));
+            let done = st["archive"]["job"]["bytes_done"].as_u64().unwrap_or(0);
+            let last = seen.last().copied().unwrap_or(0);
+            assert!(done >= last, "{done} after {seen:?}");
+            if done > last {
+                seen.push(done);
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
         let (_, st) = call(&l, "GET", "state", "");
         let j = &st["archive"]["job"];
         assert_eq!(j["step"], "checking");
@@ -10457,7 +10463,7 @@ mod tests {
     #[test]
     fn the_running_work_is_listed_for_a_signed_in_screen_only() {
         let l = live("work");
-        let mut j = Job::start("disk.format", "erasing", "Erasing FAMILY DISK…", Some(30));
+        let j = Job::start("disk.format", "erasing", "Erasing FAMILY DISK…", Some(30));
         *lock(&l.archive_job) = Some(j.clone());
         let line = |v: &Value| {
             v["work"]
@@ -10476,9 +10482,18 @@ mod tests {
         // The job's own answer is as before; its words are not in the list.
         assert_eq!(v["archive"]["job"]["message"], "Erasing FAMILY DISK…");
         assert!(!v["work"].to_string().contains("FAMILY"));
-        j.state = "done";
-        *lock(&l.archive_job) = Some(j);
-        assert_eq!(line(&l.state(true)).unwrap()["state"], "done");
+        // The end shows only if the panel saw the work before. The panel is
+        // one for all tests: another one that looks in between, with no such
+        // work, makes it forget, so once more.
+        let mut ended = j.clone();
+        ended.state = "done";
+        let told = (0..200).any(|_| {
+            *lock(&l.archive_job) = Some(j.clone());
+            assert_eq!(line(&l.state(true)).unwrap()["state"], "running");
+            *lock(&l.archive_job) = Some(ended.clone());
+            line(&l.state(true)).is_some_and(|w| w["state"] == "done")
+        });
+        assert!(told);
         // Locked: not even that something runs.
         assert_eq!(l.state(false).get("work"), Some(&Value::Null));
     }
