@@ -40,6 +40,9 @@ Defaults: 4G RAM (the ALP-OS minimum, `ALP_RAM`), SSH on `127.0.0.1:3622` (`ALP_
 `ALP_TPM=1` for a virtual TPM. Same machine as the Windows `ALP-OS-Unet.cmd`.
 Every disk gets a serial number (`ALPSYS001`, `ALPDATA001`, `ALPDATA002`): without it the guest has no
 `/dev/disk/by-id` names and the installer stops at step 0 with ALP-INST-403 ("disk vdb has no by-id name").
+`ALP_DISKS="1 3:72G"` starts with data disk 2 left out (as if broken) and a smaller third disk;
+the files of the disks left out are kept. A checkpoint: stop the VM and copy the state folder
+(`cp -Rc` on macOS costs no space), put it back to repeat a step.
 Data disks default to 80G because the Welcome step refuses a computer whose largest disk is under 64 GB.
 Tested: headless boot to the lock screen, `--reset`. Not tested: the window (`cocoa`) mode, TPM.
 
