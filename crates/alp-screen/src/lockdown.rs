@@ -178,6 +178,7 @@ mod tests {
         assert_eq!(std::rc::Rc::strong_count(&held), 1, "password kept: delete");
 
         crate::lockalert::the_same_rows_are_not_rebuilt(&ctx);
+        crate::termwin::closing_ends_the_pty(&ctx);
 
         open.set(false);
         ctx.show_page("danger", &gtk4::Label::new(None));
