@@ -7,7 +7,7 @@ reviewer who did not write the code. What needs a real computer is in `docs/qa/0
 ## The lab
 
 `tests/live/secret-lab/run.sh` works with the real gocryptfs (2.5.1, the image's version), a real Btrfs or ext4 in an image file, 627
-made-up files (names of 255 bytes, Hebrew and emoji, the same names many times, twins, one of 40 MB) and a stand-in for the photo service with 80
+made-up files (names of 255 bytes, right-to-left and emoji, the same names many times, twins, one of 40 MB) and a stand-in for the photo service with 80
 photos, a third of them live photos. It starts one piece of work through the product's own code, and at a moment chosen at random
 
 - **cuts the power:** a copy of the disks as they are at that moment is all that stays. What was only in memory is gone, as with a pulled plug;

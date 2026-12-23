@@ -226,7 +226,7 @@ mod tests {
 
     fn sample() -> Knowledge {
         let mut k = Knowledge::default();
-        let a = k.new_person("סבתא Rina");
+        let a = k.new_person("σβΓα Rina");
         let b = k.new_person("Dad");
         k.set_hidden(b, true).unwrap();
         k.confirm(10, a).unwrap();

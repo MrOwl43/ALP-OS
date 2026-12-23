@@ -317,7 +317,7 @@ mod tests {
                     "entries",
                     br#"{"clip":{"textual":{"modelName":"m","options":{"language":"he"}}}}"#,
                 ),
-                ("text", "כלב".as_bytes()),
+                ("text", "μνβ".as_bytes()),
             ]),
             &mut Fake,
         );

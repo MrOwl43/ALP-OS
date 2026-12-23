@@ -453,8 +453,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            w.on_calendar(Some("Asia/Jerusalem")),
-            "Mon *-*-* 03:00:00 Asia/Jerusalem"
+            w.on_calendar(Some("Asia/Tokyo")),
+            "Mon *-*-* 03:00:00 Asia/Tokyo"
         );
     }
 

@@ -570,14 +570,14 @@ mod tests {
     #[test]
     fn names_are_cleaned_and_checked() {
         assert_eq!(clean_name("  Savta   Rina ").unwrap(), "Savta Rina");
-        assert_eq!(clean_name("סבתא רינה").unwrap(), "סבתא רינה");
+        assert_eq!(clean_name("σβΓα Ακρε").unwrap(), "σβΓα Ακρε");
         assert!(clean_name("   ").is_err());
         assert!(clean_name("a\u{7}b").is_err());
         // Marks that turn text around (they could hide part of a name).
         assert!(clean_name("a\u{202E}b").is_err());
         assert!(clean_name("a\u{2066}b").is_err());
         assert!(clean_name(&"x".repeat(MAX_NAME + 1)).is_err());
-        assert!(clean_name(&"ש".repeat(MAX_NAME)).is_ok());
+        assert!(clean_name(&"Β".repeat(MAX_NAME)).is_ok());
     }
 
     #[test]
@@ -726,7 +726,7 @@ mod tests {
     fn the_inbox_round_trips_and_skips_damaged_lines() {
         let all = vec![
             Pending::Answer(7, Answer::NotAFace),
-            Pending::NameGroup(G.into(), "סבתא רינה".into()),
+            Pending::NameGroup(G.into(), "σβΓα Ακρε".into()),
             Pending::Rename(3, "Avi Cohen".into()),
             Pending::Delete(4, true),
         ];

@@ -533,7 +533,7 @@ mod tests {
             device: String::new(),
             size: 0,
             day: None,
-            at: Some("Cameras/a b/ש.jpg".into()),
+            at: Some("Cameras/a b/Β.jpg".into()),
             store: None,
             live: Some("00000000-0000-4000-8000-000000000002".into()),
             ..a.clone()

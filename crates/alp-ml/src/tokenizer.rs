@@ -445,7 +445,7 @@ mod tests {
         }
         let base = 260;
         for (i, t) in [
-            "▁", "d", "o", "g", "c", "a", "t", "▁d", "og", "▁dog", "כ", "ל", "ב", "כל",
+            "▁", "d", "o", "g", "c", "a", "t", "▁d", "og", "▁dog", "μ", "ν", "β", "μν",
         ]
         .iter()
         .enumerate()
@@ -458,7 +458,7 @@ mod tests {
             "model": {
                 "type": "BPE", "vocab": vocab, "unk_token": "<unk>", "byte_fallback": true,
                 "ignore_merges": false, "fuse_unk": true,
-                "merges": ["o g", ["▁", "d"], "▁d og", "כ ל"]
+                "merges": ["o g", ["▁", "d"], "▁d og", "μ ν"]
             }
         });
         Tokenizer::from_json(file.to_string().as_bytes()).unwrap()
@@ -478,8 +478,8 @@ mod tests {
         let t = tiny();
         // "é" is not in the vocabulary: its two UTF-8 bytes.
         assert_eq!(t.ids("é"), vec![4 + 0xC3, 4 + 0xA9]);
-        // Hebrew in the vocabulary merges like anything else.
-        assert_eq!(t.ids("כלב"), vec![273, 272]);
+        // Right-to-left text in the vocabulary merges like anything else.
+        assert_eq!(t.ids("μνβ"), vec![273, 272]);
     }
 
     #[test]
@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn clean_collapses_space_and_drops_controls() {
         assert_eq!(clean("  A\t\nb\u{0}  c ", true), "a b c");
-        assert_eq!(clean("כלב  חום", true), "כלב חום");
+        assert_eq!(clean("μνβ  θζξ", true), "μνβ θζξ");
         assert_eq!(clean("", true), "");
     }
 

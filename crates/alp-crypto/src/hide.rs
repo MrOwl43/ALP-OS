@@ -161,8 +161,8 @@ mod tests {
 
     #[test]
     fn other_alphabets_and_short_ones() {
-        let s = "סיסמה ארוכה".as_bytes();
-        assert_eq!(hide("x סיסמה ארוכה y", s), "x <hidden> y");
+        let s = "σκσοε αΑζμε".as_bytes();
+        assert_eq!(hide("x σκσοε αΑζμε y", s), "x <hidden> y");
         // Bytes that end inside a letter take the letter with them.
         assert_eq!(hide("aééééé", &"ééééé".as_bytes()[1..]), "a<hidden>");
         assert_eq!(hide("pin 1234 no", b"1234\n"), "pin <hidden> no");

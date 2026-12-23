@@ -321,7 +321,7 @@ pub fn zone_city(z: Option<&str>) -> String {
         .map_or_else(|| "UTC".to_string(), |c| c.replace('_', " "))
 }
 
-/// "Israel, Jerusalem" for each zone (demo 0.28), from tzdata's
+/// "Japan, Tokyo" for each zone (demo 0.28), from tzdata's
 /// `zone1970.tab` (the first country of the first column) and `iso3166.tab`
 /// (the country's name). A zone whose country is not named keeps its city.
 pub fn places(tab: &str, countries: &str) -> std::collections::HashMap<String, String> {
@@ -378,9 +378,9 @@ mod tests {
 
     #[test]
     fn a_zone_is_named_by_country_and_city() {
-        let tab = "# comment\nIL\t+314650+0351326\tAsia/Jerusalem\nCI,BF\t+0519-00402\tAfrica/Abidjan\nXX\t+0+0\tAmerica/New_York\nSG\t+0117+10351\tAsia/Singapore\n";
-        let p = places(tab, "#c\nIL\tIsrael\nCI\tCôte d'Ivoire\nSG\tSingapore\n");
-        assert_eq!(p["Asia/Jerusalem"], "Israel, Jerusalem");
+        let tab = "# comment\nJP\t+353916+1394441\tAsia/Tokyo\nCI,BF\t+0519-00402\tAfrica/Abidjan\nXX\t+0+0\tAmerica/New_York\nSG\t+0117+10351\tAsia/Singapore\n";
+        let p = places(tab, "#c\nJP\tJapan\nCI\tCôte d'Ivoire\nSG\tSingapore\n");
+        assert_eq!(p["Asia/Tokyo"], "Japan, Tokyo");
         assert_eq!(p["Africa/Abidjan"], "Côte d'Ivoire, Abidjan");
         assert_eq!(p["America/New_York"], "New York");
         assert_eq!(p["Asia/Singapore"], "Singapore");

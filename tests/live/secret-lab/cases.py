@@ -261,7 +261,7 @@ def leaks(_=0):
     orig = before(); M, S = chosen_of(orig); photos = f"{LAB}/photos.list"
     begin(); r = run("move", photos); r2 = run("in", f"{LAB}/src/home"); logs = r.stderr + r2.stderr
     ids = [l.split(" ")[0] for l in open(photos)]
-    words = {"name": [b"M_00", b"Mxxxxx", "Mתמונה".encode(), b"M%d7", b"M_big"], "sum": [h.encode() for h in list(M.values())[:200]],
+    words = {"name": [b"M_00", b"Mxxxxx", "MΓοζρε".encode(), b"M%d7", b"M_big"], "sum": [h.encode() for h in list(M.values())[:200]],
              "photo id": [i.encode() for i in ids], "password": [PW.encode()]}
     for top in (INDEX, FILES, "/run/alp"):
         for d, ds, fs in os.walk(top):

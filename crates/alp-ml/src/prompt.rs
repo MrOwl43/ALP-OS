@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Wrapping a short search in a sentence like the captions the model saw
 //! ("a photo of a dog"), which can make a one-word search less ambiguous:
-//! the Hebrew "הרים" is "mountains" but also "lifted".
+//! in some languages one word for "mountains" also means "lifted".
 //!
 //! Off unless `alp-ml serve --photo-prompt` is given; whether it helps is
 //! measured by `tools/ml/search-check.py` (ADR 0056). Only the text sent to
@@ -12,7 +12,8 @@ use crate::protocol::{Engine, EngineError};
 /// Searches longer than this many words are left as they are.
 pub const MAX_WORDS: usize = 4;
 
-fn hebrew(c: char) -> bool {
+/// A right-to-left script that has a known sentence below.
+fn rtl_known(c: char) -> bool {
     ('\u{0590}'..='\u{05FF}').contains(&c)
 }
 
@@ -25,7 +26,7 @@ pub fn wrap(text: &str) -> String {
     if words == 0 || words > MAX_WORDS {
         return text.to_string();
     }
-    if t.chars().any(hebrew) {
+    if t.chars().any(rtl_known) {
         if t.starts_with("תמונה") {
             return text.to_string();
         }

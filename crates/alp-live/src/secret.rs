@@ -1178,7 +1178,7 @@ mod tests {
     fn a_password_of_its_own_is_long() {
         assert!(check_new("elevenchars").is_err());
         assert!(check_new("twelve chars").is_ok());
-        assert!(check_new("שתים עשרה אות").is_ok(), "letters, not bytes");
+        assert!(check_new("ΒΓκξ τΒΑε αζΓ").is_ok(), "letters, not bytes");
         assert!(check_new("twelve chars\nand a line").is_err());
     }
 

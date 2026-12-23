@@ -4,15 +4,15 @@
 `alp-ml serve`, the same way the photo service calls it.
 
 For every photo in <photos>/<topic>/*.jpg it asks for the picture's numbers;
-for every query in topics.txt (English and Hebrew) it asks for the text's
+for every query in topics.txt (English and right-to-left) it asks for the text's
 numbers, ranks all photos by closeness and counts how many of the top 5 are
 from the right topic, once as typed and once wrapped in a caption ("a photo
-of ...", "תמונה של ...", as `alp-ml serve --photo-prompt` does). Prints one
+of ..." or --second-caption, as `alp-ml serve --photo-prompt` does). Prints one
 line per query, the averages, and how long one photo took.
 
 Standard library only. Usage (alp-ml must already be serving):
     search-check.py <photos> [--url http://127.0.0.1:3003] [--model ViT-B-16-SigLIP2__webli]
-Exit 1 if the English average is under 0.8 (the Hebrew average is measured,
+Exit 1 if the English average is under 0.8 (the right-to-left average is measured,
 not judged).
 """
 import argparse
@@ -44,6 +44,7 @@ def main():
     ap.add_argument("--url", default="http://127.0.0.1:3003")
     ap.add_argument("--model", default="ViT-B-16-SigLIP2__webli")
     ap.add_argument("--topics", default=str(pathlib.Path(__file__).with_name("topics.txt")))
+    ap.add_argument("--second-caption", default="{}", help="the caption for second-language queries")
     a = ap.parse_args()
     with urllib.request.urlopen(f"{a.url}/ping", timeout=10) as r:
         assert r.read() == b"pong", "alp-ml is not answering /ping"
@@ -61,20 +62,22 @@ def main():
             photos.append((folder, p.name, v))
     print(f"{len(photos)} photos, {sum(took[1:]) / max(1, len(took) - 1):.2f} s a photo "
           f"(the first, with loading, {took[0]:.1f} s)")
-    caption = {"en": "a photo of {}", "he": "תמונה של {}"}
+    caption = {"en": "a photo of {}", "he": a.second_caption}
     scores = {(lang, kind): [] for lang in ("en", "he") for kind in ("typed", "caption")}
     for folder, en, he in queries:
         for lang, q in (("en", en), ("he", he)):
+            if q == "-":
+                continue
             for kind, text in (("typed", q), ("caption", caption[lang].format(q))):
                 t = predict(a.url, {"clip": {"textual": {"modelName": a.model}}}, "text", text.encode())
                 top = sorted(photos, key=lambda p: -cos(t, p[2]))[:5]
                 hit = sum(1 for p in top if p[0] == folder) / 5
                 scores[(lang, kind)].append(hit)
                 print(f"{lang} {kind:7} {q!r:14} {hit:.1f}  top: {' '.join(p[0] + '/' + p[1] for p in top)}")
-    avg = {k: sum(v) / len(v) for k, v in scores.items()}
+    avg = {k: sum(v) / len(v) if v else 0.0 for k, v in scores.items()}
     en = avg[("en", "typed")]
     print(f"English average {en:.2f} (caption {avg[('en', 'caption')]:.2f}), "
-          f"Hebrew average {avg[('he', 'typed')]:.2f} (caption {avg[('he', 'caption')]:.2f})")
+          f"Right-to-left average {avg[('he', 'typed')]:.2f} (caption {avg[('he', 'caption')]:.2f})")
     raise SystemExit(0 if en >= 0.8 else 1)
 
 

@@ -2235,7 +2235,7 @@ mod tests {
 
     #[test]
     fn words_hold_any_name_and_never_leave_the_folder() {
-        for n in ["a b%.jpg", "שלום/x.jpg", "line\nbreak.jpg"] {
+        for n in ["a b%.jpg", "Βνζξ/x.jpg", "line\nbreak.jpg"] {
             assert_eq!(unword(&word(Path::new(n))), Some(PathBuf::from(n)));
         }
         assert_eq!(unword("../x.jpg"), None);

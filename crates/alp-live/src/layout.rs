@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(clean_name("tab\there\nnew", "x"), "tab here new");
         assert_eq!(clean_name("a:b*c?d\"e<f>g|h", "x"), "a b c d e f g h");
         assert_eq!(clean_name("", "fallback"), "fallback");
-        assert_eq!(clean_name("הטלפון של סבתא", "x"), "הטלפון של סבתא");
+        assert_eq!(clean_name("εινφζπ Βν σβΓα", "x"), "εινφζπ Βν σβΓα");
         let long = "é".repeat(200);
         assert_eq!(clean_name(&long, "x").chars().count(), NAME_MAX_CHARS);
     }
@@ -697,9 +697,9 @@ mod tests {
         assert_eq!(clean_file(shot, "x"), shot);
         assert_eq!(clean_file("a/b:c.jpg", "x"), "a b c.jpg");
         assert_eq!(clean_file("..", "x"), "x");
-        let long = format!("{}.jpg", "ש".repeat(200));
+        let long = format!("{}.jpg", "Β".repeat(200));
         let short = clean_file(&long, "x");
-        assert!(short.ends_with("ש.jpg") && short.len() <= FILE_MAX_BYTES);
+        assert!(short.ends_with("Β.jpg") && short.len() <= FILE_MAX_BYTES);
 
         // The longest there is, with a number: every number a name of its own.
         let name = format!("{}.CR2.xmp", "x".repeat(247));

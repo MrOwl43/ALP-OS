@@ -866,8 +866,8 @@ mod tests {
             );
         }
         assert_eq!(
-            post("rename", r#"{"person": 3, "name": "דנה"}"#).unwrap(),
-            args(&["rename", "3", "דנה"])
+            post("rename", r#"{"person": 3, "name": "δρε"}"#).unwrap(),
+            args(&["rename", "3", "δρε"])
         );
         // A name that starts with a dash stays one argument (alp-faces
         // reads its options only from known words).
@@ -910,7 +910,7 @@ mod tests {
     fn names_are_checked_again() {
         assert_eq!(clean_name(" Dana "), Some("Dana".into()));
         assert_eq!(clean_name(&"a".repeat(60)), Some("a".repeat(60)));
-        assert_eq!(clean_name(&"א".repeat(60)), Some("א".repeat(60)));
+        assert_eq!(clean_name(&"α".repeat(60)), Some("α".repeat(60)));
         for bad in [
             "",
             "   ",

@@ -9,7 +9,7 @@ numpy, Pillow.
 Usage:
     compare.py small|medium <alp-ml binary> <models dir> <runtime lib> <photo.jpg>...
 Checks:
-  1. token ids: identical for every test text (English, Hebrew, mixed);
+  1. token ids: identical for every test text (English, right-to-left, mixed);
   2. text numbers: closeness at least 0.999 to the reference;
   3. picture input: alp-ml's prepared pixels identical to Pillow's (at most
      one level apart anywhere);
@@ -31,8 +31,8 @@ import onnxruntime as ort
 from PIL import Image
 from tokenizers import Tokenizer
 
-TEXTS = ["dog", "a red car", "the beach at sunset", "כלב", "מכונית אדומה", "חוף ים בשקיעה",
-         "my dog on the beach", "הכלב שלי בחוף", "Snow in JERUSALEM 2024", "  two   spaces "]
+TEXTS = ["dog", "a red car", "the beach at sunset", "μνβ", "ομζρκΓ αδζοε", "θζυ κξ βΒωκτε",
+         "my dog on the beach", "εμνβ Βνκ βθζυ", "Snow in TOKYO 2024", "  two   spaces "]
 TIERS = {  # dir, picture side, a rating that picks it
     "small": ("siglip2-base-224", 224, "5"),
     "medium": ("siglip2-large-256", 256, "8"),

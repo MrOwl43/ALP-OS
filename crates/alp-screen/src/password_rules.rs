@@ -163,9 +163,9 @@ mod tests {
 
     #[test]
     fn characters_not_bytes() {
-        // Eight letters of Hebrew are 16 bytes, but eight characters.
-        assert!(check("שלוםשלום", "שלוםשלום").long_enough);
-        assert!(!check("שלום", "שלום").long_enough);
+        // Eight letters of a right-to-left script are 16 bytes, but eight characters.
+        assert!(check("ΒνζξΒνζξ", "ΒνζξΒνζξ").long_enough);
+        assert!(!check("Βνζξ", "Βνζξ").long_enough);
     }
 
     #[test]

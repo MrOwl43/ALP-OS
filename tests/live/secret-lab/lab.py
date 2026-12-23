@@ -163,8 +163,8 @@ def make_source():
         put(f"home/S_{i:04}.jpg", rnd.randrange(1, 60_000))
     put("trip1/M" + "x" * 250 + ".jpg", 5000)            # 255 bytes, the longest there is
     put("trip2/M" + "x" * 250 + ".jpg", 5001)
-    put("trip1/Mתמונה מהחוף 🏖 100%.jpg", 7000)
-    put("trip1/M" + "ש" * 125 + ".jpg", 7001)            # 255 bytes in Hebrew
+    put("trip1/MΓοζρε οεθζυ 🏖 100%.jpg", 7000)
+    put("trip1/M" + "Β" * 125 + ".jpg", 7001)            # 255 bytes, right-to-left
     same = rnd.randbytes(9000)
     put("trip3/M_twin_a.jpg", 0, same); put("trip4/M_twin_b.jpg", 0, same)
     put("trip5/M_big.mp4", 40_000_000)

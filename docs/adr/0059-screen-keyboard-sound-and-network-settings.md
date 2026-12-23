@@ -63,7 +63,7 @@ graphics chips, a laptop panel.
 
 ### Checked
 
-In the same virtual machine, with the real alp-screen (GTK 4.22) and the xkb file written by this code: English, Hebrew
+In the same virtual machine, with the real alp-screen (GTK 4.22) and the xkb file written by this code: English, a right-to-left layout
 and Russian were set without a restart of the screen, a password-like text typed right in each, and the top bar's name
 followed both Alt + Shift and the button. The rest of the API ran only in unit tests and against a stand-in for alpd.
 Not checked: Debian's cage and GTK 4.18, a real keyboard, a Bluetooth keyboard.

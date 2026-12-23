@@ -258,7 +258,7 @@ mod tests {
             clean("  Bill's \n ALP-Archive "),
             Some("Bill's ALP-Archive".into())
         );
-        assert_eq!(clean("משפחת כהן"), Some("משפחת כהן".into()));
+        assert_eq!(clean("οΒφθΓ μεπ"), Some("οΒφθΓ μεπ".into()));
         assert_eq!(clean("a\u{202e}b"), Some("ab".into()));
         assert_eq!(clean(" \t\u{200f}"), None);
         assert_eq!(clean(&"é".repeat(MAX)), Some("é".repeat(MAX)));
@@ -315,8 +315,8 @@ mod tests {
     #[test]
     fn the_code_holds_a_short_name_whole() {
         assert_eq!(for_code("Bill's ALP-Archive"), "Bill's ALP-Archive");
-        assert_eq!(for_code("משפחת כהן"), "משפחת כהן");
-        assert_eq!(for_code(&"א".repeat(MAX)).chars().count(), 20);
+        assert_eq!(for_code("οΒφθΓ μεπ"), "οΒφθΓ μεπ");
+        assert_eq!(for_code(&"α".repeat(MAX)).chars().count(), 20);
     }
 
     #[test]

@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# <folder> <English query> <Hebrew query> <Commons category> [more categories...]
+# <folder> <English query> <second-language query, - for none> <Commons category> [more categories...]
 # Public photos for the smart search check (search-check.py). Underscores in
-# a category stand for spaces. The first category with enough free files wins.
-dog dog כלב Quality_images_of_dogs Dogs_in_art Puppies
-cat cat חתול Quality_images_of_cats Kittens
-car car מכונית Quality_images_of_automobiles Cars_in_the_United_States
-beach beach חוף_ים Quality_images_of_beaches Beaches_of_Israel
-mountain mountains הרים Quality_images_of_mountains Mountains_of_Switzerland
-flower flowers פרחים Quality_images_of_flowers Roses
-food food אוכל Quality_images_of_food Pizza
-snow snow שלג Quality_images_of_snow Snow_in_Jerusalem
+# a category stand for spaces. Second-language queries are kept out of the
+# public file: pass a file with them as --topics. The first category with enough free files wins.
+dog dog - Quality_images_of_dogs Dogs_in_art Puppies
+cat cat - Quality_images_of_cats Kittens
+car car - Quality_images_of_automobiles
+beach beach - Quality_images_of_beaches
+mountain mountains - Quality_images_of_mountains
+flower flowers - Quality_images_of_flowers Roses
+food food - Quality_images_of_food Pizza
+snow snow - Quality_images_of_snow

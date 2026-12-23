@@ -2,7 +2,7 @@
 # 0056 — Smart search with SigLIP2 and our own model server
 
 - **Status:** accepted (owner, 2026-12-22: "start, I want as much smart search as possible
-  in my test"; both models in 0.3: "גם הבינוני"; on by default for ratings 4 and up)
+  in my test"; both models in 0.3: "the medium one too"; on by default for ratings 4 and up)
 - **Date:** 2026-12-22
 - **Spec reference:** block 8 (gallery), ADR 0015 (Immich, ML off), ADR 0039 (search),
   ADR 0050 (hardware rating), ADR 0052 (faces), `docs/research/ai-photo-search-licences.md`
@@ -67,9 +67,9 @@ works in the gallery only".
 
 ## Consequences
 
-- **Hebrew is not measured.** SigLIP2 is trained on many languages and its tokenizer has
-  Hebrew pieces; how well "כלב" or "חוף" finds photos is unknown until the test (step 5 in
-  `docs/plans/0.3-smart-search.md`, for both models). If Hebrew is poor, a later step can translate the query
+- **Right-to-left search is not measured.** SigLIP2 is trained on many languages and its tokenizer has
+  right-to-left pieces; how well a right-to-left "dog" or "beach" finds photos is unknown until the test (step 5 in
+  `docs/plans/0.3-smart-search.md`, for both models). If right-to-left search is poor, a later step can translate the query
   on the box before searching.
 - **Changing the model means a new index.** Numbers from one model mean nothing to another:
   a box whose rating moves between 6 and 7 (more memory, a new disk) changes model, and the
@@ -90,7 +90,7 @@ works in the gallery only".
 - Our tokenizer and picture preparation are our own code, written to match Hugging Face's.
   The picture resize repeats Pillow's bilinear resize step for step and gives the same
   bytes (tests); the tokenizer gave the same ids on the real file.
-- A short search can be wrapped in a caption ("a photo of ...", "תמונה של ...") before it
-  reaches the text model (`alp-ml serve --photo-prompt`, off by default): one Hebrew word
-  can mean two things ("הרים" is "mountains" and "lifted"). It is turned on only if a
+- A short search can be wrapped in a caption ("a photo of ...", or the same caption in a right-to-left language) before it
+  reaches the text model (`alp-ml serve --photo-prompt`, off by default): one right-to-left word
+  can mean two things (one word for "mountains" also means "lifted"). It is turned on only if a
   measurement shows it helps.

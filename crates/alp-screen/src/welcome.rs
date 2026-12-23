@@ -72,7 +72,7 @@ pub(crate) fn set_zone(z: Option<&str>) {
     CHOSEN_ZONE.with(|c| *c.borrow_mut() = z.map(str::to_string));
 }
 
-/// The chosen zone in words: "Israel, Jerusalem".
+/// The chosen zone in words: "Japan, Tokyo".
 pub(crate) fn zone_label() -> String {
     let z = CHOSEN_ZONE.with(|c| c.borrow().clone());
     let places = start::places(
@@ -281,7 +281,7 @@ pub struct StartUi {
     net_back: gtk4::Button,
     // Time zone.
     zones: Vec<String>,
-    /// "Israel, Jerusalem" by zone.
+    /// "Japan, Tokyo" by zone.
     places: HashMap<String, String>,
     zone_rows: RefCell<Vec<(String, gtk4::ListBoxRow, gtk4::Label)>>,
     zone_list: gtk4::ListBox,

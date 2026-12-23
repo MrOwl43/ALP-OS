@@ -290,7 +290,7 @@ pub fn clean_name(s: &str) -> Result<String, &'static str> {
 }
 
 /// A name to put inside a sentence: kept apart (first strong isolate), so
-/// a Hebrew name in an English sentence, or the other way round, never
+/// a right-to-left name in an English sentence, or the other way round, never
 /// turns the sentence around or moves its full stop.
 pub fn isolate(name: &str) -> String {
     let clean: String = name.chars().filter(|c| !is_direction_mark(*c)).collect();
@@ -390,7 +390,7 @@ mod tests {
             "people": [
                 {"id": 1, "name": "Dana", "photos": 31, "hidden": false,
                  "face": {"asset": A, "x": 0.4, "y": 0.2, "w": 0.1, "h": 0.15}},
-                {"id": 2, "name": "סבתא רינה", "photos": null, "hidden": false, "face": null}
+                {"id": 2, "name": "σβΓα Ακρε", "photos": null, "hidden": false, "face": null}
             ],
             "groups": [
                 {"id": G, "faces": 14, "face": {"asset": A, "x": 0.9, "y": 0.9, "w": 0.5, "h": 0.5}},
@@ -411,7 +411,7 @@ mod tests {
         };
         assert_eq!(r.people.len(), 2);
         assert_eq!(r.people[0].photos, Some(31));
-        assert_eq!(r.people[1].name, "סבתא רינה");
+        assert_eq!(r.people[1].name, "σβΓα Ακρε");
         assert_eq!(r.people[1].face, None);
         // A bad group id is dropped; a box past the edge is cut to it.
         assert_eq!(r.groups.len(), 1);
@@ -490,9 +490,9 @@ mod tests {
 
     #[test]
     fn names_never_turn_the_text_around() {
-        let he = "סבתא רינה";
-        assert_eq!(isolate(he), "\u{2068}סבתא רינה\u{2069}");
-        // A sentence that starts with a Hebrew name still starts with the
+        let he = "σβΓα Ακρε";
+        assert_eq!(isolate(he), "\u{2068}σβΓα Ακρε\u{2069}");
+        // A sentence that starts with a right-to-left name still starts with the
         // English words' direction: the first strong letter outside the
         // isolate is Latin.
         let s = format!("{} was removed.", isolate(he));
@@ -501,7 +501,7 @@ mod tests {
             .chars()
             .find(|c| c.is_alphabetic());
         assert_eq!(first, Some('w'));
-        assert_eq!(title(he, false), "\u{200E}\u{2068}סבתא רינה\u{2069}");
+        assert_eq!(title(he, false), "\u{200E}\u{2068}σβΓα Ακρε\u{2069}");
         assert_eq!(title("Dana", true), "\u{200F}\u{2068}Dana\u{2069}");
         // Marks inside a stored name are dropped, typed ones refused.
         assert_eq!(isolate("a\u{202E}b"), "\u{2068}ab\u{2069}");

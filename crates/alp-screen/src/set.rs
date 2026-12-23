@@ -1544,7 +1544,7 @@ pub fn prefs_path() -> std::path::PathBuf {
 
 /// Ctrl+Alt+Shift+T and no other modifier (ADR 0043). `letter` is the
 /// key's lower-case character; `keycode` (XKB, the T key's place: 28) also
-/// counts, so the shortcut works on a Hebrew or Russian layout too.
+/// counts, so the shortcut works on a right-to-left or Cyrillic layout too.
 pub fn admin_shell_keys(
     letter: Option<char>,
     keycode: u32,
