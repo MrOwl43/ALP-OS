@@ -19,6 +19,7 @@ mod gallery;
 mod health;
 mod install;
 mod lockalert;
+mod lockdown;
 mod messages;
 mod msglog;
 mod network;
@@ -1271,7 +1272,9 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.msgs.update(&w);
                 ui.log.set_zone(dialogs::zone_of(&w));
             }
-            ui.open.set(s.open);
+            if ui.open.replace(s.open) && !s.open {
+                lock_down(ui);
+            }
             // An encrypted archive locked at start: the Archive Lock Password.
             let field = ui.texts.t(s.sign_in_key());
             if ui.lock.password.placeholder_text().as_deref() != Some(field.as_str()) {
@@ -1413,6 +1416,8 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.gallery.close();
                 ui.msgs.close();
                 ui.pair.locked();
+                // Words that arrived after the lock do not stay either.
+                ui.set.chain.wipe_seed();
                 if !matches!(
                     ui.stack.visible_child_name().as_deref(),
                     Some("lock" | "saver")
@@ -1479,6 +1484,19 @@ fn handle(ui: &Ui, m: Msg) {
                     ui.lock.password.grab_focus();
                 }
             }
+        }
+    }
+}
+
+/// The signed-in screen just locked: nothing of that session stays.
+fn lock_down(ui: &Ui) {
+    if let Some(win) = ui.stack.root().and_downcast::<adw::ApplicationWindow>() {
+        lockdown::forget_session(&win);
+    }
+    // The confirm pages hold the password typed for them: gone, not hidden.
+    for name in ["danger", "done"] {
+        if let Some(page) = ui.stack.child_by_name(name) {
+            ui.stack.remove(&page);
         }
     }
 }

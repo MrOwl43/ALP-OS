@@ -1056,7 +1056,13 @@ mod tests {
         let ssl = |args: &[&str]| run_in("openssl", args, "").unwrap();
         let ca: Vec<&str> = [&["req", "-x509"][..], &key].concat();
         let (ck, cc) = (p("ca.key"), p("ca.crt"));
-        ssl(&[&ca[..], &["-days", "3000", "-subj", "/CN=ca", "-keyout", &ck, "-out", &cc]].concat());
+        ssl(&[
+            &ca[..],
+            &[
+                "-days", "3000", "-subj", "/CN=ca", "-keyout", &ck, "-out", &cc,
+            ],
+        ]
+        .concat());
         let req: Vec<&str> = [&["req", "-new"][..], &key].concat();
         let pk = p("phone.key");
         let csr = ssl(&[&req[..], &["-subj", "/CN=phone", "-keyout", &pk]].concat());
@@ -1065,7 +1071,14 @@ mod tests {
         fs::write(p("dev.crt"), pem).unwrap();
         let end = |f: &str| ssl(&["x509", "-in", f, "-noout", "-enddate"]);
         assert_eq!(end(&p("dev.crt")), end(&cc));
-        ssl(&["verify", "-purpose", "sslclient", "-CAfile", &cc, &p("dev.crt")]);
+        ssl(&[
+            "verify",
+            "-purpose",
+            "sslclient",
+            "-CAfile",
+            &cc,
+            &p("dev.crt"),
+        ]);
         let _ = fs::remove_dir_all(&dir);
 
         let day = 86_400;

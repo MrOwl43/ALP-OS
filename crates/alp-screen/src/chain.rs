@@ -309,7 +309,7 @@ impl ChainUi {
         self.ctx.stack.set_visible_child_name("chain-seed");
     }
 
-    fn wipe_seed(&self) {
+    pub fn wipe_seed(&self) {
         for l in &self.seed_words {
             l.set_label("");
         }

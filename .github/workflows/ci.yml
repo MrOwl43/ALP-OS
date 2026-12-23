@@ -58,9 +58,11 @@ jobs:
       # crate's v4_14 / v1_5 features expect.
       - run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libvte-2.91-gtk4-dev
+          sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libvte-2.91-gtk4-dev xvfb xauth
       - run: cargo clippy -p alp-screen --features gui --all-targets --locked -- -D warnings
       - run: cargo test -p alp-screen --features gui --locked
+      # The tests that need a (virtual) display.
+      - run: xvfb-run -a cargo test -p alp-screen --features gui --locked --bin alp-screen -- --ignored
 
   supply-chain:
     runs-on: ubuntu-24.04
