@@ -228,7 +228,7 @@ owed END
 btrfs device stats -c /run/alp/pool >/dev/null; echo "M2-STATS \$?"
 btrfs filesystem df \$F | sed 's/^/M2-DF=/'
 echo "M2-MEMBERS \$(btrfs filesystem show /run/alp/pool | grep -c devid) \$(find /dev/mapper -name 'alp-pool-*' | wc -l)"
-for m in 0 1; do echo "M2-ON \$(lsblk -no PKNAME "\$(cryptsetup status alp-pool-\$m | sed -n 's/^ *device: *//p')") \$(disk ALPDATA21) \$(disk ALPDATA23)"; done
+for m in 0 1; do echo "M2-ON \$(lsblk -dno PKNAME "\$(cryptsetup status alp-pool-\$m | sed -n 's/^ *device: *//p')") \$(disk ALPDATA21) \$(disk ALPDATA23)"; done
 echo "M2-SAFETY \$(key disks)"
 echo "M2-NOTE \$(cat /var/lib/alp/pool-repair 2>/dev/null || echo none)"
 st | grep -oE '"alerts":\[[^]]*\]' | sed 's/^/M2-ALERTS /'
