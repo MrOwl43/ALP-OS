@@ -3,13 +3,14 @@
 //! 0063). Btrfs goes on with the other disk and never copies by itself what
 //! the first one missed, also not after it is back. So the drop is noted in
 //! a file beside the pool record ([`look`], every few seconds and at each
-//! open), and after the next start with every disk [`run`] scrubs the pool
-//! (`alp-pool-repair.service`); the note goes only when that made both
-//! copies whole. Checked on kernel 7.0 with btrfs-progs 6.17.1.
+//! open), and after the next start with every disk ([`turn`]) the damage
+//! check ([`crate::poolcheck`]) reads the pool from the beginning, at once
+//! and before anything else it has to do. It goes on after a restart where it
+//! stood. The note goes only when both copies are whole ([`finish`]).
+//! Checked on kernel 7.0 with btrfs-progs 6.17.1.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 use alp_storage::grow;
@@ -19,15 +20,16 @@ use crate::pool::{self, Record, TOP_MNT};
 
 /// The note ([`Note`]).
 pub const MARK: &str = "/var/lib/alp/pool-repair";
-/// Runs [`run`] after each open of the archive while [`MARK`] exists;
-/// systemd stops it before the archive closes.
-pub const UNIT: &str = "alp-pool-repair.service";
+/// There from a drop, or a repair that did not work, until the pool is opened
+/// again: btrfs takes a disk back only then. In RAM.
+const LATER: &str = "/run/alp/pool-repair.later";
 
 /// What the screen says about a noted drop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repair {
     /// Repaired after the next start with every disk.
     Needed,
+    /// Being repaired, or about to be; it may wait for other work.
     Running,
     Failed,
 }
@@ -129,31 +131,39 @@ pub fn noted() -> bool {
     Path::new(MARK).exists() && pool::record().is_some_and(|r| r.can_lose() > 0 && r.lost == 0)
 }
 
-/// systemd is asked only while there is a note.
 pub fn state() -> Option<Repair> {
     if !noted() {
         return None;
     }
-    state_of(Note::read().as_ref(), running())
+    state_of(Note::read().as_ref(), turn())
 }
 
-fn running() -> bool {
-    Command::new("systemctl")
-        .args(["is-active", UNIT])
-        .output()
-        .is_ok_and(|o| {
-            matches!(
-                String::from_utf8_lossy(&o.stdout).trim(),
-                "active" | "activating" | "deactivating"
-            )
-        })
+/// May the repair work now: every disk was there when the pool was opened,
+/// and none dropped out since?
+pub fn turn() -> bool {
+    noted()
+        && !Path::new(LATER).exists()
+        && pool::opened_full()
+        && !pool::is_degraded()
+        && pool::missing_disks().is_empty()
 }
 
-/// End a running repair and wait for it: it holds the pool's mount.
-pub fn stop() {
-    if running() {
-        let _ = pool::run("systemctl", &["stop", UNIT]);
+/// Not before the next opening, and then from the beginning: a repair that
+/// goes on would not see what was missed behind it.
+fn later() {
+    if Path::new(LATER).exists() {
+        return;
     }
+    crate::poolcheck::owe();
+    let _ = fs::create_dir_all("/run/alp");
+    if let Err(e) = fs::write(LATER, "") {
+        eprintln!("alp-live: {LATER}: {e}");
+    }
+}
+
+/// The pool is about to be mounted anew.
+pub(crate) fn opening() {
+    let _ = fs::remove_file(LATER);
 }
 
 /// Btrfs' error counters of a disk, or summed over the pool's disks. They
@@ -298,13 +308,29 @@ fn dropped(
     mirror && opened_full && (missing || counted)
 }
 
+/// [`note_drop`], every few seconds.
+pub fn look() {
+    if note_drop() {
+        later();
+    }
+}
+
+/// [`note_drop`] right after the pool was opened: what is found now happened
+/// before, and every disk is back in use.
+pub(crate) fn opened() {
+    if note_drop() {
+        crate::poolcheck::owe();
+    }
+}
+
 /// Note a disk that dropped out, and which one. The counters also show a
 /// drop shorter than the time between two looks. A note that is there gets
 /// the names of others that drop out before the repair is done, and its own
-/// if it has none: only a disk that is not named holds everything.
-pub fn look() {
+/// if it has none: only a disk that is not named holds everything. True: a
+/// disk is gone now, or something new was noted.
+fn note_drop() -> bool {
     let Some(rec) = pool::record() else {
-        return;
+        return false;
     };
     let old = Note::read();
     let missing = pool::missing_members(&rec);
@@ -319,8 +345,9 @@ pub fn look() {
         sum(counted.clone()),
         checked,
     ) {
-        return;
+        return false;
     }
+    let gone = !missing.is_empty();
     let who = who(
         missing,
         &counted.unwrap_or_default(),
@@ -328,59 +355,58 @@ pub fn look() {
         checked,
     );
     let Some(note) = Note::with(old, who) else {
-        return;
+        return gone;
     };
     match note.write() {
         Ok(()) => eprintln!("alp-live: a disk of the mirror dropped out; repair noted {note:?}"),
         Err(e) => eprintln!("alp-live: a mirror repair could not be noted: {e}"),
     }
+    true
 }
 
-/// Did the scrub make every copy whole? Its exit code alone does not say:
-/// it is 0 ("corrected") also when none of the corrections could be
-/// written to the disk (seen with a disk that refuses writes).
-fn repaired(code: Option<i32>, before: Option<Errors>, after: Option<Errors>) -> bool {
-    code == Some(0) && matches!((before, after), (Some(b), Some(a)) if a.write == b.write)
+/// Writes the pool's disks missed, as counted now; `None`: not known.
+pub(crate) fn writes() -> Option<u64> {
+    Some(sum(errors(&pool::record()?))?.write)
 }
 
-/// The service's work: scrub the pool. A power cut or a stop leaves the
-/// note, so it runs again after the next start.
-// shortcut: from the beginning each time; `btrfs scrub resume` when a
-// server that is turned off daily has disks too big to finish in one go.
-pub fn run() -> Result<(), String> {
-    let Some(rec) = pool::record() else {
-        return Ok(());
+/// Did the check make every copy whole? `lost`: places without a good copy.
+/// "Corrected" alone does not say it: btrfs says so also when none of the
+/// corrections could be written to the disk (seen with a disk that refuses
+/// writes). Less than `before`: the counters were cleared, and then the power
+/// went off before the note was gone.
+fn repaired(lost: u64, before: u64, after: Option<u64>) -> bool {
+    lost == 0 && after.is_some_and(|a| a <= before)
+}
+
+/// The damage check read both disks from the beginning to the end. True: the
+/// note is gone. `before`: [`writes`] when it began.
+pub(crate) fn finish(lost: u64, before: u64) -> bool {
+    let done = || -> Result<(), String> {
+        // The counters first: cut off between the two, it is only noted twice.
+        pool::run("btrfs", &["device", "stats", "-z", TOP_MNT])?;
+        fs::remove_file(MARK).map_err(|e| e.to_string())?;
+        pool::sync_parent(Path::new(MARK))
     };
-    if !Path::new(MARK).exists()
-        || !pool::opened_full()
-        || pool::is_degraded()
-        || !pool::missing_disks().is_empty()
-    {
-        return Ok(());
+    let failed = match writes() {
+        after if repaired(lost, before, after) => match done() {
+            Ok(()) => {
+                eprintln!("alp-live: mirror repair done");
+                return true;
+            }
+            Err(e) => e,
+        },
+        after => format!("{lost} without a good copy, missed writes {before}, now {after:?}"),
+    };
+    eprintln!("alp-live: mirror repair failed ({failed})");
+    let note = Note {
+        failed: true,
+        ..Note::read().unwrap_or_default()
+    };
+    if let Err(e) = note.write() {
+        eprintln!("alp-live: {MARK}: {e}");
     }
-    eprintln!("alp-live: mirror repair started");
-    let before = sum(errors(&rec));
-    let code = Command::new("btrfs")
-        .args(["scrub", "start", "-B", TOP_MNT])
-        .stdout(Stdio::null())
-        .status()
-        .ok()
-        .and_then(|s| s.code());
-    if !repaired(code, before, sum(errors(&rec))) {
-        eprintln!("alp-live: mirror repair failed (scrub exit code {code:?})");
-        return Note {
-            failed: true,
-            ..Note::read().unwrap_or_default()
-        }
-        .write();
-    }
-    // The counters first: cut off between the two, it only runs once more.
-    pool::run("btrfs", &["device", "stats", "-z", TOP_MNT])?;
-    // It read both disks whole since the last start: nothing to compare.
-    crate::poolcheck::compared();
-    fs::remove_file(MARK).map_err(|e| e.to_string())?;
-    eprintln!("alp-live: mirror repair done");
-    pool::sync_parent(Path::new(MARK))
+    later();
+    false
 }
 
 #[cfg(test)]
@@ -417,20 +443,18 @@ mod tests {
 
     #[test]
     fn a_repair_counts_only_when_its_writes_arrived() {
-        let mut before = Errors::default();
-        before.add(
-            "write_errs 35\nread_errs 2\nflush_errs 1\ncorruption_errs 0\ngeneration_errs 0\n",
-        );
-        assert_eq!((before.write, before.all), (36, 38));
-        // What a good scrub finds and corrects is counted as corruption.
-        let mut after = before;
-        after.add("corruption_errs 25600\ngeneration_errs 12\n");
-        assert!(repaired(Some(0), Some(before), Some(after)));
-        assert!(!repaired(Some(3), Some(before), Some(after)));
-        assert!(!repaired(None, Some(before), Some(after)));
-        assert!(!repaired(Some(0), None, Some(after)));
-        after.add("write_errs 13658\n");
-        assert!(!repaired(Some(0), Some(before), Some(after)));
+        let mut e = Errors::default();
+        e.add("write_errs 35\nread_errs 2\nflush_errs 1\ncorruption_errs 0\ngeneration_errs 0\n");
+        assert_eq!((e.write, e.all), (36, 38));
+        // What a good repair finds and corrects is counted as corruption.
+        e.add("corruption_errs 25600\ngeneration_errs 12\n");
+        assert!(repaired(0, 36, Some(e.write)));
+        assert!(!repaired(1, 36, Some(e.write)));
+        assert!(!repaired(0, 36, None));
+        e.add("write_errs 13658\n");
+        assert!(!repaired(0, 36, Some(e.write)));
+        // Cut off after the counters were cleared.
+        assert!(repaired(0, 36, Some(0)));
     }
 
     #[test]

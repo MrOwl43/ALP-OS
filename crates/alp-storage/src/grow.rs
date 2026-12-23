@@ -205,6 +205,33 @@ pub fn errors(mnt: &str, path: &str, r: &mut dyn Run) -> Option<u64> {
     (out.ok || out.code == Some(64)).then(|| errors_of(&out.stdout, path))
 }
 
+/// Is any counter of the disks `devs` not zero, reading ones too?
+pub fn any_error(mnt: &str, devs: &[String], r: &mut dyn Run) -> Option<bool> {
+    let out = r.run("btrfs", &owned(&["device", "stats", mnt]), None);
+    (out.ok || out.code == Some(64)).then(|| any_error_of(&out.stdout, devs))
+}
+
+fn any_error_of(stats: &str, devs: &[String]) -> bool {
+    stats.lines().any(|l| {
+        let mut w = l.split_whitespace();
+        let ours = w.next().is_some_and(|name| {
+            devs.iter().any(|d| {
+                name.strip_prefix('[')
+                    .is_some_and(|n| n.starts_with(&format!("{d}].")))
+            })
+        });
+        ours && w.next() != Some("0")
+    })
+}
+
+/// Set the error counters of every disk to zero, one that is gone apart.
+pub fn clear_errors(mnt: &str, r: &mut dyn Run) -> Result<()> {
+    for dev in devices(mnt, r)?.iter().filter_map(|d| d.path.as_deref()) {
+        btrfs(r, &["device", "stats", "-z", dev])?;
+    }
+    Ok(())
+}
+
 /// The conversion, as `btrfs balance status` has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Balance {
@@ -567,6 +594,11 @@ mod tests {
 
     #[test]
     fn only_the_new_disks_errors_count() {
+        let devs = |d: &[&str]| d.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        let read =
+            "[/dev/a].read_io_errs    0\n[/dev/a].corruption_errs  0\n[/dev/ab].read_io_errs  7\n";
+        assert!(!any_error_of(read, &devs(&["/dev/a"])));
+        assert!(any_error_of(read, &devs(&["/dev/a", "/dev/ab"])));
         let stats = "[/dev/a].write_io_errs    3\n[/dev/a].flush_io_errs    0\n\
                      [/dev/b].write_io_errs    2\n[/dev/b].flush_io_errs    1\n";
         assert_eq!(errors_of(stats, "/dev/b"), 3);

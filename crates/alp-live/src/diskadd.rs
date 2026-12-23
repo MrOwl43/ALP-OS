@@ -411,6 +411,11 @@ pub fn add(disk_id: &str, shown: &[String], with: &Secrets, say: Progress) -> Re
         stop("joining", e)
     })?;
     write_opened_with(&part.partuuid);
+    // What this disk counted in the years before says nothing about the copy,
+    // which reads every file again. Not cleared: read twice at the end.
+    if let Err(e) = grow::clear_errors(TOP_MNT, &mut System) {
+        eprintln!("ALP-OS: disk.add: {e}");
+    }
     if let Err(e) = grow::add(TOP_MNT, &member, &mut System) {
         let one = grow::devices(TOP_MNT, &mut System).is_ok_and(|d| d.len() == 1);
         if one && pool::save_record(&rec).is_ok() {
@@ -477,6 +482,15 @@ fn lock_like_first(
         }
     }
     Ok(())
+}
+
+/// Where btrfs has member `i` of the record.
+fn by_member(rec: &Record, i: usize) -> Option<String> {
+    if rec.encrypted {
+        Some(format!("/dev/mapper/{}{i}", store::MAPPER_PREFIX))
+    } else {
+        by_partuuid(rec.members.get(i)?)
+    }
 }
 
 /// The new disk of an encrypted pool, opened.
@@ -745,6 +759,11 @@ pub fn tick(working: bool) -> bool {
     let to_reopen = way == Way::One && newest(&list).is_some_and(|d| d.path.is_some()) && !working;
     let lost = way == Way::Both && key.as_deref() != Some(opened_with.trim());
 
+    // Anything counted since the copy began, reading errors and the first
+    // disk's too: both disks are read again at the end. After it a counter
+    // that is not zero means that a mirror's disk dropped out.
+    let ours: Vec<String> = [0, 1].iter().filter_map(|i| by_member(&rec, *i)).collect();
+    let counted = way == Way::Both && grow::any_error(TOP_MNT, &ours, r).unwrap_or(false);
     // Did the new disk take everything?
     let errors = newest(&list)
         .and_then(|d| d.path.as_deref())
@@ -757,7 +776,7 @@ pub fn tick(working: bool) -> bool {
     } else if w.errors.is_none() || new_errors {
         w.errors = errors;
     }
-    let missed = a.missed || lost || errors.is_some_and(|n| n > 0);
+    let missed = a.missed || lost || counted;
     if missed && !a.missed && !note_missed(&rec) {
         return false;
     }
@@ -1011,10 +1030,9 @@ fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result
                 crate::poolcheck::start_over(&new.fs_uuid)?;
                 // Counted while it was no second copy yet; the check that
                 // follows reads everything. From here on an error means that
-                // a mirror's disk dropped out (`repair`, ADR 0063).
-                if let Some(dev) = newest(list).and_then(|d| d.path.as_deref())
-                    && let Err(e) = pool::run("btrfs", &["device", "stats", "-z", dev])
-                {
+                // a mirror's disk dropped out (`repair`, ADR 0063). Without
+                // one that is counted, nothing is cleared.
+                if let Err(e) = grow::clear_errors(TOP_MNT, &mut System) {
                     eprintln!("alpd: second disk: {e}");
                 }
             } else {

@@ -1330,14 +1330,10 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
             run("btrfs", &["subvolume", "create", &p.to_string_lossy()])?;
         }
     }
-    let pg = Path::new(TOP_MNT).join("@immich/postgres");
-    if pg.exists() {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let kept = Path::new(TOP_MNT).join(format!("@immich/postgres.before-reopen-{secs}"));
-        fs::rename(&pg, &kept).map_err(|e| e.to_string())?;
-    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    set_databases_aside(&Path::new(TOP_MNT).join("@immich"), secs)?;
     show_archive(false)?;
     show_immich()?;
     crate::userhome::show(TOP_MNT);
@@ -1359,6 +1355,19 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
     }
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)?;
     fs::remove_file(SEED).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// `postgres.old` as well: left by a cut while the database was copied
+/// (`immich::checksums_again`), it would be taken for the database again.
+fn set_databases_aside(immich: &Path, secs: u64) -> Result<(), String> {
+    for name in ["postgres", "postgres.old"] {
+        let from = immich.join(name);
+        if from.exists() {
+            let to = immich.join(format!("{name}.before-reopen-{secs}"));
+            fs::rename(&from, &to).map_err(|e| e.to_string())?;
+        }
+    }
     Ok(())
 }
 
@@ -1386,17 +1395,24 @@ fn go_on_copying(rec: &mut Record, devs: &[String]) -> Result<(), String> {
         .find(|i| devs[*i] == first || first == format!("/dev/mapper/{}{i}", pool::MAPPER_PREFIX))
         .filter(|_| devs.len() == 2)
         .ok_or("the archive's first disk was not found")?;
-    if at == 1 {
+    copying_to(rec, at);
+    Ok(())
+}
+
+/// Member `first` has everything, the other one not yet. One copy counts
+/// until then, whichever profile `df` named first.
+fn copying_to(rec: &mut Record, first: usize) {
+    if first == 1 {
         rec.members.swap(0, 1);
         rec.names.swap(0, 1);
     }
+    rec.data_profile = "single".into();
     rec.adding = Some(Adding {
         part: rec.members[1].clone(),
         name: rec.name(1),
         step: AddStep::Copy,
         missed: true,
     });
-    Ok(())
 }
 
 /// The record of an archive opened again: the seed's members and names,
@@ -1432,6 +1448,9 @@ fn adopted_record(
 pub fn open() -> Result<Opened, String> {
     let rec = record().ok_or("no pool set up yet")?;
     let _ = fs::remove_file(BROKEN);
+    if !top_is_there() {
+        crate::repair::opening();
+    }
     crate::poolcheck::opening(&rec);
     let opened = open_recorded(&rec);
     // Not mounted, or only to look: nothing is written to it.
@@ -1555,9 +1574,8 @@ fn show_opened(opened: &Opened) -> Result<(), String> {
     if matches!(opened, Opened::Full) {
         crate::userhome::show(TOP_MNT);
     }
-    // A disk of the mirror that missed something: noted now, repaired by
-    // the service that starts after this open.
-    crate::repair::look();
+    // A disk of the mirror that missed something: noted now, repaired next.
+    crate::repair::opened();
     // A new recovery code a restart interrupted (pending or commit).
     if matches!(opened, Opened::Full)
         && let Err(e) = recovery_settle()
@@ -2044,14 +2062,14 @@ pub fn close() -> Result<(), String> {
     };
     // The settings' backup is a file on the pool: none is open from here on.
     let _backup = crate::sysbackup::hold();
-    crate::repair::stop();
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();
     // The Secret folder is on it. In this order: whoever has a file open in
     // there keeps the pool open too.
     crate::secret::shut()?;
-    // A damage check holds the pool: it ends first and keeps its place.
+    // A damage check or repair holds the pool: it ends first and keeps its
+    // place.
     crate::poolcheck::stop();
     // So does copying to a second disk.
     crate::diskadd::stop();
@@ -2480,6 +2498,39 @@ mod tests {
             lost: 0,
             adding: None,
         }
+    }
+
+    /// `df` may name `RAID1` first when only half of the files are on both.
+    #[test]
+    fn a_copy_that_goes_on_after_a_reopening_is_one_copy() {
+        let mut rec = mirror();
+        copying_to(&mut rec, 1);
+        assert_eq!(rec.members, ["bb", "aa"]);
+        assert_eq!(rec.names[0], "SanDisk (31 GB)");
+        assert_eq!((rec.data_profile.as_str(), rec.can_lose()), ("single", 0));
+        assert_eq!(rec.adding.unwrap().part, "aa");
+    }
+
+    #[test]
+    fn no_old_database_is_left_to_be_taken_again() {
+        let d = std::env::temp_dir().join(format!("alp-aside-{}", std::process::id()));
+        for n in ["postgres", "postgres.old", "upload"] {
+            fs::create_dir_all(d.join(n)).unwrap();
+        }
+        set_databases_aside(&d, 7).unwrap();
+        set_databases_aside(&d, 8).unwrap();
+        let mut left: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        let kept = [
+            "postgres.before-reopen-7",
+            "postgres.old.before-reopen-7",
+            "upload",
+        ];
+        assert_eq!(left, kept);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

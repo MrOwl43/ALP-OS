@@ -30,11 +30,13 @@ Tried with btrfs-progs 6.17.1 and 6.14 (the image's) on kernel 7.0.14, and as a 
 1. **Note the drop durably, and which disk missed writes:** `/var/lib/alp/pool-repair` beside the pool record (temporary file, fsync, rename,
    folder fsync). Written when a mirror that was opened with every disk has a disk missing or any error counter above
    zero: checked at each open and every 5 s by the thread that already watches the archive's disk (sysfs only).
-2. **Repair after the next open with every disk:** `alp-pool-repair.service` (wanted by the archive's unit, skipped
-   without the note) scrubs the pool. The note goes, and the counters are cleared, only when scrub returned 0 **and**
-   the write and flush counters did not grow. A failure is written into the note; a power cut leaves it.
-3. **A unit, not a thread of alpd:** it does not delay the start or the state, and systemd stops it (SIGINT) before
-   the archive closes (`PartOf=`, `After=`). Start over closes the pool itself, so closing stops the unit first.
+2. **Repair after the next open with every disk:** the damage check (`poolcheck`, `alp-pool-check@.service`) scrubs the
+   pool, first of all and without waiting for a quiet moment; only ALP-OS's own work on the disks pauses it. The note
+   goes, and the counters are cleared, only when nothing is left without a good copy **and** the write and flush
+   counters did not grow since it began. A failure is written into the note; a power cut leaves it.
+3. **It goes on where it stood** after a restart, so a scheduled restart does not wait for it (ADR 0053), and a computer
+   that is off at night gets there. It begins at the beginning after a new drop, a failure or an unclean stop: what was
+   missed may be behind its place. `/run/alp/pool-repair.later` keeps it from starting before the pool was opened again.
 4. **The alert stays until repaired** (`ALP-STO-001`): disk out (photos saved, without a second copy), back but needs a
    restart, being repaired, repair failed.
 5. **No `chattr +C` for a new gallery database on a mirror.** It costs some speed; a wrong old page costs the gallery.
@@ -59,8 +61,7 @@ last 5 s without a note (open point below). So both disks are compared after it.
 - The compare is the damage check (`poolcheck`, `alp-pool-check@.service`): one `btrfs scrub` that repairs from the good
   copy, begun at the next quiet moment, at idle priority, stopped for other work and "Stop", resumed over restarts.
 - Any number of unclean stops is one compare. One that comes while it runs starts it over: files were written behind it.
-- Not beside a repair (it waits for the note to go; a finished repair read both disks whole and settles this too) nor
-  beside a second disk's copying. What it puts right makes no repair note, only a write that did not arrive does.
+- A repair is the same check, so one run settles both. Not beside a second disk's copying. What it puts right makes no repair note, only a write that did not arrive does.
 - The page "Check all files for damage" says why it runs (`archive.check.unclean_stop`).
 - Not seen: an unclean stop of an archive that is then opened on another computer (restore), where nothing knows of it.
 
@@ -69,8 +70,8 @@ last 5 s without a note (open point below). So both disks are compared after it.
 - **Repair without a restart:** the mounted file system (and the LUKS mapping) still holds the vanished device; the disk
   returns as a new one. Closing and opening the pool under the gallery is a restart in all but name.
 - **`btrfs balance` or `replace`:** rewrites everything, and is no better for files without checksums.
-- **Resume a scrub that was cut off:** a new drop in between would leave the part already done stale again. A server
-  that is turned off daily with very large disks may never finish; revisit then.
+- **A unit of its own for the repair** (as first built, 2026-12-23): it began again at every start, so on many TB, or on a
+  computer that is off at night, the second copy was never whole, and its note kept the monthly check away for ever.
 
 ## Consequences and open points
 
@@ -85,7 +86,9 @@ last 5 s without a note (open point below). So both disks are compared after it.
 
 - **A second disk that is still being added** (ADR 0058) misses writes in its own way: the record says one disk until
   the copy is done, and a disk that was away gets the damage check at the end. No repair note is made for it, and its
-  counters are cleared before that check, so its old errors do not ask for a repair as well.
+  counters are cleared before that check, so its old errors do not ask for a repair as well. The counters are also
+  cleared when the disk joins, and anything counted on either disk until the copy is done, reading errors too, is
+  followed by that check: nothing is cleared that was not read again.
 - **The monthly damage check never runs beside a repair**: it waits while there is a note (`check.repairing`), and a
   running one stops. It corrects checksum errors itself, so while one is unfinished only write errors make a note. Its
   counters are cleared when it is finished, after the last look for a drop.

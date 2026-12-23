@@ -13,6 +13,9 @@
 //! power cut, a crash, an empty battery): what was being written then may be
 //! on one of them only, and nothing else ever looks ([`opening`]). It begins
 //! at the next quiet moment, not at the month's end.
+//!
+//! And it copies to a mirror's disk what that missed while it was away
+//! ([`crate::repair`]). That one waits for nobody but our own work.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,6 +82,9 @@ struct Notes {
     lost: u64,
     /// Writes the disks had missed by then ([`scrub::missed_writes`]).
     missed: u64,
+    /// Writes that did not arrive ([`crate::repair::writes`]) when the open
+    /// check began.
+    writes: u64,
 }
 
 impl Notes {
@@ -92,6 +98,7 @@ impl Notes {
                 "repaired" => n.repaired = value.parse().unwrap_or(0),
                 "lost" => n.lost = value.parse().unwrap_or(0),
                 "missed" => n.missed = value.parse().unwrap_or(0),
+                "writes" => n.writes = value.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -110,12 +117,13 @@ impl Notes {
             .last
             .map_or_else(String::new, |t| format!("last={t}\n"));
         format!(
-            "pool={}\nopen={}\n{last}repaired={}\nlost={}\nmissed={}\n",
+            "pool={}\nopen={}\n{last}repaired={}\nlost={}\nmissed={}\nwrites={}\n",
             self.pool,
             u8::from(self.open),
             self.repaired,
             self.lost,
-            self.missed
+            self.missed,
+            self.writes
         )
     }
 }
@@ -369,9 +377,10 @@ fn look(working: bool, every_days: u32) {
         }
         return;
     }
-    // A disk of the mirror missed something: the repair after the next start
-    // reads everything too, and two scrubs at once do not work (ADR 0063).
-    if crate::repair::noted() {
+    // A disk of the mirror missed something. That is put right first, and
+    // only after the next start with every disk (ADR 0063).
+    let repairing = crate::repair::noted();
+    if repairing && !crate::repair::turn() {
         ASKED.store(false, Ordering::Relaxed);
         if watch()
             .as_mut()
@@ -391,19 +400,16 @@ fn look(working: bool, every_days: u32) {
     if w.notes.pool != rec.fs_uuid {
         w.notes = Notes::read("", &rec.fs_uuid);
     }
-    let unclean = owed();
+    // A repair noted before 0.3 owes one without saying so.
+    let unclean = owed().or_else(|| repairing.then(|| "new".into()));
     if unclean.as_deref() == Some("new") {
-        w.notes.open = false;
-        if !keep(&w.notes) {
-            return;
-        }
-        let _ = fs::remove_file(&here);
-        let _ = fs::remove_file(PLACE);
-        if let Err(e) = note(Path::new(MARKS), UNCLEAN, "begun") {
+        // One that still runs reads on behind what has to be read again.
+        stop();
+        if let Err(e) = from_the_start(&mut w.notes, &here, Path::new(PLACE), Path::new(MARKS)) {
             eprintln!("alpd: damage check: not started over: {e}");
             return;
         }
-        eprintln!("alpd: damage check: the archive was not closed; both disks are compared");
+        eprintln!("alpd: damage check: both disks are compared from the beginning");
     }
     // After a restart: put the place back before anything is asked.
     if w.notes.open && !here.exists() {
@@ -455,7 +461,7 @@ fn look(working: bool, every_days: u32) {
                 && w.started.is_none_or(|t| t.elapsed() >= START_AGAIN),
             busy: working || w.busy >= BUSY_LOOKS,
         },
-        asked,
+        asked || repairing,
         working,
         w.started.map(|t| t.elapsed()),
     ));
@@ -473,6 +479,7 @@ fn look(working: bool, every_days: u32) {
             let _ = fs::remove_file(&here);
             let _ = fs::remove_file(PLACE);
             w.notes.open = true;
+            w.notes.writes = crate::repair::writes().unwrap_or(0);
             if !keep(&w.notes) {
                 w.notes.open = false;
                 return;
@@ -494,9 +501,11 @@ fn look(working: bool, every_days: u32) {
             w.notes.last = Some(events::now());
             w.notes.repaired = status.repaired;
             w.notes.lost = status.lost;
-            w.notes.missed = if settle_counters(&rec) { 0 } else { missed };
+            let whole = !repairing || crate::repair::finish(status.lost, w.notes.writes);
+            let zero = whole && settle_counters(&rec);
+            w.notes.missed = if zero { 0 } else { missed };
             w.percent = None;
-            if keep(&w.notes) {
+            if keep(&w.notes) && whole {
                 compared();
                 if recheck {
                     crate::diskadd::checked();
@@ -560,6 +569,32 @@ pub(crate) fn unfinished(uuid: &str) -> bool {
 
 fn note(dir: &Path, name: &str, word: &str) -> Result<(), String> {
     pool::write_atomic(&dir.join(name), format!("{word}\n").as_bytes(), 0o644)
+}
+
+/// The next check begins at the beginning, whatever was half done: forget the
+/// places first, then say so.
+fn from_the_start(
+    notes: &mut Notes,
+    here: &Path,
+    place: &Path,
+    marks: &Path,
+) -> Result<(), String> {
+    let gone = |at: &Path| match fs::remove_file(at) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", at.display())),
+        _ => Ok(()),
+    };
+    gone(place)?;
+    gone(here)?;
+    notes.open = false;
+    keep_at(&marks.join("pool-check"), notes)?;
+    note(marks, UNCLEAN, "begun")
+}
+
+/// Both disks have to be read from the beginning.
+pub(crate) fn owe() {
+    if let Err(e) = note(Path::new(MARKS), UNCLEAN, "new") {
+        eprintln!("alp-live: a compare of both disks could not be noted: {e}");
+    }
 }
 
 /// What [`UNCLEAN`] says.
@@ -638,13 +673,15 @@ fn begin(w: &mut Watch, how: &str) {
 }
 
 fn keep(notes: &Notes) -> bool {
-    match write_whole(Path::new(NOTES), notes.text().as_bytes()) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("alpd: damage check: notes not kept: {}", e.kind());
-            false
-        }
+    let kept = keep_at(Path::new(NOTES), notes);
+    if let Err(e) = &kept {
+        eprintln!("alpd: damage check: {e}");
     }
+    kept.is_ok()
+}
+
+fn keep_at(at: &Path, notes: &Notes) -> Result<(), String> {
+    write_whole(at, notes.text().as_bytes()).map_err(|e| format!("notes not kept: {}", e.kind()))
 }
 
 /// End a running check and keep its place: before the pool closes (it
@@ -778,6 +815,56 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// The monthly check was half way when the power went off (or a disk
+    /// dropped out). What is wrong may be in the half it has read, so it must
+    /// not go on from its place, in this alpd or after a restart.
+    #[test]
+    fn a_compare_never_goes_on_from_a_half_done_check() {
+        let d = std::env::temp_dir().join(format!("alp-compare-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let (here, place) = (d.join("scrub.status.f"), d.join("pool-check.place"));
+        let mut notes = Notes {
+            pool: "f".into(),
+            open: true,
+            last: Some(1_000_000),
+            ..Notes::default()
+        };
+        fs::write(&here, "half").unwrap();
+        fs::write(&place, "half").unwrap();
+        note(&d, UNCLEAN, "new").unwrap();
+        from_the_start(&mut notes, &here, &place, &d).unwrap();
+        assert!(!here.exists() && !place.exists());
+        assert_eq!(owed_at(&d).as_deref(), Some("begun"));
+        let kept = fs::read_to_string(d.join("pool-check")).unwrap();
+        for n in [notes.clone(), Notes::read(&kept, "f")] {
+            // What btrfs itself still remembers makes no difference.
+            for phase in [Phase::Never, Phase::Stopped, Phase::Finished] {
+                let f = Facts {
+                    status: scrub::Status {
+                        phase,
+                        repaired: 0,
+                        lost: 0,
+                        done_bytes: 1,
+                        total_bytes: 2,
+                    },
+                    open: n.open,
+                    last: n.last,
+                    missed: true,
+                    now: 1_000_060,
+                    every_days: 30,
+                    idle: true,
+                    busy: false,
+                };
+                assert_eq!(scrub::next(f), Step::Start, "{phase:?}");
+            }
+        }
+        // Not made ready: it stays owed.
+        note(&d, UNCLEAN, "new").unwrap();
+        assert!(from_the_start(&mut notes, &d, &place, &d).is_err());
+        assert_eq!(owed_at(&d).as_deref(), Some("new"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_check_waits_only_while_a_disk_joins_or_leaves() {
         use crate::pool::{AddStep, Adding, Record};
@@ -864,6 +951,7 @@ mod tests {
             repaired: 3,
             lost: 1,
             missed: 7,
+            writes: 35,
         };
         assert_eq!(Notes::read(&n.text(), "aa"), n);
         let other = Notes::read(&n.text(), "bb");
