@@ -90,7 +90,7 @@ hook() {
         return 0
     elif [[ $ROUND == 3 ]]; then
         # Cut off at once: nothing else may bring the note's end to the disk.
-        said=$(mark BACK 900) || { echo "FAIL: the restore did not end in 15 minutes" >&2; grep -a 'RESTAGENT' "$ALP_SERIAL_LOG" | tr -d '\r' | tail -n 30 >&2; return 1; }
+        said=$(mark BACK 900) || { echo "FAIL: the restore did not end in 15 minutes" >&2; grep -aE 'RESTAGENT|IMMDIAG' "$ALP_SERIAL_LOG" | tr -d '\r' | tail -n 150 >&2; return 1; }
         [[ $said == *"seen=1 remade="[1-9]*" key=1"* ]] || { echo "FAIL: not a restore into a new database after the cut (${said#*RESTAGENT })" >&2; return 1; }
         echo "ok:   the cut-off restore was done again and alpd has its key"
         return 0
@@ -239,6 +239,7 @@ for t in 240 300; do
         m=$(pgrep -u 50000 -x systemd | head -1); [ -n "$m" ] && echo "manager-sees $(grep -c alp/immich/originals /proc/$m/mountinfo) $(readlink /proc/$m/ns/mnt) host $(readlink /proc/1/ns/mnt)"
         journalctl -b _UID=50000 -o short-monotonic --no-pager 2>/dev/null | grep -iE 'immich|condition|fail' | tail -n 12
         journalctl -b -u alpd -o short-monotonic --no-pager | grep -iE 'immich|gallery|pool|archive' | tail -n 12
+        journalctl -b -o short-monotonic --no-pager | grep -iE 'maintenance|restor|psql|pg_|terminat|out of memory|FATAL' | tail -n 25
     } | sed 's/^/IMMDIAG /' >/dev/console
 done
 DIAG
@@ -292,7 +293,8 @@ echo "ok:   the words opened the pool on the new system disk"
 # 5. and 6. Started again after each cut: the gallery comes back and stays.
 signin=$(QA_HTTP_TIMEOUT=120 qa_http_probe SIGNIN POST /api/v1/live/console/signin "$origin" "{\"password\":\"$pw\"}")
 start 3 "$signin
-$(restagent 3)"
+$(restagent 3)
+$diagnose"
 start 4 "$signin
 $(restagent 4)
 $diagnose
