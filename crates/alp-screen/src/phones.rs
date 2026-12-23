@@ -138,19 +138,21 @@ impl PhonesUi {
         // No pairing code before the archive is open: nothing would
         // answer the phone (laptop report 0.2.88; alpd refuses too).
         let can = alp_screen::model::setup::phones_can_connect(w);
-        if self.connect_phone.is_sensitive() != can {
-            self.connect_phone.set_sensitive(can);
-            let sub = if can {
-                crate::setup::app_note(&self.ctx.texts)
-            } else {
-                crate::setup::text(
-                    &self.ctx.texts,
-                    "set.addphone.noarchive",
-                    "Set up the disk for your photos first (Settings > Disk). Phones can connect once your archive is open.",
-                )
-            };
-            self.add.set_subtitle(&glib::markup_escape_text(&sub));
-        }
+        self.connect_phone.set_sensitive(can);
+        let t = &self.ctx.texts;
+        let sub = if !can {
+            crate::setup::text(
+                t,
+                "set.addphone.noarchive",
+                "Set up the disk for your photos first (Settings > Disk). Phones can connect once your archive is open.",
+            )
+        } else if let Some((key, message)) = alp_screen::model::pairing::wait(w) {
+            // The pairing page waits and shows the code by itself.
+            t.err(&key, &message)
+        } else {
+            crate::setup::app_note(t)
+        };
+        self.add.set_subtitle(&glib::markup_escape_text(&sub));
         let p = Phones::from_state(w);
         let zone = dialogs::zone_of(w);
         if self.last.borrow().as_ref() == Some(&(p.clone(), zone.clone())) {

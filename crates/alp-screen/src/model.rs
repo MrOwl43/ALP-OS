@@ -1134,6 +1134,18 @@ pub mod setup {
     #[cfg(test)]
     mod tests {
         #[test]
+        fn pairing_waits_for_the_gallery() {
+            use crate::model::pairing::{wait, waits};
+            let w = serde_json::json!({"pairing": {"wait":
+                {"key": "pair.gallery_starting", "message": "Still starting."}}});
+            let (key, message) = wait(&w).unwrap();
+            assert_eq!(message, "Still starting.");
+            assert!(waits(&key) && waits("pair.gallery_stopped"));
+            assert!(!waits("pair.no_archive"));
+            assert_eq!(wait(&serde_json::json!({"pairing": {"wait": null}})), None);
+        }
+
+        #[test]
         fn the_ways_page_comes_back_only_after_a_restart() {
             use super::{Step, ways_after_restart};
             let w = |failed: Option<&str>, skipped: &[&str]| Step::Where {
@@ -1922,6 +1934,19 @@ pub mod pairing {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Why no pairing code can be shown yet (`state.pairing.wait`): the
+    /// error's key and alpd's words. `None`: pairing may start.
+    pub fn wait(w: &Value) -> Option<(String, String)> {
+        let e = &w["pairing"]["wait"];
+        let key = e["key"].as_str()?.to_string();
+        Some((key, e["message"].as_str().unwrap_or_default().to_string()))
+    }
+
+    /// `pair/open` refused only for now: the page asks again by itself.
+    pub fn waits(key: &str) -> bool {
+        matches!(key, "pair.gallery_starting" | "pair.gallery_stopped")
     }
 
     /// The QR modules of `text` (row by row, `true` = dark) and the side
