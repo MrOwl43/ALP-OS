@@ -19,11 +19,12 @@
 #    changed since it was lost.
 # 6. A new archive on disk 4 gets disk 5, and disk 4 drops out while files are
 #    copied. Nothing may end then: not the copy, and nobody goes back to one
-#    disk. Disk 4 comes back and is repaired; now going back works, and the
-#    files of the time without it are there.
-# Not covered: a disk that fails while it is written to, damaged files on the
-# good disk, power cuts during the copying itself, recovery words (the loop
-# tests, crates/alp-storage/tests/grow_loop.rs, and unit tests).
+#    disk. Disk 4 comes back and is repaired; the archive then ends by itself as
+#    a mirror, and the files of the time without disk 4 are there.
+# Not covered: going back to one disk after such a repair, a disk that fails
+# while it is written to, damaged files on the good disk, power cuts during the
+# copying itself, recovery words (the loop tests,
+# crates/alp-storage/tests/grow_loop.rs, and unit tests).
 # The password never shows in the output.
 #
 # Usage: tests/vm/t-mirror-02.sh <disk-image>
@@ -337,12 +338,8 @@ echo "M2-ADDING-AWAY \$(st | grep -oE '"adding":\{[^}]*\}' | head -1)"
 echo 1 > /sys/bus/pci/rescan
 udevadm settle --timeout=30
 for _ in \$(seq 900); do [ -e /var/lib/alp/pool-repair ] || break; sleep 1; done
-for _ in \$(seq 30); do
-    said=\$(leave)
-    grep -q ' 202\$' <<<"\$said" && break
-    sleep 1
-done
-echo "M2-LEAVE-BACK \$said"
+# Everything is on both disks already, so nothing is left to go back from. The
+# check at the end begins after ten quiet minutes.
 for _ in \$(seq 120); do st | grep -q '"adding":null' && break; sleep 10; done
 echo "M2-ADDING \$(st | grep -oE '"adding":(null|\{[^}]*\})' | head -1)"
 sleep 15
@@ -365,12 +362,12 @@ expect "6: nobody goes back to the first disk now" '^M2-LEAVE-AWAY .*disk_add\.b
 expect "6: it is noted" '^M2-NOTE-AWAY needed [0-9a-f-]{36}' "$out"
 expect "6: the copying waits for the repair" '^M2-ADDING-AWAY .*"state":"repairing"' "$out"
 expect "6: and going back is not offered" '^M2-ADDING-AWAY .*"can_leave":false' "$out"
-expect "6: repaired, going back works" '^M2-LEAVE-BACK .* 202' "$out"
-expect "6: and ends" '^M2-ADDING "adding":null' "$out"
-refuse "6: nothing is kept twice that needs a second disk" '^M2-DF=.*RAID1' "$out"
-expect "6: it has one disk" '^M2-MEMBERS 1' "$out"
+expect "6: repaired, checked and ended by itself" '^M2-ADDING "adding":null' "$out"
+expect "6: two full copies" '^M2-DF=Data, RAID1' "$out"
+refuse "6: nothing is kept once" '^M2-DF=(Data|Metadata|System), (single|DUP)' "$out"
+expect "6: it has two disks" '^M2-MEMBERS 2' "$out"
 if tr -d '\r' <<<"$out" | awk '/^M2-ON/ { ok = $2 != "" && $2 == $3 } END { exit !ok }'; then
-    echo "ok:   6: disk 4"
+    echo "ok:   6: disk 4 is the first of them"
 else
     echo "FAIL: 6: not disk 4" >&2; fail=1
 fi

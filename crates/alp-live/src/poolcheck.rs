@@ -526,6 +526,8 @@ fn look(working: bool, every_days: u32) {
             w.notes.missed = if zero { 0 } else { missed };
             w.percent = None;
             if keep(&w.notes) && whole {
+                // It worked, however short: the next one need not wait.
+                w.started = None;
                 compared();
                 if recheck {
                     crate::diskadd::checked();
