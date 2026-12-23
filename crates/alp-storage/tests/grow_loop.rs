@@ -179,6 +179,24 @@ impl Lab {
         f.sync_all().unwrap();
     }
 
+    /// Until not even a small file goes in: `fill0`, `fill1`, … How many.
+    fn fill(&self) -> usize {
+        let mut n = 0;
+        for mib in [100usize, 20, 1] {
+            while std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.write(&format!("fill{n}"), mib);
+            }))
+            .is_ok()
+            {
+                n += 1;
+            }
+            let _ = fs::remove_file(format!("{}/@archive/fill{n}", self.mnt));
+            n += 1;
+        }
+        sh("btrfs", &["filesystem", "sync", &self.mnt]);
+        n
+    }
+
     /// The disk of `file` as it is now comes back later, in place of itself.
     fn freeze(&self, file: &str, copy: &str) {
         let (from, to) = (self.disk(file), self.disk(copy));
@@ -190,6 +208,14 @@ impl Lab {
                 &to.to_string_lossy(),
             ],
         );
+    }
+
+    /// The power goes now: all disks at one instant, in a folder of their own.
+    fn cut(&self, name: &str) -> PathBuf {
+        let (from, to) = (self.outer.join("disks"), self.outer.join(name));
+        let (f, t) = (from.to_string_lossy(), to.to_string_lossy());
+        sh("btrfs", &["subvolume", "snapshot", &f, &t]);
+        to
     }
 
     fn close(&self) {
@@ -569,17 +595,7 @@ fn a_power_cut_at_any_moment_loses_nothing() {
     let (a, sums) = one_disk(&lab, 35);
     let b = lab.make_disk("b.img", 3 * GIB);
     let r = &mut lab.guard();
-    let cut = |n: usize| {
-        sh(
-            "btrfs",
-            &[
-                "subvolume",
-                "snapshot",
-                &lab.outer.join("disks").to_string_lossy(),
-                &lab.outer.join(format!("cut{n}")).to_string_lossy(),
-            ],
-        );
-    };
+    let cut = |n: usize| lab.cut(&format!("cut{n}"));
     // The first ones while the disk is being added.
     let adding = {
         let (mnt, b) = (lab.mnt.clone(), b.clone());
@@ -823,17 +839,7 @@ fn a_broken_disk_is_replaced_whichever_it_is() {
         }
         let sums = lab.sums();
         // The power goes, and one of the two never comes back.
-        let frozen = lab.outer.join("frozen");
-        let disks = lab.outer.join("disks");
-        sh(
-            "btrfs",
-            &[
-                "subvolume",
-                "snapshot",
-                &disks.to_string_lossy(),
-                &frozen.to_string_lossy(),
-            ],
-        );
+        let frozen = lab.cut("frozen");
         lab.close();
         pair.iter().for_each(|d| lab.detach(d));
         let names = ["a.img", "b.img"];
@@ -966,20 +972,7 @@ fn a_replaced_disk_used_elsewhere_never_comes_back() {
     replace_to_the_end(&lab, &ours);
     lab.close();
 
-    // On the other computer.
-    let generation = |d: &str| -> u64 {
-        let text = sh("btrfs", &["inspect-internal", "dump-super", d]);
-        let line = text.lines().find_map(|l| l.strip_prefix("generation\t"));
-        line.unwrap().trim().parse().unwrap()
-    };
-    lab.own(&old);
-    sh("btrfs", &["device", "scan", "--forget"]);
-    sh("mount", &["-o", "degraded", &old, &lab.mnt]);
-    while generation(&old) < generation(&good) + 20 {
-        lab.write("elsewhere", 1);
-        sh("btrfs", &["filesystem", "sync", &lab.mnt]);
-    }
-    lab.close();
+    used_elsewhere(&lab, &old, &good);
 
     let was = sum();
     let there = |d: &String| (d.clone(), true);
@@ -1015,6 +1008,310 @@ fn sh_may(cmd: &str, args: &[&str]) {
     let _ = Command::new(cmd).args(args).output();
 }
 
+/// The disk `old` is used on another computer until it looks newer than
+/// `good`.
+fn used_elsewhere(lab: &Lab, old: &str, good: &str) {
+    let generation = |d: &str| -> u64 {
+        let text = sh("btrfs", &["inspect-internal", "dump-super", d]);
+        let line = text.lines().find_map(|l| l.strip_prefix("generation\t"));
+        line.unwrap().trim().parse().unwrap()
+    };
+    lab.own(old);
+    sh("btrfs", &["device", "scan", "--forget"]);
+    sh("mount", &["-o", "degraded", old, &lab.mnt]);
+    while generation(old) < generation(good) + 20 {
+        lab.write("elsewhere", 1);
+        sh("btrfs", &["filesystem", "sync", &lab.mnt]);
+    }
+    lab.close();
+}
+
+fn is_mounted_with(lab: &Lab) -> String {
+    sh("findmnt", &["-no", "OPTIONS", &lab.mnt])
+}
+
+/// The rest of going on with the disk `good` alone, as `alp_live::diskadd`
+/// does it. `false`: no room to work now, or it ran out of room on the way.
+fn alone_to_the_end(lab: &Lab, good: &str) -> bool {
+    let r = &mut lab.guard();
+    if grow::next(facts(lab, Way::One)) == Step::Start
+        && !(grow::make_room(&lab.mnt, good, r).unwrap()
+            && lab.balance("start", Way::One).wait().unwrap().success())
+    {
+        return false;
+    }
+    to_the_end(lab, Way::One);
+    let list = grow::usage(&lab.mnt, r).unwrap();
+    for d in grow::strays(&list, &[good.to_string()]) {
+        grow::remove(&lab.mnt, d.id, r).unwrap();
+    }
+    true
+}
+
+/// `good` is a normal archive of one disk with all of `sums`: opened as one,
+/// nothing missing, everything of btrfs's own kept twice.
+fn normal_one_disk(lab: &Lab, good: &str, sums: &str, r: &mut dyn Run) {
+    let one = [(good.to_string(), true)];
+    assert_eq!(
+        pool::open_plain(&one, 0, &lab.mnt, r).unwrap(),
+        Opened::Full
+    );
+    let how = is_mounted_with(lab);
+    assert!(how.starts_with("rw") && !how.contains("degraded"), "{how}");
+    assert_eq!(grow::devices(&lab.mnt, r).unwrap().len(), 1);
+    assert!(lab.kept().single(), "{:?}", lab.kept());
+    sh("btrfs", &["scrub", "start", "-B", &lab.mnt]);
+    lab.check(sums, "one normal disk");
+}
+
+/// Either disk is lost, with the last files still only in the log, and the
+/// person goes on with the other one alone. The old one comes back meanwhile,
+/// also after it was used elsewhere and looks newer: it never gets in and not
+/// a byte of it changes. At the end a new disk can be added as to any archive.
+#[test]
+#[ignore = "needs root, btrfs and loop devices; see the top of the file"]
+fn going_on_with_one_disk_whichever_was_lost() {
+    for lost in [0, 1] {
+        let lab = Lab::new(&format!("alone{lost}"));
+        let (a, b, _, _) = mirror(&lab, 35);
+        let r = &mut lab.guard();
+        let pair = [a, b];
+        let both = pair.clone().map(|d| (d, true));
+        pool::open_plain(&both, 1, &lab.mnt, r).unwrap();
+        sh("btrfs", &["filesystem", "sync", &lab.mnt]);
+        for i in 0..20 {
+            lab.write(&format!("last{i}"), 1);
+        }
+        let sums = lab.sums();
+        let frozen = lab.cut("frozen");
+        lab.close();
+        pair.iter().for_each(|d| lab.detach(d));
+        let names = ["a.img", "b.img"];
+        let good = lab.attach(&frozen.join(names[1 - lost]));
+        let old_file = frozen.join(names[lost]);
+        let old_sum = || sh("sha256sum", &[&old_file.to_string_lossy()]);
+        let old_was = old_sum();
+
+        pool::open_without(&good, None, &lab.mnt, r).unwrap();
+        let how = is_mounted_with(&lab);
+        assert!(how.starts_with("rw") && how.contains("degraded"), "{how}");
+        lab.check(&sums, "opened alone");
+        // Used at once, and the old one is plugged in again.
+        for i in 0..5 {
+            lab.write(&format!("during{i}"), 40);
+        }
+        let sums = format!("{sums}\n{}", lab.sums());
+        let old = lab.attach(&old_file);
+        for d in [&good, &old] {
+            as_udev_knows(d);
+        }
+        sh_may("btrfs", &["device", "scan", &old]);
+        // A part of the way, then the power goes.
+        let mut p = lab.balance("start", Way::One);
+        std::thread::sleep(Duration::from_millis(150));
+        sh_may("btrfs", &["balance", "pause", &lab.mnt]);
+        p.wait().unwrap();
+        lab.write("between", 10);
+        let sums = format!("{sums}\n{}", lab.sums());
+        lab.close();
+        assert_eq!(old_sum(), old_was, "the old disk was written to");
+        used_elsewhere(&lab, &old, &good);
+        let old_was = old_sum();
+
+        let udev = &mut Udev {
+            old: old.clone(),
+            busy: false,
+            r: lab.guard(),
+        };
+        pool::open_without(&good, None, &lab.mnt, udev).unwrap();
+        assert!(!pool::in_use(&old));
+        assert!(!lab.sums().contains("elsewhere"));
+        lab.check(&sums, "opened half way");
+        eprintln!("disk {lost} lost, half way: {:?}", lab.kept());
+        assert!(alone_to_the_end(&lab, &good));
+        lab.close();
+        // As alpd opens it the last time, before the record says one disk.
+        pool::open_without(&good, None, &lab.mnt, udev).unwrap();
+        lab.close();
+        normal_one_disk(&lab, &good, &sums, udev);
+        assert_eq!(old_sum(), old_was, "the old disk was written to");
+        // Told about the old one in the very moment of the mount, the kernel
+        // takes this one for a copy, which gets no second disk: the next
+        // opening puts that right, with the old one still plugged in.
+        lab.close();
+        let one = [(good.clone(), true)];
+        pool::open_plain(&one, 0, &lab.mnt, r).unwrap();
+        // Not `findmnt`: it asks udev, which is made up here.
+        let id = sh("blkid", &["-p", "-o", "value", "-s", "UUID", &good]);
+        assert!(!grow::is_copy(&id));
+        lab.detach(&old);
+
+        let new = lab.make_disk("c.img", 2 * GIB);
+        grow::add(&lab.mnt, &new, r).unwrap();
+        to_the_end(&lab, Way::Both);
+        lab.close();
+        whole(&lab, &[good, new], &sums);
+    }
+}
+
+/// Power cuts at up to 40 moments, from the first opening to the last step.
+#[test]
+#[ignore = "needs root, btrfs and loop devices; see the top of the file"]
+fn a_power_cut_while_going_on_alone_loses_nothing() {
+    let lab = Lab::new("acut");
+    let (a, b, _, sums) = mirror(&lab, 35);
+    lab.detach(&b);
+    let mut cuts = 0;
+    std::thread::scope(|s| {
+        let work = s.spawn(|| {
+            pool::open_without(&a, None, &lab.mnt, &mut lab.guard()).unwrap();
+            assert!(alone_to_the_end(&lab, &a));
+        });
+        while !work.is_finished() && cuts < 40 {
+            lab.cut(&format!("cut{cuts}"));
+            cuts += 1;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        work.join().unwrap();
+    });
+    lab.cut(&format!("cut{cuts}"));
+    cuts += 1;
+    lab.close();
+    lab.detach(&a);
+
+    let r = &mut lab.guard();
+    let mut seen = std::collections::BTreeMap::new();
+    for n in 0..cuts {
+        let at = lab.outer.join(format!("cut{n}"));
+        let a = lab.attach(&at.join("a.img"));
+        pool::open_without(&a, None, &lab.mnt, r).unwrap();
+        lab.check(&sums, &format!("cut {n}"));
+        let step = grow::next(facts(&lab, Way::One));
+        *seen.entry(format!("{step:?}")).or_insert(0) += 1;
+        assert!(alone_to_the_end(&lab, &a));
+        lab.close();
+        normal_one_disk(&lab, &a, &sums, r);
+        lab.close();
+        lab.detach(&a);
+        sh(
+            "btrfs",
+            &["subvolume", "delete", "-c", &at.to_string_lossy()],
+        );
+    }
+    eprintln!("{cuts} cuts, next steps seen: {seen:?}");
+}
+
+/// Almost full: it waits and stays writable, and goes on once something is
+/// deleted.
+#[test]
+#[ignore = "needs root, btrfs and loop devices; see the top of the file"]
+fn an_almost_full_archive_goes_on_alone() {
+    let lab = Lab::new("afull");
+    let (a, b, _, _) = mirror(&lab, 60);
+    lab.detach(&b);
+    pool::open_without(&a, None, &lab.mnt, &mut lab.guard()).unwrap();
+    let n = lab.fill();
+    let sums = lab.sums();
+    let mut waited = 0;
+    while !alone_to_the_end(&lab, &a) {
+        let how = is_mounted_with(&lab);
+        assert!(how.starts_with("rw"), "{how}");
+        assert!(waited < n, "never went on");
+        let _ = fs::remove_file(format!("{}/@archive/fill{waited}", lab.mnt));
+        sh("btrfs", &["filesystem", "sync", &lab.mnt]);
+        waited += 1;
+    }
+    assert!(waited > 0, "it was never full");
+    eprintln!("{n} files filled it, {waited} deleted before it went on");
+    let left = lab.sums();
+    assert!(left.lines().all(|l| sums.contains(l)));
+    lab.write("after", 1);
+    let left = format!("{left}\n{}", lab.sums());
+    lab.close();
+    normal_one_disk(&lab, &a, &left, &mut lab.guard());
+}
+
+/// The new disk of a replacement dies too, and the person goes on with the
+/// good one alone: both others go.
+#[test]
+#[ignore = "needs root, btrfs and loop devices; see the top of the file"]
+fn a_replacement_that_fails_ends_on_one_disk() {
+    let lab = Lab::new("afail");
+    let (a, b, id, _) = mirror(&lab, 35);
+    lab.detach(&b);
+    let new = lab.make_disk("c.img", 2 * GIB);
+    let r = &mut lab.guard();
+    let how = pool::open_replacing(&a, Some(&new), None, &id, &lab.mnt, r).unwrap();
+    assert_eq!(how, Opened::Full);
+    lab.write("on-both", 40);
+    let ours = [a.clone(), new.clone()];
+    std::thread::scope(|s| {
+        let p = s.spawn(|| copy_replace(&lab, &ours));
+        std::thread::sleep(Duration::from_millis(300));
+        sh_may("btrfs", &["balance", "pause", &lab.mnt]);
+        let _ = p.join().unwrap();
+    });
+    let sums = lab.sums();
+    lab.close();
+    lab.detach(&new);
+
+    pool::open_without(&a, None, &lab.mnt, r).unwrap();
+    lab.check(&sums, "opened alone");
+    let list = grow::devices(&lab.mnt, r).unwrap();
+    assert_eq!(grow::strays(&list, &ours[..1]).len(), 2, "{list:?}");
+    grow::forget_balance(&lab.mnt, r).unwrap();
+    assert!(alone_to_the_end(&lab, &a));
+    lab.close();
+    normal_one_disk(&lab, &a, &sums, r);
+}
+
+/// The encrypted kind, and the disk that is left is still open under its old
+/// name: the second one of the record, now the first.
+#[test]
+#[ignore = "needs root, btrfs, loop devices and dm-crypt; see the top of the file"]
+fn an_encrypted_mirror_goes_on_with_one_disk() {
+    let mut lab = Lab::new("acrypt");
+    assert!((0..pool::MAPPINGS).all(|i| !Path::new(&mapping(i)).exists()));
+    lab.crypt = true;
+    let lab = lab;
+    let key = alp_crypto::keys::PoolKey::generate().unwrap();
+    let (a, b) = (lab.make_disk("a.img", HARD), lab.make_disk("b.img", HARD));
+    let r = &mut lab.guard();
+    let mut two = plan();
+    two.members.push(PoolMember::ExistingPartition {
+        disk: DiskId("b".into()),
+        partition_uuid: "b".into(),
+    });
+    (two.data_profile, two.metadata_profile) = (RaidProfile::Raid1, RaidProfile::Raid1);
+    pool::create(&two, &[a.clone(), b.clone()], &key, &lab.mnt, r).unwrap();
+    for i in 0..8 {
+        lab.write(&format!("f{i}"), 40);
+    }
+    let close = || pool::close(pool::MAPPINGS, &lab.mnt, &mut lab.guard()).unwrap();
+    close();
+    let old_sum = || sh("sha256sum", &[&lab.disk("a.img").to_string_lossy()]);
+    let old_was = old_sum();
+    sh_key(&lab, &b, &key);
+    assert!(Path::new(&mapping(1)).exists());
+
+    pool::open_without(&b, Some(&key), &lab.mnt, r).unwrap();
+    assert!(!Path::new(&mapping(1)).exists());
+    lab.write("during", 40);
+    let sums = lab.sums();
+    assert!(alone_to_the_end(&lab, &mapping(0)));
+    close();
+    let one = [(b.clone(), true)];
+    assert_eq!(
+        pool::open(&one, 0, &key, &lab.mnt, r).unwrap(),
+        Opened::Full
+    );
+    assert!(!is_mounted_with(&lab).contains("degraded"));
+    lab.check(&sums, "one normal disk");
+    assert!(lab.kept().single());
+    close();
+    assert_eq!(old_sum(), old_was, "the old disk was written to");
+}
+
 /// Almost full: nothing is begun that could run out of room, the archive
 /// stays writable, and it goes on once something is deleted.
 #[test]
@@ -1027,20 +1324,7 @@ fn an_almost_full_archive_waits_for_room_and_is_replaced() {
     let open =
         || pool::open_replacing(&a, Some(&new), None, &id, &lab.mnt, &mut lab.guard()).unwrap();
     assert_eq!(open(), Opened::Full);
-    // Until not even a small file goes in.
-    let mut n = 0;
-    for mib in [100usize, 20, 1] {
-        while std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            lab.write(&format!("fill{n}"), mib);
-        }))
-        .is_ok()
-        {
-            n += 1;
-        }
-        let _ = fs::remove_file(format!("{}/@archive/fill{n}", lab.mnt));
-        n += 1;
-    }
-    sh("btrfs", &["filesystem", "sync", &lab.mnt]);
+    let n = lab.fill();
     let sums = lab.sums();
     let mut waited = 0;
     for i in 0..n {
@@ -1076,18 +1360,7 @@ fn a_power_cut_while_a_disk_is_replaced_loses_nothing() {
     let new = lab.make_disk("c.img", 2 * GIB);
     lab.detach(&b);
     let ours = [a.clone(), new.clone()];
-    let cut = |n: usize| {
-        let (from, to) = (lab.outer.join("disks"), lab.outer.join(format!("cut{n}")));
-        sh(
-            "btrfs",
-            &[
-                "subvolume",
-                "snapshot",
-                &from.to_string_lossy(),
-                &to.to_string_lossy(),
-            ],
-        );
-    };
+    let cut = |n: usize| lab.cut(&format!("cut{n}"));
     let mut cuts = 0;
     std::thread::scope(|s| {
         let work = s.spawn(|| {

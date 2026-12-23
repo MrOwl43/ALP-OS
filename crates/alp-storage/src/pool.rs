@@ -793,13 +793,20 @@ pub fn first_is_older(
     }
 }
 
-/// Open the pool without its second member, which is leaving it (ADR 0058):
-/// read-write on `first` alone. btrfs allows that when `first` has a piece of
-/// everything, and does not see that it missed something: that is asked
-/// before ([`first_is_older`]).
+/// Open the pool without its second member, which is leaving it (ADR 0058) or
+/// lost for good (ADR 0068): read-write on `first` alone. btrfs allows that
+/// when `first` has a piece of everything, and does not see that it missed
+/// something: that is asked before ([`first_is_older`]).
 pub fn open_without(first: &str, key: Option<&PoolKey>, mnt: &str, r: &mut dyn Run) -> Result<()> {
+    let mounted = r.run("mountpoint", &owned(&["-q", mnt]), None).ok;
+    if !mounted {
+        // `first` may still be open under the other member's name.
+        for i in 0..MAPPINGS {
+            close_mapping(r, i)?;
+        }
+    }
     let ours = [open_first(first, key, r)?];
-    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+    if mounted {
         if !stray_in_use(r, &ours, mnt) {
             return Ok(());
         }

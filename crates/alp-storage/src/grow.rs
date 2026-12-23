@@ -69,6 +69,9 @@ pub struct Kept {
     pub one_room: u64,
     /// Room set aside as `raid1`.
     pub both_room: u64,
+    /// Room for metadata without any second copy: a mirror that is written to
+    /// with a disk missing sets it aside.
+    pub meta_once: u64,
 }
 
 impl Kept {
@@ -81,9 +84,9 @@ impl Kept {
         self.one_room == 0 && self.both_room > 0
     }
 
-    /// Nothing is kept as `raid1` any more.
+    /// Nothing is kept as `raid1` any more, and the metadata twice.
     pub fn single(&self) -> bool {
-        self.both_room == 0 && self.one_room > 0
+        self.both_room == 0 && self.one_room > 0 && self.meta_once == 0
     }
 
     /// `df` calls everything `raid1` while a disk is replaced. Of `taken`
@@ -146,6 +149,9 @@ pub fn parse_kept(text: &str) -> Option<Kept> {
         } else {
             k.one += used;
             k.one_room += total;
+            if kind != "Data" && !profile.eq_ignore_ascii_case("dup") {
+                k.meta_once += total;
+            }
         }
     }
     (kinds >= 2).then_some(k)
@@ -740,6 +746,9 @@ mod tests {
         let one = "Data, single: total=1, used=1\nSystem, DUP: total=1, used=1\n\
                    Metadata, DUP: total=1, used=1\n";
         assert!(parse_kept(one).unwrap().single());
+        // Written while a disk was missing: some of the metadata once.
+        let once = format!("{one}Metadata, single: total=1, used=1\n");
+        assert!(!parse_kept(&once).unwrap().single());
         // Words nobody expected decide nothing.
         assert_eq!(parse_kept(""), None);
         assert_eq!(parse_kept("Data, single: total=x, used=1"), None);
@@ -754,6 +763,7 @@ mod tests {
             one: 0,
             one_room: GIB,
             both_room: GIB,
+            meta_once: 0,
         };
         assert!(!k.mirrored());
         assert_eq!(k.percent(), 99);
@@ -838,6 +848,7 @@ mod tests {
                 one: 1,
                 one_room: 1,
                 both_room: 1,
+                meta_once: 0,
             },
             balance,
             here: true,
@@ -854,6 +865,7 @@ mod tests {
         one: 0,
         one_room: 0,
         both_room: 1,
+        meta_once: 0,
     };
 
     #[test]
@@ -1192,6 +1204,7 @@ mod tests {
             one: 1,
             one_room: 1,
             both_room: 0,
+            meta_once: 0,
         };
         assert_eq!(next(Facts { kept: single, ..f }), Step::Finish);
         assert_eq!(
