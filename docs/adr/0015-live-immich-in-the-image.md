@@ -284,3 +284,19 @@ socket only (upstream `docker-entrypoint.sh`, `docker_temp_server_start`: `liste
 host asked that one, so the database counted as ready too early, and `immich-server` ended three times before it stayed
 up. Both health checks now ask `127.0.0.1`, as the photo service does. VERIFY on the next first setup: no
 `immich-server.service` failure in the boot log.
+
+**A small save on the stick no longer waits behind the unpack.** The owner waited about 5 minutes for the recovery
+words. Making them saves one small file in the index (`keys/pool-recovery.state`, two syncs; confirming saves a few more), and it
+is shown only after that. Linux lets up to a fifth of the memory wait to be written, and the unpack fills that at once;
+with dm-crypt and Btrfs a sync then waits behind all of it. Model (btrfs on dm-crypt on a virtual disk that writes 3 MB/s,
+fed without a pause): one save took 216 s. `index::limit_unwritten` now lets at most 16 MB wait for the index's file
+system (`/sys/fs/btrfs/<uuid>/bdi/max_bytes` with `strict_limit`): the same save took 2 to 8 s, at the same write speed.
+64 MB gave 18 to 63 s; dm-crypt's `no_write_workqueue` alone 50 to 62 s. Pausing the unpack was not needed.
+
+The limit alone makes the unpack slower: podman's staged copies, some of which were deleted before they reached the
+stick, are now always written (model of a pull of 300 MB: 242 s instead of 180 s). So the loader stages in the user's
+RAM folder when 6 GB of memory is available and the image fits there (same model: 117 s, half the bytes written); otherwise, and for the try
+after a failed pull, next to the store as before.
+
+VERIFY on a laptop with a real stick (its speed, cache and flush times are not modelled): seconds from "Create" to the
+words during the first setup, and the "unpacked in" lines (0.2.95: 583, 173 and 58 s).
