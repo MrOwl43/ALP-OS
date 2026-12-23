@@ -170,12 +170,14 @@ listed here, newest first, before the code changes.
      `{v, alg: "ed25519", id, ca, endorsement, ca_cert}`.
 - 2026-12-23 (pairing waits for the gallery, ADR 0017 addendum; additive):
   1. `POST pair/open` also refuses with `pair.gallery_starting`,
-     `pair.gallery_stopped` or `space.full` (409) until the photo service
+     `pair.gallery_stopped`, `pair.password_late` or `space.full` (409) until the photo service
      answers and the phone password is made. State `pairing.wait`: `null`
      or `{key, message}` of that refusal; clients ask again by themselves.
   2. The approved `pair/v1/status` answer carries `photo_service` and, when
      the phone password is made, `sign_in: {email, password}` for the app to
-     sign in by itself. One password serves all phones. Never log it.
+     sign in by itself. One password serves all phones. Never log it. The
+     answer repeats for 5 minutes after the approval; once the phone is
+     removed it is `unknown`. `pairing.wait` can also be `pair.no_archive`.
 - 2026-10-28, second change (T35, protection levels, ADR 0016; additive):
   1. `POST password/setup` takes `"protection"`: `"none"` (no password;
      `password` may be `""` or absent), `"console"` (a password for the

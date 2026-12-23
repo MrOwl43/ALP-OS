@@ -1141,6 +1141,7 @@ pub mod setup {
             let (key, message) = wait(&w).unwrap();
             assert_eq!(message, "Still starting.");
             assert!(waits(&key) && waits("pair.gallery_stopped"));
+            assert!(waits("pair.password_late"));
             assert!(!waits("pair.no_archive"));
             assert_eq!(wait(&serde_json::json!({"pairing": {"wait": null}})), None);
         }
@@ -1946,7 +1947,10 @@ pub mod pairing {
 
     /// `pair/open` refused only for now: the page asks again by itself.
     pub fn waits(key: &str) -> bool {
-        matches!(key, "pair.gallery_starting" | "pair.gallery_stopped")
+        matches!(
+            key,
+            "pair.gallery_starting" | "pair.gallery_stopped" | "pair.password_late"
+        )
     }
 
     /// The QR modules of `text` (row by row, `true` = dark) and the side

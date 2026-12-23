@@ -198,7 +198,7 @@ pub fn pair_uri(id: &Identity, token: &str, addresses: &[String], name: &str, ex
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestState {
     Pending,
-    Approved { cert: String },
+    Approved { cert: String, serial: String },
     Rejected,
 }
 
@@ -365,6 +365,11 @@ impl Pairing {
 
     /// `GET /alp/pair/v1/status?id=`: what the phone polls.
     pub fn status(&mut self, id: &str) -> Value {
+        self.status_in(id, Path::new(TLS_DIR))
+    }
+
+    /// [`Self::status`] with the device register in the folder `dir`.
+    fn status_in(&mut self, id: &str, dir: &Path) -> Value {
         self.requests.retain(|r| r.created.elapsed() < REQUEST_TTL);
         match self.requests.iter().find(|r| r.id == id) {
             None => json!({"state": "unknown"}),
@@ -378,7 +383,17 @@ impl Pairing {
                     json!({"state": "pending", "code": r.code})
                 }
                 RequestState::Rejected => json!({"state": "rejected"}),
-                RequestState::Approved { cert } => {
+                // Removed again within the 5 minutes: "approved" also hands
+                // out the phone password, so only a phone still on the list
+                // gets it.
+                RequestState::Approved { serial, .. }
+                    if !devices_in(dir)
+                        .iter()
+                        .any(|d| !d.revoked && d.serial == *serial) =>
+                {
+                    json!({"state": "unknown"})
+                }
+                RequestState::Approved { cert, .. } => {
                     let ident = identity();
                     json!({
                         "state": "approved", "certificate": cert,
@@ -459,7 +474,10 @@ impl Pairing {
                 ),
             }
         }
-        r.state = RequestState::Approved { cert };
+        r.state = RequestState::Approved {
+            cert,
+            serial: dev.serial.clone(),
+        };
         // The phone has 5 minutes from now to fetch it.
         r.created = Instant::now();
         self.window = None;
@@ -1102,6 +1120,41 @@ mod tests {
 
     /// A new phone's certificate ends with its CA, never later; and the
     /// phone list says "pair again" 60 days before an end, old phones too.
+    /// The status answer carries the phone password while "approved": a phone
+    /// removed within its 5 minutes must not get it any more.
+    #[test]
+    fn a_removed_phone_is_not_approved_any_more() {
+        let dir = std::env::temp_dir().join(format!("alp-removed-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let register = dir.join("devices.jsonl");
+        let line = |revoked: bool| {
+            let entry = json!({"serial": "AB", "name": "Phone", "revoked": revoked});
+            format!("{}\n", json!({"entry": entry}))
+        };
+        let mut p = Pairing::default();
+        p.requests.push(Request {
+            id: "one".into(),
+            name: "Phone".into(),
+            model: String::new(),
+            os: String::new(),
+            code: "0000".into(),
+            csr: String::new(),
+            tunnel_id: None,
+            phone_ref: None,
+            created: Instant::now().checked_sub(APPROVE_SETTLE).unwrap(),
+            state: RequestState::Approved {
+                cert: "cert".into(),
+                serial: "AB".into(),
+            },
+        });
+        fs::write(&register, line(false)).unwrap();
+        assert_eq!(p.status_in("one", &dir)["state"], "approved");
+        fs::write(&register, line(false) + &line(true)).unwrap();
+        assert_eq!(p.status_in("one", &dir), json!({"state": "unknown"}));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(p.status_in("one", &dir), json!({"state": "unknown"}));
+    }
+
     #[test]
     fn a_phone_certificate_ends_with_its_ca_and_warns_before() {
         let dir = std::env::temp_dir().join(format!("alp-dev-cert-{}", std::process::id()));

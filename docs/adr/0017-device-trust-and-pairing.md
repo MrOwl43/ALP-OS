@@ -110,8 +110,9 @@ password to show, and setup never showed it again.
 
 - **`pair/open` refuses until the photo service answers and the phone
   password is made** (`gallery_wait` in `live_api.rs`, the one rule):
-  `pair.gallery_starting`, `pair.gallery_stopped` (failed or stuck) or
-  `space.full`. `state.pairing.wait` says the same to every page that offers
+  `pair.gallery_starting`, `pair.gallery_stopped` (failed or stuck),
+  `pair.password_late` (the service is up but refused the phone password; tried
+  again every 30 seconds) or `space.full`. `state.pairing.wait` says the same to every page that offers
   pairing. The pages ask again by themselves and show the QR once they can.
   Finishing setup and pairing later stays possible.
 - **The sign-in is not put in the QR.** A QR is on a screen and can be
@@ -124,3 +125,14 @@ password to show, and setup never showed it again.
 - **There is one phone password for the family account, not one per phone.**
   Each phone has its own certificate and its own photo-service session.
   Removing a phone ends those two; the password stays.
+- **The answer can be read again for 5 minutes** after the approval (a phone may
+  lose the first one), from alpd's memory only. Removing the phone ends it at
+  once: the status is then `unknown`. So the phone socket now hands out a
+  password, not only certificates.
+- **What a wrong approval costs.** Before this change a phone approved by
+  mistake got a certificate, which removing it takes back. Now it also gets the
+  phone password, and that does not change when the phone is removed. With "Only
+  paired phones" off (the default), someone who kept it can still sign in from
+  the home network. Nothing in the product changes the phone password today; an
+  action that makes a new one and signs all phones out is the owner's decision
+  (open, 2026-12-23).

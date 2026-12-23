@@ -243,7 +243,12 @@ const GALLERY_STUCK_SECS: u64 = 600;
 /// before the photo service was up and never got its password): pairing
 /// starts only when the service answers and the phone password is ready.
 /// `gallery` is the cached `immich` block; `None`: pairing may start.
-fn gallery_wait(paused: bool, gallery: &Value, phone_pw_ready: bool) -> Option<Fail> {
+fn gallery_wait(
+    paused: bool,
+    gallery: &Value,
+    phone_pw_ready: bool,
+    phone_pw_refused: bool,
+) -> Option<Fail> {
     if paused {
         return Some(Fail::new(
             "space.full",
@@ -252,10 +257,16 @@ fn gallery_wait(paused: bool, gallery: &Value, phone_pw_ready: bool) -> Option<F
     }
     match gallery["state"].as_str() {
         Some("ready") if phone_pw_ready => None,
+        // Up, but the family account was refused (tried again by itself):
+        // "still starting" would be wrong, and could stay for good.
+        Some("ready") if phone_pw_refused => Some(Fail::new(
+            "pair.password_late",
+            "The gallery is running, but it has not made the password for your phone yet. This computer tries again every 30 seconds, and the code for your phone shows as soon as it works. If this stays for 10 minutes, press Restart gallery on the gallery page (after setup).",
+        )),
         state if state == Some("failed") || gallery["stuck"].as_bool() == Some(true) => {
             Some(Fail::new(
                 "pair.gallery_stopped",
-                "The gallery did not start. Press Restart gallery on the gallery page; the code for your phone shows once the gallery is ready.",
+                "The gallery did not start. Finish setup, then press Restart gallery on the gallery page. The code for your phone shows once the gallery is ready.",
             ))
         }
         _ => Some(Fail::new(
@@ -866,7 +877,9 @@ fn status_for(key: &str) -> u16 {
         | "terminal.no_password"
         | "pair.no_archive"
         | "pair.gallery_starting"
-        | "pair.gallery_stopped" => 409,
+        | "pair.gallery_stopped"
+        | "pair.password_late"
+        | "space.full" => 409,
         "admin_shell.running" | "admin_shell.no_password" => 409,
         "admin_shell.unavailable" => 404,
         "admin_shell.failed" => 500,
@@ -3534,7 +3547,8 @@ impl Live {
     fn gallery_wait_now(&self) -> Option<Fail> {
         let paused = *lock(&self.paused);
         let ready = immich::family_has_phone_password() && immich::phone_password().is_some();
-        gallery_wait(paused, &lock(&self.immich).state, ready)
+        let refused = lock(&self.family.last_error).is_some();
+        gallery_wait(paused, &lock(&self.immich).state, ready, refused)
     }
 
     /// The one rule for offering a pairing code (`pair/open`).
@@ -4830,7 +4844,7 @@ impl Live {
     /// `pairing` (ADR 0017): the open window, phones waiting for approval,
     /// paired devices and the mode.
     fn pairing_json(&self) -> Value {
-        let wait = self.gallery_wait_now().map(|f| fail_json(&f));
+        let wait = self.may_pair().err().map(|f| fail_json(&f));
         let mut p = lock(&self.pairing);
         let open = index::is_open();
         json!({
@@ -9174,7 +9188,8 @@ mod tests {
             l.state(true)["pairing"]["wait"]["key"],
             "pair.gallery_starting"
         );
-        let key = |paused, gallery: Value, pw| gallery_wait(paused, &gallery, pw).map(|f| f.key);
+        let key =
+            |paused, gallery: Value, pw| gallery_wait(paused, &gallery, pw, false).map(|f| f.key);
         let ready = json!({"state": "ready"});
         assert_eq!(key(false, ready.clone(), true), None);
         // Up, but the phone password is not made yet.
@@ -9182,7 +9197,16 @@ mod tests {
             key(false, ready.clone(), false),
             Some("pair.gallery_starting")
         );
+        // The password was refused: said, not "still starting" for good.
+        assert_eq!(
+            gallery_wait(false, &ready, false, true).map(|f| f.key),
+            Some("pair.password_late")
+        );
+        assert!(gallery_wait(false, &ready, true, true).is_none());
         assert_eq!(key(true, ready, true), Some("space.full"));
+        for k in ["space.full", "pair.gallery_stopped", "pair.password_late"] {
+            assert_eq!(status_for(k), 409);
+        }
         for bad in [
             json!({"state": "failed"}),
             json!({"state": "starting", "stuck": true}),
