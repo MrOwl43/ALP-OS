@@ -82,7 +82,7 @@ read -r -d '' guest <<GUEST || true
 $common
 echo "M1-PW \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/password/setup" -d '{"password":"$pw"}')"
 d1=\$(disk ALPDATA11) d2=\$(disk ALPDATA12)
-choice="\"system\":null,\"keep_running\":true,\"data\":[\"\$d1\",\"\$d2\"]"
+choice="\"system\":null,\"keep_running\":true,\"internal\":true,\"data\":[\"\$d1\",\"\$d2\"]"
 tok=\$(c -X POST "\$A/install/plan" -d "{\$choice}" | grep -o '"confirm_token":"[0-9a-f]*"' | cut -d'"' -f4)
 echo "M1-START \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/install/start" -d "{\$choice,\"confirm_erase\":[\"\$d1\",\"\$d2\"],\"confirm_token\":\"\$tok\"}")"
 for _ in \$(seq 150); do
