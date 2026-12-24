@@ -2213,6 +2213,8 @@
  "import3.all": "Select all",
  "import3.none": "Select none",
  "import3.nomatch": "No folder matches your search.",
+ "import3.left_out": "{n} other files on the disk are not photos or videos. They are not copied and stay on the disk.",
+ "import3.left_out.one": "1 other file on the disk is not a photo or video. It is not copied and stays on the disk.",
  "import3.known": "{n} files from it were imported before. They are not copied again.",
  "import3.known.one": "1 file from it was imported before. It is not copied again.",
  "import3.nonew": "There are no new photos or videos on it.",

@@ -782,7 +782,7 @@ pub fn json() -> Value {
         "media": j.media,
         "label": j.label,
         "found": {"photos": j.found.photos, "videos": j.found.videos, "beside": j.found.beside, "bytes": j.found.bytes,
-                  "known": j.found.known, "unread": j.found.unread},
+                  "known": j.found.known, "unread": j.found.unread, "left": j.found.left},
         "files": j.at.files, "all_files": j.at.all_files,
         "bytes": j.at.bytes, "all_bytes": j.at.all_bytes,
         "photos": j.at.photos, "videos": j.at.videos,

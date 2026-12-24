@@ -40,6 +40,8 @@ pub enum Stage {
     Found {
         folders: Vec<Folder>,
         known: u64,
+        /// Files on it that are no photos or videos.
+        left: u64,
     },
     Copying {
         files: u64,
@@ -53,6 +55,7 @@ pub enum Stage {
         /// The folder on the Files page, when all went into one.
         folder: Option<Vec<String>>,
         folders: u64,
+        left: u64,
     },
     /// Ended early; alpd's words say why. `files` are in the archive.
     Stopped {
@@ -211,6 +214,7 @@ pub fn import_view(state: &Value, t: &Texts) -> ImportView {
             Stage::Found {
                 folders,
                 known: n(&i["found"]["known"]),
+                left: n(&i["found"]["left"]),
             }
         }
         "done" => {
@@ -222,6 +226,7 @@ pub fn import_view(state: &Value, t: &Texts) -> ImportView {
                 failed: n(&i["failed"]),
                 folder: (folders == 1 && !first.is_empty()).then_some(first),
                 folders,
+                left: n(&i["found"]["left"]),
             }
         }
         "stopped" => Stage::Stopped {
@@ -284,6 +289,8 @@ pub const KEYS: &[&str] = &[
     "import3.nomatch",
     "import3.known",
     "import3.known.one",
+    "import3.left_out",
+    "import3.left_out.one",
     "import3.nonew",
     "import3.sorts",
     "import3.sorts.sub",
@@ -348,7 +355,7 @@ mod tests {
         assert_eq!(v.disks.len(), 2, "a refused disk is not offered");
         assert_eq!(v.disks[0].id, "a", "the one in use first");
         assert_eq!(v.sum, Some((153, 30)));
-        let Stage::Found { folders, known } = v.stage else {
+        let Stage::Found { folders, known, .. } = v.stage else {
             panic!()
         };
         assert_eq!(known, 3);
@@ -401,7 +408,8 @@ mod tests {
                         .map(String::from)
                         .into()
                 ),
-                folders: 1
+                folders: 1,
+                left: 0
             }
         );
         assert!(matches!(stage("stopped"), Stage::Stopped { files: 7, .. }));

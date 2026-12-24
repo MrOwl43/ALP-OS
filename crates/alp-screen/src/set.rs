@@ -994,8 +994,8 @@ pub fn kind_of(name: &str) -> Kind {
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" => Kind::Image,
-        "mp4" | "m4v" | "mov" | "webm" => Kind::Video,
+        "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "gif" | "webp" | "bmp" => Kind::Image,
+        "mp4" | "m4v" | "insv" | "mov" | "webm" => Kind::Video,
         "txt" | "log" | "md" | "csv" | "json" | "xml" | "ini" | "cfg" | "conf" | "nfo" => {
             Kind::Text
         }

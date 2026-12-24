@@ -87,6 +87,8 @@ pub struct Found {
     pub known: u64,
     /// Folders or names that could not be read.
     pub unread: u64,
+    /// Files that are no photos or videos: they stay on the disk.
+    pub left: u64,
 }
 
 /// How far an import is.
@@ -550,7 +552,8 @@ pub fn scan(
                 continue;
             }
             let kind = Kind::of(&text);
-            if kind == Kind::Other {
+            if kind == Kind::Other || !really_video(&p.source, &path) {
+                found.left += 1;
                 continue;
             }
             let Ok(m) = e.metadata() else {
@@ -558,6 +561,7 @@ pub fn scan(
                 continue;
             };
             if m.len() == 0 {
+                found.left += 1;
                 continue;
             }
             here.push(Item {
@@ -589,6 +593,30 @@ pub fn scan(
     out.get_ref().sync_all().map_err(io)?;
     fs::rename(&new, notes.list()).map_err(io)?;
     Ok(found)
+}
+
+/// `.ts`, `.mod` and `.dv` also name program code, music and other things:
+/// such a file is a video only when it starts like one (MPEG stream with its
+/// 188 or 192 byte packets, MPEG programme, DV). One that cannot be read
+/// stays in, so that the copy counts it.
+fn really_video(source: &Path, at: &Path) -> bool {
+    let ext = at.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    if !["ts", "mod", "dv"]
+        .iter()
+        .any(|x| ext.eq_ignore_ascii_case(x))
+    {
+        return true;
+    }
+    let mut head = Vec::new();
+    let read = open_file(source, at).and_then(|f| f.take(200).read_to_end(&mut head));
+    if read.is_err() {
+        return true;
+    }
+    let is = |n: usize| head.get(n) == Some(&0x47);
+    (is(0) && is(188))
+        || (is(4) && is(196))
+        || head.starts_with(&[0, 0, 1, 0xBA])
+        || head.starts_with(&[0x1F, 0x07, 0x00])
 }
 
 /// Most folders the screen shows to choose from.
@@ -1954,6 +1982,23 @@ mod tests {
 
     const ROOM: u64 = KEEP_FREE + (1 << 20);
     const AUG: &str = "Cameras/Canon EOS R6/2023/2023-08";
+
+    #[test]
+    fn what_is_left_on_the_disk_is_counted() {
+        let t = Disk::new("left");
+        for name in ["a.HIF", "b.jxl", "c.insv", "d.3g2"] {
+            t.put(name, "x");
+        }
+        t.put("notes.txt", "no photo");
+        t.put("empty.jpg", "");
+        t.put("app.ts", "export const a = 1;");
+        t.put("go.mod", "module x");
+        let mut clip = vec![0u8; 400];
+        (clip[0], clip[188]) = (0x47, 0x47);
+        t.put("dash.ts", std::str::from_utf8(&clip).unwrap());
+        let f = t.scan();
+        assert_eq!((f.photos, f.videos, f.left), (2, 3, 4));
+    }
 
     #[test]
     fn a_card_goes_into_its_folders_once() {
