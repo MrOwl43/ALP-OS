@@ -1592,9 +1592,10 @@ pub(crate) fn empty_bin(
             let (c3, done) = (c2.clone(), done.clone());
             dialogs::ask_password(&c2, &parent, "trash.pw.title", move |pw| {
                 let done = done.clone();
-                c3.post(
-                    "live/gallery/trash/empty",
-                    json!({"password": pw.as_str()}),
+                let body = json!({"password": pw.as_str()});
+                c3.run(
+                    // alpd notes every file in the bin first.
+                    move |c| c.post_slow("live/gallery/trash/empty", &body),
                     move |r| done(r.map(|_| ())),
                 );
             });

@@ -2819,7 +2819,7 @@ impl Live {
         lock(&self.immich).at = None;
         if empty_trash {
             // Imported files: noted now, erased once the service is done.
-            bin_files::look();
+            bin_files::look()?;
             immich::empty_trash()?;
             Ok(Response::json(200, &json!({})))
         } else {

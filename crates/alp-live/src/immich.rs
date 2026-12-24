@@ -1326,8 +1326,7 @@ pub fn binned() -> Result<Vec<String>, Fail> {
     as_family(|auth| {
         let mut out = Vec::new();
         let mut cursor = Value::Null;
-        // shortcut: at most 100000; a fuller bin is noted as it gets emptier.
-        for _ in 0..400 {
+        for _ in 0..4000 {
             let mut q = json!({"filter": {"trashedAt": {"ne": null}}, "size": 250});
             if !cursor.is_null() {
                 q["cursor"] = cursor.take();
@@ -1346,10 +1345,10 @@ pub fn binned() -> Result<Vec<String>, Fail> {
             );
             cursor = v["assets"]["nextCursor"].clone();
             if cursor.is_null() || items.is_empty() {
-                break;
+                return Ok(out);
             }
         }
-        Ok(out)
+        Err(failed("The recycle bin is too large to read."))
     })
 }
 

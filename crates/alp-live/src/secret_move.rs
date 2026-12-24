@@ -1015,6 +1015,7 @@ pub fn start(hold: Hold, mut each: Files, fresh: Fresh) -> Result<(), Fail> {
     }
     std::thread::spawn(move || {
         let _hold = hold;
+        let _writing = import::writing();
         let _fell = crate::job::if_it_falls(fell);
         let planned = plan(&l, &mut |say| {
             // The photo behind Home goes from there as soon as it is chosen
@@ -1061,6 +1062,7 @@ pub fn go_on(hold: Hold, fresh: Fresh) -> Result<bool, Fail> {
     }
     std::thread::spawn(move || {
         let _hold = hold;
+        let _writing = import::writing();
         let _fell = crate::job::if_it_falls(fell);
         work(&l, fresh, true);
     });

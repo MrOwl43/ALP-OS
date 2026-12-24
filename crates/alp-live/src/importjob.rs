@@ -302,6 +302,7 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
                 ));
             });
         });
+        let _writing = import::writing();
         let p = places(&m.root, &same, secret.is_some());
         let res = import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f));
         let folders = res.as_ref().map(|_| Folders::read(&p)).unwrap_or_default();
@@ -465,6 +466,8 @@ pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
                 ));
             });
         });
+        // Waits while the recycle bin erases.
+        let _writing = import::writing();
         let p = places(&m.root, &same, secret.is_some());
         let kept = match &picked {
             Choice::All => Ok(()),
