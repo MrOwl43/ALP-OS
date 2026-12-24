@@ -1448,7 +1448,7 @@ pub const TRASH_LIST_MAX: usize = 2000;
 /// deletion.
 pub fn trash_list() -> Result<Vec<Value>, Fail> {
     let today = days_now();
-    as_family(|auth| {
+    let out = as_family(|auth| {
         let mut out = Vec::new();
         let mut cursor = Value::Null;
         // At most 10 pages (review 2026-12-24): if the filter were ignored,
@@ -1476,7 +1476,17 @@ pub fn trash_list() -> Result<Vec<Value>, Fail> {
         }
         out.truncate(TRASH_LIST_MAX);
         Ok(out)
-    })
+    })?;
+    listed(out, trash_count)
+}
+
+/// An empty list while the service counts photos in its trash means the
+/// search did not see them: that is an error, never "the bin is empty".
+fn listed(out: Vec<Value>, count: impl FnOnce() -> Result<u64, Fail>) -> Result<Vec<Value>, Fail> {
+    if out.is_empty() && count()? > 0 {
+        return Err(failed("no trash list (the trash is not empty)"));
+    }
+    Ok(out)
 }
 
 /// One line of [`trash_list`]; `None` for what is not in the trash or is
@@ -2439,6 +2449,16 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_bin_list_is_checked_against_the_count() {
+        use super::{failed, listed};
+        assert!(listed(vec![], || Ok(0)).unwrap().is_empty());
+        assert!(listed(vec![], || Ok(2)).is_err());
+        assert!(listed(vec![], || Err(failed("no count"))).is_err());
+        let one = vec![serde_json::json!({})];
+        assert_eq!(listed(one, || panic!("not asked")).unwrap().len(), 1);
+    }
+
     #[test]
     fn the_recycle_bin_list() {
         use super::{TRASH_DAYS, day_number, trashed};

@@ -220,6 +220,11 @@ pair02() { # base, immich token
     [[ $gal == *"GAL gu=1 page=200 css=1 cssf=1 me=1 leak=0 anon=401 gate=401 del=403 out=403 locked=401 end"* ]] \
         || { echo "FAIL: T-GAL-01: the console gallery on 8412 is not as expected (${gal#*PAIRAGENT })" >&2; return 1; }
     echo "ok:   T-GAL-01: the gallery answers on 8412 only while the console is signed in; no delete, no key in the browser"
+    local bin
+    bin=$(mark BIN 180) || { echo "FAIL: T-BIN-01: no result from the guest" >&2; return 1; }
+    [[ $bin == *"BIN id=36 del=1 listed=1 restored=1 empty=1 end"* ]] \
+        || { echo "FAIL: T-BIN-01: the recycle bin did not list and restore a deleted photo (${bin#*PAIRAGENT })" >&2; return 1; }
+    echo "ok:   T-BIN-01: a deleted photo is in the recycle bin list and can be restored"
 }
 export -f pair02
 export -f hook qa_phone_pw
@@ -308,6 +313,15 @@ locked=\$(code -b /run/pa-jar \$G/api/users/me)
 # What alpd said about the family account (shown when the check fails).
 fam=\$(journalctl -b -u alpd -o cat 2>/dev/null | grep -i 'family account\|phones now sign' | tail -3 | tr '\n' '|')
 say "GAL gu=\$gu page=\$page css=\$css cssf=\$cssf me=\$me leak=\$leak anon=\$anon gate=\$gate del=\$del out=\$out locked=\$locked end fam=\$fam"
+# The recycle bin on the real photo service: delete one of the uploaded
+# photos, find it in ALP-OS's bin list, restore it.
+c -X POST \$A/console/signin -d '{"password":"$pw"}' >/dev/null
+pid=\$(curl -s -m 30 -b /run/pa-jar -H "Origin: \$G" -H 'Content-Type: application/json' -d '{"size":1}' \$G/api/search/metadata | grep -o '"id":"[0-9a-f-]\{36\}"' | head -n 1 | cut -d'"' -f4)
+del=\$(c -X POST \$A/gallery/delete -d "{\"password\":\"$pw\",\"ids\":[\"\$pid\"]}" | grep -c '"deleted": *1')
+listed=\$(c \$A/gallery/trash/list | grep -c "\$pid")
+back=\$(c -X POST \$A/gallery/trash/restore -d "{\"ids\":[\"\$pid\"]}" | grep -c '"restored": *1')
+left=\$(c \$A/gallery/trash/list | grep -c '"items": *\[\]')
+say "BIN id=\${#pid} del=\$del listed=\$listed restored=\$back empty=\$left end"
 AGENT
 agent_b64=$(base64 -w0 <<<"$agent")
 # Guest side of the start-time measurement (see the probe below).
