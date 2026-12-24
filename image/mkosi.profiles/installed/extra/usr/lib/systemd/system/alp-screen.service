@@ -66,12 +66,9 @@ ExecStartPre=!/bin/sh -c 'for i in $(seq 30); do for c in /dev/dri/card*; do [ -
 ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk /usr/bin/cage -d -- /usr/lib/alp/alp-screen
 Restart=always
 RestartSec=3
-# A frozen screen restarts by itself (owner decision 2026-12-23): alp-screen
-# tells systemd every 10 s from its main loop (WATCHDOG=1) that it still
-# answers; 45 s without it and systemd restarts the unit like a crash. All:
-# alp-screen runs under cage, not as the unit's main process.
-WatchdogSec=45s
-NotifyAccess=all
+# No WatchdogSec=: alp-screen runs in the session scope (see below), so
+# systemd would not count its WATCHDOG=1. A frozen alp-screen ends itself
+# (refresh.rs, `watchdog`), and cage with it.
 # direct: a crash that is restarted does not pass through "failed", so
 # OnFailure= (the text screen) runs only once systemd gives up after
 # StartLimitBurst= starts. With the default (normal) every crash started

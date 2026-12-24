@@ -251,9 +251,6 @@ fn main() -> glib::ExitCode {
         let safe = args.get(2).map(String::as_str) == Some(alp_screen::webview::SAFE_ARG);
         return webproc::main(kind, safe);
     }
-    // Taken before GTK starts: GLib answers READY=1 itself and then removes
-    // the variable, so the watchdog would never find it later.
-    let _ = NOTIFY_SOCKET.set(std::env::var_os("NOTIFY_SOCKET"));
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -464,44 +461,8 @@ pub(crate) fn prepare_look(client: &Arc<Client>) {
     }
 }
 
-/// systemd's `NOTIFY_SOCKET`, as alp-screen found it at start.
-static NOTIFY_SOCKET: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
-
-/// Tells systemd every 10 s from the main loop that the screen still
-/// answers (`WatchdogSec=` in alp-screen.service): a screen that hangs
-/// stops telling it and is restarted. Nothing without `NOTIFY_SOCKET`.
-fn watchdog() {
-    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if ON.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
-    let Some(path) = NOTIFY_SOCKET.get().cloned().flatten() else {
-        return;
-    };
-    let Ok(sock) = std::os::unix::net::UnixDatagram::unbound() else {
-        return;
-    };
-    let bytes = path.as_encoded_bytes();
-    let addr = match bytes.strip_prefix(b"@") {
-        Some(name) => {
-            use std::os::linux::net::SocketAddrExt;
-            std::os::unix::net::SocketAddr::from_abstract_name(name)
-        }
-        None => std::os::unix::net::SocketAddr::from_pathname(std::path::Path::new(&path)),
-    };
-    let Ok(addr) = addr else { return };
-    let tell = move || {
-        let _ = sock.send_to_addr(b"WATCHDOG=1", &addr);
-    };
-    tell();
-    glib::timeout_add_seconds_local(10, move || {
-        tell();
-        glib::ControlFlow::Continue
-    });
-}
-
 fn build(app: &adw::Application) {
-    watchdog();
+    refresh::watchdog();
     let client = Arc::new(Client::default());
     prepare_look(&client);
     let texts = Rc::new(Texts::load(Path::new(i18n::DIR), "en"));
