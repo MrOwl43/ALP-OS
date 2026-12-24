@@ -35,6 +35,13 @@ fi
 # start file has the "safe graphics" entry (UKI profile with nomodeset).
 if mtype -i "$image@@$esp_offset" ::/loader/loader.conf | grep -qE '^timeout[[:space:]]+[1-9]'; then
     echo "  ok: boot menu shows (loader.conf timeout)"
+elif refind=$(mtype -i "$image@@$esp_offset" ::/EFI/BOOT/refind.conf 2>/dev/null) &&
+    grep -qE '^timeout 10$' <<<"$refind" && grep -qE '^hideui .*editor' <<<"$refind" &&
+    grep -qF 'nomodeset' <<<"$refind" &&
+    mtype -i "$image@@$esp_offset" ::/loader/loader-installed.conf | grep -qE '^timeout[[:space:]]+[1-9]'; then
+    # ADR 0065: the icon menu (rEFInd) shows instead, with no option
+    # editor, a safe graphics entry, and the text menu kept for installs.
+    echo "  ok: icon boot menu shows (refind.conf), text menu kept for installs"
 else
     echo "FAIL: loader.conf on the ESP has no menu timeout" >&2; exit 1
 fi

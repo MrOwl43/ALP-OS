@@ -70,6 +70,8 @@ _stage:
         {{just_executable()}} _stage-faces && \
         {{just_executable()}} _stage-ml && \
         {{just_executable()}} _stage-gpu; fi
+    # The boot menu's rEFInd (ADR 0065; ALP_BOOT_MENU=classic: text menu).
+    tools/fetch-refind.sh
     rm -rf target/alp-image-tree
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpctl target/alp-image-tree/usr/bin/alpctl
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpd target/alp-image-tree/usr/bin/alpd

@@ -29,6 +29,12 @@ on:
         required: false
         type: boolean
         default: false
+      boot_menu:
+        # ADR 0065: "icons" (rEFInd in front of systemd-boot) or "classic"
+        # (systemd-boot's text menu only), e.g. a backup test build.
+        description: 'Boot menu: icons or classic'
+        required: false
+        default: 'icons'
       release_version:
         # Instead of the VM tests: build the image and publish it as a
         # pre-release (e.g. 0.2.4) for the owner to write to a stick.
@@ -239,6 +245,7 @@ jobs:
           # The "installed" groups build the 0.2.8 installed version (native
           # screen and installer); every other group the Live image.
           ALP_PROFILE: ${{ startsWith(matrix.group, 'installed') && 'installed' || 'live' }}
+          ALP_BOOT_MENU: ${{ inputs.boot_menu || 'icons' }}
       - run: cat out/SHA256SUMS
       - name: Compress the test build
         if: inputs.test_build != '' && matrix.group == 'installed'
@@ -252,7 +259,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.test_build != '' && matrix.group == 'installed'
         with:
-          name: ALP-OS-alpha-${{ inputs.test_build }}-test
+          name: ALP-OS-alpha-${{ inputs.test_build }}${{ inputs.boot_menu == 'classic' && '-text-menu' || '' }}-test
           path: |
             out/ALP-OS-alpha-*-test.img.xz
             out/ALP-OS-alpha-*-test.img.xz.sha256

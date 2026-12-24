@@ -873,6 +873,15 @@ fn install_start_files(x: &mut Exec<'_>, esp: &str, stick_esp: &str) -> Result<(
                 // the start file cannot be dropped at the menu) and a short
                 // menu, so the "safe graphics" entry for older computers can
                 // be picked. bootctl only writes a commented default.
+                // A stick with the icon menu (ADR 0065) skips systemd-boot's
+                // own menu (timeout 0) and keeps the original for systems
+                // installed without that menu.
+                let installed_conf = format!("{src}/loader/loader-installed.conf");
+                let from = if std::path::Path::new(&installed_conf).is_file() {
+                    installed_conf
+                } else {
+                    format!("{src}/loader/loader.conf")
+                };
                 x.run(
                     CODE_COPY,
                     "install",
@@ -880,7 +889,7 @@ fn install_start_files(x: &mut Exec<'_>, esp: &str, stick_esp: &str) -> Result<(
                         "-D",
                         "-m",
                         "0644",
-                        &format!("{src}/loader/loader.conf"),
+                        &from,
                         &format!("{dir}/loader/loader.conf"),
                     ]),
                     None,
