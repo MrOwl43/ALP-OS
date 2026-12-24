@@ -2,6 +2,9 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+**Latest (2026-12-24): read `docs/plans/0.3-handoff-0.3.3.md` first** (0.3.3 test builds,
+what the owner still tests, open items).
+
 ## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
 
 - Base: M/combined-0.2.93 + M/term-decisions (holds all 0.2.89 work). Reference for screens:
