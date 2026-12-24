@@ -302,11 +302,18 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
                 ));
             });
         });
-        // A photo binned just now must not count as "imported before".
-        let _ = crate::bin_files::look();
-        let _writing = import::writing();
         let p = places(&m.root, &same, secret.is_some());
-        let res = import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f));
+        // A photo binned just now must not count as "imported before".
+        let res = read_disk(
+            &p.notes.join("done"),
+            || {
+                let _ = crate::bin_files::look();
+            },
+            || {
+                let _writing = import::writing();
+                import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f))
+            },
+        );
         let folders = res.as_ref().map(|_| Folders::read(&p)).unwrap_or_default();
         update(|j| match &res {
             Ok(f) => {
@@ -322,6 +329,20 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
         drop(secret);
     });
     Ok(())
+}
+
+/// Looks at the recycle bin, then reads the disk; and once more when a look
+/// after it forgot what the disk had (`done`): something was binned while the
+/// disk was read.
+fn read_disk<T>(done: &Path, mut look: impl FnMut(), mut scan: impl FnMut() -> T) -> T {
+    look();
+    let had = done.exists();
+    let res = scan();
+    look();
+    if had && !done.exists() {
+        return scan();
+    }
+    res
 }
 
 fn busy() -> Fail {
@@ -849,6 +870,27 @@ mod tests {
             assert!(found(Some(&j), !secret).is_none());
         }
         assert!(found(None, false).is_none());
+    }
+
+    #[test]
+    fn a_disk_is_read_again_when_something_was_binned_meanwhile() {
+        let done = std::env::temp_dir().join(format!("alp-read-{}", std::process::id()));
+        for (binned, reads) in [(false, 1), (true, 2)] {
+            std::fs::write(&done, "").unwrap();
+            let (mut looks, mut scans) = (0, 0);
+            read_disk(
+                &done,
+                || {
+                    looks += 1;
+                    if binned && looks == 2 {
+                        let _ = std::fs::remove_file(&done);
+                    }
+                },
+                || scans += 1,
+            );
+            assert_eq!(scans, reads);
+        }
+        let _ = std::fs::remove_file(&done);
     }
 
     #[test]

@@ -1321,6 +1321,45 @@ pub fn item(id: &str) -> Result<Option<Item>, Fail> {
     })
 }
 
+/// The search for `id` if it was put in the bin after the second `after`
+/// (with a second to spare) and not later than `now`.
+fn binned_query(id: &str, after: i64, now: i64) -> Value {
+    let iso = |t: i64| {
+        let s = t.rem_euclid(86_400);
+        format!(
+            "{}T{:02}:{:02}:{:02}.000Z",
+            crate::importjob::day_of(t).day_folder(),
+            s / 3600,
+            s / 60 % 60,
+            s % 60
+        )
+    };
+    json!({"filter": {"id": {"eq": id},
+        "trashedAt": {"gt": iso(after + 2), "lte": iso(now)}}, "size": 1})
+}
+
+/// Was `id` put in the recycle bin after the second `after`? A time that is
+/// not yet (a wrong clock) says no. The answers have no time of deletion, so
+/// the service compares: its `trashedAt` filter is the column `deletedAt`
+/// (v3.3.3 `server/src/utils/database.ts`).
+pub fn binned_after(id: &str, after: i64) -> Result<bool, Fail> {
+    let id = safe_id(&json!(id)).ok_or_else(|| failed("not an id"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    as_family(|auth| {
+        let q = binned_query(&id, after, now);
+        let r = call("POST", "/search/metadata", auth, Some(&q))?;
+        let v = r
+            .json()
+            .filter(|_| r.status == 200)
+            .ok_or_else(|| failed(format!("no time of deletion (answer {})", r.status)))?;
+        Ok(v["assets"]["items"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|a| a["id"] == id.as_str())))
+    })
+}
+
 /// Every id in the family's recycle bin. VERIFY as at [`trash_list`].
 pub fn binned() -> Result<Vec<String>, Fail> {
     as_family(|auth| {
@@ -2674,6 +2713,16 @@ mod tests {
         assert!(listed(vec![], || Err(failed("no count"))).is_err());
         let one = vec![serde_json::json!({})];
         assert_eq!(listed(one, || panic!("not asked")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_bin_time_is_asked_after_the_change_and_not_in_the_future() {
+        let q = super::binned_query("x", 1_794_644_153, 1_794_700_000);
+        assert_eq!(
+            q["filter"]["trashedAt"],
+            serde_json::json!({"gt": "2026-11-14T08:15:55.000Z", "lte": "2026-11-14T23:46:40.000Z"})
+        );
+        assert_eq!(q["filter"]["id"]["eq"], "x");
     }
 
     #[test]

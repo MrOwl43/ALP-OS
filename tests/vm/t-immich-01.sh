@@ -355,6 +355,8 @@ for i in \$(seq 60); do
   [ -n "\$a" ] && break
   sleep 5
 done
+# Binned within two seconds of the copy would count as binned before it.
+sleep 5
 del=\$(c -X POST \$A/gallery/delete -d "{\"password\":\"$pw\",\"ids\":[\"\$a\"]}" | grep -c '"deleted": *1')
 r=\$(c -X POST \$A/gallery/trash/empty -d '{"password":"$pw"}' | tr -d ' \n')
 # Erased by the next look at the bin, once the gallery let go of the item.
