@@ -73,6 +73,11 @@ jobs:
       - run: cargo test --workspace --locked
         env:
           ALP_REQUIRE_GOCRYPTFS: "1"
+      # Again as the image ships them (musl): its C library finds a folder's
+      # files by path, which broke the import where glibc's did not.
+      - run: cargo test -p alp-live -p alp-core -p alp-storage --locked --target x86_64-unknown-linux-musl
+        env:
+          ALP_REQUIRE_GOCRYPTFS: "1"
       # The screen's GUI code (feature gui) is otherwise only compiled inside
       # the image build: lint and test it here too. Host-only headers from
       # Ubuntu 24.04 (GTK 4.14, libadwaita 1.5, WebKitGTK 6.0), as the
