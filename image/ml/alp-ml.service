@@ -27,13 +27,16 @@ EnvironmentFile=/run/alp/ml.env
 # Set while a graphics card looks at the photos (ADR 0060): alpd adds
 # /usr/lib/alp/gpu/nvidia.conf or amd.conf to this unit then.
 Environment=ALP_ML_CARD_ARGS=
-ExecStart=/usr/bin/alp-ml serve --rating ${ALP_ML_RATING} --threads 2 --idle-minutes 10 $ALP_ML_CARD_ARGS
+ExecStart=/usr/bin/alp-ml serve --rating ${ALP_ML_RATING} --threads 1 --idle-minutes 10 $ALP_ML_CARD_ARGS
 Restart=on-failure
 RestartSec=30
 
 Nice=19
 IOSchedulingClass=idle
 CPUWeight=idle
+# Never more than one processor, also when nothing else wants it (field
+# report 0.3.3: a laptop above 90 °C); less while hot (live_heat.rs).
+CPUQuota=100%
 IOWeight=1
 # One model is loaded, chosen by the rating: the small one (ratings 4 to
 # 6) takes roughly 1 GB with both sides loaded, the medium one (7 to 10)

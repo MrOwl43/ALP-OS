@@ -58,12 +58,20 @@ works in the gallery only".
 4. The switch (Settings, Advanced, "Smart search") is **on by default** for ratings 4 and
    up, and absent below 4 (owner, 2026-12-22). Turning it off stops the server and the photo
    service's smart search; the numbers already stored stay in the encrypted index until the
-   person chooses to remove them.
+   person chooses to remove them. *(2026-12-24)* On is not the same as running: `alp-ml` starts
+   when the photo service answers and holds a first photo. In an empty gallery only the photo
+   service's settings are written (one restart of it), so that no restart cuts off a phone's
+   first upload.
 5. Nothing is downloaded on the box. Models go into the image and are checked again before
    they are loaded.
 6. The photo service sends `alp-ml` its preview of each photo, one at a time
    (`job.smartSearch.concurrency = 1`). `alp-ml` runs at the lowest CPU and disk priority,
    loads a model on first use and drops it after 10 idle minutes.
+   *(2026-12-24, a laptop above 90 °C in the field)* Low priority is no limit when nothing else
+   wants the processor, so `alp-ml` and `alp-faces` get one processor at most (`CPUQuota=100%`,
+   one thread), a fifth of one from 85 °C until the computer is down to 75 °C, and the photo
+   service gets one processor in that time (`crates/alp-core/src/live_heat.rs`). That smart
+   search alone made that laptop hot is not proven: the photo service was starting too.
 
 ## Consequences
 

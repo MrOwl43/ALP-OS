@@ -1530,12 +1530,23 @@ pub fn family() -> Option<Family> {
     let id = family_id(&k).ok()??;
     let auth = api_key_header(&k);
     let devices = family_devices(&id, &auth)?;
-    let photos = call("GET", &format!("/admin/users/{id}/statistics"), &auth, None)
-        .ok()
-        .and_then(|r| r.json())
-        .and_then(|v| v["total"].as_u64())
-        .unwrap_or(0);
+    let photos = photos_of(&id, &auth).unwrap_or(0);
     Some(Family { devices, photos })
+}
+
+fn photos_of(id: &str, auth: &str) -> Option<u64> {
+    call("GET", &format!("/admin/users/{id}/statistics"), auth, None)
+        .ok()?
+        .json()?["total"]
+        .as_u64()
+}
+
+/// How many photos and videos the gallery holds. `None` when the photo
+/// service does not say (not set up, not answering).
+pub fn photos_kept() -> Option<u64> {
+    let k = Zeroizing::new(fs::read_to_string(key_path()).ok()?.trim().to_string());
+    let id = family_id(&k).ok()??;
+    photos_of(&id, &api_key_header(&k))
 }
 
 fn family_devices(id: &str, auth: &str) -> Option<Vec<Device>> {

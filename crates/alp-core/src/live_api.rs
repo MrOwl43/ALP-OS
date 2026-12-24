@@ -2836,6 +2836,8 @@ impl Live {
                     live_faces::Faces::live().tick();
                 }
             });
+            // Slower background work while the computer is hot.
+            std::thread::spawn(crate::live_heat::watch);
             // The graphics card for smart search (ADR 0060).
             self.watch_card();
             // Smart search: on by default once where the box can run it,
@@ -4346,6 +4348,7 @@ impl Live {
         let mut v = self.full_state();
         v["setup"]["place"] = setup_place(&v).into();
         v["system"]["temperature_c"] = temperature_c(Path::new("/sys")).into();
+        v["system"]["too_hot"] = crate::live_heat::too_hot().into();
         if !open {
             // Before the alerts: some name a disk.
             mask_disks(&mut v["archive"]);
@@ -8042,6 +8045,14 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
             Some("ALP-BOOT-002"),
         ));
     }
+    if st["system"]["too_hot"] == true {
+        v.push(alert(
+            "system.too_hot",
+            "now",
+            "This computer is too hot. Turn it off and let it cool down, and keep its air openings free. If it happens again, have the fan cleaned.",
+            Some("ALP-HW-110"),
+        ));
+    }
     v.extend(disk_add::alert_of(&st["archive"]["adding"]));
     if st["archive"]["check"]["lost"]
         .as_u64()
@@ -8196,11 +8207,21 @@ fn create_pool_refusal(
     ))
 }
 
-/// The hottest temperature sensor, in whole degrees Celsius (hwmon and
-/// thermal zones report millidegrees); `None` without sensors. Readings
-/// outside 1..=150 °C are sensor noise and ignored.
+/// The hottest temperature sensor, in whole degrees Celsius; `None`
+/// without sensors.
 fn temperature_c(sys: &Path) -> Option<i64> {
-    let mut files = Vec::new();
+    sensors(sys).into_iter().map(|(c, _)| c).max()
+}
+
+/// Every temperature sensor (hwmon and thermal zones report millidegrees),
+/// in whole degrees Celsius, and the limit its maker gave it (hwmon only).
+/// Readings outside 1..=150 °C are sensor noise and ignored.
+pub(crate) fn sensors(sys: &Path) -> Vec<(i64, Option<i64>)> {
+    let degrees = |f: &Path| {
+        let m: i64 = std::fs::read_to_string(f).ok()?.trim().parse().ok()?;
+        Some((m + 500).div_euclid(1000))
+    };
+    let mut out = Vec::new();
     for (dir, prefix) in [("class/hwmon", "hwmon"), ("class/thermal", "thermal_zone")] {
         let Ok(rd) = std::fs::read_dir(sys.join(dir)) else {
             continue;
@@ -8211,23 +8232,21 @@ fn temperature_c(sys: &Path) -> Option<i64> {
                 continue;
             }
             if prefix == "thermal_zone" {
-                files.push(e.path().join("temp"));
-            } else if let Ok(inner) = std::fs::read_dir(e.path()) {
-                files.extend(inner.flatten().map(|f| f.path()).filter(|f| {
-                    f.file_name().is_some_and(|n| {
-                        let n = n.to_string_lossy();
-                        n.starts_with("temp") && n.ends_with("_input")
-                    })
-                }));
+                out.extend(degrees(&e.path().join("temp")).map(|c| (c, None)));
+                continue;
+            }
+            for f in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
+                let n = f.file_name().to_string_lossy().into_owned();
+                if let Some(sensor) = n.strip_suffix("_input").filter(|n| n.starts_with("temp"))
+                    && let Some(c) = degrees(&f.path())
+                {
+                    out.push((c, degrees(&e.path().join(format!("{sensor}_crit")))));
+                }
             }
         }
     }
-    files
-        .iter()
-        .filter_map(|f| std::fs::read_to_string(f).ok()?.trim().parse::<i64>().ok())
-        .map(|m| (m + 500).div_euclid(1000))
-        .filter(|c| (1..=150).contains(c))
-        .max()
+    out.retain(|(c, _)| (1..=150).contains(c));
+    out
 }
 
 /// One phone, one row (ADR 0033 §17, owner decision 2026-12-14): each
@@ -10613,6 +10632,13 @@ mod tests {
             (s["level"].as_str(), s["code"].as_str()),
             (Some("critical"), Some("ALP-STO-117"))
         );
+        // Too hot: red, but uploads go on (only critical stops them).
+        let s = status_of(&alerts(&json!({"system": {"too_hot": true}}), None));
+        assert_eq!(
+            (s["level"].as_str(), s["code"].as_str()),
+            (Some("now"), Some("ALP-HW-110"))
+        );
+        assert!(alerts(&json!({"system": {"too_hot": false}}), None).is_empty());
         // Damage without a good copy; repaired places are no alert.
         let a = alerts(
             &json!({"archive": {"check": {"repaired": 4, "lost": 0}}}),

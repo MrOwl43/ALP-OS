@@ -1269,6 +1269,9 @@ impl ErrLog {
 pub fn warnings(w: &Value) -> Vec<(Lv, &'static str)> {
     let a = &w["archive"];
     let mut out = Vec::new();
+    if w["system"]["too_hot"] == true {
+        out.push((Lv::Bad, "status.bad.hot"));
+    }
     if a["state"].as_str() == Some("missing") {
         out.push((Lv::Bad, "status.bad.archive"));
         return out;

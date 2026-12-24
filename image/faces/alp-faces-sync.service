@@ -24,12 +24,14 @@ Environment=ALP_FACES_DIR=/var/lib/alp-faces
 # The family account's key, handed over by systemd; the program never
 # reads the index's secrets folder itself.
 LoadCredential=family-key:/var/lib/alp-index/alp/immich/family-api-key
-ExecStart=/usr/bin/alp-faces sync --threads 2 --minutes 30
+ExecStart=/usr/bin/alp-faces sync --threads 1 --minutes 30
 TimeoutStartSec=2h
 
 Nice=19
 IOSchedulingClass=idle
 CPUWeight=idle
+# Never more than one processor; less while hot (live_heat.rs).
+CPUQuota=100%
 IOWeight=1
 # About 0.55 KB a face plus 0.2 KB a photo while a run is open (ADR 0052,
 # large archives): enough for some 1.5 million faces; raise on big boxes.

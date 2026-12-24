@@ -1647,6 +1647,7 @@ the computer usually helps.").
   - space on the stick and on the backup disk (`index.space_low|full`, `archive.space_low|full`);
   - the archive's `error`;
   - Immich paused (`space.full`);
+  - the computer too hot (`system.too_hot`, now, ALP-HW-110; `state.system.too_hot`);
   - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117).
   - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy.
   - `archive.safety` (0.3, ADR 0055): `{"disks": "one_disk" | "mirror" | "all_space", "repairs": bool}`; `repairs`: damage is put right from a second copy. `null` without a pool.

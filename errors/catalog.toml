@@ -561,3 +561,9 @@ severity = "note"
 title = "The processor has no encryption speed-up (AES-NI)"
 action = "ALPArchive works, but encrypting your photos is slower on this computer."
 technician = "The 'aes' flag is missing from /proc/cpuinfo; block 5 then chooses a cipher without AES-NI."
+
+[ALP-HW-110]
+severity = "now"
+title = "This computer is too hot"
+action = "Turn it off and let it cool down, and keep its air openings free. If it happens again, have the fan cleaned."
+technician = "A sensor in /sys/class/hwmon or /sys/class/thermal was less than 5 °C below its temp*_crit (100 °C where there is none) for more than 20 s; the warning ends 10 °C below it (crates/alp-core/src/live_heat.rs). Logs: journalctl -b -u alpd.service."

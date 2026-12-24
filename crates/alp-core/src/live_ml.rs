@@ -9,7 +9,9 @@
 //!   there is no switch. The person can turn it off; it then stays off.
 //! - The model server (`alp-ml.service`) has no `[Install]`: alpd starts it
 //!   only while the switch is on and the photo service runs, and stops it
-//!   with the photo service or the switch.
+//!   with the photo service or the switch. It also waits until the photo
+//!   service answers and holds a first photo (field report 0.3.3: it
+//!   started, and heated the computer, with an empty gallery).
 //! - The steps and their order come from [`alp_ml::switch`] (`plan_on`,
 //!   `plan_off`); this module carries them out. Before anything starts,
 //!   the start gate is asked ([`gate`]): while a graphics card is there and
@@ -93,6 +95,9 @@ pub fn available() -> bool {
 /// service. Behind a trait so the order and the conditions are tested.
 pub trait Sys: Send + Sync {
     fn photos_running(&self) -> bool;
+    /// How many photos the photo service holds; `None` while it does not
+    /// answer (its unit runs long before it does).
+    fn photos_kept(&self) -> Option<u64>;
     /// The photo service answers its API (after a restart).
     fn wait_photos_ready(&self) -> bool;
     fn server_active(&self) -> bool;
@@ -114,6 +119,9 @@ pub struct Real;
 impl Sys for Real {
     fn photos_running(&self) -> bool {
         unit_active(immich::UNIT)
+    }
+    fn photos_kept(&self) -> Option<u64> {
+        immich::photos_kept()
     }
     fn wait_photos_ready(&self) -> bool {
         let t = Instant::now();
@@ -314,10 +322,9 @@ impl Ml {
             self.retry.clone(),
         );
         std::thread::spawn(move || {
-            let w = lock(&held).take().or_else(|| {
-                sys.photos_running()
-                    .then(|| work::begin(Kind::SmartSearchStart))
-            });
+            let w = lock(&held)
+                .take()
+                .or_else(|| has_photos(sys.as_ref()).then(|| work::begin(Kind::SmartSearchStart)));
             if let Some(w) = &w {
                 w.goes_on();
             }
@@ -372,6 +379,11 @@ impl Ml {
         if !on || model.is_none() {
             return st;
         }
+        if !self.sys.server_active() && self.sys.photos_kept() == Some(0) {
+            st.wait = Some(NO_PHOTOS.into());
+            st.phase = Phase::Waiting;
+            return st;
+        }
         st.phase = if let Gate::Wait { key } = gate().check() {
             st.wait = Some(key);
             Phase::Waiting
@@ -408,6 +420,21 @@ impl Ml {
         // Waits for the graphics card: nothing to do, and nothing to write
         // every time.
         if on && matches!(gate().check(), Gate::Wait { .. }) {
+            return;
+        }
+        // Nothing to look at, or nobody to ask yet: the server stays off.
+        if on && !self.sys.server_active() && !has_photos(self.sys.as_ref()) {
+            // Not while the switch is being used, and only if it is still on.
+            if let Some(m) = &model
+                && !self.working.swap(true, Ordering::SeqCst)
+            {
+                if self.sys.read(ENABLED_PATH).is_some()
+                    && let Err(e) = get_ready(self.sys.as_ref(), m)
+                {
+                    eprintln!("alpd: smart search: {CODE_FAILED}: {e}");
+                }
+                self.working.store(false, Ordering::SeqCst);
+            }
             return;
         }
         // Turning on failed: all of it again, a few times, later.
@@ -492,6 +519,44 @@ pub enum Outcome {
     /// The photo service does not run: the switch, the env file and the
     /// settings are written; the tick finishes once it runs.
     PhotosNotRunning,
+    /// The photo service does not answer yet, or holds no photo: only the
+    /// switch is remembered; the tick goes on once there is one.
+    NoPhotos,
+}
+
+/// The line under the switch while [`Outcome::NoPhotos`] holds.
+const NO_PHOTOS: &str = "search3.wait.photos";
+
+/// Its restart failed: it still runs with older settings than the file's.
+const RESTART_PATH: &str = "/run/alp/ml-restart-photos";
+
+/// Writes the settings; `true` when the photo service must restart to read
+/// them, also when an earlier restart for that failed.
+fn settings_new(sys: &dyn Sys, model: Option<&Spec>) -> Result<bool, String> {
+    Ok(write_settings(sys, model)? || sys.read(RESTART_PATH).is_some())
+}
+
+fn restart_to_read(sys: &dyn Sys) -> Result<(), String> {
+    if sys.restart_photos() {
+        sys.remove(RESTART_PATH);
+        return Ok(());
+    }
+    sys.write(RESTART_PATH, "", 0o600)?;
+    Err("the photo service was not restarted".into())
+}
+
+/// While the gallery is empty, the photo service gets its settings for
+/// smart search (once; it restarts to read them). Done later, that restart
+/// would cut off a phone that is sending its first photos.
+fn get_ready(sys: &dyn Sys, model: &Spec) -> Result<(), String> {
+    if sys.photos_running() && sys.photos_kept() == Some(0) && settings_new(sys, Some(model))? {
+        restart_to_read(sys)?;
+    }
+    Ok(())
+}
+
+fn has_photos(sys: &dyn Sys) -> bool {
+    sys.photos_running() && sys.photos_kept().is_some_and(|n| n > 0)
 }
 
 /// The model for this box, `None` when it cannot run smart search (or
@@ -541,18 +606,23 @@ pub fn run_on(
                     // Ready for the photo service's next start: it reads
                     // the settings with smart search on.
                     write_settings(sys, Some(model))?;
+                    sys.remove(RESTART_PATH);
                     return Ok(Outcome::PhotosNotRunning);
+                }
+                if !has_photos(sys) {
+                    get_ready(sys, model)?;
+                    return Ok(Outcome::NoPhotos);
                 }
                 if !sys.start_server() {
                     return Err("the model server was not started".into());
                 }
             }
             Step::PhotoSettings { on } => {
-                changed = write_settings(sys, on.then_some(model))?;
+                changed = settings_new(sys, on.then_some(model))?;
             }
             Step::RestartPhotoService => {
-                if changed && !sys.restart_photos() {
-                    return Err("the photo service was not restarted".into());
+                if changed {
+                    restart_to_read(sys)?;
                 }
             }
             Step::Index { all } => {
@@ -575,11 +645,11 @@ pub fn run_off(sys: &dyn Sys) -> Result<(), String> {
         match step {
             Step::Forget => sys.remove(ENABLED_PATH),
             Step::PhotoSettings { on: _ } => {
-                changed = write_settings(sys, None)?;
+                changed = settings_new(sys, None)?;
             }
             Step::RestartPhotoService => {
-                if changed && sys.photos_running() && !sys.restart_photos() {
-                    return Err("the photo service was not restarted".into());
+                if changed && sys.photos_running() {
+                    restart_to_read(sys)?;
                 }
             }
             Step::StopServer => {
@@ -699,6 +769,9 @@ mod tests {
         files: Mutex<HashMap<String, String>>,
         photos: AtomicBool,
         server: AtomicBool,
+        /// The gallery is empty.
+        empty: AtomicBool,
+        silent: AtomicBool,
         log: Mutex<Vec<String>>,
         index_fails: AtomicBool,
     }
@@ -727,6 +800,10 @@ mod tests {
     impl Sys for Fake {
         fn photos_running(&self) -> bool {
             self.photos.load(Ordering::SeqCst)
+        }
+        fn photos_kept(&self) -> Option<u64> {
+            let n = u64::from(!self.empty.load(Ordering::SeqCst));
+            (!self.silent.load(Ordering::SeqCst)).then_some(n)
         }
         fn wait_photos_ready(&self) -> bool {
             self.photos_running()
@@ -857,6 +934,68 @@ mod tests {
             Ok(Outcome::Waiting("search3.wait.gpu".into()))
         );
         assert!(g.log().is_empty() && g.has(ENABLED_PATH) && !g.has(ENV_PATH));
+    }
+
+    /// Field report 0.3.3: an empty gallery, or a photo service that is
+    /// still starting, starts nothing, however it is asked.
+    #[test]
+    fn nothing_starts_before_the_first_photo() {
+        let _turn = lock(&PANEL);
+        for silent in [false, true] {
+            let f = Fake::new(true);
+            f.empty.store(!silent, Ordering::SeqCst);
+            f.silent.store(silent, Ordering::SeqCst);
+            assert_eq!(
+                run_on(f.as_ref(), 5, &SMALL, &NoGate),
+                Ok(Outcome::NoPhotos)
+            );
+            let ml = Ml::new(f.clone());
+            let before = panel("smart_search_start").len();
+            ml.handle("on", &req("POST", "{}"), Some(5), MEM, true)
+                .unwrap();
+            ml.settle();
+            // The model server stays off. An empty gallery gets its settings
+            // once; a silent one is left alone.
+            let ready: &[&str] = if silent { &[] } else { &["restart"] };
+            assert_eq!(f.log(), ready);
+            assert_eq!(panel("smart_search_start").len(), before);
+            let st = ml.status(Some(&SMALL));
+            // Still starting is not "no photos".
+            let (phase, wait) = if silent {
+                (Phase::Starting, None)
+            } else {
+                (Phase::Waiting, Some(NO_PHOTOS))
+            };
+            assert_eq!((st.on, st.phase, st.wait.as_deref()), (true, phase, wait));
+            // The first photo is there: the server starts, and a phone that
+            // is sending photos is not cut off by a restart.
+            lock(&f.log).clear();
+            f.empty.store(false, Ordering::SeqCst);
+            f.silent.store(false, Ordering::SeqCst);
+            assert_eq!(run_on(f.as_ref(), 5, &SMALL, &NoGate), Ok(Outcome::Done));
+            let all: &[&str] = if silent {
+                &["start", "restart", "index new"]
+            } else {
+                &["start", "index new"]
+            };
+            assert_eq!(f.log(), all);
+        }
+        let texts = include_str!("../../../ui/live/i18n/en.json");
+        assert!(texts.contains(&format!("\"{NO_PHOTOS}\"")));
+    }
+
+    /// A restart that failed is asked for again, though the settings are
+    /// written by then.
+    #[test]
+    fn a_failed_restart_of_the_photo_service_is_tried_again() {
+        let f = Fake::new(true);
+        f.empty.store(true, Ordering::SeqCst);
+        f.write(RESTART_PATH, "", 0o600).unwrap();
+        write_settings(f.as_ref(), Some(&SMALL)).unwrap();
+        get_ready(f.as_ref(), &SMALL).unwrap();
+        assert_eq!(f.log(), ["restart"]);
+        get_ready(f.as_ref(), &SMALL).unwrap();
+        assert_eq!(f.log(), ["restart"], "once is enough");
     }
 
     #[test]

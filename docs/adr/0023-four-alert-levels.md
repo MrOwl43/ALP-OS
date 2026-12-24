@@ -36,7 +36,7 @@ The home screen turns from blue to red when something is wrong. This replaced th
 |---|---|
 | `note` | an update rolled back (BOOT-001), updates not downloaded (UPD-001), the clock not set (NET-002), pairing code wrong (PAIR-001), app kept at its version (APP-002), power loss (PWR-001), the hardware report's optional items (HW-103, HW-104, HW-107, HW-108, HW-109), an adapter without a driver (NET-102) |
 | `action` | a disk wearing out (STO-002), the system disk wearing out (HW-001), refusals of a chosen disk (STO-100 to STO-109, 115, 120, 123, 124, 125), storage almost full (STO-003), a storage change stopped (STO-007), the installer's refusals, key to save (KEY-001), cable or adapter missing (NET-100, NET-101), hardware too small or too old (HW-100 to HW-106) |
-| `now` | a disk missing (STO-001), the archive not opened (STO-005), archive set-up, lock, test and repair failures (STO-110, 113, 114, 116, 118, 119, 121, 122), keys (KEY-002, KEY-004), no network (NET-001), the photo app not running (APP-001), an update rejected (UPD-002) |
+| `now` | a disk missing (STO-001), the archive not opened (STO-005), archive set-up, lock, test and repair failures (STO-110, 113, 114, 116, 118, 119, 121, 122), keys (KEY-002, KEY-004), no network (NET-001), the computer too hot (HW-110), the photo app not running (APP-001), an update rejected (UPD-002) |
 | `critical` | damaged data that could not be repaired (STO-004), writing to the backup disk failed (STO-111), the backup disk stopped answering (STO-112), the disk's own health check reports a problem (STO-117), the activity record does not check out (KEY-003) |
 
 **The API.**

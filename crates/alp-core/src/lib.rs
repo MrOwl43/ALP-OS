@@ -13,6 +13,7 @@ pub mod live_admin_shell;
 pub mod live_api;
 pub mod live_faces;
 pub mod live_files;
+pub mod live_heat;
 pub mod live_install;
 pub mod live_media;
 pub mod live_ml;
