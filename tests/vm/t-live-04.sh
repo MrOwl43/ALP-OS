@@ -18,7 +18,7 @@
 #     are unchanged, the disk is read-only again;
 #   archive/create again: the archive opens; a test file is written;
 #   reset with a wrong password: 403, nothing deleted;
-#   reset with the right password and the last-chance token
+#   reset with "erase_archive", the right password and the last-chance token
 #     (reset/confirm): 202, job "reset" ends "done"; lock.state "setup",
 #     archive.state "none"; then the computer restarts by itself (alpd's
 #     power.restart job; owner's 0.2.89 report), which ends this boot.
@@ -92,10 +92,11 @@ ext() { lsblk -nrpo NAME,PARTUUID | awk -v u=$ext_uuid 'tolower(\$2)==u{print \$
 # Look at the external disk read-only, from a private mount point.
 peek() { mkdir -p /run/rst-peek; mount -o ro "\$(ext)" /run/rst-peek 2>/dev/null || mount -o ro,norecovery "\$(ext)" /run/rst-peek; }
 unpeek() { umount /run/rst-peek 2>/dev/null || true; }
-# "Delete everything" with the single-use last-chance token (review S1).
+# "Start over" that erases the archive too (owner 2026-12-21: kept unless
+# chosen), with the single-use last-chance token (review S1).
 reset_all() { # password
-  t=\$(c -X POST \$A/reset/confirm -d "{\\"password\\":\\"\$1\\"}" | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
-  code -X POST \$A/reset -d "{\\"password\\":\\"\$1\\",\\"confirm\\":\\"\$t\\"}"
+  t=\$(c -X POST \$A/reset/confirm -d "{\\"password\\":\\"\$1\\",\\"erase_archive\\":true}" | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
+  code -X POST \$A/reset -d "{\\"password\\":\\"\$1\\",\\"confirm\\":\\"\$t\\",\\"erase_archive\\":true}"
 }
 # Wait (up to 60 s) for alpd's own restart after a reset: its power job.
 restarts() {
