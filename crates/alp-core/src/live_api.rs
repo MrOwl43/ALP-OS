@@ -13,9 +13,9 @@ use alp_live::importjob::Choice;
 use alp_live::repair::Repair;
 use alp_live::{
     admin, archive, bin_files, chain, clock, diskadd, disks, display, events, export, format,
-    immich, immich_restore, importjob, index, job, live, name, pairing, phonekeys, pool, poolcheck,
-    prefs, qr, reboot_schedule, recovery, repair, secret, secret_move, sysbackup, update, wifi,
-    wifidriver,
+    immich, immich_restore, importjob, index, job, live, name, pairing, phonekeys, phonelogin,
+    pool, poolcheck, prefs, qr, reboot_schedule, recovery, repair, secret, secret_move, sysbackup,
+    update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -209,8 +209,9 @@ fn load_idle_for(
     }
 }
 
-/// Whether the family account still has to get its phone password (the
-/// ALP-OS Password is never given to the photo service, audit 0.2.89 H4).
+/// Whether the family account still has to get its password (one nobody
+/// sees; the ALP-OS Password is never given to the photo service, audit
+/// 0.2.89 H4).
 /// Taken by the worker.
 #[derive(Default)]
 struct FamilySync {
@@ -224,11 +225,11 @@ struct FamilySync {
 }
 
 impl FamilySync {
-    /// Give the family account the phone password (once; nothing if it has
+    /// Give the family account its password (once; nothing if it has
     /// it already).
     fn apply(&self) -> Result<(), Fail> {
         let _one = lock(&self.busy);
-        if immich::family_has_phone_password() {
+        if immich::family_ready() {
             return Ok(());
         }
         immich::set_family_password()
@@ -241,13 +242,13 @@ const GALLERY_STUCK_SECS: u64 = 600;
 
 /// Why no phone can be paired now (owner's 0.2.95 test: a phone paired
 /// before the photo service was up and never got its password): pairing
-/// starts only when the service answers and the phone password is ready.
+/// starts only when the service answers and the family account is ready.
 /// `gallery` is the cached `immich` block; `None`: pairing may start.
 fn gallery_wait(
     paused: bool,
     gallery: &Value,
-    phone_pw_ready: bool,
-    phone_pw_refused: bool,
+    family_ready: bool,
+    family_refused: bool,
 ) -> Option<Fail> {
     if paused {
         return Some(Fail::new(
@@ -263,10 +264,10 @@ fn gallery_wait(
         ));
     }
     match gallery["state"].as_str() {
-        Some("ready") if phone_pw_ready => None,
+        Some("ready") if family_ready => None,
         // Up, but the family account was refused (tried again by itself):
         // "still starting" would be wrong, and could stay for good.
-        Some("ready") if phone_pw_refused => Some(Fail::new(
+        Some("ready") if family_refused => Some(Fail::new(
             "pair.password_late",
             "The gallery is running, but it has not made the password for your phone yet. This computer tries again every 30 seconds, and the code for your phone shows as soon as it works. If this stays for 10 minutes, press Restart gallery on the gallery page (after setup).",
         )),
@@ -299,6 +300,17 @@ fn approved_extras(v: &mut Value, gallery: &Value, phone_pw: Option<&str>) {
         v["sign_in"] = json!({"email": immich::FAMILY_EMAIL, "password": p});
     }
 }
+
+/// What a phone's sign-in tells the photo service about the phone (it names
+/// the session after it, `getUserAgentDetails`, v3.3.3) and the connection.
+const PHONE_HEADERS: [&str; 6] = [
+    "user-agent",
+    "devicemodel",
+    "devicetype",
+    "x-real-ip",
+    "x-forwarded-for",
+    "x-forwarded-proto",
+];
 
 /// How long the family worker waits after a refused try.
 const FAMILY_RETRY: Duration = Duration::from_secs(30);
@@ -509,6 +521,7 @@ impl KeptSettings {
         if next.reboot.is_some() {
             set_reboot_schedule(&next);
         }
+        alp_live::scroll::apply(next.natural_scrolling);
         Ok(())
     }
 
@@ -1747,7 +1760,7 @@ impl Live {
     }
 
     /// The main password was typed and is right: the disk binding is made
-    /// and the family account gets its own random phone password once Immich
+    /// and the family account gets its own random password once Immich
     /// answers (nothing when it has it already). The typed password is not
     /// kept for the family account.
     fn main_password_typed(&self, pw: &str) {
@@ -1817,12 +1830,12 @@ impl Live {
         self.start_family_worker();
     }
 
-    /// Give the family account its phone password in the background, once
+    /// Give the family account its password in the background, once
     /// the photo service answers. A refused try is tried again every
     /// [`FAMILY_RETRY`] (0.2.89 real-computer test: one early refusal left
     /// the gallery "still starting" for good, because nothing tried again).
     fn start_family_worker(&self) {
-        if immich::family_has_phone_password() {
+        if immich::family_ready() {
             return;
         }
         {
@@ -1850,7 +1863,7 @@ impl Live {
                         Ok(()) => {
                             *lock(&fam.pending) = false;
                             *lock(&fam.last_error) = None;
-                            eprintln!("alpd: phones now sign in with the phone password");
+                            eprintln!("alpd: the family account is ready: phones can sign in");
                             break;
                         }
                         Err(e) => {
@@ -3652,7 +3665,7 @@ impl Live {
     /// [`gallery_wait`] for this computer, now.
     fn gallery_wait_now(&self) -> Option<Fail> {
         let paused = *lock(&self.paused);
-        let ready = immich::family_has_phone_password() && immich::phone_password().is_some();
+        let ready = immich::family_ready();
         let refused = lock(&self.family.last_error).is_some();
         gallery_wait(paused, &lock(&self.immich).state, ready, refused)
     }
@@ -3859,6 +3872,9 @@ impl Live {
         // use of the console (no keep-alive from the gallery frame).
         if route == "gallery/gate" {
             return self.gallery_gate(req, get);
+        }
+        if route == "phone/login" {
+            return self.phone_login(req, post);
         }
         if route == "gallery/trash" {
             return if req.method == "DELETE" {
@@ -4307,8 +4323,9 @@ impl Live {
                 let id = b["id"].as_str().unwrap_or("");
                 let mut v = lock(&self.pairing).status(id);
                 if v["state"] == "approved" {
-                    let pw =
-                        immich::phone_password().filter(|_| immich::family_has_phone_password());
+                    let pw = lock(&self.pairing)
+                        .password_of_request(id)
+                        .filter(|_| immich::family_ready());
                     let gallery = lock(&self.immich).state.clone();
                     approved_extras(&mut v, &gallery, pw.as_ref().map(|p| p.as_str()));
                 }
@@ -4355,6 +4372,7 @@ impl Live {
                     .to_string();
                 let told = pairing::revoke(&serial, &live::now_rfc3339())?;
                 // Its photo-service sign-ins go too (ADR 0033 §17).
+                phonelogin::phone_removed();
                 immich::sign_out_pairing(&serial);
                 lock(&self.immich).at = None;
                 told?;
@@ -4367,14 +4385,18 @@ impl Live {
             "phone/devices/remove" if post => {
                 self.need_open().and_then(|()| body(req)).and_then(|b| {
                     let id = field(&b, "id")?.as_str().unwrap_or_default().to_string();
+                    // Before its sign-in ends, so that it cannot come back in
+                    // between with the password it used.
+                    phonelogin::phone_removed();
                     immich::remove_device(&id)?;
+                    phonelogin::phone_removed();
                     lock(&self.immich).at = None;
                     Ok(Response::json(200, &json!({})))
                 })
             }
             "phone/reset" if post => Err(Fail::new(
                 "phone.reset_gone",
-                "Phones now use your ALP-OS Password.",
+                "Every phone has its own password now.",
             )),
             "archive/forget" if post => self.need_open().and_then(|()| body(req)).and_then(|_| {
                 if Job::running(&lock(&self.archive_job)) {
@@ -4789,6 +4811,7 @@ impl Live {
             Fail::new("internal", "The setting was not saved. Please try again.")
         })?;
         *p = next;
+        alp_live::scroll::apply(p.natural_scrolling);
         let answer = p.json();
         drop(p);
         if b.get("reboot_schedule").is_some() || b.get("time_zone").is_some() {
@@ -4960,6 +4983,7 @@ impl Live {
     pub fn watch_display(self: &Arc<Self>) {
         self.restore_brightness();
         self.restore_keyboard();
+        alp_live::scroll::apply(lock(&self.prefs).natural_scrolling);
         self.watch_sound();
         if !display::modes_supported() {
             return;
@@ -5362,11 +5386,11 @@ impl Live {
         }
         // The gallery waits for the family account's key: when the photo
         // service is up, set up and has none, make it (no password needed:
-        // the family account only ever gets the random phone password).
+        // the family account only ever gets a random password of its own).
         if self.require_index
             && st == immich::State::Ready
             && index::lock_state() == "open"
-            && !immich::family_has_phone_password()
+            && !immich::family_ready()
             && !immich_restore::pending()
         {
             self.start_family_worker();
@@ -6855,8 +6879,8 @@ impl Live {
     }
 
     /// `POST phone/pair` (T14, T23): always the addresses to type, the
-    /// family email (phones use the main password), and why phones cannot
-    /// sign in yet when they cannot.
+    /// family email, a password for one phone (`serial`: the phone approved
+    /// a moment ago), and why phones cannot sign in yet when they cannot.
     fn pair(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let typed = match b.get("password") {
@@ -6875,20 +6899,27 @@ impl Live {
         } else {
             immich::state()
         };
-        let mut uses_main = immich::family_has_phone_password();
-        if st == immich::State::Ready && !uses_main && index::is_open() {
+        let mut family_ready = immich::family_ready();
+        if st == immich::State::Ready && !family_ready && index::is_open() {
             match self.family.apply() {
                 Ok(()) => {
-                    uses_main = true;
+                    family_ready = true;
                     *lock(&self.family.pending) = false;
                 }
                 Err(e) => eprintln!("alpd: family account not changed: {}", e.message),
             }
         }
-        // Phones use their own random phone password (never the ALP-OS
-        // Password); it is shown once the family account has it, also when
-        // the account was made just now, in this very request.
-        let phone_pw = immich::phone_password().filter(|_| immich::family_has_phone_password());
+        // Every phone has its own random password (ADR 0073), never the
+        // ALP-OS Password. With `serial`: that of the phone just approved.
+        // Else one that lets the next phone in, once.
+        let phone_pw = if family_ready {
+            let own = b["serial"]
+                .as_str()
+                .and_then(|s| lock(&self.pairing).password_of(s));
+            Some(own.map_or_else(phonelogin::offer, Ok)?)
+        } else {
+            None
+        };
         let waiting_for_worker = *lock(&self.family.pending);
         let (word, reason): (&str, Option<String>) = match &st {
             _ if paused => (
@@ -6916,11 +6947,11 @@ impl Live {
                 )
             }
             immich::State::Failed(m) => ("failed", Some(m.clone())),
-            immich::State::Ready if !uses_main && waiting_for_worker => (
+            immich::State::Ready if !family_ready && waiting_for_worker => (
                 "ready",
                 Some("Getting the family account ready. Please wait a moment.".into()),
             ),
-            immich::State::Ready if !uses_main => (
+            immich::State::Ready if !family_ready => (
                 "ready",
                 Some("Getting the phone password ready. Please wait a moment.".into()),
             ),
@@ -6977,6 +7008,101 @@ impl Live {
                 "certificate_qr_svg": cert_url.as_deref().map(qr::svg),
             }),
         ))
+    }
+
+    /// `POST phone/login`: a phone's sign-in to the gallery, which nginx
+    /// sends here instead of to the photo service (ADR 0073). The phone's
+    /// own password is checked, then alpd signs it in to the family account
+    /// and hands on the photo service's answer. Errors have the photo
+    /// service's shape: its app reads them.
+    fn phone_login(&self, req: &Request, post: bool) -> Response {
+        let say = |status: u16, error: &str, message: &str| {
+            Response::json(
+                status,
+                &json!({"message": message, "error": error, "statusCode": status}),
+            )
+        };
+        let wrong = || say(401, "Unauthorized", "Incorrect email or password");
+        if !post {
+            return say(405, "Method Not Allowed", "Not allowed here.");
+        }
+        let Some(b) = req.json() else {
+            return say(400, "Bad Request", "Send an email address and a password.");
+        };
+        if !immich::family_ready() {
+            return say(
+                503,
+                "Service Unavailable",
+                "ALPArchive is starting its photo service. Please try again in a few minutes.",
+            );
+        }
+        let text = |k: &str| b[k].as_str().unwrap_or("").trim();
+        if !text("email").eq_ignore_ascii_case(immich::FAMILY_EMAIL) {
+            return wrong();
+        }
+        let head = |k: &str| req.header(k).unwrap_or("").to_string();
+        let phone = phonelogin::Phone {
+            serial: Some(head("x-alp-serial")).filter(|s| !s.is_empty()),
+            address: head("x-real-ip"),
+            model: head("devicemodel"),
+        };
+        let headers: Vec<String> = PHONE_HEADERS
+            .iter()
+            .filter_map(|k| Some(format!("{k}: {}", req.header(k)?)))
+            .collect();
+        static REPAIRS: Mutex<u64> = Mutex::new(0);
+        let repairs = *lock(&REPAIRS);
+        let answer = phonelogin::sign_in(&phone, text("password"), || {
+            let r = match immich::sign_in_phone(&headers) {
+                // Not the phone's fault: the family account's own password
+                // is not the one we know. Set it, then once more.
+                Ok(r) if r.status == 401 => {
+                    // One phone at a time, and only if none did it since.
+                    let mut done = lock(&REPAIRS);
+                    let set = if *done == repairs {
+                        immich::family_not_ready();
+                        self.family.apply().map(|()| *done += 1)
+                    } else {
+                        Ok(())
+                    };
+                    drop(done);
+                    set.and_then(|()| immich::sign_in_phone(&headers))
+                }
+                r => r,
+            };
+            let token = r
+                .as_ref()
+                .ok()
+                .filter(|r| (200..300).contains(&r.status))
+                .and_then(|r| Some(r.json()?["accessToken"].as_str()?.to_string()))
+                .map(zeroize::Zeroizing::new);
+            (r, token)
+        });
+        match answer {
+            None => {
+                eprintln!("alpd: phone: a sign-in with a wrong password was refused");
+                wrong()
+            }
+            Some(Ok(r)) if r.status != 401 => {
+                lock(&self.immich).at = None;
+                let cookies = r.headers.iter().filter(|(k, _)| k == "set-cookie");
+                Response {
+                    status: r.status,
+                    content_type: "application/json",
+                    headers: cookies.map(|(_, v)| ("Set-Cookie", v.clone())).collect(),
+                    body: r.body.clone(),
+                }
+            }
+            Some(r) => {
+                let why = r.map_or_else(|e| e.key.to_string(), |r| r.status.to_string());
+                eprintln!("alpd: phone: the photo service did not sign a phone in ({why})");
+                say(
+                    503,
+                    "Service Unavailable",
+                    "The photo service is not ready. Please try again in a few minutes.",
+                )
+            }
+        }
     }
 
     /// `POST power/off` (T15): an ordered shutdown done by alpd itself,
@@ -7879,6 +8005,9 @@ fn features() -> Vec<&'static str> {
     }
     if std::path::Path::new("/usr/share/X11/xkb/rules/alp").exists() {
         f.push("keyboard_layouts");
+    }
+    if alp_live::scroll::supported() {
+        f.push("natural_scrolling");
     }
     if alp_live::sound::supported() {
         f.push("sound");
@@ -9413,7 +9542,7 @@ mod tests {
             |paused, gallery: Value, pw| gallery_wait(paused, &gallery, pw, false).map(|f| f.key);
         let ready = json!({"state": "ready"});
         assert_eq!(key(false, ready.clone(), true), None);
-        // Up, but the phone password is not made yet.
+        // Up, but the family account is not ready yet.
         assert_eq!(
             key(false, ready.clone(), false),
             Some("pair.gallery_starting")

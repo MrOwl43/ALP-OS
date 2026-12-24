@@ -24,3 +24,16 @@ for c in curl tar bzip2 sha256sum b43-fwcutter modprobe; do
     done
     [[ -n $found ]] || { echo "FAIL: $c is missing in the image (Wi-Fi driver install)" >&2; exit 1; }
 done
+
+# Field report 0.3.4: "Reverse scroll direction" did nothing. Its library
+# (ADR 0074) must be there, and so must every call it stands on: cage's
+# wlroots asks libinput for events by this name, and libinput has the setting.
+lib=$BUILDROOT/usr/lib/x86_64-linux-gnu
+[[ -s $BUILDROOT/usr/lib/alp/libalp-scroll.so ]] ||
+    { echo "FAIL: libalp-scroll.so is missing (scroll direction)" >&2; exit 1; }
+grep -qs libinput_get_event "$lib"/libwlroots*.so* ||
+    { echo "FAIL: cage's wlroots does not call libinput_get_event (scroll direction)" >&2; exit 1; }
+for c in libinput_get_event libinput_event_get_device libinput_device_config_scroll_{has_natural_scroll,get_natural_scroll_enabled,set_natural_scroll_enabled}; do
+    grep -qs "$c" "$lib"/libinput.so.10* ||
+        { echo "FAIL: libinput has no $c (scroll direction)" >&2; exit 1; }
+done

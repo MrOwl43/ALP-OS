@@ -469,7 +469,10 @@ impl Picker {
             foot.append(&gtk4::Box::builder().hexpand(true).build());
             foot.append(&go);
             let whole = column(0);
-            whole.append(&style::window(&inside, 1180));
+            // Over the whole width: the scroll bar is at the right edge.
+            let window = style::window(&inside, 8000);
+            window.set_margin_end(0);
+            whole.append(&window);
             whole.append(&style::foot_bar(foot.upcast_ref()));
             ctx.stack.add_named(&whole, Some(page));
 

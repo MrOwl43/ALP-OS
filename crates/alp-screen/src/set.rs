@@ -590,6 +590,8 @@ pub struct DiskItem {
     pub safe_to_remove: bool,
     /// It holds an ALP-OS archive: "Destroy archive", not "Delete".
     pub alp_archive: bool,
+    /// The computer's own system on it: `windows` or `macos`.
+    pub os: Option<String>,
     /// Hours, damaged areas, connection and room (ADR 0059).
     pub facts: crate::diskfacts::Facts,
     /// Why it cannot be changed (`stick`, `internal_live`, `backup`,
@@ -739,6 +741,7 @@ pub fn disks(v: &Value) -> Vec<DiskItem> {
                         temperature_c: d["temperature_c"].as_f64(),
                         safe_to_remove: d["safe_to_remove"].as_bool().unwrap_or(false),
                         alp_archive: d["alp_archive"].as_bool().unwrap_or(false),
+                        os: s(&d["os"]),
                         facts: crate::diskfacts::Facts::from_json(d),
                         lock,
                     }
@@ -2380,6 +2383,7 @@ mod tests {
                 temperature_c: None,
                 safe_to_remove: false,
                 alp_archive: false,
+                os: None,
                 facts: crate::diskfacts::Facts::default(),
                 lock: lock.map(|s| s.to_string()),
             }
@@ -2441,6 +2445,7 @@ mod tests {
                 temperature_c: None,
                 safe_to_remove: false,
                 alp_archive: false,
+                os: None,
                 facts: crate::diskfacts::Facts::default(),
                 lock: lock.map(|s| s.to_string()),
             }
@@ -2482,6 +2487,7 @@ mod tests {
             temperature_c: None,
             safe_to_remove: false,
             alp_archive: false,
+            os: None,
             facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
@@ -2516,6 +2522,7 @@ mod tests {
             temperature_c: None,
             safe_to_remove: false,
             alp_archive: false,
+            os: None,
             facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
@@ -2550,6 +2557,7 @@ mod tests {
             temperature_c: None,
             safe_to_remove: false,
             alp_archive: false,
+            os: None,
             facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
@@ -2575,6 +2583,7 @@ mod tests {
             temperature_c: None,
             safe_to_remove: false,
             alp_archive: false,
+            os: None,
             facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
@@ -2980,6 +2989,7 @@ mod tests {
             temperature_c: None,
             safe_to_remove: false,
             alp_archive: false,
+            os: None,
             facts: crate::diskfacts::Facts::default(),
             lock: None,
         };
@@ -3005,6 +3015,7 @@ mod tests {
             temperature_c: None,
             safe_to_remove: false,
             alp_archive: false,
+            os: None,
             facts: crate::diskfacts::Facts::default(),
             lock: None,
         };

@@ -146,7 +146,7 @@ check "no unit on tty3 is left" "alp-admin-shell.service still exists" test ! -e
 # and the screen asks alpd for tty2, where admin may log in.
 scr=$img/mkosi.profiles/installed/extra/usr/lib/systemd/system/alp-screen.service
 check "cage passes Ctrl+Alt+F2 to the screen (no -s), which asks alpd for tty2" "cage -s or the tty2 route is missing" \
-    bash -c 'grep -qx "ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk /usr/bin/cage -d -- /usr/lib/alp/alp-screen" "$1" &&
+    bash -c 'grep -qx "ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk LD_PRELOAD=/usr/lib/alp/libalp-scroll.so /usr/bin/cage -d -- /usr/lib/alp/alp-screen" "$1" &&
         grep -q "\"live/console/tty2\"" "$2" && grep -q "\"2\"," "$3" && grep -qx "+:admin:tty2" "$4"' _ \
     "$scr" "$root/crates/alp-screen/src/main.rs" "$root/crates/alp-core/src/live_api.rs" "$img/extra/etc/security/access.conf"
 check "sudo checks its own account file" "pam.d/sudo does not use access-sudo.conf" \

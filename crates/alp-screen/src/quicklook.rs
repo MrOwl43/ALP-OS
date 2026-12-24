@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Files: the large preview (demo 0.29, like Quick Look on a Mac; demo 0.35
 //! adds the information panel and video; demo 0.37 makes it a floating
-//! window with a Full screen button, the information hidden at first). Space opens it on the chosen
+//! window with a Full screen button, the information hidden at first; full screen gives the picture the whole screen). Space opens it on the chosen
 //! file; the arrows, the round buttons or a swipe move to the file before
 //! or after; Space or Esc closes it. Info or I shows or hides the
 //! information; Enter plays or pauses a video.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use alp_screen::api::Client;
 use alp_screen::files_view::{Facts, FileItem, FileType, Info};
@@ -35,7 +35,14 @@ thread_local! {
     static INFO_OFF: Cell<bool> = const { Cell::new(true) };
     /// What the photo service read of each file, by its key.
     static FACTS: RefCell<HashMap<String, Facts>> = RefCell::default();
+    /// The preview that is open now.
+    static OPEN: RefCell<Weak<QuickLook>> = const { RefCell::new(Weak::new()) };
 }
+
+/// The waiting sign (owner, 2026-12-24: 85 % smaller; it filled the stage).
+const WAIT: i32 = 64;
+/// In full screen the bar and the arrows go after this long without the mouse.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Where the files are: inside the Secret folder or not, the text of the
 /// button for the file shown (none: no button), whether a video starts at
@@ -68,13 +75,27 @@ pub struct QuickLook {
     facts: gtk4::Box,
     info_btn: gtk4::Button,
     full_btn: gtk4::Button,
+    /// The whole preview: in the dialog, or over the whole screen.
+    body: gtk4::Box,
+    /// The bar and, in full screen, the hint under it.
+    top: gtk4::Box,
+    main: gtk4::Box,
+    over: gtk4::Overlay,
+    foot: gtk4::Box,
+    more: gtk4::MenuButton,
     /// Over the whole screen (Full screen).
     full: Cell<bool>,
+    /// The dialog closes only because the preview goes to full screen.
+    moving: Cell<bool>,
+    /// The timer that hides the bar and the arrows in full screen.
+    quiet: RefCell<Option<glib::SourceId>>,
     parent: gtk4::Widget,
     hint: gtk4::Label,
     prev: gtk4::Button,
     next: gtk4::Button,
     act: gtk4::Button,
+    /// The only strong link to itself, while it is open.
+    keep: RefCell<Option<Rc<QuickLook>>>,
     /// The next video starts at once (Play video); then off.
     play: Cell<bool>,
     playing: RefCell<Option<Playing>>,
@@ -193,6 +214,25 @@ fn draw_info(
     holder.append(&path);
 }
 
+/// The screen locks, or something opens over the pages: a preview in full
+/// screen is no dialog, so it is taken away here.
+pub fn forget_full() {
+    if let Some(m) = OPEN.with_borrow(Weak::upgrade)
+        && m.full.get()
+    {
+        m.close();
+    }
+}
+
+/// Takes the preview away at once, in its window or in full screen (the
+/// Secret folder locks).
+pub fn forget() {
+    forget_full();
+    if let Some(m) = OPEN.with_borrow(Weak::upgrade) {
+        m.dialog.force_close();
+    }
+}
+
 /// Opens the preview on `files[at]` over `parent`.
 pub fn show(
     ctx: &Ctx,
@@ -243,6 +283,17 @@ pub fn show(
     bar.append(&count);
     bar.append(&full_btn);
     bar.append(&info_btn);
+    // "Move to the Secret folder" is in a menu beside Info (owner,
+    // 2026-12-24); inside the folder, its own button stays below.
+    let more = gtk4::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text(ctx.t("files3.ql.more"))
+        .css_classes(["ql-more"])
+        .valign(gtk4::Align::Center)
+        .visible(place.act.is_some() && !place.inside)
+        .build();
+    more.update_property(&[gtk4::accessible::Property::Label(&ctx.t("files3.ql.more"))]);
+    bar.append(&more);
 
     let stage = gtk4::Box::builder()
         .hexpand(true)
@@ -307,7 +358,7 @@ pub fn show(
     main.append(&side);
 
     let act = gtk4::Button::builder()
-        .css_classes(["ql-act"])
+        .css_classes([if place.inside { "ql-act" } else { "ql-item" }])
         .halign(gtk4::Align::Center)
         .visible(place.act.is_some())
         .build();
@@ -325,14 +376,24 @@ pub fn show(
         .spacing(style::px(4))
         .css_classes(["ql-foot"])
         .build();
-    foot.append(&act);
-    foot.append(&hint);
+    if place.inside {
+        foot.append(&act);
+    } else {
+        let menu = gtk4::Popover::builder().child(&act).build();
+        more.set_popover(Some(&menu));
+    }
+    foot.set_visible(place.inside && place.act.is_some());
+    let top = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    top.append(&bar);
+    top.append(&hint);
 
     let body = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .css_classes(["ql"])
         .build();
-    body.append(&bar);
+    body.append(&top);
     body.append(&main);
     body.append(&foot);
     let dialog = adw::Dialog::builder()
@@ -355,12 +416,21 @@ pub fn show(
         facts,
         info_btn: info_btn.clone(),
         full_btn: full_btn.clone(),
+        body: body.clone(),
+        top,
+        main,
+        over: over.clone(),
+        foot,
+        more: more.clone(),
         full: Cell::new(false),
+        moving: Cell::new(false),
+        quiet: RefCell::new(None),
         parent: parent.clone().upcast(),
         hint,
         prev: prev.clone(),
         next: next.clone(),
         act: act.clone(),
+        keep: RefCell::new(None),
         play: Cell::new(place.play),
         playing: RefCell::new(None),
         seq: Cell::new(0),
@@ -368,9 +438,11 @@ pub fn show(
         on_act: Box::new(on_act),
     });
     {
-        let d = dialog.clone();
+        let m = Rc::downgrade(&me);
         close.connect_clicked(move |_| {
-            d.close();
+            if let Some(m) = m.upgrade() {
+                m.close();
+            }
         });
         let m = Rc::downgrade(&me);
         side_close.connect_clicked(move |_| {
@@ -406,7 +478,8 @@ pub fn show(
         act.connect_clicked(move |_| {
             if let Some(m) = m.upgrade() {
                 let f = m.files[m.at.get()].clone();
-                m.dialog.close();
+                m.more.popdown();
+                m.close();
                 (m.on_act)(&f);
             }
         });
@@ -421,19 +494,52 @@ pub fn show(
             if mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) {
                 return glib::Propagation::Proceed;
             }
+            m.wake();
+            // The menu, and the button that opens it, have their own keys.
+            let on_more = m
+                .body
+                .root()
+                .and_then(|r| r.focus())
+                .is_some_and(|f| f.is_ancestor(&m.more));
+            let press = matches!(key, gdk::Key::space | gdk::Key::Return | gdk::Key::KP_Enter);
+            if m.more.is_active() || (on_more && press) {
+                return glib::Propagation::Proceed;
+            }
             match key {
                 gdk::Key::Right | gdk::Key::Down => m.step(1),
                 gdk::Key::Left | gdk::Key::Up => m.step(-1),
                 gdk::Key::i | gdk::Key::I => m.toggle_info(),
                 gdk::Key::Return | gdk::Key::KP_Enter if m.toggle_video() => {}
                 gdk::Key::space | gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter => {
-                    m.dialog.close();
+                    m.close();
                 }
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
         });
-        dialog.add_controller(keys);
+        body.add_controller(keys);
+        // The mouse moves: the bar and the arrows are back in full screen.
+        let mouse = gtk4::EventControllerMotion::new();
+        let m = Rc::downgrade(&me);
+        let last = Cell::new((0.0, 0.0));
+        mouse.connect_motion(move |_, x, y| {
+            // GTK says "motion" also when only the page under it changed.
+            if last.replace((x, y)) != (x, y)
+                && let Some(m) = m.upgrade()
+            {
+                m.wake();
+            }
+        });
+        body.add_controller(mouse);
+        let tap = gtk4::GestureClick::new();
+        tap.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let m = Rc::downgrade(&me);
+        tap.connect_pressed(move |_, _, _, _| {
+            if let Some(m) = m.upgrade() {
+                m.wake();
+            }
+        });
+        body.add_controller(tap);
         // A swipe on a touch screen.
         let swipe = gtk4::GestureSwipe::new();
         swipe.set_touch_only(true);
@@ -449,19 +555,97 @@ pub fn show(
         over.add_controller(swipe);
         // The dialog holds the only strong link once it is open; closed,
         // the video stops and its relay with it.
-        let keep = RefCell::new(Some(me.clone()));
+        // In full screen it holds that link too, until the preview closes.
+        *me.keep.borrow_mut() = Some(me.clone());
+        let m = Rc::downgrade(&me);
         dialog.connect_closed(move |_| {
-            let m = keep.borrow_mut().take();
-            if let Some(m) = m {
-                m.stop_video();
+            if let Some(m) = m.upgrade()
+                && !m.moving.replace(false)
+            {
+                m.end();
             }
         });
     }
+    OPEN.set(Rc::downgrade(&me));
     me.size();
     me.draw();
     dialog.present(Some(parent));
     dialog.grab_focus();
     Some(me)
+}
+
+/// Locking with a preview open (called by lockdown's one GTK test).
+#[cfg(test)]
+pub(crate) fn full_screen_goes_when_it_locks(ctx: &Ctx, win: &adw::ApplicationWindow) {
+    let under = gtk4::Box::builder().build();
+    let list = gtk4::Button::with_label("list");
+    under.append(&list);
+    let layer = gtk4::Overlay::builder().child(&under).build();
+    win.set_content(Some(&layer));
+    let wait = |ms: u64| {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+        }
+    };
+    let file = || FileItem {
+        name: "a.jpg".into(),
+        kind: FileType::Photo,
+        size_bytes: 1,
+        day: String::new(),
+        device: String::new(),
+        folder: Vec::new(),
+        key: Value::Null,
+    };
+    let open = || {
+        let place = Place {
+            inside: true,
+            act: None,
+            play: false,
+            kinds: Vec::new(),
+        };
+        show(ctx, &list, vec![file(), file()], 0, place, |_| {}, |_| {}).unwrap()
+    };
+    let gone = |weak: &Weak<QuickLook>, body: &gtk4::Box, what: &str| {
+        assert!(body.parent().is_none_or(|p| p != layer), "{what}: covers");
+        assert!(under.can_focus(), "{what}: the page takes no focus");
+        wait(800);
+        assert_eq!(win.dialogs().n_items(), 0, "{what}: a dialog stays");
+        assert!(weak.upgrade().is_none(), "{what}: kept");
+    };
+    // Locked in full screen; right after Full screen; right after it went
+    // back to its window; and in its window.
+    for (what, presses, pause) in [
+        ("full", 1, 800),
+        ("just full", 1, 0),
+        ("just back", 2, 0),
+        ("window", 0, 800),
+    ] {
+        let q = open();
+        wait(400);
+        for _ in 0..presses {
+            q.toggle_full();
+        }
+        wait(pause);
+        assert_eq!(q.full.get(), presses == 1);
+        assert_eq!(q.body.parent().is_some_and(|p| p == layer), presses == 1);
+        let (weak, body) = (Rc::downgrade(&q), q.body.clone());
+        drop(q);
+        crate::lockdown::forget_session(win);
+        gone(&weak, &body, what);
+    }
+    // Only the Secret folder locks.
+    for presses in [0, 1] {
+        let q = open();
+        wait(400);
+        for _ in 0..presses {
+            q.toggle_full();
+        }
+        let (weak, body) = (Rc::downgrade(&q), q.body.clone());
+        drop(q);
+        forget();
+        gone(&weak, &body, "secret folder");
+    }
 }
 
 impl QuickLook {
@@ -482,13 +666,133 @@ impl QuickLook {
         self.size();
     }
 
-    fn toggle_full(&self) {
-        self.full.set(!self.full.get());
-        self.size();
+    /// Closes the preview, in its window or in full screen.
+    fn close(&self) {
+        if self.full.get() {
+            self.uncover();
+            // Back to the list, as after a dialog.
+            self.parent.child_focus(gtk4::DirectionType::TabForward);
+            self.end();
+        } else {
+            self.dialog.close();
+        }
     }
 
-    /// The window's size: medium, wider with the information, or the whole
-    /// screen; the hint only in full screen (demo 0.37).
+    fn end(&self) {
+        self.stop_video();
+        let me = self.keep.borrow_mut().take();
+        drop(me);
+    }
+
+    /// The layer over the whole screen, and what is under it.
+    fn layer(&self) -> Option<gtk4::Overlay> {
+        self.parent
+            .root()
+            .and_downcast::<adw::ApplicationWindow>()?
+            .content()
+            .and_downcast()
+    }
+
+    /// A dialog always keeps a border around it, so in full screen the
+    /// preview leaves it and covers the window itself: the picture has the
+    /// whole screen, with the bar and the arrows over it.
+    fn toggle_full(self: &Rc<Self>) {
+        if self.moving.get() {
+            return;
+        }
+        if self.full.get() {
+            self.uncover();
+            self.size();
+            self.dialog.set_child(Some(&self.body));
+            self.dialog.present(Some(&self.parent));
+            self.dialog.grab_focus();
+            return;
+        }
+        let Some(layer) = self.layer() else { return };
+        self.full.set(true);
+        self.moving.set(true);
+        self.dialog.set_child(gtk4::Widget::NONE);
+        self.dialog.force_close();
+        self.body.remove(&self.top);
+        self.top.set_valign(gtk4::Align::Start);
+        self.over.add_overlay(&self.top);
+        self.body.add_css_class("full");
+        self.foot.set_visible(false);
+        // Tab stays in the preview.
+        if let Some(under) = layer.child() {
+            under.set_can_focus(false);
+        }
+        layer.add_overlay(&self.body);
+        self.size();
+        self.full_btn.grab_focus();
+        self.wake();
+    }
+
+    /// Off the whole screen, back in the shape for its window.
+    fn uncover(&self) {
+        self.full.set(false);
+        if let Some(t) = self.quiet.take() {
+            t.remove();
+        }
+        self.calm(false);
+        if let Some(layer) = self.body.parent().and_downcast::<gtk4::Overlay>() {
+            layer.remove_overlay(&self.body);
+            if let Some(under) = layer.child() {
+                under.set_can_focus(true);
+            }
+        }
+        self.over.remove_overlay(&self.top);
+        self.top.set_valign(gtk4::Align::Fill);
+        self.body.insert_child_after(&self.top, gtk4::Widget::NONE);
+        self.body.remove_css_class("full");
+        self.foot.set_visible(self.inside && self.act.is_visible());
+    }
+
+    /// Shows the bar and the arrows in full screen, and hides them again
+    /// after a while, so that nothing stands on the picture.
+    fn wake(self: &Rc<Self>) {
+        if !self.full.get() {
+            return;
+        }
+        self.calm(false);
+        if let Some(t) = self.quiet.take() {
+            t.remove();
+        }
+        let m = Rc::downgrade(self);
+        self.quiet
+            .replace(Some(glib::timeout_add_local(QUIET, move || {
+                let Some(m) = m.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if m.more.is_active() {
+                    return glib::ControlFlow::Continue;
+                }
+                m.quiet.take();
+                m.calm(true);
+                glib::ControlFlow::Break
+            })));
+    }
+
+    fn calm(&self, on: bool) {
+        for w in [
+            self.top.upcast_ref::<gtk4::Widget>(),
+            self.prev.upcast_ref(),
+            self.next.upcast_ref(),
+        ] {
+            // A tap that brings them back must not press one of them.
+            w.set_can_target(!on);
+            if on {
+                w.add_css_class("calm");
+            } else {
+                w.remove_css_class("calm");
+            }
+        }
+        self.main
+            .set_cursor_from_name(if on { Some("none") } else { None });
+    }
+
+    /// The window's size: medium, or wider with the information; the hint
+    /// only in full screen (demo 0.37).
     fn size(&self) {
         let info = !INFO_OFF.get();
         self.side.set_visible(info);
@@ -504,13 +808,9 @@ impl QuickLook {
             self.full_btn.remove_css_class("on");
         }
         self.hint.set_visible(full);
-        let root = self.parent.root().map(|r| (r.width(), r.height()));
-        let (w, h) = match root {
-            Some((w, h)) if full && w > 0 && h > 0 => (w, h),
-            _ => (style::px(if info { 1080 } else { 800 }), style::px(560)),
-        };
-        self.dialog.set_content_width(w);
-        self.dialog.set_content_height(h);
+        self.dialog
+            .set_content_width(style::px(if info { 1080 } else { 800 }));
+        self.dialog.set_content_height(style::px(560));
     }
 
     /// Enter on a video: play or pause. `false`: no video is shown.
@@ -575,6 +875,10 @@ impl QuickLook {
         }
         let wait = gtk4::Spinner::builder()
             .spinning(true)
+            .width_request(style::px(WAIT))
+            .height_request(style::px(WAIT))
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
             .hexpand(true)
             .vexpand(true)
             .build();

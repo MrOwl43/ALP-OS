@@ -70,10 +70,10 @@ impl MsgLogUi {
             .halign(gtk4::Align::End)
             .build();
         let page = col(0);
-        let window = style::window(&body, 960);
-        window.set_margin_top(style::px(18));
-        window.set_margin_bottom(style::px(10));
-        page.append(&window);
+        style::edge(&body, 960);
+        body.set_margin_top(style::px(18));
+        body.set_margin_bottom(style::px(10));
+        page.append(&body);
         page.append(&style::foot_bar(back.upcast_ref()));
         ctx.stack.add_named(&page, Some(PAGE));
         let me = Rc::new(Self {

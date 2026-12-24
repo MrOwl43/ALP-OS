@@ -585,7 +585,7 @@ pub fn easy_password(random: &[u8]) -> String {
 
 /// SHA-512 crypt of `password` with `salt` (`openssl passwd -6`; the
 /// password on stdin only).
-fn crypt(password: &str, salt: Option<&str>) -> Result<String, String> {
+pub(crate) fn crypt(password: &str, salt: Option<&str>) -> Result<String, String> {
     // openssl's sha512-crypt has no rounds option: the standard's 5000
     // rounds. It guards the console of an unencrypted stick, not data.
     let mut args = vec!["passwd", "-6", "-stdin"];

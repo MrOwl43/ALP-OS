@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use bitcoin_hashes::{Hash, sha256};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::fail::Fail;
 use crate::immich::TLS_DIR;
@@ -216,6 +217,9 @@ pub struct Request {
     phone_ref: Option<String>,
     created: Instant,
     pub state: RequestState,
+    /// This phone's own password, once approved: in memory only, for the
+    /// phone and the screen; the register keeps its hash (ADR 0073).
+    password: Option<Zeroizing<String>>,
 }
 
 /// Without its codes (ADR 0062).
@@ -343,6 +347,7 @@ impl Pairing {
             phone_ref,
             created: Instant::now(),
             state: RequestState::Pending,
+            password: None,
         };
         let out = (req.id.clone(), req.code.clone());
         self.requests.retain(|r| r.created.elapsed() < REQUEST_TTL);
@@ -386,11 +391,7 @@ impl Pairing {
                 // Removed again within the 5 minutes: "approved" also hands
                 // out the phone password, so only a phone still on the list
                 // gets it.
-                RequestState::Approved { serial, .. }
-                    if !devices_in(dir)
-                        .iter()
-                        .any(|d| !d.revoked && d.serial == *serial) =>
-                {
+                RequestState::Approved { serial, .. } if listed(serial, dir).is_none() => {
                     json!({"state": "unknown"})
                 }
                 RequestState::Approved { cert, .. } => {
@@ -430,6 +431,8 @@ impl Pairing {
             eprintln!("alpd: pairing: a remote-access key already in use was not registered");
         }
         let serial = serial_hex(random::<16>()?);
+        let password = crate::phonelogin::new_password()?;
+        let signin = crate::phonelogin::hash(&password)?;
         let (cert, ends) = sign_device(Path::new(TLS_DIR), &r.csr, &serial)?;
         let dev = Device {
             serial,
@@ -441,6 +444,7 @@ impl Pairing {
             revoked: false,
             tunnel_id,
             phone_ref: r.phone_ref.clone(),
+            signin: Some(signin),
         };
         // This phone's earlier pairings (ADR 0033 §16): their keys are gone
         // with the old app data, so they only clutter the list.
@@ -478,10 +482,29 @@ impl Pairing {
             cert,
             serial: dev.serial.clone(),
         };
+        r.password = Some(password);
         // The phone has 5 minutes from now to fetch it.
         r.created = Instant::now();
         self.window = None;
         Ok(dev)
+    }
+
+    /// The password of the phone behind the request `id`: only for a request
+    /// that [`Self::status`] calls approved now.
+    pub fn password_of_request(&self, id: &str) -> Option<Zeroizing<String>> {
+        self.requests.iter().find(|r| r.id == id)?.password.clone()
+    }
+
+    /// The password of the phone approved a moment ago as `serial`, for the
+    /// screen; `None` once its 5 minutes are over or it was removed.
+    pub fn password_of(&mut self, serial: &str) -> Option<Zeroizing<String>> {
+        self.requests.retain(|r| r.created.elapsed() < REQUEST_TTL);
+        listed(serial, Path::new(TLS_DIR))?;
+        self.requests
+            .iter()
+            .find(|r| matches!(&r.state, RequestState::Approved { serial: s, .. } if s == serial))?
+            .password
+            .clone()
     }
 
     pub fn reject(&mut self, id: &str) -> Result<(), Fail> {
@@ -690,6 +713,9 @@ pub struct Device {
     /// The same-phone code (ADR 0033 §16): equal for one phone and app
     /// at one home, also after the app is installed again. Never shown.
     pub phone_ref: Option<String>,
+    /// The hash of this phone's own password (ADR 0073); `None` for phones
+    /// paired before each phone had one. Never shown.
+    pub signin: Option<String>,
 }
 
 impl Device {
@@ -730,6 +756,9 @@ impl Device {
         }
         if let Some(p) = &self.phone_ref {
             e["phone_ref"] = p.as_str().into();
+        }
+        if let Some(h) = &self.signin {
+            e["signin"] = h.as_str().into();
         }
         e
     }
@@ -909,6 +938,7 @@ pub(crate) fn devices_in(dir: &Path) -> Vec<Device> {
                 .as_str()
                 .filter(|t| tunnel_id_ok(t))
                 .map(str::to_string),
+            signin: e["signin"].as_str().map(str::to_string),
         };
         if d.serial.is_empty() {
             continue;
@@ -920,6 +950,13 @@ pub(crate) fn devices_in(dir: &Path) -> Vec<Device> {
         }
     }
     out
+}
+
+/// The phone `serial` in the register in `dir`, if it is not removed.
+pub(crate) fn listed(serial: &str, dir: &Path) -> Option<Device> {
+    devices_in(dir)
+        .into_iter()
+        .find(|d| !d.revoked && d.serial == serial)
 }
 
 /// nginx's allowlist from the register (only devices not revoked).
@@ -1146,9 +1183,12 @@ mod tests {
                 cert: "cert".into(),
                 serial: "AB".into(),
             },
+            password: Some(Zeroizing::new("cake".into())),
         });
         fs::write(&register, line(false)).unwrap();
         assert_eq!(p.status_in("one", &dir)["state"], "approved");
+        assert_eq!(p.password_of_request("one").unwrap().as_str(), "cake");
+        assert!(!format!("{:?}", p.requests[0]).contains("cake"));
         fs::write(&register, line(false) + &line(true)).unwrap();
         assert_eq!(p.status_in("one", &dir), json!({"state": "unknown"}));
         fs::remove_dir_all(&dir).unwrap();
@@ -1208,6 +1248,7 @@ mod tests {
             revoked: false,
             tunnel_id: None,
             phone_ref: None,
+            signin: None,
         };
         assert_eq!(d.entry()["ends"], ends.as_str());
         assert_eq!(d.pair_again(t(&ends) - 61 * day), None);
@@ -1368,6 +1409,7 @@ mod tests {
             revoked: r,
             tunnel_id: None,
             phone_ref: None,
+            signin: None,
         };
         assert_eq!(
             map_text(&[d("1A", false), d("2B", true), d("x;", false)]),
@@ -1438,6 +1480,7 @@ mod tests {
             revoked: r,
             tunnel_id: t.map(str::to_string),
             phone_ref: None,
+            signin: None,
         };
         let other = "a".repeat(64);
         let text = allow_text(&[
@@ -1462,9 +1505,15 @@ mod tests {
             revoked: false,
             tunnel_id: None,
             phone_ref: None,
+            signin: None,
         };
         assert!(d.entry().get("tunnel_id").is_none());
         assert!(d.entry().get("phone_ref").is_none());
+        assert!(d.entry().get("signin").is_none());
+        d.signin = Some("$6$s$h".into());
+        assert_eq!(d.entry()["signin"], "$6$s$h");
+        assert!(d.json().get("signin").is_none(), "never shown");
+        d.signin = None;
         assert_eq!(d.json()["remote"], false);
         d.tunnel_id = Some(TID.into());
         assert_eq!(d.entry()["tunnel_id"], TID);

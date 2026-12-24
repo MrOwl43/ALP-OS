@@ -265,7 +265,7 @@ impl AdvancedUi {
         let risk = text(
             &ctx.texts,
             "set.immichapp.help",
-            "With this on, a phone that knows the address and a phone password can back up without being approved on this screen, and the connection is less protected on your home network. Turn it off once every phone uses the ALPArchive app.",
+            "With this on, a phone that knows the address and a password from this screen can back up without being approved on this screen, and the connection is less protected on your home network. Turn it off once every phone uses the ALPArchive app.",
         );
         immich_app.add_suffix(&style::Help::new(&risk, &risk).button);
         phones_group.add(&immich_app);

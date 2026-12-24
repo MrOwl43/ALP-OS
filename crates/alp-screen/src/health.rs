@@ -149,7 +149,11 @@ impl HealthUi {
             .build();
         b.append(&top);
         b.append(&page);
-        ctx.stack.add_named(&style::window(&b, 820), Some(PAGE));
+        style::widen(&page, 820);
+        style::edge(&b, 820);
+        b.set_margin_top(style::px(20));
+        b.set_margin_bottom(style::px(20));
+        ctx.stack.add_named(&b, Some(PAGE));
         let st = ctx.stack.clone();
         back.connect_clicked(move |_| st.set_visible_child_name("home"));
 

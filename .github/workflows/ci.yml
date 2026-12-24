@@ -81,10 +81,17 @@ jobs:
       # T-NOLOG-01/02 (ADR 0062): no password, key or code in a log. The
       # image's terminals, sudo and nginx, and the real alpd with stand-in
       # programs, in their own namespaces.
-      - run: sudo apt-get install -y -q --no-install-recommends nginx-light openssl
+      - run: sudo apt-get install -y -q --no-install-recommends nginx-light openssl mtools
       - run: cargo build -p alp-core -p alpctl --locked
       - run: sudo tests/ci/t-nolog-01.sh
       - run: sudo ALP_BIN="$PWD/target/debug" tests/ci/t-nolog-02.sh
+      # T-PHONEPW-01: every phone signs in with a password of its own; the
+      # real alpd and nginx, test phones, a stand-in for the photo service.
+      - run: sudo ALP_BIN="$PWD/target/debug" tests/ci/t-phonepw-01.sh
+      # T-BOOTMENU-01: the boot menu step of the image build.
+      - run: tests/ci/t-bootmenu-01.sh
+      # T-SCROLL-01: the scroll direction, with a stand-in for libinput.
+      - run: tests/ci/t-scroll-01.sh
 
   supply-chain:
     runs-on: ubuntu-24.04

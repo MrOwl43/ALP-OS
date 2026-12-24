@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Settings > System > Mouse and touchpad (demo 0.36): "Reverse scroll
 //! direction", which is alpd's `natural_scrolling` (it was "Natural
-//! scrolling" on Display), and a box to try it in. With the switch on, the
-//! box moves the way the fingers move.
+//! scrolling" on Display; for the whole screen, ADR 0074), and a box to try
+//! it in.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use alp_screen::set::DisplayPrefs;
-use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -19,14 +18,11 @@ use crate::style::{self, Tone};
 
 /// Lines in the "Try it" box (demo: 14).
 const LINES: u32 = 14;
-/// Pixels one wheel step moves the box.
-const STEP: f64 = 40.0;
 
 pub struct MouseUi {
     ctx: Ctx,
     pub page: adw::PreferencesPage,
     reverse: adw::SwitchRow,
-    on: Rc<Cell<bool>>,
     quiet: Cell<bool>,
 }
 
@@ -77,37 +73,14 @@ impl MouseUi {
         try_it.add(&hint);
         page.add(&try_it);
 
-        // Reversed: the box moves the other way (the demo's `wheel`).
-        let on = Rc::new(Cell::new(true));
-        let wheel = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
-        wheel.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        {
-            let (on, s) = (on.clone(), scroll.downgrade());
-            wheel.connect_scroll(move |c, _, dy| {
-                let Some(s) = s.upgrade().filter(|_| on.get()) else {
-                    return glib::Propagation::Proceed;
-                };
-                let px = match c.unit() {
-                    gtk4::gdk::ScrollUnit::Wheel => dy * STEP,
-                    _ => dy,
-                };
-                let a = s.vadjustment();
-                a.set_value((a.value() - px).clamp(a.lower(), a.upper() - a.page_size()));
-                glib::Propagation::Stop
-            });
-        }
-        scroll.add_controller(wheel);
-
         let me = Rc::new(MouseUi {
             ctx: ctx.clone(),
             page,
             reverse,
-            on,
             quiet: Cell::new(false),
         });
         let u = me.clone();
         me.reverse.connect_active_notify(move |r| {
-            u.on.set(r.is_active());
             if u.quiet.get() {
                 return;
             }

@@ -851,6 +851,18 @@ pub fn sub_window(
     let out = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    out.append(&style::window(&col, 1000));
+    if let Some(p) = body
+        .upcast_ref::<gtk4::Widget>()
+        .downcast_ref::<adw::PreferencesPage>()
+    {
+        style::widen(p, 1000);
+        style::edge(&col, 1000);
+        out.append(&col);
+    } else {
+        // Over the whole width: the scroll bar is at the right edge.
+        let window = style::window(&col, 8000);
+        window.set_margin_end(0);
+        out.append(&window);
+    }
     out
 }

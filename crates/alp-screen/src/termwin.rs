@@ -211,6 +211,7 @@ impl TermWin {
         let Some(o) = self.overlay.borrow().clone() else {
             return;
         };
+        crate::quicklook::forget_full();
         if !self.placed.get() {
             let size = termwindow::window_size(self.area());
             self.root.set_size_request(size.0, size.1);

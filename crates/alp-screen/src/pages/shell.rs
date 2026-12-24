@@ -20,6 +20,9 @@ const PANE: i32 = 8000;
 #[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 const GAP: i32 = 24;
 
+/// Room between a page and its scroll bar at the right edge.
+const RIGHT: i32 = 16;
+
 thread_local! {
     /// Set once the frame with Done stands: the top bar then needs no way
     /// home of its own on Settings.
@@ -75,6 +78,7 @@ pub fn frame(
 ) -> gtk4::Box {
     side.set_width_request(style::px(SIDE));
     side.set_margin_start(0);
+    style::no_bar(side);
     let pane = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(style::px(8))
@@ -83,7 +87,7 @@ pub fn frame(
         .build();
     for w in head {
         w.set_margin_start(0);
-        w.set_margin_end(0);
+        w.set_margin_end(style::px(RIGHT));
         w.set_margin_top(0);
         w.set_margin_bottom(0);
         pane.append(*w);
@@ -92,7 +96,9 @@ pub fn frame(
     while let Some(w) = c {
         c = w.next_sibling();
         if let Some(p) = w.downcast_ref::<adw::PreferencesPage>() {
-            style::widen(p, PANE);
+            style::widen_beside(p, PANE, RIGHT);
+        } else {
+            w.set_margin_end(style::px(RIGHT));
         }
     }
     pages.set_vexpand(true);
@@ -118,7 +124,8 @@ pub fn frame(
     window.set_margin_bottom(style::px(12));
     // The list stands at the window's left edge (demo 0.39: 20 px).
     window.set_margin_start(style::px(20));
-    window.set_margin_end(style::px(16));
+    // The page's scroll bar is at the right edge of the screen.
+    window.set_margin_end(0);
     page.append(&window);
     page.append(&style::foot_bar(go.upcast_ref()));
     HAS_DONE.set(true);

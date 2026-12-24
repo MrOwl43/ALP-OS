@@ -51,8 +51,10 @@ tests/lib/locks.sh cargo "$engine" run --rm \
             cargo build --release --locked -p alp-faces --features onnx
         CARGO_PROFILE_RELEASE_STRIP=symbols RUSTFLAGS="--remap-path-prefix=/build=/alp-os" \
             cargo build --release --locked -p alp-ml --features onnx
+        # The scroll direction (ADR 0074): a library loaded into cage.
+        gcc -std=gnu17 -O2 -Wall -Wextra -Werror -shared -fPIC -s -Wl,-z,relro,-z,now -o /out/libalp-scroll.so image/scroll/alp-scroll.c
         install -m 0755 target/release/alp-screen /out/alp-screen
         install -m 0755 target/release/alp-faces /out/alp-faces
         install -m 0755 target/release/alp-ml /out/alp-ml
     '
-echo "build-screen: $OUT/alp-screen $OUT/alp-faces $OUT/alp-ml"
+echo "build-screen: $OUT/alp-screen $OUT/alp-faces $OUT/alp-ml $OUT/libalp-scroll.so"

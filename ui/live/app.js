@@ -1184,9 +1184,9 @@
       h("p", { class: "fine" }, t("pair.approve.sub")), h("div", { class: "pcode", dir: "ltr" }, r.code), err,
       slideConfirm(t("pair.approve.slide"), async () => {
         try {
-          await alp.pairApprove(r.id); closeModal(); await refresh(); if (current) current.update(S);
-          // The phone password for the app (one for all phones, never the ALP-OS Password).
-          const v = await alp.pair().catch(() => null);
+          const a = await alp.pairApprove(r.id); closeModal(); await refresh(); if (current) current.update(S);
+          // This phone's own password for the app (never the ALP-OS Password).
+          const v = await alp.pair(null, a && a.device && a.device.serial).catch(() => null);
           if (!(v && v.password && v.uses_main_password !== true)) sheet(h("h2", { style: "margin-top:0" }, t("pair.pw.wait.title")), h("p", { class: "fine" }, t("pair.pw.wait.sub", { why: (v && v.immich && v.immich.reason) || "" })),
             h("div", { class: "row" }, h("button", { class: "primary", type: "button", onclick: closeModal }, t("common.done"))));
           else sheet(h("h2", { style: "margin-top:0" }, t("pair.pw.title")), h("p", { class: "fine" }, t("pair.pw.sub")),
@@ -1299,7 +1299,7 @@
         if (body.querySelector("#ppw") || (stage === 2 && nsig !== sig)) render(stage);   // new address or QR: draw the step again
         sig = nsig;
         cur.update(S);
-        if (!R.ready) pairT = setTimeout(() => pair(), 5000);
+        pairT = setTimeout(() => pair(), 5000);   // ready too: once a phone used the password, the next one's shows
       }
       function askPassword(err) {   // the family account does not use the ALP password yet: ask for it once
         pwAsked = true;
@@ -1325,7 +1325,7 @@
         } else {   // connect: QR code or the address typed, then email and ALP password
           const list = addresses();
           const pwBox = R && R.password && R.uses_main_password !== true ? h("div", { class: "addr pw", dir: "ltr" }, R.password)   // older alpd: family password
-            : h("div", { class: "pwnote" }, t("phone.pw.later"));   // never the ALP-OS Password: one phone password for all phones
+            : h("div", { class: "pwnote" }, t("phone.pw.later"));   // never the ALP-OS Password: a password for one phone
           body.replaceChildren(h("div", { class: "pair" },
             R && R.qr_svg ? h("figure", { class: "qrbox" }, svgImg(R.qr_svg, "qr", t("phone.qr.alt")), h("figcaption", { class: "fine" }, t("phone.qr.caption"))) : h("div", { class: "qr qr-none" }, iconEl("qr")),
             h("div", {}, h("h2", { style: "margin-top:0" }, t("phone.connect.title")),

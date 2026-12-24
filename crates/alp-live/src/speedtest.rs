@@ -154,6 +154,7 @@ fn mbps(samples: &[(Duration, u64)]) -> Option<u64> {
 }
 
 fn measure() -> Result<u64, Fail> {
+    crate::clock::ready_for_download(Duration::from_secs(10));
     let sums = curl(&["--max-time", "15", "--max-filesize", "65536"])
         .arg(format!("{UPDATES}SHA256SUMS"))
         .output()

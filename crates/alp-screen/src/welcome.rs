@@ -466,7 +466,8 @@ impl StartUi {
                     wifi_box.upcast_ref(),
                     nav.upcast_ref(),
                 ],
-                crate::style::SETUP_W,
+                // As wide as the screen (owner, 2026-12-24).
+                8000,
             ),
             Some(NETWORK),
         );

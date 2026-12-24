@@ -112,7 +112,9 @@ sed -e '/^user /d' -e '/listen \[::\]/d' \
     -e 's#127.0.0.1:2283#127.0.0.1:12283#' \
     -e "s#error_log stderr warn;#error_log $w/own.log warn;#" -e "s#error_log stderr emerg;#error_log $w/error.log emerg;#" \
     -e "s#access_log syslog:[^ ]* alp #access_log $w/access.log alp #" \
+    -e "s#/etc/nginx/alp-phone-login.conf#$w/alp-phone-login.conf#" \
     "$etc/nginx/nginx.conf" >"$w/nginx.conf"
+sed "s#/run/#$w/run/#g" "$etc/nginx/alp-phone-login.conf" >"$w/alp-phone-login.conf"
 [[ $(grep -cE '^[^#]*error_log ' "$w/nginx.conf") == 2 && $(grep -cE '^[^#]*access_log ' "$w/nginx.conf") == 1 ]] &&
     grep -q "error_log $w/own.log" "$w/nginx.conf" && grep -q "^    error_log $w/error.log emerg;" "$w/nginx.conf" &&
     grep -q "access_log $w/access.log alp if" "$w/nginx.conf" || bad "nginx.conf: its log lines have changed; this test must follow"

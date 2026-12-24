@@ -189,6 +189,17 @@ link can be added. The file is static, read-only in the image, and holds no
 script.
 
 
+## A phone's sign-in goes through alpd (2026-12-24, ADR 0073)
+
+`/api/auth/login` on 443, 8414 and 80 goes to alpd's phone socket
+(`alp-phone-login.conf`), not to the photo service: every phone has its own
+password. nginx hands over the serial of a certificate it checked and that is
+on the list (`$alp_login_serial`), never one a client sent.
+
+Every server refuses (400, `$alp_odd_uri`) an address that nginx and the photo
+service would read differently: a backslash in the path, a `#`, or a character
+that must be encoded.
+
 ## Port 80 for the stock Immich app (2026-12-12)
 
 Owner decision: while the ALPArchive app is not out, "Allow the Immich app"

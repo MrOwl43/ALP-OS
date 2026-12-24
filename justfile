@@ -68,6 +68,7 @@ _stage:
         mkdir -p target/alp-installed-tree/usr/lib/alp && cp -r --no-preserve=mode,ownership image/install-layout target/alp-installed-tree/usr/lib/alp/install-layout && \
         tools/build-screen.sh target/alp-screen && \
         install -D -m 0755 target/alp-screen/alp-screen target/alp-installed-tree/usr/lib/alp/alp-screen && \
+        install -D -m 0644 target/alp-screen/libalp-scroll.so target/alp-installed-tree/usr/lib/alp/libalp-scroll.so && \
         {{just_executable()}} _stage-faces && \
         {{just_executable()}} _stage-ml && \
         {{just_executable()}} _stage-gpu; fi

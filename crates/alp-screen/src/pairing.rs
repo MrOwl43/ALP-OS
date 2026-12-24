@@ -28,7 +28,7 @@ pub enum PairMsg {
     Answered(Result<Value, ApiError>),
     /// `phone/pair`: what the free photo app (Immich) needs to connect.
     Immich(Result<Value, ApiError>),
-    /// After an approval: the phone password to type in the app.
+    /// After an approval: this phone's own password to type in the app.
     PhonePassword(Result<Value, ApiError>),
     /// "Check connection": what a phone meets on this network.
     Checked(Result<Value, ApiError>),
@@ -295,8 +295,8 @@ impl PairUi {
         ));
         stack.add_named(&ap, Some("pair-approve"));
 
-        // After an approval: the phone password for the app (one for all
-        // phones, never the ALP-OS Password; the app asks for it once).
+        // After an approval: this phone's own password for the app (never
+        // the ALP-OS Password; the app asks for it once).
         let pw_code = label("", &["word", "code-big"]);
         pw_code.set_wrap(false);
         pw_code.set_selectable(true);
@@ -508,11 +508,12 @@ impl PairUi {
                 self.qr_note.set_label(&self.err(e));
                 self.again.set_visible(true);
             }
-            PairMsg::Answered(Ok(_)) => {
+            PairMsg::Answered(Ok(v)) => {
                 self.leave_approve();
                 if self.approved_last.get() {
-                    self.call(|c| {
-                        PairMsg::PhonePassword(c.post_slow("live/phone/pair", &json!({})))
+                    let body = json!({ "serial": v["device"]["serial"] });
+                    self.call(move |c| {
+                        PairMsg::PhonePassword(c.post_slow("live/phone/pair", &body))
                     });
                 }
             }
@@ -712,8 +713,8 @@ impl PairUi {
         let own_pw = v["password"]
             .as_str()
             .filter(|_| v["uses_main_password"] != json!(true));
-        // Never the ALP-OS Password: the one phone password (all phones use
-        // it), shown here once the gallery has made it.
+        // Never the ALP-OS Password: a password for one phone, a new one as
+        // soon as a phone has used it.
         im.password
             .set_label(&own_pw.map_or_else(|| t.t("phone.pw.later"), str::to_string));
         if v["needs_password"] == json!(true) {
@@ -725,7 +726,6 @@ impl PairUi {
         if im.stages.visible_child_name().as_deref() == Some("pw") {
             im.stages.set_visible_child_name("connect");
         }
-        let ready = v["ready"].as_bool().unwrap_or(false);
         let reason = v["immich"]["reason"].as_str().unwrap_or_default();
         let (kind, key) = pairing::chip(&v);
         let line = if key.is_empty() {
@@ -734,9 +734,9 @@ impl PairUi {
             t.t(key)
         };
         im.status.say(kind, &line);
-        if !ready {
-            self.poll_immich();
-        }
+        // Also when it is ready: once a phone has used the password, the page
+        // shows the next phone's.
+        self.poll_immich();
     }
 
     /// "Check connection": asks alpd what a phone meets, line by line.

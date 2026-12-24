@@ -187,10 +187,10 @@ impl NotesPage {
             foot.append(b);
         }
         let page = col(0);
-        let window = style::window(&body, 1282);
-        window.set_margin_top(style::px(16));
-        window.set_margin_bottom(style::px(10));
-        page.append(&window);
+        style::edge(&body, 1282);
+        body.set_margin_top(style::px(16));
+        body.set_margin_bottom(style::px(10));
+        page.append(&body);
         page.append(&style::foot_bar(foot.upcast_ref()));
         ctx.stack.add_named(&page, Some(PAGE));
 

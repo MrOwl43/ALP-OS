@@ -2,7 +2,7 @@
 //! The console listener (`docs/contracts/api-access.md`): plain HTTP/1.1 on
 //! Unix sockets whose file permissions are the access control: the console
 //! socket for the computer's own screen (full API and the static UI), the
-//! phone socket for nginx (three routes only, [`phone_allows`]). Loopback TCP
+//! phone socket for nginx (a few routes, [`phone_allows`]). Loopback TCP
 //! is an opt-in for development (`ALP_CONSOLE_TCP`, see `sockets.rs`).
 //! Hands `/api/` requests to a handler.
 //!
@@ -183,14 +183,16 @@ pub(crate) fn as_tcp<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
-/// The only routes the phone socket serves: the two pairing calls, the
-/// gallery gate and the gallery's Delete (to the trash, never for good). Exact paths; anything else (a query string is already cut
-/// off, a trailing slash or a different case is a different path) is `false`.
+/// The only routes the phone socket serves: the two pairing calls, a phone's
+/// sign-in (ADR 0073), the gallery gate and the gallery's Delete (to the
+/// trash, never for good). Exact paths; anything else (a query string is
+/// already cut off, a trailing slash or a different case is a different path)
+/// is `false`.
 pub fn phone_allows(path: &str) -> bool {
     path.strip_prefix(PREFIX).is_some_and(|r| {
         matches!(
             r,
-            "pair/v1/request" | "pair/v1/status" | "gallery/gate" | "gallery/trash"
+            "pair/v1/request" | "pair/v1/status" | "phone/login" | "gallery/gate" | "gallery/trash"
         )
     })
 }
@@ -449,10 +451,12 @@ fn read_request(s: &mut impl Read) -> Result<Request, Response> {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        201 => "Created",
         202 => "Accepted",
         206 => "Partial Content",
         302 => "Found",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -542,6 +546,7 @@ mod tests {
         for ok in [
             "/api/v1/live/pair/v1/request",
             "/api/v1/live/pair/v1/status",
+            "/api/v1/live/phone/login",
             "/api/v1/live/gallery/gate",
             "/api/v1/live/gallery/trash",
         ] {
@@ -555,6 +560,8 @@ mod tests {
             "/api/v1/live/pair/v1/requests",
             "/api/v1/live/pair/v1/",
             "/api/v1/live/pair/v1/create",
+            "/api/v1/live/phone/pair",
+            "/api/v1/live/phone/login/",
             "/api/v1/live/gallery/gate/",
             "/api/v1/live/gallery/key",
             "/api/v1/live/gallery/delete",

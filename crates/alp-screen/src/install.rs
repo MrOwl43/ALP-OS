@@ -433,7 +433,12 @@ fn page_with(
     let title = style::text(title, &["title-1"], true);
     title.set_margin_top(style::px(12));
     title.set_max_width_chars(-1);
-    b.append(&title);
+    // In a box of its own: the second disk's question puts a picture over it.
+    let over = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    over.append(&title);
+    b.append(&over);
     page.set_vexpand(true);
     style::widen(page, 960);
     b.append(page);
@@ -469,13 +474,23 @@ fn page_with(
     let outer = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    let w = style::window(&b, 1146);
-    w.set_margin_bottom(0);
-    w.set_vexpand(true);
+    style::edge(&b, 1146);
+    b.set_margin_top(style::px(20));
+    b.set_vexpand(true);
     outer.set_vexpand(true);
-    outer.append(&w);
+    outer.append(&b);
     outer.append(&style::foot_bar(bar.upcast_ref()));
     (outer, title)
+}
+
+/// Room over the title, where the second disk's question puts its picture
+/// (called by lockdown's one GTK test).
+#[cfg(test)]
+pub(crate) fn a_picture_fits_over_the_title() {
+    let page = adw::PreferencesPage::new();
+    let (outer, title) = page_with(("", Tone::Blue, "t"), &page, &[]);
+    let over = title.parent().and_downcast::<gtk4::Box>().unwrap();
+    assert!(over.is_ancestor(&outer));
 }
 
 /// The disk's kind as a small badge before its name (owner, 2026-11-25:
@@ -784,7 +799,7 @@ impl InstallUi {
         second_hero.set_visible(false);
         second_hero.set_margin_top(style::px(10));
         if let Some(b) = title.parent().and_downcast::<gtk4::Box>() {
-            b.insert_child_after(&second_hero, title.prev_sibling().as_ref());
+            b.prepend(&second_hero);
         }
 
         // Confirm.

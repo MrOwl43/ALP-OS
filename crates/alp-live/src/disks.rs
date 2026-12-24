@@ -508,6 +508,31 @@ pub fn health_level(health: Option<&str>, backup: bool) -> Option<&'static str> 
     }
 }
 
+/// The operating system on one of the computer's own disks, for its line in
+/// Settings > All disks (`windows` or `macos`; nothing is mounted or read
+/// for it). Named only when the partitions say so together: the start
+/// partition (EFI), and beside it Windows' reserved or recovery partition
+/// and a Windows volume, or a Mac volume. Everything less stays "files".
+pub fn os_on(mine: &[&Part]) -> Option<&'static str> {
+    const ESP: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
+    const MS_RESERVED: &str = "E3C9E316-0B5C-4DB8-817D-F92DF00215AE";
+    const WIN_RECOVERY: &str = "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC";
+    let ty = |t: &str| mine.iter().any(|p| p.type_uuid.eq_ignore_ascii_case(t));
+    let fs = |names: &[&str]| {
+        mine.iter()
+            .any(|p| names.iter().any(|n| p.fs_type.eq_ignore_ascii_case(n)))
+    };
+    if !ty(ESP) {
+        None
+    } else if (ty(MS_RESERVED) || ty(WIN_RECOVERY)) && fs(&["ntfs", "BitLocker"]) {
+        Some("windows")
+    } else if fs(&["apfs", "hfsplus"]) {
+        Some("macos")
+    } else {
+        None
+    }
+}
+
 /// Does a disk with the partitions `mine` hold the archive, whose
 /// partitions are `archive_parts` (Live's one, or the pool's members)?
 /// Owner report 0.2.92: a pool's photos disk was not known as the archive's
@@ -585,6 +610,8 @@ pub fn list_json() -> Value {
                 // its erase button says "Destroy archive" (owner,
                 // 2026-12-23); any other disk says "Delete".
                 "alp_archive": backup || mine.iter().any(|p| archive::pool_member(p)),
+                // Only the computer's own disks: its system starts from there.
+                "os": if class == Class::Internal && !backup { os_on(&mine) } else { None },
                 "health": s.health,
                 "temperature_c": s.temperature_c,
                 "hours": s.hours,
@@ -1245,6 +1272,35 @@ mod tests {
         assert_eq!(h.note(vec![("p9".to_string(), at("C", None))]), None);
         assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));
         assert_eq!(h.note(vec![]), None);
+    }
+
+    #[test]
+    fn the_computers_own_system_is_named_only_when_the_partitions_say_so() {
+        let part = |ty: &str, fs: &str| Part {
+            external: false,
+            name: "nvme0n1p1".into(),
+            disk: "nvme0n1".into(),
+            partuuid: String::new(),
+            type_uuid: ty.into(),
+            fs_type: fs.into(),
+            fs_uuid: String::new(),
+            label: String::new(),
+            part_label: String::new(),
+            size_bytes: 1,
+            read_only: false,
+        };
+        let esp = part("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "vfat");
+        let msr = part("E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "");
+        let data = |fs| part("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", fs);
+        let mac = part("7C3457EF-0000-11AA-AA11-00306543ECAC", "apfs");
+        let (ntfs, locked, exfat) = (data("ntfs"), data("BitLocker"), data("exfat"));
+        assert_eq!(os_on(&[&esp, &msr, &ntfs]), Some("windows"));
+        assert_eq!(os_on(&[&esp, &msr, &locked]), Some("windows"));
+        assert_eq!(os_on(&[&esp, &mac]), Some("macos"));
+        // A disk that only holds files, or nothing.
+        assert_eq!(os_on(&[&msr, &ntfs]), None);
+        assert_eq!(os_on(&[&esp, &exfat]), None);
+        assert_eq!(os_on(&[]), None);
     }
 
     #[test]

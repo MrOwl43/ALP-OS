@@ -8,8 +8,8 @@
 //! files. A part that is damaged or cannot be put back changes nothing,
 //! and the phones are paired again.
 //!
-//! No password is in it: not the ALP-OS Password and not the phones'
-//! password. A phone stays signed in at the photo service because that
+//! No password is in it, only the hash of each phone's own one, which counts
+//! together with that phone's certificate (ADR 0073). A phone stays signed in at the photo service because that
 //! sign-in comes back with the gallery's own database (ADR 0025).
 
 use std::collections::BTreeMap;

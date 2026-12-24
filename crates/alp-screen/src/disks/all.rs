@@ -76,7 +76,7 @@ impl AllDisks {
         for d in disks {
             let row = crate::icon_row(
                 &gtk4::glib::markup_escape_text(&d.title()),
-                super::kind_icon(d),
+                own_system_icon(d).unwrap_or_else(|| super::kind_icon(d)),
                 if super::kind_icon(d) == "alp:usb" {
                     Tone::Violet
                 } else {
@@ -94,6 +94,11 @@ impl AllDisks {
             }
             row.set_subtitle(&line);
             let (key, tone) = holds(d);
+            if key == "alldisks.os" {
+                row.add_suffix(&style::pill("alp:lockC", &self.ctx.t(key), tone).root);
+                self.list.append(&row);
+                continue;
+            }
             if d.role == "backup" {
                 // The archive stands out from every other disk (demo).
                 let p = style::pill("alp:pics", &self.ctx.t(key), tone);
@@ -117,11 +122,29 @@ impl AllDisks {
     }
 }
 
-/// What is on the disk, in the demo's words.
+/// The demo's computer with the Windows or macOS logo, for the disk this
+/// computer's own system is on.
+fn own_system_icon(d: &DiskItem) -> Option<&'static str> {
+    let laptop = matches!(
+        style::motion::computer(),
+        alp_screen::pictures::Computer::Laptop
+    );
+    Some(match (d.os.as_deref()?, laptop) {
+        ("windows", true) => "alp:laptopwin",
+        ("windows", false) => "alp:displaywin",
+        ("macos", true) => "alp:laptopmac",
+        ("macos", false) => "alp:displaymac",
+        _ => return None,
+    })
+}
+
+/// What is on the disk, in the demo's words. An operating system of the
+/// computer itself is named with a lock (owner, 2026-12-24).
 fn holds(d: &DiskItem) -> (&'static str, Tone) {
     match d.role.as_str() {
         "system" => ("alldisks.system", Tone::Blue),
         "backup" => ("alldisks.archive", Tone::Ok),
+        _ if d.os.is_some() => ("alldisks.os", Tone::Blue),
         _ if d.parts.is_empty() => ("alldisks.empty", Tone::Grey),
         _ => ("alldisks.files", Tone::Grey),
     }
@@ -139,7 +162,9 @@ mod tests {
             {"id": "b", "name": "sdb", "model": "WD", "kind": "external", "role": "backup", "size_bytes": 1, "parts": []},
             {"id": "c", "name": "sdc", "model": "New", "kind": "external", "role": "other", "size_bytes": 1, "parts": []},
             {"id": "d", "name": "sdd", "model": "Old", "kind": "external", "role": "other", "size_bytes": 1,
-             "parts": [{"partuuid": "p", "label": "X", "name": "sdd1", "fs": "ntfs", "size_bytes": 1}]}]});
+             "parts": [{"partuuid": "p", "label": "X", "name": "sdd1", "fs": "ntfs", "size_bytes": 1}]},
+            {"id": "e", "name": "nvme0n1", "model": "In", "kind": "internal", "role": "other", "size_bytes": 1, "os": "windows",
+             "parts": [{"partuuid": "q", "label": "", "name": "nvme0n1p3", "fs": "ntfs", "size_bytes": 1}]}]});
         let mut keys: Vec<_> = set::disks(&v).iter().map(|d| holds(d).0).collect();
         keys.sort_unstable();
         assert_eq!(
@@ -148,6 +173,7 @@ mod tests {
                 "alldisks.archive",
                 "alldisks.empty",
                 "alldisks.files",
+                "alldisks.os",
                 "alldisks.system"
             ]
         );

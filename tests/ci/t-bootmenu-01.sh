@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# T-BOOTMENU-01: the image build's boot menu step (image/refind/add-menu.py,
+# ADR 0065) on a small stand-in image: all four ALP-OS entries, each with its
+# own command line and files that exist, every picture in the size that the
+# menu asks for, and the build stops when a picture or an entry is missing
+# (field report 0.3.4: black and yellow squares in the menu). It does not
+# start the menu; that needs a computer.
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")/../.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export SOURCE_DATE_EPOCH=1700000000 SRCDIR="$tmp/src" MTOOLS_SKIP_CHECK=1
+mkdir -p "$SRCDIR/refind/build" "$SRCDIR/extra/usr/lib/alp" "$tmp/out"
+cp -r image/older-macs "$SRCDIR/"
+cp -r image/refind/add-menu.py image/refind/art "$SRCDIR/refind/"
+echo "stand-in" >"$SRCDIR/refind/build/refind_x64.efi"
+echo "ALP-OS alpha 0.3.45" >"$SRCDIR/extra/usr/lib/alp/release"
+
+# A start file with the two extra profiles (PE sections as ukify writes them).
+uki() {
+    python3 -I - "$@" <<'PY'
+import struct, sys
+to, *profiles = sys.argv[1:]
+secs = [(b".linux", b"KERNEL"), (b".initrd", b"INITRD"),
+        (b".cmdline", b"console=tty0 roothash=abc"), (b".profile", b"ID=main\n")]
+for p in profiles:
+    pid, cmd = p.split(":")
+    secs += [(b".profile", f"ID={pid}\n".encode()), (b".cmdline", f"console=tty0 roothash=abc {cmd}".encode())]
+head = bytearray(b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40))
+head += b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, len(secs), 0, 0, 0, 0, 0x22)
+at, table, body = 1024, b"", b""
+for name, data in secs:
+    raw = data.ljust(512, b"\0")
+    table += name.ljust(8, b"\0") + struct.pack("<IIIIIIHHI", len(data), 0, len(raw), at + len(body), 0, 0, 0, 0, 0)
+    body += raw
+open(to, "wb").write(bytes(head + table).ljust(1024, b"\0") + body)
+PY
+}
+image() {
+    local img="$tmp/out/a.raw" esp="$tmp/out/a.raw@@1048576"
+    rm -f "$img"
+    truncate -s 40M "$img"
+    printf 'label: gpt\nstart=2048, size=69632, type=U\n' | sfdisk -q "$img"
+    mformat -i "$esp" -T 69632 -F ::
+    mmd -i "$esp" ::/EFI ::/EFI/BOOT ::/EFI/Linux ::/EFI/systemd ::/loader ::/loader/entries
+    echo boot >"$tmp/b"
+    mcopy -i "$esp" "$tmp/b" ::/EFI/systemd/systemd-bootx64.efi
+    mcopy -i "$esp" "$tmp/b" ::/EFI/BOOT/BOOTX64.EFI
+    printf 'timeout 3\neditor no\n' >"$tmp/l"
+    mcopy -i "$esp" "$tmp/l" ::/loader/loader.conf
+    uki "$tmp/uki" "$@"
+    mcopy -i "$esp" "$tmp/uki" ::/EFI/Linux/alp.efi
+}
+build() {
+    python3 -I image/older-macs/add-entry.py "$tmp/out" >/dev/null &&
+        python3 -I "$SRCDIR/refind/add-menu.py" "$tmp/out"
+}
+bad() { echo "FAIL: $1" >&2; exit 1; }
+
+image safe-graphics:nomodeset errors-only:loglevel=3
+build
+mkdir "$tmp/esp"
+mcopy -s -n -Q -i "$tmp/out/a.raw@@1048576" ::/ "$tmp/esp"
+python3 -I - "$tmp/esp" <<'PY'
+import os, re, struct, sys
+root = sys.argv[1]
+def there(p):
+    p = os.path.join(root, *p.strip("\\").split("\\"))
+    assert os.path.isfile(p), f"{p} is not on the boot partition"
+    return p
+def size(p):
+    d = open(p, "rb").read(24)
+    assert d[:8] == b"\x89PNG\r\n\x1a\n", p
+    return struct.unpack(">II", d[16:24])
+conf = ""
+for line in open(there(r"\EFI\BOOT\refind.conf")).read().splitlines(True):
+    if line.startswith("include "):
+        line = open(there("\\EFI\\BOOT\\" + line.split()[1])).read()
+    conf += line
+for n in os.listdir(os.path.join(root, "EFI/BOOT")):
+    assert not n.endswith(".conf") or os.path.getsize(os.path.join(root, "EFI/BOOT", n)) <= 1024, n
+entries = re.findall(r'menuentry "([^"]+)" \{\n    icon (\S+)\n    loader (\S+)\n(?:    options "([^"]*)"\n)?\}', conf)
+assert [e[0] for e in entries] == ["ALP-OS", "ALP-OS (older Macs)", "ALP-OS (safe graphics)",
+                                   "ALP-OS (show start errors only)"], entries
+big = int(re.search(r"^big_icon_size (\d+)$", conf, re.M)[1])
+small = int(re.search(r"^small_icon_size (\d+)$", conf, re.M)[1])
+for title, icon, loader, options in entries:
+    assert size(there(icon)) == (big, big), icon
+    there(loader)
+    if loader.endswith("linux.efi"):
+        there(options.split("initrd=")[1])
+        assert options.count("roothash=abc") == 1
+want = {"ALP-OS": "", "ALP-OS (older Macs)": "console=tty0 roothash=abc initrd",
+        "ALP-OS (safe graphics)": "console=tty0 roothash=abc nomodeset initrd",
+        "ALP-OS (show start errors only)": "console=tty0 roothash=abc loglevel=3 initrd"}
+for title, _, _, options in entries:
+    assert options.split("=\\")[0] == want[title], (title, options)
+icons = "\\EFI\\BOOT\\icons\\"
+for n in ("os_win", "os_win8", "os_mac", "os_linux", "os_unknown"):
+    assert size(there(f"{icons}{n}.png")) == (big, big), n
+assert size(there(icons + "func_firmware.png")) == (small, small)
+assert size(there(icons + "selection_big.png")) == (big * 9 // 8,) * 2
+assert size(there(icons + "selection_small.png")) == (small * 4 // 3,) * 2
+assert size(there(icons + "background.png")) == (1366, 768)
+# Six entries side by side on the smallest usual screen (rEFInd InitScroll).
+assert 1280 // (big * 9 // 8 + 8) - 1 >= 6
+assert re.search(r"^showtools firmware$", conf, re.M)
+hidden = re.search(r"^hideui (\S+)$", conf, re.M)[1].split(",")
+assert {"label", "arrows", "editor"} <= set(hidden)
+assert "timeout 0" in open(there(r"\loader\loader.conf")).read()
+assert "timeout 3" in open(there(r"\loader\loader-installed.conf")).read()
+PY
+echo "  ok: four entries, their files and every picture"
+
+image safe-graphics:nomodeset
+if build >/dev/null 2>&1; then bad "a start file without 'errors only' was accepted"; fi
+image safe-graphics:nomodeset errors-only:loglevel=3
+rm "$SRCDIR/refind/art/func_firmware.png"
+if build >/dev/null 2>&1; then bad "a missing picture was accepted"; fi
+echo "  ok: the build stops without an entry or a picture"
+echo "PASS: T-BOOTMENU-01"

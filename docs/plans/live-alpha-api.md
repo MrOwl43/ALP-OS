@@ -334,7 +334,8 @@ listed here, newest first, before the code changes.
      this password. Without it (body `{}`) a new short one is made as
      before (a common word and 4 digits, e.g. `river-4821`). New error
      `400 phone.password`. Phones already logged in stay logged in.
-     `phone/pair` is unchanged (the same password on every call).
+     `phone/pair` is unchanged (the same password on every call; until
+     2026-12-24, ADR 0073).
   2. **`certificate_sha256` is the device's own certificate authority**
      (the file the phone installs once from `certificate_url`, i.e.
      `http://<address>/alparchive.crt`, name-constrained to
@@ -574,7 +575,8 @@ listed here, newest first, before the code changes.
      checks: the item in snake_case).
   2. `phone.phones` (phones logged in) and `phone.last_upload` (always
      `null` in the alpha: Immich has no cheap admin call for it).
-  3. `POST live/phone/pair` is now idempotent: the same login every call.
+  3. `POST live/phone/pair` is now idempotent: the same login every call
+     (until 2026-12-24, ADR 0073).
      New `POST live/phone/reset` makes a new password.
   4. New `POST live/archive/forget` for `archive.state = missing`.
   5. (Superseded by the second change: external disks and USB sticks only.)
@@ -1462,6 +1464,18 @@ Errors: `409 archive.forget` (archive open, or none set up),
 reason; phones use the main password; the answer below is the old one.)
 Body `{}` or `{ "password": "…" }`. Makes sure the family account exists
 and returns its login.
+
+(Changed 2026-12-24, ADR 0073: every phone has its own password.) With
+`{ "serial": "…" }` (from the answer of `pair/approve`) `password` is that
+phone's own one, for five minutes after the approval. Else it is a password for
+one sign-in of one phone: the same on every call until a phone used it or 24
+hours have passed.
+
+### `POST /api/v1/live/phone/login` (phone socket only)
+
+nginx sends the phones' `/api/auth/login` here (ADR 0073). Body
+`{ "email": "…", "password": "…" }`; the answer has the photo service's own
+form, also for errors (`{ "message": …, "statusCode": … }`): 201, 400, 401, 503.
 
 ### `POST /api/v1/live/phone/reset` → 410
 

@@ -573,7 +573,7 @@ pub(crate) fn failed(msg: impl Into<String>) -> Fail {
     Fail::new("immich.failed", msg)
 }
 
-fn random_bytes<const N: usize>() -> Result<Zeroizing<[u8; N]>, Fail> {
+pub(crate) fn random_bytes<const N: usize>() -> Result<Zeroizing<[u8; N]>, Fail> {
     let mut b = Zeroizing::new([0u8; N]);
     fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b[..]))
@@ -634,18 +634,23 @@ pub(crate) fn call(
     auth: &str,
     body: Option<&Value>,
 ) -> Result<http::Response, Fail> {
+    let auth = Some(auth.to_string()).filter(|a| !a.is_empty());
+    call_with(method, path, auth.as_slice(), body)
+}
+
+fn call_with(
+    method: &str,
+    path: &str,
+    headers: &[String],
+    body: Option<&Value>,
+) -> Result<http::Response, Fail> {
     let body = body.map(|b| b.to_string().into_bytes());
-    let headers = if auth.is_empty() {
-        vec![]
-    } else {
-        vec![auth.to_string()]
-    };
     let start = Instant::now();
     http::request(
         API,
         method,
         &format!("/api{path}"),
-        &headers,
+        headers,
         body.as_deref(),
     )
     .map_err(|e| {
@@ -792,68 +797,77 @@ fn family_key_path() -> PathBuf {
     Path::new(SECRETS).join("family-api-key")
 }
 
-/// The phone password: random, made by alpd, and the family account's
-/// only password in the photo service (audit 0.2.89, H4). The ALP-OS
-/// Password never goes to the photo service or to a phone. Kept in the
-/// secrets folder so the Phones screen can show it.
-fn phone_password_file() -> PathBuf {
-    Path::new(SECRETS).join("phone-password")
+/// The family account's own password in the photo service: long, random,
+/// made by alpd and shown to nobody. Phones have their own passwords, which
+/// alpd checks before it signs them in with this one (ADR 0073). The ALP-OS
+/// Password never goes to the photo service or to a phone.
+fn family_password_file() -> PathBuf {
+    Path::new(SECRETS).join("family-account-password")
 }
 
-/// Set once the family account has the current phone password. The marker
-/// of the old design (`family-uses-main-password`) is not looked at: an
-/// index from before the change gets its new password at the first sign-in.
-fn family_phone_marker() -> PathBuf {
+/// Set once the family account has that password. The markers of the older
+/// designs are not looked at, so an index from before gets it once.
+fn family_marker() -> PathBuf {
+    Path::new(SECRETS).join("family-has-own-password")
+}
+
+/// What older designs left: the family's own password (before T23), the one
+/// phone password of all phones and its marker (0.2.89 to 0.3.5). Gone, an
+/// older system that is started again makes a new one.
+const OLD_FAMILY_FILES: [&str; 3] = [
+    "family-password",
+    "phone-password",
+    "family-has-phone-password",
+];
+
+fn old_marker() -> PathBuf {
     Path::new(SECRETS).join("family-has-phone-password")
 }
 
-/// Before T23 the family had its own password, kept here.
-fn family_password_path() -> PathBuf {
-    Path::new(SECRETS).join("family-password")
+/// The family account is ready: phones can sign in, alpd has its key.
+pub fn family_ready() -> bool {
+    // An older system's marker: it ran here after a rollback and made one
+    // password for all phones again.
+    family_marker().exists() && family_key_path().exists() && !old_marker().exists()
 }
 
-/// The family account has the phone password.
-pub fn family_has_phone_password() -> bool {
-    family_phone_marker().exists() && family_key_path().exists()
+/// The photo service refused the family account's password (its database
+/// came back from a backup, or an older system changed it): set it again.
+pub fn family_not_ready() {
+    let _ = fs::remove_file(family_marker());
 }
 
-/// The phone password, when one was made.
-pub fn phone_password() -> Option<Zeroizing<String>> {
-    fs::read_to_string(phone_password_file())
-        .ok()
+fn ensure_family_password() -> Result<Zeroizing<String>, Fail> {
+    let kept = fs::read_to_string(family_password_file())
         .map(|s| Zeroizing::new(s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-}
-
-/// The phone password; a new one is made if there is none yet.
-fn ensure_phone_password() -> Result<Zeroizing<String>, Fail> {
-    if let Some(p) = phone_password() {
-        return Ok(p);
+        .unwrap_or_default();
+    if !kept.is_empty() {
+        return Ok(kept);
     }
-    let r = random_bytes::<12>()?;
-    let p = Zeroizing::new(crate::index::easy_password(r.as_ref()));
-    write_secret(&phone_password_file(), &format!("{}\n", p.as_str()))?;
+    let p = admin_password()?;
+    write_secret(&family_password_file(), &p)?;
     Ok(p)
 }
 
-/// A new phone password (the phones sign in again).
-pub fn new_phone_password() -> Result<(), Fail> {
-    let _ = fs::remove_file(family_phone_marker());
-    let _ = fs::remove_file(phone_password_file());
-    set_family_password()?;
-    // A new password does not end the sessions of phones signed in with
-    // the old one: end them all (alpd's key is no session).
-    as_family(|auth| {
-        let r = call("DELETE", "/sessions", auth, None)?;
-        match r.status {
-            200..=299 => Ok(()),
-            s => Err(failed(format!(
-                "The photo service did not sign the phones out (answer {s})."
-            ))),
-        }
-    })?;
-    crate::immich_restore::backup_again();
-    Ok(())
+/// Sign in as the family account for a phone whose own password was right.
+/// `headers` tell the photo service which phone it is; its answer goes to
+/// the phone as it is.
+pub fn sign_in_phone(headers: &[String]) -> Result<http::Response, Fail> {
+    let pw = ensure_family_password()?;
+    call_with(
+        "POST",
+        "/auth/login",
+        headers,
+        Some(&json!({"email": FAMILY_EMAIL, "password": pw.as_str()})),
+    )
+}
+
+/// End the sign-in that `token` belongs to.
+pub fn sign_out_token(token: &Zeroizing<String>) {
+    if header_safe(token) {
+        let bearer = Zeroizing::new(format!("Authorization: Bearer {}", token.as_str()));
+        let _ = call("POST", "/auth/logout", &bearer, Some(&json!({})));
+    }
 }
 
 /// Sign in as `email`, run `f` with the bearer header, sign out.
@@ -875,16 +889,27 @@ fn signed_in<T>(email: &str, pw: &str, f: impl FnOnce(&str) -> Result<T, Fail>) 
     res
 }
 
-/// Make the family account, or give it the phone password. Then keep only
-/// a key of the family account for alpd's own calls, never the password.
+/// Make the family account, or give it its password. Then make alpd's own
+/// key of it.
 /// When the account already existed (the gallery came back on a new system,
 /// ADR 0025) its phones stay signed in: they go on without pairing again
 /// (ADR 0041). The ALP-OS Password is not an
 /// argument on purpose: it never reaches the photo service.
 pub fn set_family_password() -> Result<(), Fail> {
-    let main = ensure_phone_password()?;
+    let main = ensure_family_password()?;
     let main = main.as_str();
     let key = admin_key()?;
+    // Before the password changes: after a power cut at any point below, an
+    // older system must not believe that its own is still the right one.
+    match fs::remove_file(old_marker()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(failed(format!(
+                "The old mark of the phones' password could not be removed: {e}."
+            )));
+        }
+        _ => crate::pool::sync_parent(&old_marker())
+            .map_err(|e| failed(format!("Could not store a secret: {e}")))?,
+    }
     let auth = api_key_header(&key);
     let id = family_id(&key)?;
     let r = match id {
@@ -934,8 +959,10 @@ pub fn set_family_password() -> Result<(), Fail> {
             .ok_or_else(|| failed(key_refused(r.status, r.json().as_ref())))
     })?;
     write_secret(&family_key_path(), &family_key)?;
-    write_secret(&family_phone_marker(), "1\n")?;
-    let _ = fs::remove_file(family_password_path());
+    write_secret(&family_marker(), "1\n")?;
+    for f in OLD_FAMILY_FILES {
+        let _ = fs::remove_file(Path::new(SECRETS).join(f));
+    }
     Ok(())
 }
 
@@ -974,7 +1001,7 @@ fn key_refused(status: u16, body: Option<&Value>) -> String {
 /// (server/src/enum.ts, `Permission`, copied to `immich-permissions.txt`
 /// and checked by a unit test): one name the photo service does not know
 /// makes it refuse the whole key (answer 400), and then the family account
-/// never gets its phone password (CI 2026-12-12 to 12-15: `asset.create`,
+/// never gets its password (CI 2026-12-12 to 12-15: `asset.create`,
 /// commented out in that enum; uploads need `asset.upload`).
 /// `session.delete` stays because alpd itself signs a phone out with this key.
 pub(crate) const FAMILY_PERMISSIONS: &[&str] = &[
@@ -1103,7 +1130,7 @@ fn as_family<T>(f: impl FnOnce(&str) -> Result<T, Fail>) -> Result<T, Fail> {
         return f(&api_key_header(&k));
     }
     let pw = Zeroizing::new(
-        fs::read_to_string(family_password_path())
+        fs::read_to_string(Path::new(SECRETS).join(OLD_FAMILY_FILES[0]))
             .map_err(|_| failed("No phone is set up yet."))?
             .trim()
             .to_string(),
@@ -2941,7 +2968,11 @@ mod tests {
         // The process is named after the link.
         std::os::unix::fs::symlink("/bin/sleep", &exe).unwrap();
         let mut p = std::process::Command::new(&exe).arg("60").spawn().unwrap();
-        let seen = super::postgres_running();
+        // The kernel gives the new name a moment after `spawn` returns.
+        let seen = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            super::postgres_running()
+        });
         let _ = p.kill();
         let _ = p.wait();
         let _ = std::fs::remove_dir_all(exe.parent().unwrap());
@@ -2972,15 +3003,19 @@ mod tests {
         );
     }
 
-    /// The old marker means "has the ALP-OS Password": it must not count as
-    /// having the phone password, so an old index migrates at its first
-    /// sign-in.
+    /// The older markers mean "has the ALP-OS Password" or "has the one
+    /// password of all phones": they must not count, so that an old index
+    /// gives the family account a password nobody knows.
     #[test]
     fn the_old_marker_does_not_count() {
-        assert_ne!(
-            super::family_phone_marker().file_name(),
-            Some(std::ffi::OsStr::new("family-uses-main-password"))
-        );
+        for old in super::OLD_FAMILY_FILES
+            .into_iter()
+            .chain(["family-uses-main-password"])
+        {
+            for new in [super::family_marker(), super::family_password_file()] {
+                assert_ne!(new.file_name(), Some(std::ffi::OsStr::new(old)));
+            }
+        }
     }
     #[test]
     fn a_refused_key_says_why_without_control_characters() {

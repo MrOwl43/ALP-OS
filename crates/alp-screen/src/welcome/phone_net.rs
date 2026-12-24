@@ -105,7 +105,13 @@ impl PhoneNetUi {
             .margin_start(style::px(26))
             .margin_end(style::px(26))
             .build();
-        col.append(&words(&t.t("phonenet.title"), &["title-2"]));
+        // From the download on it is about the driver, not the phone.
+        let title = t.t(match now {
+            PhoneNet::Installing(_) | PhoneNet::Failed(_) | PhoneNet::Done => "phonenet.install",
+            _ => "phonenet.title",
+        });
+        d.set_title(&title);
+        col.append(&words(&title, &["title-2"]));
         let acts = gtk4::Box::builder()
             .spacing(style::px(10))
             .vexpand(true)

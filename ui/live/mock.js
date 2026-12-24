@@ -246,7 +246,7 @@
           return { uri: "alparchive://pair?v=1&id=abc&ca=00&t=tok&a=192.168.1.23&p=443&n=ALPArchive&exp=0", qr_svg: qr(9), expires_in: 300 };
         case "POST live/pair/close": if (W.pairing) W.pairing.window_seconds = null; return {};
         case "POST live/pair/approve":
-          W.pairing.pending = []; W.pairing.window_seconds = null; W.pairing.devices.push({ serial: "1A2B", name: "Pixel 8", model: "Pixel 8", os: "Android", added: "2026-10-30T06:00:00Z", revoked: false }); return { device: {} };
+          W.pairing.pending = []; W.pairing.window_seconds = null; W.pairing.devices.push({ serial: "1A2B", name: "Pixel 8", model: "Pixel 8", os: "Android", added: "2026-10-30T06:00:00Z", revoked: false }); return { device: { serial: "1A2B" } };
         case "POST live/pair/reject": W.pairing.pending = []; return {};
         case "POST live/pair/revoke": W.pairing.devices = W.pairing.devices.filter((d) => d.serial !== body.serial); return {};
         case "POST live/pair/strict": W.pairing.strict = !!body.on; return {};
@@ -402,7 +402,7 @@
           if (!pwOk(body.password)) throw E("password.wrong", "That password did not open your archive. Please try again.", 403);
           W.console.state = "open"; W.lock = { state: "open", retry_after_seconds: 0 }; open(); return {};
         case "POST live/archive/forget": W.archive = { state: "none", space: "ok", place: null, size_bytes: 0, free_bytes: 0, job: null, error: null }; return {};
-        case "POST live/phone/reset": throw E("phone.reset_gone", "Phones now use your ALP-OS Password.", 410);
+        case "POST live/phone/reset": throw E("phone.reset_gone", "Every phone has its own password now.", 410);
         case "POST live/chain/create": fail("chain", "chain.exists", "This computer already has a chain."); W.chain = { state: "member", chain_id: "3f9c2a1be04d7781", role: "created" };
           return { chain_id: "3f9c2a1be04d7781", words: WORDS, qr_text: "alparchive-chain:2:" + WORDS.join("-"), qr_svg: qr(99) };
         case "POST live/chain/join": await sl(1500);

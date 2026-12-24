@@ -13,7 +13,7 @@
 #     phone gets a clientAuth certificate that chains to the endorsed CA and
 #     the device is in the register and the nginx allowlist;
 #   - a second window, rejected on the console: the phone hears "rejected";
-#   - only the approved phone gets the phone password, and not once removed;
+#   - only the approved phone gets its own password, and not once removed;
 #   - revocation removes the device from the allowlist.
 # The 5-minute expiry is covered by unit tests (pairing.rs), not here.
 #
@@ -108,8 +108,8 @@ s=$(curl -s -H 'Content-Type: application/json' -X POST $A/pair/v1/status -d "{\
 grep -q '"state": *"approved"' <<<"$s" && ok "phone gets its certificate" || bad "phone gets no certificate"
 # The same password the console shows; compared, never printed.
 pw() { sed -n 's/.*"password": *"\([^"]*\)".*/\1/p'; }
-got=$(pw <<<"$s"); want=$(c -X POST $A/phone/pair -d '{}' | pw)
-[ -n "$got" ] && [ "$got" = "$want" ] && ok "approved phone gets the phone password" || bad "approved phone got no or another password"
+got=$(pw <<<"$s"); want=$(c -X POST $A/phone/pair -d "{\"serial\":\"$serial\"}" | pw)
+[ -n "$got" ] && [ "$got" = "$want" ] && ok "approved phone gets its own password" || bad "approved phone got no password or not its own"
 sed -n 's/.*"certificate": *"\([^"]*\)".*/\1/p' <<<"$s" | sed 's/\\n/\n/g' >phone.crt
 openssl verify -CAfile ca.pem phone.crt >/dev/null 2>&1 && ok "device certificate chains to the endorsed CA" || bad "device certificate does not chain"
 openssl x509 -in phone.crt -noout -ext extendedKeyUsage 2>/dev/null | grep -q "Client Authentication" && ok "device certificate is for client authentication" || bad "no clientAuth"

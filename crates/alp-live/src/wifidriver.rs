@@ -10,9 +10,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use alp_hw::wifidrivers::{self, FIRMWARE_DIR, Known};
 
+use crate::clock;
 use crate::fail::Fail;
 
 /// One download plan: the archive and the file inside it that
@@ -37,6 +39,9 @@ const B43: Source = Source {
 
 /// Largest archive accepted (the real one is a few megabytes).
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// How long a time server gets to answer before the download is tried.
+const CLOCK_WAIT: Duration = Duration::from_secs(40);
 
 fn fail(key: &'static str, msg: impl Into<String>) -> Fail {
     Fail::new(key, msg.into())
@@ -68,24 +73,64 @@ fn chip(pci_id: &str) -> Result<Known, Fail> {
         })
 }
 
+/// A program that failed: its own words go to the log only.
+fn broke(cmd: &str, said: &str) {
+    eprintln!("alpd: Wi-Fi driver: {cmd}: {}", said.trim());
+}
+
 fn run(cmd: &str, args: &[&str]) -> Result<(), Fail> {
-    let out = Command::new(cmd).args(args).output().map_err(|e| {
-        fail(
-            "driver.failed",
-            format!("The driver could not be installed: {cmd}: {e}."),
-        )
-    })?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(fail(
-            "driver.failed",
-            format!(
-                "The driver could not be installed: {cmd} said: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        ))
+    let said = match Command::new(cmd).args(args).output() {
+        Ok(o) if o.status.success() => return Ok(()),
+        Ok(o) => String::from_utf8_lossy(&o.stderr).into_owned(),
+        Err(e) => e.to_string(),
+    };
+    broke(cmd, &said);
+    Err(fail(
+        "driver.failed",
+        "The driver could not be installed. Please try again.",
+    ))
+}
+
+/// Fetches `url` into `to`. The clock first: with a wrong one every https
+/// server is refused.
+fn fetch(url: &str, to: &Path, say: &dyn Fn(&str)) -> Result<(), Fail> {
+    if !clock::synced() {
+        say("Setting the clock…");
+        clock::ready_for_download(CLOCK_WAIT);
     }
+    say("Downloading the driver files…");
+    let out = Command::new("curl")
+        .args([
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--connect-timeout",
+            "30",
+            "--max-time",
+            "300",
+            "--max-filesize",
+            &MAX_BYTES.to_string(),
+            "--output",
+        ])
+        .arg(to)
+        .arg(url)
+        .output();
+    let (code, said) = match out {
+        Ok(o) if o.status.success() => return Ok(()),
+        Ok(o) => (
+            o.status.code(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        ),
+        Err(e) => (None, e.to_string()),
+    };
+    broke("curl", &said);
+    Err(fail(
+        "driver.failed",
+        clock::download_failed(code, clock::synced()),
+    ))
 }
 
 /// `sha256sum` of a file, lower-case hex.
@@ -136,7 +181,7 @@ fn wait_radio(plan: &str) -> bool {
         if radio(Path::new("/sys"), plan) {
             return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(500));
     }
     false
 }
@@ -185,26 +230,7 @@ pub fn install(pci_id: &str, say: &dyn Fn(&str)) -> Result<(), Fail> {
         )
     })?;
     let archive = work.join("archive.tar.bz2");
-    say("Downloading the driver files…");
-    let max = MAX_BYTES.to_string();
-    let got = run(
-        "curl",
-        &[
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            "--max-time",
-            "300",
-            "--max-filesize",
-            &max,
-            "--output",
-            &archive.to_string_lossy(),
-            src.url,
-        ],
-    );
+    let got = fetch(src.url, &archive, say);
     let result = got.and_then(|()| {
         say("Checking the download…");
         if sha256(&archive)? != src.sha256 {

@@ -32,6 +32,7 @@ pub fn forget_pages(stack: &gtk4::Stack) {
 pub fn forget_session(window: &adw::ApplicationWindow) {
     // First the fields: a closed dialog is no longer in the window's tree.
     empty(window.upcast_ref());
+    crate::quicklook::forget_full();
     let open = window.dialogs();
     let open: Vec<adw::Dialog> = (0..open.n_items())
         .filter_map(|i| open.item(i).and_downcast())
@@ -179,6 +180,10 @@ mod tests {
 
         crate::lockalert::the_same_rows_are_not_rebuilt(&ctx);
         crate::termwin::closing_ends_the_pty(&ctx);
+
+        crate::install::a_picture_fits_over_the_title();
+        crate::quicklook::full_screen_goes_when_it_locks(&ctx, win);
+        win.set_content(Some(&stack));
 
         crate::keytests::run(&ctx, win);
         crate::files3::checks::run(&ctx, win);

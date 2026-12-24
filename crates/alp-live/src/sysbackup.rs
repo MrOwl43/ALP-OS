@@ -17,7 +17,7 @@
 //! ([`crate::phonekeys`]). That part stands on its own: damaged, it is left
 //! out, and the settings still come back.
 //!
-//! Never in it: the ALP-OS Password, the phones' password, the words, a key
+//! Never in it: the ALP-OS Password, a phone's password, the words, a key
 //! of the archive, a Wi-Fi password, anything about the Secret folder or
 //! faces.
 //!

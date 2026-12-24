@@ -3,7 +3,7 @@
 //! talk to alpd.
 //!
 //! - `console.sock`, mode 0660, group of the screen's user: the full API.
-//! - `phone.sock`, mode 0660, group of the web server: three routes only
+//! - `phone.sock`, mode 0660, group of the web server: a few routes
 //!   (`console::phone_allows`).
 //!
 //! The folder holds nothing else and is only traversable (0711): the sockets'

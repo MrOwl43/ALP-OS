@@ -131,6 +131,7 @@ impl DisksUi {
             .child(&list)
             .width_request(style::px(300))
             .build();
+        style::no_bar(&side);
         let pane = col(12);
         pane.set_hexpand(true);
         pane.add_css_class("disk-pane");
@@ -177,7 +178,9 @@ impl DisksUi {
             foot.append(b);
         }
         let page = col(0);
-        let window = style::window(&body, 960);
+        // Over the whole width: the right side's scroll bar is at the edge.
+        let window = style::window(&body, 8000);
+        window.set_margin_end(0);
         window.set_margin_top(style::px(18));
         window.set_margin_bottom(style::px(18));
         page.append(&window);

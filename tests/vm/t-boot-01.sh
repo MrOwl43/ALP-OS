@@ -37,7 +37,8 @@ if mtype -i "$image@@$esp_offset" ::/loader/loader.conf | grep -qE '^timeout[[:s
     echo "  ok: boot menu shows (loader.conf timeout)"
 elif refind=$(mtype -i "$image@@$esp_offset" ::/EFI/BOOT/refind.conf 2>/dev/null) &&
     grep -qE '^timeout 10$' <<<"$refind" && grep -qE '^hideui .*editor' <<<"$refind" &&
-    grep -qF 'nomodeset' <<<"$refind" &&
+    grep -qxF 'include safe.conf' <<<"$refind" &&
+    mtype -i "$image@@$esp_offset" ::/EFI/BOOT/safe.conf | grep -qF nomodeset &&
     mtype -i "$image@@$esp_offset" ::/loader/loader-installed.conf | grep -qE '^timeout[[:space:]]+[1-9]'; then
     # ADR 0065: the icon menu (rEFInd) shows instead, with no option
     # editor, a safe graphics entry, and the text menu kept for installs.

@@ -3,8 +3,8 @@
 """mkosi post-output script: the white boot menu with icons (ADR 0065).
 
 Runs after image/older-macs/add-entry.py (mkosi.conf.d order). rEFInd
-(Debian/Ubuntu package refind 0.14.2, fetched and checked by
-tools/fetch-refind.sh into refind/build/) becomes the firmware's fallback
+(the author's release 0.14.2, fetched and checked by tools/fetch-refind.sh
+into refind/build/) becomes the firmware's fallback
 start file EFI/BOOT/BOOTX64.EFI; systemd-boot stays in EFI/systemd/ and is
 the "ALP-OS" entry, so the newest version, boot counting and the automatic
 step back after a failed update work as before. Its own menu is skipped
@@ -21,8 +21,11 @@ image keeps the systemd-boot text menu.
 """
 import importlib.util
 import os
+import re
+import struct
 import sys
 import tempfile
+import zlib
 
 # mkosi runs post-output scripts from a copy; the image source folder is
 # mounted at $SRCDIR (mkosi(1), Scripts).
@@ -65,6 +68,85 @@ def profiles(uki_bytes):
     return out
 
 
+def png_read(path):
+    """(width, height, rows of RGB bytes) of an 8-bit RGB PNG."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        fail(f"{path} is not a PNG file")
+    at, packed, w, h = 8, b"", 0, 0
+    while at < len(data):
+        n, kind = struct.unpack(">I4s", data[at:at + 8])
+        body = data[at + 8:at + 8 + n]
+        at += 12 + n
+        if kind == b"IHDR":
+            w, h, *form = struct.unpack(">IIBBBBB", body)
+            if form != [8, 2, 0, 0, 0]:
+                fail(f"{path} is not a plain RGB picture")
+        elif kind == b"IDAT":
+            packed += body
+    raw, line = zlib.decompress(packed), 3 * w
+    rows, last = [], bytearray(line)
+    for y in range(h):
+        kind = raw[y * (line + 1)]
+        row = bytearray(raw[y * (line + 1) + 1:(y + 1) * (line + 1)])
+        for i in range(line):
+            a = row[i - 3] if i >= 3 else 0
+            b, c = last[i], last[i - 3] if i >= 3 else 0
+            if kind == 1:
+                add = a
+            elif kind == 2:
+                add = b
+            elif kind == 3:
+                add = (a + b) // 2
+            elif kind == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                add = a if pa <= pb and pa <= pc else b if pb <= pc else c
+            else:
+                add = 0
+            row[i] = (row[i] + add) & 255
+        rows.append(row)
+        last = row
+    return w, h, rows
+
+
+def png_write(path, w, h, rows):
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    raw = b"".join(b"\0" + bytes(r) for r in rows)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def with_version(version, to):
+    """The background with "alpha <version>" at the top right. chip.png holds
+    the parts: 58 px left end, 0-9 (9 px each), the dot (5 px), 12 px right
+    end."""
+    w, h, rows = png_read(os.path.join(ART, "background.png"))
+    _, ch, chip = png_read(os.path.join(ART, "chip.png"))
+    parts = [(0, 58)]
+    parts += [(148, 5) if c == "." else (58 + 9 * int(c), 9) for c in version]
+    parts += [(153, 12)]
+    x, top = w - 22 - sum(n for _, n in parts), 18
+    for at, n in parts:
+        for y in range(ch):
+            rows[top + y][3 * x:3 * (x + n)] = chip[y][3 * at:3 * (at + n)]
+        x += n
+    png_write(to, w, h, rows)
+
+
+def check_art(text):
+    """Every picture that the menu can ask for is there. A missing one would
+    show as a black and yellow square (field report 0.3.4)."""
+    need = set(re.findall(r"icons\\(\w+\.png)", text))
+    need |= {"os_win.png", "os_win8.png", "os_mac.png", "os_linux.png", "os_unknown.png",
+             "func_firmware.png", "chip.png"}
+    gone = sorted(n for n in need if not os.path.isfile(os.path.join(ART, n)))
+    if gone:
+        fail(f"pictures missing in refind/art: {', '.join(gone)}")
+
+
 def entry(title, icon, loader, options=None):
     lines = [f'menuentry "{title}" {{', f"    icon \\EFI\\BOOT\\icons\\{icon}",
              f"    loader {loader}"]
@@ -77,6 +159,10 @@ def entry(title, icon, loader, options=None):
 
 
 def conf(cmd_default, extra):
+    """{file name: text}. One small file for each entry with a command line:
+    of a file cut after 1024 bytes rEFInd shows the entries up to there and
+    says nothing, and that is the picture of field report 0.3.4 (two of four
+    entries; ADR 0065). rEFInd reads "include" in refind.conf only."""
     initrd = om.INITRD.replace("/", "\\")
     kernel = om.KERNEL.replace("/", "\\")
     text = [
@@ -84,14 +170,19 @@ def conf(cmd_default, extra):
         "timeout 10",
         'default_selection "+"',
         "use_nvram false",
-        "hideui hints,arrows,badges,editor",
+        # The pictures carry the names; rEFInd's own label and its
+        # count-down line under the icons stay away.
+        # No arrows either: with six entries on a 1366 or 1280 px screen
+        # there is no room for them, and rEFInd 0.14.2 then draws a picture
+        # that does not exist (menu.c, ClearWithBackground).
+        "hideui label,hints,arrows,badges,editor",
         "banner icons\\background.png",
         "banner_scale fillscreen",
         "selection_big icons\\selection_big.png",
         "selection_small icons\\selection_small.png",
         "icons_dir icons",
-        "big_icon_size 128",
-        "small_icon_size 48",
+        "big_icon_size 152",
+        "small_icon_size 144",
         "showtools firmware",
         "scanfor manual,internal,external",
         # Our own start files are the manual entries; Windows and macOS
@@ -103,15 +194,18 @@ def conf(cmd_default, extra):
     ]
     out = "\n".join(text) + "\n"
     out += entry("ALP-OS", "os_alp.png", "\\EFI\\systemd\\systemd-bootx64.efi")
-    out += entry("ALP-OS (older Macs)", "os_alpmac.png", kernel,
+    files = {}
+    files["mac.conf"] = entry("ALP-OS (older Macs)", "os_alpmac.png", kernel,
                  f"{cmd_default} initrd={initrd}")
-    if "safe-graphics" in extra:
-        out += entry("ALP-OS (safe graphics)", "os_safe.png", kernel,
-                     f"{extra['safe-graphics']} initrd={initrd}")
-    if "errors-only" in extra:
-        out += entry("ALP-OS (show start errors only)", "os_errors.png", kernel,
-                     f"{extra['errors-only']} initrd={initrd}")
-    return out
+    files["safe.conf"] = entry("ALP-OS (safe graphics)", "os_safe.png", kernel,
+                 f"{extra['safe-graphics']} initrd={initrd}")
+    files["errors.conf"] = entry("ALP-OS (show start errors only)", "os_errors.png", kernel,
+                 f"{extra['errors-only']} initrd={initrd}")
+    files["refind.conf"] = out + "".join(f"include {n}\n" for n in files)
+    for name, text in files.items():
+        if len(text.encode()) > 1024:
+            fail(f"{name} is longer than 1024 bytes")
+    return files
 
 
 def main():
@@ -144,8 +238,14 @@ def main():
             data = f.read()
         _, _, cmd_default = om.parts(data)
         extra = profiles(data)
-        with open(os.path.join(tmp, "refind.conf"), "w") as f:
-            f.write(conf(cmd_default, extra))
+        missing = {"safe-graphics", "errors-only"} - set(extra)
+        if missing:
+            fail(f"the start file has no {', '.join(sorted(missing))} entry")
+        menu = conf(cmd_default, extra)
+        check_art("".join(menu.values()))
+        for name, text in menu.items():
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(text)
         loader = os.path.join(tmp, "loader.conf")
         om.mtools("mcopy", "-n", "-i", esp, "::/loader/loader.conf", loader)
         with open(loader) as f:
@@ -164,9 +264,17 @@ def main():
         om.mtools("mcopy", "-o", "-i", esp, loader, "::/loader/loader.conf")
         om.mtools("mmd", "-i", esp, "::/EFI/BOOT/icons")
         om.mtools("mcopy", "-o", "-i", esp, efi, "::/EFI/BOOT/BOOTX64.EFI")
-        om.mtools("mcopy", "-o", "-i", esp, os.path.join(tmp, "refind.conf"), "::/EFI/BOOT/refind.conf")
+        for name in sorted(menu):
+            om.mtools("mcopy", "-o", "-i", esp, os.path.join(tmp, name), f"::/EFI/BOOT/{name}")
+        with open(os.path.join(SRC, "extra/usr/lib/alp/release")) as f:
+            version = f.read().split()[-1]
+        if not re.fullmatch(r"[0-9]+(\.[0-9]+)+", version):
+            fail(f"'{version}' is not a version")
+        background = os.path.join(tmp, "background.png")
+        with_version(version, background)
+        om.mtools("mcopy", "-o", "-i", esp, background, "::/EFI/BOOT/icons/background.png")
         for name in sorted(os.listdir(ART)):
-            if name.endswith(".png"):
+            if name.endswith(".png") and name not in ("background.png", "chip.png"):
                 om.mtools("mcopy", "-o", "-i", esp, os.path.join(ART, name), f"::/EFI/BOOT/icons/{name}")
         lic = os.path.join(BUILD, "COPYING")
         if os.path.isfile(lic):

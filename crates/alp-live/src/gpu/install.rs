@@ -191,6 +191,8 @@ fn download(s: &Source, to: &Path, seen: &mut dyn FnMut(u64)) -> Result<(), Fail
     if fs::metadata(&part).is_ok_and(|m| m.len() > s.max) {
         fs::remove_file(&part).map_err(io)?;
     }
+    // A clock that is behind refuses every https server.
+    crate::clock::ready_for_download(Duration::from_secs(40));
     let mut child = Command::new("curl")
         .args([
             "--fail",

@@ -109,6 +109,7 @@ impl FilesUi {
             .hexpand(false)
             .width_request(style::px(260))
             .build();
+        style::no_bar(&side);
         let main = style::scroll(&right);
         main.set_hexpand(true);
         let both = gtk4::Box::builder().vexpand(true).build();

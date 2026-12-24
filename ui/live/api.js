@@ -107,7 +107,7 @@
     unlock: (password) => raw("POST", "live/unlock", { password }),
     forgetArchive: () => raw("POST", "live/archive/forget", {}),
     // 2026-10-26: always 200 with the addresses; ready / needs_password / immich.reason say whether a phone can sign in yet.
-    pair: (password) => raw("POST", "live/phone/pair", password ? { password } : {}),
+    pair: (password, serial) => raw("POST", "live/phone/pair", Object.assign({}, password ? { password } : {}, serial ? { serial } : {})),
     removeDevice: (id) => raw("POST", "live/phone/devices/remove", { id }),
     // ADR 0017: pairing a phone with the QR and an approval on this screen.
     pairOpen: () => raw("POST", "live/pair/open", {}),

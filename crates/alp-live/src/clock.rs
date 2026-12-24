@@ -34,6 +34,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Touched by systemd-timesyncd on each successful synchronisation
@@ -341,9 +342,178 @@ pub fn sync_now() -> Result<(), String> {
     }
 }
 
+/// The day this system was built (`/usr/lib/alp/build`: commit and day). It
+/// cannot be earlier than that now.
+fn build_day(text: &str) -> Option<u64> {
+    let day = text.split_whitespace().nth(1)?;
+    let n: Vec<u64> = day.split('-').map_while(|p| p.parse().ok()).collect();
+    let [y, m, d] = n[..] else { return None };
+    if !(2026..2100).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Days since 1970: the usual March-based count.
+    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 1 - 719_468;
+    Some(days * 86_400)
+}
+
+/// The clock was set by [`web_time`] in this start.
+static FROM_WEB: AtomicBool = AtomicBool::new(false);
+
+/// The `Date:` line of a web server's answer.
+fn date_line(headers: &str) -> Option<&str> {
+    headers.lines().find_map(|l| {
+        let (name, value) = l.split_once(':')?;
+        name.eq_ignore_ascii_case("date").then(|| value.trim())
+    })
+}
+
+/// The time in a web server's plain answer, for a network that lets no time
+/// server through: the site that the downloads come from, then Debian's
+/// (not every server says its time). No less sure than a time server's
+/// answer, which is not signed either; what is downloaded is checked
+/// against a pinned checksum.
+fn web_time() -> Option<u64> {
+    ["http://github.com/", "http://deb.debian.org/"]
+        .into_iter()
+        .find_map(web_time_of)
+}
+
+fn web_time_of(url: &str) -> Option<u64> {
+    let out = Command::new("curl")
+        .args(["--silent", "--head", "--proto", "=http", "--max-time", "8"])
+        .arg(url)
+        .output()
+        .ok()?;
+    let headers = String::from_utf8_lossy(&out.stdout).into_owned();
+    let out = Command::new("date")
+        .args(["-u", "-d", date_line(&headers)?, "+%s"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// Whether the clock may be moved from `now` to the web's time `web`: only
+/// forward, only when it is off by more than a day (a hardware clock in
+/// local time is [`set_base`]'s work), and not to a time that cannot be.
+fn believable(now: u64, built: u64, web: u64) -> bool {
+    web > now.saturating_add(86_400) && web >= built && web <= built.saturating_add(MAX_AHEAD)
+}
+
+/// Before a download over https: a server's certificate is only good at its
+/// own time, so a clock that is behind refuses every one ("certificate is
+/// not yet valid", field report 0.3.4: an empty hardware clock, and the
+/// network was new). Brings the clock to the day this system was built at
+/// least, asks a time server and waits for it, at most `wait`; then a
+/// web server's own time. The download is tried in any case.
+pub fn ready_for_download(wait: Duration) {
+    if synced() || FROM_WEB.load(Ordering::Relaxed) {
+        return;
+    }
+    let set = |to: u64, why: &str| {
+        // A time server may have answered by now; its time stays.
+        if synced() {
+            return false;
+        }
+        match set_clock(to) {
+            Ok(()) => {
+                eprintln!("alpd: clock: moved up to {why}");
+                true
+            }
+            Err(e) => {
+                eprintln!("alpd: clock: {e}");
+                false
+            }
+        }
+    };
+    let built = fs::read_to_string("/usr/lib/alp/build")
+        .ok()
+        .and_then(|t| build_day(&t));
+    if let Some(day) = built.filter(|day| now() < *day) {
+        set(day, "the day this system was built");
+    }
+    if let Err(e) = sync_now() {
+        eprintln!("alpd: clock: {e}");
+    } else {
+        let start = Instant::now();
+        while start.elapsed() < wait {
+            if synced() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        eprintln!(
+            "alpd: clock: no time server answered in {} s",
+            wait.as_secs()
+        );
+    }
+    let Some(built) = built else { return };
+    if let Some(web) = web_time() {
+        let right = web.abs_diff(now()) < 86_400
+            || (believable(now(), built, web) && set(web, "a web server's time"));
+        FROM_WEB.store(right, Ordering::Relaxed);
+    }
+}
+
+/// What the person reads when curl ended with `code`. The rest is for the log.
+pub fn download_failed(code: Option<i32>, synced: bool) -> &'static str {
+    match code {
+        Some(60) if !synced => {
+            "This computer's clock is not right yet, so the download could not be checked. Leave the computer online for a minute, then try again."
+        }
+        Some(60 | 77) => {
+            "The download site could not be checked, so nothing was installed. Try again, or use another internet connection."
+        }
+        Some(5 | 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56) => {
+            "The download did not get through. Check the internet connection, then try again."
+        }
+        _ => "The download did not work. Please try again.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_build_day_is_the_least_the_clock_may_say() {
+        assert_eq!(build_day("0650152a1b2c 2026-12-24\n"), Some(1_798_070_400));
+        assert_eq!(build_day("0650152a1b2c 2028-02-29"), Some(1_835_395_200));
+        for bad in [
+            "",
+            "abc",
+            "abc 2026-13-01",
+            "abc 1970-01-01",
+            "abc 2026-12",
+            "a x-y-z",
+        ] {
+            assert_eq!(build_day(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_webs_time_only_moves_a_clock_that_is_days_behind() {
+        let head = "HTTP/1.1 301 Moved\r\nserver: x\r\ndate: Thu, 24 Dec 2026 19:30:00 GMT\r\n";
+        assert_eq!(date_line(head), Some("Thu, 24 Dec 2026 19:30:00 GMT"));
+        assert_eq!(date_line("HTTP/1.1 200 OK\r\nx-date: a\r\n"), None);
+        let (built, day) = (1_798_070_400, 86_400);
+        assert!(believable(built, built, built + 40 * day));
+        assert!(!believable(built, built, built + day / 2));
+        assert!(!believable(built + 40 * day, built, built));
+        assert!(!believable(built - 90 * day, built, built - 2 * day));
+        assert!(!believable(built, built, built + MAX_AHEAD + 1));
+    }
+
+    #[test]
+    fn a_failed_download_is_told_in_plain_words() {
+        assert!(download_failed(Some(60), false).contains("clock"));
+        assert!(!download_failed(Some(60), true).contains("clock"));
+        assert!(download_failed(Some(6), false).contains("internet connection"));
+        for c in [None, Some(1), Some(6), Some(22), Some(60), Some(77)] {
+            let t = download_failed(c, false);
+            assert!(!t.contains("curl") && !t.contains('\n') && t.ends_with('.'));
+        }
+    }
 
     #[test]
     fn offsets_are_read_strictly() {

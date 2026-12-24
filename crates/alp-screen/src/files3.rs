@@ -550,7 +550,8 @@ impl FilesUi {
             let text_btn = gtk4::Button::builder()
                 .label(ctx.t("files3.text.hide"))
                 .tooltip_text(ctx.t("files3.text.tip"))
-                .css_classes(["flat", "files-tool"])
+                .css_classes(["flat", "files-tool", "files-pill"])
+                .halign(gtk4::Align::Center)
                 .valign(gtk4::Align::Center)
                 .build();
             let search = gtk4::SearchEntry::builder()
@@ -591,8 +592,11 @@ impl FilesUi {
                 .hexpand(true)
                 .child(&search)
                 .build();
+            // In a holder that can be wider than the box (see `head`).
+            let seg_place = gtk4::Box::builder().build();
+            seg_place.append(&seg);
             for w in [
-                seg.upcast_ref::<gtk4::Widget>(),
+                seg_place.upcast_ref::<gtk4::Widget>(),
                 pane_btn.upcast_ref(),
                 sort.upcast_ref(),
                 kind.upcast_ref(),
@@ -890,11 +894,25 @@ impl FilesUi {
             crumb_row.append(&move_folder);
             let panel = col(6);
             panel.add_css_class("files-panel");
-            // "Hide text" in the title row (demo 0.40).
-            let head = gtk4::Box::builder().spacing(style::px(12)).build();
-            title.set_hexpand(true);
+            // "Hide text" in the title row (demo 0.40), always right above
+            // "Show info" (owner, 2026-12-24): the title is as wide as the
+            // box of three before "Show info", and the button's place is as
+            // wide as "Show info". The space is that of `tools`.
+            let head = gtk4::Box::builder().spacing(style::px(6)).build();
+            let same_width = |a: &gtk4::Widget, b: &gtk4::Widget| {
+                let g = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Horizontal);
+                g.add_widget(a);
+                g.add_widget(b);
+            };
+            same_width(title.upcast_ref(), seg_place.upcast_ref());
+            // Small and round, in the middle over "Show info" (owner,
+            // 2026-12-24).
+            let over_info = gtk4::Box::builder().hexpand(false).build();
+            text_btn.set_hexpand(true);
+            over_info.append(&text_btn);
+            same_width(over_info.upcast_ref(), pane_btn.upcast_ref());
             head.append(&title);
-            head.append(&text_btn);
+            head.append(&over_info);
             panel.append(&head);
             panel.append(&tools);
             let about = gtk4::Box::builder()
@@ -925,12 +943,18 @@ impl FilesUi {
                 about.upcast_ref(),
             ] {
                 right.append(w);
+                // What scrolls has its bar at the right edge of the screen.
+                if *w != *main.upcast_ref::<gtk4::Widget>() {
+                    w.set_margin_end(style::px(24));
+                }
             }
+            pane_scroll.set_margin_end(style::px(24));
             let side = col(2);
             side.set_width_request(style::px(190));
             let side_scroll = style::scroll(&side);
             side_scroll.set_width_request(style::px(190));
             side_scroll.set_hexpand(false);
+            style::no_bar(&side_scroll);
             let both = gtk4::Box::builder()
                 .spacing(style::px(14))
                 .vexpand(true)
@@ -950,6 +974,7 @@ impl FilesUi {
                 .build();
             // Files spreads over the whole window (demo 0.37).
             let window = style::window(&inside, 4000);
+            window.set_margin_end(0);
             window.set_margin_top(style::px(18));
             window.set_margin_bottom(style::px(18));
             page.append(&window);
@@ -1182,6 +1207,8 @@ impl FilesUi {
             if let Some(d) = asking.and_then(|d| d.upgrade()) {
                 d.force_close();
             }
+            // One of its pictures, in its window or in full screen.
+            crate::quicklook::forget();
             self.wipe();
             self.dress();
         }

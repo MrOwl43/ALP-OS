@@ -887,6 +887,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp button.gallery-secret { border: 1.5px solid #b026ff; }
 .secret-band { border: 2px solid #b026ff; border-radius: 12px; padding: 10px; }
 .alp button.files-tool { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; background-color: @a_surf2; color: @a_txt; }
+.alp button.files-tool.files-pill { min-height: 16px; padding: 3px 11px; font-size: 8.8pt; border-radius: 999px; }
 .alp button.files-tool:hover { background-color: @a_hov; }
 .alp button.files-tool:checked { background-color: @a_acc; color: @a_acc_fg; }
 .alp .files-tools dropdown > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn), .alp row .files-tools dropdown > button:not(.help-btn):not(.swatch):not(.flat) { min-height: 22px; padding: 5px 10px; font-weight: 400; font-size: 10.6pt; border-radius: 8px;
@@ -982,6 +983,16 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp .ql button.ql-info-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-height: 0; padding: 5px 12px; border-radius: 8px; background-color: alpha(white, 0.12); color: #ffffff; font-weight: 400; }
 .alp .ql button.ql-info-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: alpha(white, 0.22); }
 .ql-hint { color: #8d909a; font-size: 0.85em; }
+.alp .ql .ql-more > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-width: 30px; min-height: 30px; padding: 0; border-radius: 8px; background-color: alpha(white, 0.12); color: #ffffff; }
+.alp .ql .ql-more > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: alpha(white, 0.22); }
+.ql.full, .ql.full .ql-stage { background-color: #000000; }
+.ql.full .ql-stage { padding: 0; }
+.ql.full .ql-picture { border-radius: 0; }
+.ql.full .ql-text { padding: 90px 80px 24px 80px; }
+.ql.full .ql-bar { background-color: alpha(#1e1f22, 0.78); }
+.ql.full .ql-hint { color: #ffffff; background-color: alpha(#1e1f22, 0.78); padding: 0 14px 8px 14px; }
+.ql.full .ql-nav, .ql.full box { transition: opacity 200ms; }
+.ql.full .calm { opacity: 0; }
 .ql .files-tool { color: #ffffff; }
 .alp .ql button.ql-act:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: alpha(white, 0.14); color: #ffffff; }
 .alp .ql button.ql-act:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: alpha(white, 0.24); }
@@ -1371,22 +1382,96 @@ pub fn window(child: &impl IsA<gtk4::Widget>, width: i32) -> adw::Clamp {
     c
 }
 
+/// The width of a scroll bar that is always drawn ([`scroll`]).
+const BAR: i32 = 18;
+
+/// Lets the pieces of a page stand in a column of at most `width`, while
+/// its scroll bar is at the right edge of the screen (owner, 2026-12-24: on
+/// every full-screen page). `page` holds the pieces one under the other; the
+/// one that scrolls is a scrolled window or a libadwaita page directly in it.
+pub fn edge(page: &gtk4::Box, width: i32) {
+    let column = |w: &gtk4::Widget| {
+        let c = clamp(width);
+        c.set_child(Some(w));
+        c.set_margin_start(px(24));
+        c.set_margin_end(px(24));
+        c
+    };
+    // A libadwaita page draws its bar over its content, [`scroll`] beside it.
+    let mut child = page.first_child();
+    let mut bar = 0;
+    while let Some(w) = child {
+        if w.is::<gtk4::ScrolledWindow>() {
+            bar = BAR;
+        }
+        child = w.next_sibling();
+    }
+    let mut next = page.first_child();
+    while let Some(w) = next {
+        next = w.next_sibling();
+        if w.is::<adw::PreferencesPage>() {
+            continue;
+        }
+        if let Some(sw) = w.downcast_ref::<gtk4::ScrolledWindow>() {
+            let inside = sw.child().map(|c| match c.downcast::<gtk4::Viewport>() {
+                Ok(v) => {
+                    let inner = v.child();
+                    v.set_child(gtk4::Widget::NONE);
+                    inner
+                }
+                Err(c) => Some(c),
+            });
+            if let Some(Some(inner)) = inside {
+                sw.set_child(gtk4::Widget::NONE);
+                sw.set_child(Some(&column(&inner)));
+            }
+            continue;
+        }
+        let before = w.prev_sibling();
+        page.remove(&w);
+        let c = column(&w);
+        // In line with what scrolls.
+        c.set_margin_end(px(24 + bar));
+        // A hidden piece leaves no gap.
+        w.bind_property("visible", &c, "visible")
+            .sync_create()
+            .build();
+        page.insert_child_after(&c, before.as_ref());
+    }
+}
+
+/// A list at the left side of a page: it scrolls without a bar of its own,
+/// which would stand in the middle of the screen.
+pub fn no_bar(list: &gtk4::ScrolledWindow) {
+    list.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::External);
+}
+
+/// Gives a libadwaita page's column another width (its own is 600), and
+/// leaves `right` pixels between the column and the scroll bar.
+pub fn widen_beside(page: &adw::PreferencesPage, width: i32, right: i32) {
+    widen(page, width);
+    if let Some(c) = column_of(page.upcast_ref()) {
+        c.set_margin_end(px(right));
+    }
+}
+
+fn column_of(w: &gtk4::Widget) -> Option<adw::Clamp> {
+    if let Some(c) = w.downcast_ref::<adw::Clamp>() {
+        return Some(c.clone());
+    }
+    let mut c = w.first_child();
+    while let Some(x) = c {
+        if let Some(f) = column_of(&x) {
+            return Some(f);
+        }
+        c = x.next_sibling();
+    }
+    None
+}
+
 /// Gives a libadwaita page's column another width (its own is 600).
 pub fn widen(page: &adw::PreferencesPage, width: i32) {
-    fn find(w: &gtk4::Widget) -> Option<adw::Clamp> {
-        if let Some(c) = w.downcast_ref::<adw::Clamp>() {
-            return Some(c.clone());
-        }
-        let mut c = w.first_child();
-        while let Some(x) = c {
-            if let Some(f) = find(&x) {
-                return Some(f);
-            }
-            c = x.next_sibling();
-        }
-        None
-    }
-    let Some(c) = find(page.upcast_ref()) else {
+    let Some(c) = column_of(page.upcast_ref()) else {
         return;
     };
     c.set_unit(adw::LengthUnit::Px);
@@ -2393,51 +2478,30 @@ pub fn panel(children: &[&gtk4::Widget], width: i32) -> adw::Clamp {
     c
 }
 
-/// Room for the focus ring (3 px, 2 px away) at the edge of a page that
-/// scrolls: a scrolled window cuts off what is drawn outside it.
-const RING: i32 = 6;
-
 /// Like [`panel`], but the page scrolls only `children`; `footer` (the main
 /// button or the buttons row) stays in the bottom bar, always in view.
 pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i32) -> gtk4::Box {
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(px(12))
-        .margin_top(px(RING))
-        .margin_bottom(px(RING))
-        .margin_start(px(RING))
-        .margin_end(px(RING))
+        .css_classes(["panel"])
         .build();
     for c in children {
         content.append(*c);
     }
-    let scrolled = gtk4::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk4::PolicyType::Never)
-        .propagate_natural_height(true)
-        // A bar that is always drawn: a cut page must show that it goes on
-        // (UX gate pass 8), not only on hover.
-        .overlay_scrolling(false)
-        .child(&content)
-        .vexpand(true)
-        .build();
-    let card = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(px(12))
-        .css_classes(["panel"])
-        .build();
-    card.append(&scrolled);
-    let c = clamp(width + 2 * RING);
-    c.set_child(Some(&card));
+    let c = clamp(width);
+    c.set_child(Some(&content));
     c.set_valign(gtk4::Align::Center);
-    c.set_vexpand(true);
-    c.set_margin_top(px(12 - RING));
-    c.set_margin_bottom(px(12 - RING));
-    c.set_margin_start(px(24 - RING));
-    c.set_margin_end(px(24 - RING));
+    c.set_margin_top(px(6));
+    c.set_margin_bottom(px(6));
+    c.set_margin_start(px(24));
+    c.set_margin_end(px(24));
+    // The bar is at the right edge of the screen, always drawn: a cut page
+    // must show that it goes on (UX gate pass 8), not only on hover.
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    page.append(&c);
+    page.append(&scroll(&c));
     page.append(&foot_bar(footer));
     page
 }

@@ -10,6 +10,10 @@ what the owner still tests, open items), then `docs/plans/0.3-boot-next.md` (nex
 - What is in, what waits for a demo and what stays out: `docs/plans/0.3-second-developer-merge.md`.
 - Only unit tests, the screen smoke test and an image build ran; no VM test. **Before a release, on a real photo
   service:** import, bin, empty the bin: only that file may go (VERIFY list in ADR 0070).
+- Every phone has its own gallery password (ADR 0073, T-PHONEPW-01): not yet tried with a real photo service or phone.
+- "Reverse scroll direction" now works everywhere (ADR 0074, T-SCROLL-01): not yet tried with a real touchpad or mouse.
+- Next (0.3.7, demo first): photos without a phone model go under the phone that sent them, with the name of the folder
+  they came from; what cannot be placed goes to "Other files", where each can be moved to a device.
 - Open: no test covers a power cut in the first database start, or going on with one disk; T-LIVE-05 and 06 have not run
   in CI yet.
 

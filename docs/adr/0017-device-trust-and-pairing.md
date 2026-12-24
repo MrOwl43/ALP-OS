@@ -123,17 +123,9 @@ password to show, and setup never showed it again.
   only the phone that used the single-use token has, and only after the
   person compared the code and approved. Today's app ignores it and asks for
   the password, which both the screen and Settings show after the approval.
-- **There is one phone password for the family account, not one per phone.**
-  Each phone has its own certificate and its own photo-service session.
-  Removing a phone ends those two; the password stays.
+- **Every phone has a password of its own** since 2026-12-24 (ADR 0073; before, one for all).
 - **The answer can be read again for 5 minutes** after the approval (a phone may
   lose the first one), from alpd's memory only. Removing the phone ends it at
   once: the status is then `unknown`. So the phone socket now hands out a
   password, not only certificates.
-- **What a wrong approval costs.** Before this change a phone approved by
-  mistake got a certificate, which removing it takes back. Now it also gets the
-  phone password, and that does not change when the phone is removed. With "Only
-  paired phones" off (the default), someone who kept it can still sign in from
-  the home network. Nothing in the product changes the phone password today; an
-  action that makes a new one and signs all phones out is the owner's decision
-  (open, 2026-12-23).
+- **What a wrong approval costs.** Removing the phone takes back its certificate, its password and its sign-ins (ADR 0073).
