@@ -21,13 +21,14 @@ ConditionPathExists=/run/alp/ml.env
 Type=simple
 User=alp-ml
 Group=alp-ml
-# alpd writes ALP_ML_RATING (the box's hardware rating, ADR 0050) here when
-# smart search is turned on; no file, no start.
+# alpd writes ALP_ML_MODEL here when smart search is turned on, the model it
+# also gives the photo service; no file, no start. This server cannot choose
+# it itself: it does not see how much memory there is (ProcSubset= below).
 EnvironmentFile=/run/alp/ml.env
 # Set while a graphics card looks at the photos (ADR 0060): alpd adds
 # /usr/lib/alp/gpu/nvidia.conf or amd.conf to this unit then.
 Environment=ALP_ML_CARD_ARGS=
-ExecStart=/usr/bin/alp-ml serve --rating ${ALP_ML_RATING} --threads 1 --idle-minutes 10 $ALP_ML_CARD_ARGS
+ExecStart=/usr/bin/alp-ml serve --model ${ALP_ML_MODEL} --threads 1 --idle-minutes 10 $ALP_ML_CARD_ARGS
 Restart=on-failure
 RestartSec=30
 

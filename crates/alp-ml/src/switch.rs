@@ -87,10 +87,15 @@ pub enum Plan {
     Steps(Vec<Step>),
 }
 
-/// The text of [`ENV_PATH`].
+/// The text of [`ENV_PATH`]. The server is told the model instead of
+/// choosing it again: its unit hides `/proc/meminfo`, so it could not (field
+/// report 0.3.4), and it must be the one the photo service asks for.
 #[must_use]
-pub fn env_file(rating: u8) -> String {
-    format!("ALP_ML_RATING={rating}\n")
+pub fn env_file(rating: u8, model: &Spec) -> String {
+    format!(
+        "ALP_ML_RATING={rating}\nALP_ML_MODEL={}\n",
+        model.immich_name
+    )
 }
 
 /// Turning on. `model` is `models::for_box(rating, memory)`; `last_model`
@@ -111,7 +116,7 @@ pub fn plan_on(
     let all = last_model.is_some_and(|l| l != m.immich_name);
     Plan::Steps(vec![
         Step::Remember,
-        Step::WriteEnv(env_file(rating)),
+        Step::WriteEnv(env_file(rating, m)),
         Step::StartServer,
         Step::PhotoSettings { on: true },
         Step::RestartPhotoService,
@@ -204,7 +209,9 @@ mod tests {
             s.last(),
             Some(&Step::RememberModel(SMALL.immich_name.into()))
         );
-        assert!(s.contains(&Step::WriteEnv("ALP_ML_RATING=5\n".into())));
+        assert!(s.contains(&Step::WriteEnv(
+            "ALP_ML_RATING=5\nALP_ML_MODEL=ViT-B-16-SigLIP2__webli\n".into()
+        )));
     }
 
     #[test]

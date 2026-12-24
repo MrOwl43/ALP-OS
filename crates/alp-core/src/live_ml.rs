@@ -108,6 +108,8 @@ pub trait Sys: Send + Sync {
     fn start_server(&self) -> bool;
     fn stop_server(&self);
     fn ping(&self) -> bool;
+    /// The model server answers (after its start).
+    fn wait_server_ready(&self) -> bool;
     fn restart_photos(&self) -> bool;
     fn index(&self, all: bool) -> Result<(), String>;
     fn indexing(&self) -> Option<bool>;
@@ -156,6 +158,16 @@ impl Sys for Real {
     fn ping(&self) -> bool {
         http::request_within(2, ADDR, "GET", "/ping", &[], None)
             .is_ok_and(|r| r.status == 200 && r.body.starts_with(b"pong"))
+    }
+    fn wait_server_ready(&self) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(60) {
+            if self.ping() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        false
     }
     fn restart_photos(&self) -> bool {
         immich::restart_server()
@@ -646,6 +658,11 @@ pub fn run_on(
                 if !sys.start_server() {
                     return Err("the model server was not started".into());
                 }
+                // Started is not running: one that ends at once was taken
+                // for a success, and every search failed (field report 0.3.4).
+                if !sys.wait_server_ready() {
+                    return Err("the model server does not answer".into());
+                }
             }
             Step::PhotoSettings { on } => {
                 changed = settings_new(sys, on.then_some(model))?;
@@ -807,6 +824,8 @@ mod tests {
         log: Mutex<Vec<String>>,
         index_fails: AtomicBool,
         restoring: AtomicBool,
+        /// The model server starts and ends at once.
+        server_dies: AtomicBool,
     }
 
     impl Fake {
@@ -861,6 +880,9 @@ mod tests {
         }
         fn ping(&self) -> bool {
             self.server_active()
+        }
+        fn wait_server_ready(&self) -> bool {
+            !self.server_dies.load(Ordering::SeqCst)
         }
         fn restart_photos(&self) -> bool {
             self.did("restart");
@@ -933,7 +955,10 @@ mod tests {
         let f = Fake::new(true);
         assert_eq!(run_on(f.as_ref(), 5, &SMALL, &NoGate), Ok(Outcome::Done));
         assert_eq!(f.log(), ["start", "restart", "index new"]);
-        assert_eq!(f.read(ENV_PATH).unwrap(), "ALP_ML_RATING=5\n");
+        assert_eq!(
+            f.read(ENV_PATH).unwrap(),
+            "ALP_ML_RATING=5\nALP_ML_MODEL=ViT-B-16-SigLIP2__webli\n"
+        );
         assert!(f.has(ENABLED_PATH));
         assert_eq!(f.read(MODEL_PATH).unwrap().trim(), SMALL.immich_name);
         let s = settings(&f);
@@ -951,6 +976,22 @@ mod tests {
         lock(&f.log).clear();
         run_on(f.as_ref(), 8, &MEDIUM, &NoGate).unwrap();
         assert_eq!(f.log(), ["start", "restart", "index all"]);
+    }
+
+    /// Field report 0.3.4: the server ended at once, and "on" was a success.
+    #[test]
+    fn a_server_that_does_not_answer_is_a_failure() {
+        let f = Fake::new(true);
+        f.server_dies.store(true, Ordering::SeqCst);
+        assert!(run_on(f.as_ref(), 5, &SMALL, &NoGate).is_err());
+        // The photo service is not told to use it.
+        assert_eq!(f.log(), ["start"]);
+        assert!(!f.has(immich::SETTINGS) && !f.has(MODEL_PATH));
+        // What the unit hands over is what the server takes: it cannot read
+        // the memory there to choose by itself.
+        let unit = include_str!("../../../image/ml/alp-ml.service");
+        assert!(unit.contains("ProcSubset=pid") && unit.contains("--model ${ALP_ML_MODEL}"));
+        assert!(!unit.contains("--rating"));
     }
 
     #[test]

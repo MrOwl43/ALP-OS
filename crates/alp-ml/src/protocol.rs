@@ -181,15 +181,25 @@ fn predict(req: &Request, engine: &mut dyn Engine) -> Answer {
     }
 }
 
+fn path(req: &Request) -> &str {
+    req.path.split('?').next().unwrap_or("")
+}
+
+/// The answer to `/ping`, which needs no model; `None` for the rest.
+pub fn ping(req: &Request) -> Option<Answer> {
+    (matches!(req.method.as_str(), "GET" | "HEAD") && path(req) == "/ping").then(|| Answer {
+        status: 200,
+        content_type: "text/plain; charset=utf-8",
+        body: b"pong".to_vec(),
+    })
+}
+
 /// Answers one request.
 pub fn handle(req: &Request, engine: &mut dyn Engine) -> Answer {
-    let path = req.path.split('?').next().unwrap_or("");
-    match (req.method.as_str(), path) {
-        ("GET" | "HEAD", "/ping") => Answer {
-            status: 200,
-            content_type: "text/plain; charset=utf-8",
-            body: b"pong".to_vec(),
-        },
+    if let Some(a) = ping(req) {
+        return a;
+    }
+    match (req.method.as_str(), path(req)) {
         ("GET", "/") => json(
             200,
             &serde_json::json!({ "message": "ALP-OS smart search" }),

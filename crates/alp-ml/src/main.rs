@@ -2,7 +2,8 @@
 //! `alp-ml`: the smart search model server (ADR 0056).
 //!
 //! alp-ml serve [--listen ADDR] [--models DIR] [--runtime LIB] [--threads N]
-//!              [--idle-minutes N] [--rating N] [--memory-bytes N]
+//!              [--idle-minutes N] [--model NAME | --rating N]
+//!              [--memory-bytes N]
 //!              [--card-models DIR] [--card-status FILE] [--photo-prompt]
 //! alp-ml card-check --card-models DIR [--runtime LIB] [--models DIR]
 //!              [--threads N] [--rating N] [--memory-bytes N]
@@ -18,7 +19,9 @@
 //! hardware rating, ADR 0050) picks the model: none below 4, small for 4
 //! to 6, medium for 7 and up, stepped down when the memory (MemTotal, or
 //! `--memory-bytes`) cannot hold it (ADR 0056). Without `--rating`, the
-//! small model is used.
+//! small model is used. `--model` names it instead (the photo service's
+//! name): alpd has chosen already, and in its unit `serve` cannot read
+//! the memory.
 //! `--card-models` looks at photos on the graphics card (ADR 0060), with
 //! the runtime that can (`--runtime`); `card-check` runs the model once on
 //! the card and on the processor and prints what it found as JSON.
@@ -45,6 +48,7 @@ struct Args {
     /// Wrap short searches in "a photo of ..." (alp_ml::prompt).
     photo_prompt: bool,
     rating: Option<u8>,
+    model: Option<Spec>,
     memory: Option<u64>,
     url: String,
     card_models: Option<PathBuf>,
@@ -68,6 +72,7 @@ fn parse() -> Result<Args, String> {
         idle_minutes: 10,
         photo_prompt: false,
         rating: None,
+        model: None,
         memory: None,
         url: immich_config::DEFAULT_URL.to_string(),
         card_models: None,
@@ -94,6 +99,11 @@ fn parse() -> Result<Args, String> {
                 }
                 a.rating = Some(r);
             }
+            "--model" => {
+                let name = val("--model")?;
+                a.model =
+                    Some(models::by_immich_name(&name).ok_or(format!("unknown model {name}"))?);
+            }
             "--memory-bytes" => {
                 a.memory = Some(
                     val("--memory-bytes")?
@@ -113,6 +123,9 @@ fn parse() -> Result<Args, String> {
 
 /// The model for the box, or None when the rating or the memory is too low.
 fn chosen(a: &Args) -> Result<Option<Spec>, String> {
+    if a.model.is_some() {
+        return Ok(a.model);
+    }
     let Some(r) = a.rating else {
         return Ok(Some(models::SMALL));
     };
