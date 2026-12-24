@@ -107,6 +107,18 @@ during a replacement; new is then the disk that goes.
 9. **The last opening is asked for until it came:** also when a job or an open file was in its way. One that does not make
    the archive writable is tried once an hour.
 
+## Third addendum: going on without the newest files (2026-12-24)
+
+The owner: when new dies before good was repaired, the archive may be used normally again, "yes, with a warning".
+
+1. **Only for the disk with the newest files, and only while it is gone.** A second disk is joining or a broken one is
+   being replaced, only new is missing, and good is older or that cannot be told. With new connected, good is repaired
+   from it instead.
+2. **The person says so:** `accept_loss` in `POST archive/disk/alone`, with the password. The screen says first that the
+   newest photos are lost, that this cannot be undone, and that connecting new and restarting loses nothing.
+3. **New is never asked again:** the record says `out` from the start, so new is not waited for, compared or repaired
+   from, also when it comes back. The note about the repair is deleted. The rest is the way of the second addendum.
+
 ## Limits
 
 - **Good works hard:** everything on it is read and written once. If it fails meanwhile, old is the last rescue.
@@ -122,8 +134,10 @@ during a replacement; new is then the disk that goes.
   6.12). Why is not proven; T-MIRROR-02 prints what the kernel says.
 - A write that only reached the log (`fsync`) in the seconds between a drop and a power cut does not raise the
   generation: both disks look the same, and btrfs takes the first one's log.
-- **Good missed something and new dies before it was repaired:** the archive opens to look only, from good, and nothing
-  leads out of that yet. Lost is what was written after good dropped out; a way out is for the owner to decide.
+- **Good missed something and new dies before it was repaired:** the archive opens to look only, from good, until the
+  person gives up what was written after good dropped out (third addendum).
+- A mirror whose left disk misses the newest files (`older_copy`) still has no such way out: the other disk may only be
+  unplugged. Not asked yet.
 - If the system disk is lost during a replacement, the archive opens to look only on the new system. The same while it
   gets ready for one disk: until the end the archive itself still says that it has two.
 - Going on alone on an almost full disk waits until files are deleted. New photos are saved meanwhile, with one copy.
@@ -141,5 +155,6 @@ during a replacement; new is then the disk that goes.
   power cuts, a new disk that dies half way and another one after it, a damaged file on good, and an encrypted mirror.
   Going on alone: each disk lost in turn with the old one connected again, random power cuts, an almost full archive,
   a replacement that fails, an encrypted mirror, and a new disk added after it.
+  Good that missed files goes on alone with everything from before.
 - `tests/vm/t-mirror-02.sh` (CI group `installed-g`): the whole way through the API.
 - Not proven: real disks and cables, terabytes, kernel 6.12 outside CI.

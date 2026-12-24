@@ -9541,6 +9541,12 @@ mod tests {
             let said = call(&l, "POST", "archive/disk/alone", &b);
             assert_eq!(key(&said).1, Some(why));
         }
+        // Also with the newest photos given up: only a disk that is gone.
+        let b = json!({"password": "right password", "lost": "u", "accept_loss": true});
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/alone", &b.to_string())).1,
+            Some("disk_add.disks_changed")
+        );
         assert_eq!(call(&l, "GET", "archive/disk/alone", "").0, 405);
         assert!(lock(&l.archive_job).is_none(), "no job was started");
         let locked = Live::new(chain::Store::new(

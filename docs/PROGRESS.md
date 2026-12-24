@@ -16,7 +16,8 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 - T-SCREEN-04 failed now and then ("A: the state says encrypted"): the test asked before the archive was finished; it
   waits now.
 - T-LIVE-04 failed on its first run in CI: it asked for an encrypted archive on a disk with the user's own files, refused
-  since 2026-12-12. The test is changed; T-LIVE-05 and 06 have not run in CI yet.
+  since 2026-12-12. The test is changed. Its second run failed because the runner
+  stopped the VM while it was restarting (test changed); T-LIVE-05 and 06 have not run in CI yet.
 - Open: audit findings 15-20 wait for the owner; 16 must be fixed before a screen offers "Forget".
 
 ## 0.3 with the audit fixes (2026-12-23, branch M/combined-0.3)
@@ -39,7 +40,9 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   test for it yet: wanted before a release.
 - Fixed 2026-12-23: smart search restarted the photo service while a gallery restore ran, so the restore hung
   (T-IMMICH-03 round 3).
-- Open for the owner: a first disk that missed files, then the new disk dies: today the archive only opens to look.
+- Owner's decision 2026-12-24: a first disk that missed files, then the new disk dies: the archive may go on, with a
+  warning. Built (ADR 0068, third addendum); no VM test. Still look-only: a normal mirror whose left disk is older.
+- Saying "No" to "Bring your old gallery back?" now warns first that it cannot be undone (screen and web page).
 - Merged main (5fcf8227, new screens) on 2026-12-24. On main T-SCREEN-01 fails: systemd's `WatchdogSec=` killed a healthy
   screen every 45 s (its messages come from the session scope, not the unit). Here alp-screen ends itself when frozen
   (`refresh.rs`); no test freezes a running screen yet. Main's ADR 0063 (gallery trash) is now ADR 0069.

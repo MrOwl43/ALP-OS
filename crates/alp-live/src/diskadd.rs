@@ -1048,6 +1048,51 @@ pub fn alone(part: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The new disk, when it is gone and the newest files are, or may be, only on
+/// it: the person may give those up and go on with the first one ([`lose`]).
+pub fn lose_part_now() -> Option<String> {
+    let rec = pool::record().filter(|_| archive::is_open())?;
+    let first = repair::holds(&rec, rec.members.first()?);
+    losing(&rec, &pool::missing_members(&rec), first)
+}
+
+/// `first`: what the first disk has; with everything on it, [`leave`] and
+/// [`alone`] do it. Not while the new disk works: its files are copied to the
+/// first one then.
+fn losing(rec: &Record, missing: &[String], first: Holds) -> Option<String> {
+    let new = rec.members.get(1).filter(|_| rec.only_first())?;
+    (rec.lost == 0 && missing == [new.clone()] && first != Holds::Newest).then(|| new.clone())
+}
+
+/// The record without the new disk, which is never asked again: the person
+/// gave up what only that one has (pure).
+fn given_up(rec: &Record) -> Record {
+    let mut one = going_alone(rec, 1);
+    if let Some(a) = one.adding.as_mut() {
+        a.out = true;
+    }
+    one
+}
+
+/// [`alone`] without the new disk `part`, though the first one may miss the
+/// newest files. Those are lost, also when the new disk comes back.
+pub fn lose(part: &str) -> Result<(), String> {
+    let mut watch = lock(&WATCH);
+    let rec = pool::record().ok_or("no archive")?;
+    if lose_part_now().as_deref() != Some(part) {
+        return Err("the hard disks changed; nothing was changed".into());
+    }
+    let new = given_up(&rec);
+    pool::save_record(&new)?;
+    // There is nothing to repair from any more. [`finish`] does it again.
+    if let Err(e) = repair::forget() {
+        eprintln!("alpd: second disk: {e}");
+    }
+    forget(&mut watch, Work::stopped);
+    event(&new, "alone");
+    Ok(())
+}
+
 /// Did the opening after [`leave`] or [`alone`] go on without the other disk?
 pub fn left() -> Result<(), String> {
     match pool::record() {
@@ -1664,6 +1709,7 @@ pub fn json(rec: Option<&Record>) -> Value {
         (AddStep::Alone, _) => ("alone", s.why),
         (_, state) => (state, s.why),
     };
+    let lose = lose_part_now();
     json!({
         "state": state,
         "why": why,
@@ -1673,7 +1719,10 @@ pub fn json(rec: Option<&Record>) -> Value {
         "seconds_left": s.left,
         "disk": a.name,
         "first": rec.name(0),
-        "can_leave": a.step == AddStep::Copy && !behind,
+        "can_leave": a.step == AddStep::Copy && !behind && lose.is_none(),
+        // The new disk's partition, when the person may go on without it and
+        // lose what only it has.
+        "lose": lose,
         // The broken disk this one takes the place of, and whether another
         // one can be chosen instead of it.
         "replaces": a.replaces.as_ref().filter(|_| a.step == AddStep::Replace),
@@ -1721,6 +1770,52 @@ mod tests {
         assert!(stands_still(true, || Err(FIRST_BEHIND)));
         assert!(!stands_still(true, || Err(NOT_KNOWN)));
         assert!(!stands_still(false, || Err(FIRST_BEHIND)));
+    }
+
+    /// Going on without the newest files: only when the disk that has them is
+    /// gone, and then that disk is never asked again.
+    #[test]
+    fn the_newest_files_are_given_up_only_with_the_disk_that_is_gone() {
+        for (step, replaces) in [
+            (AddStep::Copy, None),
+            (AddStep::Replace, Some("Broken".to_string())),
+        ] {
+            let mut rec = one_disk();
+            let first = rec.members[0].clone();
+            rec.members.push("new".into());
+            rec.names = vec!["Old".into(), "New".into()];
+            rec.adding = Some(Adding {
+                part: "new".into(),
+                name: "New".into(),
+                step,
+                missed: false,
+                replaces,
+                out: false,
+            });
+            let new = ["new".to_string()];
+            for lacks in [Holds::Older, Holds::Unknown] {
+                assert_eq!(losing(&rec, &new, lacks).as_deref(), Some("new"));
+                // Connected, or it is the first one that is gone.
+                assert_eq!(losing(&rec, &[], lacks), None);
+                assert_eq!(losing(&rec, std::slice::from_ref(&first), lacks), None);
+                let both = [first.clone(), "new".into()];
+                assert_eq!(losing(&rec, &both, lacks), None);
+            }
+            assert_eq!(losing(&rec, &new, Holds::Newest), None);
+            let mut look_only = rec.clone();
+            look_only.lost = 1;
+            assert_eq!(losing(&look_only, &new, Holds::Older), None);
+            let mut checking = rec.clone();
+            checking.adding.as_mut().unwrap().step = AddStep::Check;
+            assert_eq!(losing(&checking, &new, Holds::Older), None);
+
+            let one = given_up(&rec);
+            assert_eq!(one.members, [first]);
+            assert!(at(&one, AddStep::Alone) && one.still_two().is_none());
+            let read = Record::from_toml(&one.to_toml()).unwrap();
+            assert_eq!(read, one);
+            assert!(read.still_two().is_none());
+        }
     }
 
     /// Either disk of a mirror can be the lost one, or the new disk of a

@@ -237,7 +237,7 @@ impl AddDisk {
         self.refused.set_visible(why.is_some());
         self.why.set(&why.unwrap_or_default());
         self.name_offer(view::replaces(&w["archive"]));
-        let lost = view::alone(w);
+        let lost = view::alone(&self.ctx.texts, w);
         self.alone_row.set_visible(lost.is_some());
         self.alone.set_visible(lost.is_some());
         *self.lost.borrow_mut() = lost;
@@ -322,10 +322,9 @@ impl AddDisk {
 
     /// "Go on with one hard disk for now".
     fn go_alone(self: &Rc<Self>, from: &gtk4::Button) {
-        let Some((old, body)) = self.lost.borrow().clone() else {
+        let Some((said, body)) = self.lost.borrow().clone() else {
             return;
         };
-        let said = self.ctx.fill("alone.q", &[("old", &old)]);
         self.ask(from, "alone.go", &said, "live/archive/disk/alone", body);
     }
 

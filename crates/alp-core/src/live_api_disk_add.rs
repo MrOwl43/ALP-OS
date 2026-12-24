@@ -13,7 +13,7 @@
 //! - `POST archive/disk/add/retry`: try again now after a problem;
 //! - `POST archive/disk/add/leave {password}`: the job `disk.leave`, back to
 //!   one disk. Nothing is erased;
-//! - `POST archive/disk/alone {password, lost}`: the job `disk.alone`, on with
+//! - `POST archive/disk/alone {password, lost, accept_loss?}`: the job `disk.alone`, on with
 //!   the good disk of a mirror alone (ADR 0068). `lost` is the disk that goes,
 //!   as `state.archive.replaces_part` named it. Nothing is erased.
 //!
@@ -207,7 +207,7 @@ pub(super) fn missing_fail(
             Fail::new(
                 "disk_add.away",
                 format!(
-                    "The new hard disk is not connected, or cannot be read: {}. The newest photos are only on it. The others can be viewed, but new photos are not saved. Check its cable and restart ALP-OS. Do not erase it.",
+                    "The new hard disk is not connected, or cannot be read: {}. The newest photos are only on it. The others can be viewed, but new photos are not saved. Check its cable and restart ALP-OS. Do not erase it. If it is broken for good, you can go on without those photos in Settings > Backup Disk.",
                     a.name
                 ),
             )
@@ -250,7 +250,7 @@ pub(super) fn alert_of(adding: &Value) -> Option<Value> {
             let first = adding["first"].as_str().unwrap_or("the other hard disk");
             let newest = format!("{first} dropped out for a while, so the newest photos are only on {disk}.");
             let (level, then) = match why {
-                Some("away") => ("now", "Connect both hard disks: ALP-OS then copies them."),
+                Some("away") => ("now", "Connect both hard disks: ALP-OS then copies them. If the new one is broken for good, you can go on without those photos in Settings > Backup Disk."),
                 Some("failed") => ("now", "They could not be copied to it. Save your most important files somewhere else, check its cable, then try again in Settings > Backup Disk."),
                 _ => ("action", "They are copied to it now. Keep both hard disks connected."),
             };
@@ -587,13 +587,21 @@ impl Live {
     pub(super) fn disk_alone(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let pw = password_field(req)?;
         self.check_password(&pw)?;
-        if let Some(why) = diskadd::refusal_now() {
+        let b = body(req)?;
+        // The newest photos are only on the disk that is gone, and the person
+        // said that they may be lost.
+        let accept = b.get("accept_loss").and_then(Value::as_bool) == Some(true);
+        if let Some(why) = diskadd::refusal_now().filter(|_| !accept) {
             return Err(refused(why));
         }
-        let b = body(req)?;
         let lost = field(&b, "lost")?.as_str().unwrap_or("").to_string();
-        // Another disk may have broken since the screen asked.
-        if diskadd::replaces_part_now().is_none_or(|p| p != lost) {
+        let now = if accept {
+            diskadd::lose_part_now()
+        } else {
+            diskadd::replaces_part_now()
+        };
+        // Another disk may have broken since the screen asked, or come back.
+        if now.is_none_or(|p| p != lost) {
             return Err(Fail::new(
                 "disk_add.disks_changed",
                 "The hard disks of your ALP-Archive changed meanwhile. Nothing was done. Please look at them again.",
@@ -601,7 +609,11 @@ impl Live {
         }
         self.disk_add_free()?;
         self.to_one_disk(ALONE, "Going on with one hard disk…", move || {
-            diskadd::alone(&lost)?;
+            if accept {
+                diskadd::lose(&lost)?;
+            } else {
+                diskadd::alone(&lost)?;
+            }
             diskadd::reopen();
             diskadd::left()?;
             if archive::is_open() && !pool::is_degraded() {

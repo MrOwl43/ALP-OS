@@ -1632,7 +1632,8 @@ fn sh_key(lab: &Lab, dev: &str, key: &alp_crypto::keys::PoolKey) {
 /// on a file system that is full), and files are saved meanwhile: only the
 /// new disk has them. Repaired as `alp-pool-check@` does it while files are
 /// copied, stopped half way and gone on with, it alone has every file again;
-/// without the repair it does not (`alp_live::repair`).
+/// without the repair it does not (`alp_live::repair`), but it can go on
+/// alone with everything from before (`alp_live::diskadd::lose`).
 #[test]
 #[ignore = "needs root, btrfs and loop devices; see the top of the file"]
 fn the_good_disk_misses_files_and_gets_them_back() {
@@ -1689,6 +1690,8 @@ fn the_good_disk_misses_files_and_gets_them_back() {
             );
         }
         grow::clear_errors(&lab.mnt, r).unwrap();
+        sh("btrfs", &["filesystem", "sync", &lab.mnt]);
+        let before = lab.sums();
 
         let fill = format!(
             "dd if=/dev/zero of={place}/fill bs=1M; sync -f {place}; \
@@ -1722,6 +1725,16 @@ fn the_good_disk_misses_files_and_gets_them_back() {
         eprintln!("{way:?}: {missed} errors; alone, not repaired: {how:?}");
         assert!(!whole, "{way:?}: nothing was missing");
         sh_may("umount", &[&lab.mnt]);
+        // The new disk never comes back, and the person gives those files up:
+        // everything from before is there, and it ends as a normal archive.
+        pool::open_without(&c, None, &lab.mnt, r).unwrap();
+        lab.write("after", 4);
+        let kept = lab.sums();
+        lab.check(&before, "given up only what the new disk had");
+        assert!(alone_to_the_end(&lab, &c));
+        lab.close();
+        normal_one_disk(&lab, &c, &kept, r);
+        lab.close();
         lab.detach(&c);
         fs::remove_file(&copy).unwrap();
 

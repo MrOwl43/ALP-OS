@@ -28,16 +28,38 @@ pub fn replaces(v: &Value) -> Option<String> {
     v["replaces"].as_str().map(str::to_string)
 }
 
-/// "Go on with one hard disk": the disk that goes, by name, and what alpd
-/// wants to hear with the password. `None`: no disk is lost.
-pub fn alone(w: &Value) -> Option<(String, Value)> {
-    let lost = w["archive"]["replaces_part"].as_str()?;
-    Some((replaces(&w["archive"])?, json!({ "lost": lost })))
+/// "Go on with one hard disk": what it means, and what alpd wants to hear
+/// with the password. `None`: no disk is lost.
+pub fn alone(t: &Texts, w: &Value) -> Option<(String, Value)> {
+    let a = &w["archive"];
+    if let Some((new, lost)) = loses(w) {
+        let said = [
+            t.fill("alone.lose.q", &[("old", new)]),
+            t.fill("alone.q", &[("old", new)]),
+        ];
+        return Some((
+            said.join("\n\n"),
+            json!({ "lost": lost, "accept_loss": true }),
+        ));
+    }
+    let lost = a["replaces_part"].as_str()?;
+    let said = t.fill("alone.q", &[("old", &replaces(a)?)]);
+    Some((said, json!({ "lost": lost })))
+}
+
+/// The new disk is gone, and going on without it loses the newest photos:
+/// its name and its partition.
+fn loses(w: &Value) -> Option<(&str, &str)> {
+    let a = &w["archive"]["adding"];
+    Some((a["disk"].as_str()?, a["lose"].as_str()?))
 }
 
 /// Why a broken disk cannot be replaced, and what to do: these have no other
 /// place to be said, as the button is not there.
 pub fn refusal_note(t: &Texts, w: &Value) -> Option<String> {
+    if let Some((new, _)) = loses(w) {
+        return Some(t.fill("alone.lose.d", &[("disk", new)]));
+    }
     let why = w["archive"]["add_disk_refused"].as_str()?;
     matches!(why, "connected_again" | "older_copy" | "copy_unknown")
         .then(|| t.err(&format!("disk_add.{why}"), ""))
@@ -432,18 +454,44 @@ mod tests {
     #[test]
     fn going_on_with_one_disk_says_what_it_means() {
         let w = json!({"archive": {"replaces": "Old disk", "replaces_part": "u-1"}});
-        let (old, body) = alone(&w).unwrap();
+        let (said, body) = alone(&texts(), &w).unwrap();
         assert_eq!(body, json!({"lost": "u-1"}));
-        let said = texts().fill("alone.q", &[("old", &old)]);
         for part in ["only one copy", "Old disk cannot come back", "is deleted"] {
             assert!(said.contains(part), "{part}: {said}");
         }
-        assert!(!said.contains("safe"), "{said}");
+        assert!(
+            !said.contains("safe") && !said.contains("cannot be undone"),
+            "{said}"
+        );
         for no in [
             json!({"replaces": null, "replaces_part": null}),
             json!({"replaces": "x"}),
         ] {
-            assert!(alone(&json!({ "archive": no })).is_none());
+            assert!(alone(&texts(), &json!({ "archive": no })).is_none());
+        }
+    }
+
+    #[test]
+    fn going_on_without_the_newest_photos_is_said_first() {
+        let t = texts();
+        let w = json!({"archive": {
+            "add_disk_refused": "older_copy", "replaces": null, "replaces_part": null,
+            "adding": {"state": "repairing", "why": "away", "disk": "New disk", "lose": "u-2"},
+        }});
+        let (said, body) = alone(&t, &w).unwrap();
+        assert_eq!(body, json!({"lost": "u-2", "accept_loss": true}));
+        assert!(said.starts_with("The newest photos"), "{said}");
+        for part in [
+            "This cannot be undone",
+            "only one copy",
+            "New disk cannot come back",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(refusal_note(&t, &w).unwrap().contains("are lost"));
+        // An older alpd, or the disk is back.
+        for lose in [json!({}), json!({"disk": "New disk", "lose": null})] {
+            assert!(alone(&t, &json!({"archive": {"adding": lose}})).is_none());
         }
     }
 
