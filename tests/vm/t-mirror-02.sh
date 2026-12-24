@@ -52,6 +52,8 @@ stop_here() { (( fail == 0 )) || { echo "FAIL: T-MIRROR-02" >&2; exit 1; }; }
 # Guest side, as root, signed in as the screen is (a cookie jar).
 # shellcheck disable=SC2016  # the $... must reach the guest literally
 common='set -u
+# A kernel message on the console could land inside a printed line.
+echo 1 > /proc/sys/kernel/printk
 A=http://127.0.0.1:8411/api/v1/live
 F=/var/lib/alp-pool/files
 c() { curl --unix-socket /run/alp/api/console.sock -s -m 600 -b /run/m2-jar -c /run/m2-jar -H "Origin: http://127.0.0.1:8411" -H "Content-Type: application/json" "$@"; }
