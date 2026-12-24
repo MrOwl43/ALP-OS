@@ -33,9 +33,26 @@ pub struct Status {
     pub lost: u64,
     pub done_bytes: u64,
     pub total_bytes: u64,
+    /// A disk's first block was old: the disk missed something. Every kernel
+    /// so far (6.12 to 7.4: the end of `btrfs_scrub_dev`) then also calls a
+    /// check that was stopped half way "finished".
+    pub doubtful: bool,
 }
 
 impl Status {
+    /// Not to be believed: read everything again, once (`again`: that was
+    /// done). A disk that cannot be written to at all has its own errors.
+    #[must_use]
+    pub fn or_again(self, again: bool) -> Self {
+        if self.phase == Phase::Finished && self.doubtful && !again {
+            return Self {
+                phase: Phase::Never,
+                ..self
+            };
+        }
+        self
+    }
+
     /// 0 to 100, for the screen.
     pub fn percent(&self) -> u8 {
         if self.phase == Phase::Finished {
@@ -59,6 +76,7 @@ pub fn parse(text: &str) -> Option<Status> {
         lost: 0,
         done_bytes: 0,
         total_bytes: 0,
+        doubtful: false,
     };
     let mut known = false;
     let (mut seconds, mut rate) = (None, None);
@@ -87,6 +105,9 @@ pub fn parse(text: &str) -> Option<Status> {
                     _ => return None,
                 };
                 known = true;
+            }
+            "Error summary" => {
+                s.doubtful = value.split_whitespace().any(|w| w.starts_with("super="))
             }
             "Corrected" => s.repaired = number()?,
             "Uncorrectable" => s.lost = number()?,
@@ -246,6 +267,18 @@ Rate:             55555555/s\nError summary:    csum=5\n  Corrected:      3\n\
     }
 
     #[test]
+    fn a_finish_that_may_be_a_stop_is_read_again_once() {
+        assert!(!parse(DAMAGED).unwrap().doubtful);
+        let old = DAMAGED.replace("Error summary:    ", "Error summary:    super=2 ");
+        let s = parse(&old).unwrap();
+        assert!(s.doubtful, "{old}");
+        assert_eq!(s.or_again(false).phase, Phase::Never);
+        assert_eq!(s.or_again(true).phase, Phase::Finished);
+        let s = parse(DAMAGED).unwrap();
+        assert_eq!(s.or_again(false).phase, Phase::Finished);
+    }
+
+    #[test]
     fn a_growing_archive_never_reads_as_done() {
         let mut s = parse(RUNNING).unwrap();
         s.done_bytes = s.total_bytes * 2;
@@ -260,6 +293,7 @@ Rate:             55555555/s\nError summary:    csum=5\n  Corrected:      3\n\
                 lost: 0,
                 done_bytes: 0,
                 total_bytes: 0,
+                doubtful: false,
             },
             open: false,
             last: Some(1_000 * DAY),

@@ -298,6 +298,7 @@ mod tests {
             delete_os: None,
             destroy_archive: None,
             boot_disk: Some("sdc"),
+            sd_cards: &[],
             limits: Limits {
                 system_and_data_bytes: 64 * GB,
                 system_bytes: 32 * GB,

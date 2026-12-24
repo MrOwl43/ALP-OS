@@ -110,7 +110,10 @@ impl FilesCheck {
         self.stop.set_visible(shown && at_work);
         self.line.set_visible(shown);
         if shown {
-            let (line, tone) = words(&self.ctx, c, dialogs::zone_of(w).as_deref());
+            let (mut line, tone) = words(&self.ctx, c, dialogs::zone_of(w).as_deref());
+            if c["unclean_stop"] == true {
+                line = format!("{} {line}", self.ctx.t("check3.unclean"));
+            }
             self.line.set_label(&line);
             for t in Tone::ALL {
                 self.line.remove_css_class(t.class());

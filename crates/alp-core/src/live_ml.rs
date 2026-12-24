@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use alp_live::work::{self, Kind, Wait, Work};
-use alp_live::{http, immich, index, job};
+use alp_live::{http, immich, immich_restore, index, job};
 use alp_ml::models::{self, Spec};
 use alp_ml::switch::{
     self, ENABLED_PATH, ENV_PATH, Gate, MODEL_PATH, Phase, Plan, StartGate, Status, Step,
@@ -95,6 +95,9 @@ pub fn available() -> bool {
 /// service. Behind a trait so the order and the conditions are tested.
 pub trait Sys: Send + Sync {
     fn photos_running(&self) -> bool;
+    /// The gallery is being brought back, or waits for that: the photo
+    /// service may run, and is not restarted for smart search meanwhile.
+    fn restoring(&self) -> bool;
     /// How many photos the photo service holds; `None` while it does not
     /// answer (its unit runs long before it does).
     fn photos_kept(&self) -> Option<u64>;
@@ -117,8 +120,12 @@ pub trait Sys: Send + Sync {
 pub struct Real;
 
 impl Sys for Real {
+    /// Not while its gallery is brought back: the restart here would cut that.
     fn photos_running(&self) -> bool {
-        unit_active(immich::UNIT)
+        unit_active(immich::UNIT) && !immich_restore::pending()
+    }
+    fn restoring(&self) -> bool {
+        immich_restore::pending()
     }
     fn photos_kept(&self) -> Option<u64> {
         immich::photos_kept()
@@ -449,6 +456,17 @@ impl Ml {
             eprintln!("alpd: smart search: trying to turn on again");
             return self.spawn_on(r, m);
         }
+        // Turned off while the gallery came back: its settings are read now.
+        if !on
+            && self.sys.read(RESTART_PATH).is_some()
+            && self.sys.photos_running()
+            && !self.working.swap(true, Ordering::SeqCst)
+        {
+            if let Err(e) = restart_to_read(self.sys.as_ref()) {
+                eprintln!("alpd: smart search: {CODE_FAILED}: {e}");
+            }
+            self.working.store(false, Ordering::SeqCst);
+        }
         match next(
             on,
             model.is_some(),
@@ -545,6 +563,17 @@ fn restart_to_read(sys: &dyn Sys) -> Result<(), String> {
     Err("the photo service was not restarted".into())
 }
 
+/// The settings changed and the photo service is not restarted now. One that
+/// does not run reads them when it starts; one that brings the gallery back
+/// may go on running afterwards, so its restart is noted for then.
+fn read_after_restore(sys: &dyn Sys) -> Result<(), String> {
+    if sys.restoring() {
+        return sys.write(RESTART_PATH, "", 0o600);
+    }
+    sys.remove(RESTART_PATH);
+    Ok(())
+}
+
 /// While the gallery is empty, the photo service gets its settings for
 /// smart search (once; it restarts to read them). Done later, that restart
 /// would cut off a phone that is sending its first photos.
@@ -605,8 +634,9 @@ pub fn run_on(
                 if !sys.photos_running() {
                     // Ready for the photo service's next start: it reads
                     // the settings with smart search on.
-                    write_settings(sys, Some(model))?;
-                    sys.remove(RESTART_PATH);
+                    if settings_new(sys, Some(model))? {
+                        read_after_restore(sys)?;
+                    }
                     return Ok(Outcome::PhotosNotRunning);
                 }
                 if !has_photos(sys) {
@@ -650,6 +680,8 @@ pub fn run_off(sys: &dyn Sys) -> Result<(), String> {
             Step::RestartPhotoService => {
                 if changed && sys.photos_running() {
                     restart_to_read(sys)?;
+                } else if changed {
+                    read_after_restore(sys)?;
                 }
             }
             Step::StopServer => {
@@ -774,6 +806,7 @@ mod tests {
         silent: AtomicBool,
         log: Mutex<Vec<String>>,
         index_fails: AtomicBool,
+        restoring: AtomicBool,
     }
 
     impl Fake {
@@ -799,7 +832,10 @@ mod tests {
 
     impl Sys for Fake {
         fn photos_running(&self) -> bool {
-            self.photos.load(Ordering::SeqCst)
+            self.photos.load(Ordering::SeqCst) && !self.restoring()
+        }
+        fn restoring(&self) -> bool {
+            self.restoring.load(Ordering::SeqCst)
         }
         fn photos_kept(&self) -> Option<u64> {
             let n = u64::from(!self.empty.load(Ordering::SeqCst));
@@ -998,6 +1034,31 @@ mod tests {
         assert_eq!(f.log(), ["restart"], "once is enough");
     }
 
+    /// Switched while the gallery is brought back: the photo service is left
+    /// alone, and reads the settings once that is over, also when it was not
+    /// restarted by the restore itself.
+    #[test]
+    fn a_switch_during_a_restore_is_read_after_it() {
+        let f = Fake::new(true);
+        f.restoring.store(true, Ordering::SeqCst);
+        assert_eq!(
+            run_on(f.as_ref(), 5, &SMALL, &NoGate),
+            Ok(Outcome::PhotosNotRunning)
+        );
+        assert!(f.log().is_empty() && f.has(RESTART_PATH));
+        f.restoring.store(false, Ordering::SeqCst);
+        run_on(f.as_ref(), 5, &SMALL, &NoGate).unwrap();
+        assert!(f.log().contains(&"restart".to_string()) && !f.has(RESTART_PATH));
+        lock(&f.log).clear();
+        f.restoring.store(true, Ordering::SeqCst);
+        run_off(f.as_ref()).unwrap();
+        assert!(!f.log().contains(&"restart".to_string()) && f.has(RESTART_PATH));
+        // One that does not run at all needs no note.
+        let f = Fake::new(false);
+        run_on(f.as_ref(), 5, &SMALL, &NoGate).unwrap();
+        assert!(!f.has(RESTART_PATH));
+    }
+
     #[test]
     fn off_forgets_turns_the_photo_service_settings_off_and_stops() {
         let f = Fake::new(true);
@@ -1027,6 +1088,7 @@ mod tests {
 
     #[test]
     fn on_by_default_once_where_the_box_can_and_off_stays_off() {
+        let _turn = lock(&PANEL);
         let f = Fake::new(true);
         let ml = Ml::new(f.clone());
         // Once: the first time.
@@ -1050,6 +1112,8 @@ mod tests {
         // The source applies the default only with a model.
         let src = include_str!("live_ml.rs");
         assert!(src.contains("if model.is_some() && self.default_on()"));
+        // Turning on restarts the photo service: never during a restore.
+        assert!(src.contains("unit_active(immich::UNIT) && !immich_restore::pending()\n"));
     }
 
     fn req(method: &str, body: &str) -> Request {

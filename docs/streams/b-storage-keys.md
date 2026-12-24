@@ -1,5 +1,71 @@
 # Stream B notes: storage and keys
 
+## Audit I1 and P5: the gallery's first start (branch M/fix14-restore, 2026-12-24)
+
+- **I1** (ADR 0025): `archive::open_is_plain` counts pools too; Home's gallery tile asks yes or no; pairing says
+  `pair.gallery_ask`; `immich_restore::working` leaves out a question nobody answered yet.
+- **P5** (ADR 0071): `postgres.first` stands beside the database folder until that database worked once.
+- Open: no VM test cuts the power in a first start without a restore, or answers the question on a real pool.
+
+## Go on with one hard disk for now (branch M/one-disk-for-now, 2026-12-23)
+
+ADR 0068, addendum of the same name. No new error code, unit or dependency. Plan and order:
+
+1. `alp-storage`: `Kept::single()` is exact for metadata too; `pool::open_without` closes every mapping first (the good
+   disk can be number 1). It opens good writable without old, and `Way::One` turns what is left into a normal archive:
+   metadata first, alone and only with room for it (`grow::to_one`), as one go left almost full disks read-only.
+2. `alp-live`: `AddStep::Alone` in the record, `diskadd::alone`; `tick` and `finish` share the way of `Leave`.
+3. `alp-core`: `POST archive/disk/alone`, `replaces_part` in the state. Then the screen: one more row, texts.
+4. Loop tests, one at a time: each disk lost, power cuts, almost full, a failed replacement, encrypted.
+
+## Replace a broken disk, the backend (branch M/replace-disk, 2026-12-23)
+
+ADR 0068 holds the rules and what the kernel does; plan `docs/plans/replace-disk.md`. Short:
+
+- `alp-storage`: `grow::next` with `Way::Replace` decides each step, `pool::open_replacing` opens and joins, `whole` takes
+  members by UUID. `alp-live`: `AddStep::Replace` in the record, `diskadd::{refusal,add,tick}`. `alp-core`: `replaces` and
+  sizes on the routes of ADR 0058.
+- Both disks are compared after an unclean stop, and a repair goes on after a restart (ADR 0067).
+- Loop tests: one at a time, never in parallel containers (`scan --forget` and mappings are the whole kernel's).
+- After the review (same day): good is watched and repaired while new joins; no general device scan for a pool of ours;
+  `/sys/.../devinfo` is never read (kernel crash before 6.12.121); a scrub's first "finished" can be a stop (ADR 0067).
+- Open: `look.rs` (an old archive opened only to look) still uses a general scan.
+- After the second review (same day): good is watched until the archive was opened without new, and right before each
+  opening both disks say who has more (`pool::first_is_older`); older good means "keep both, repair first". What is not
+  known counts as no (`diskadd::may_leave`). Plan and order: this, the drop before a power cut, tests that fail without
+  each check, T-MIRROR-02 part 6, the limits in ADR 0068.
+
+## Audit findings 8, 14, 15, 19 (branch M/audit-store, 2026-12-23)
+
+ADR 0072 holds the rules and what was tried. Short:
+
+- **19:** `pool::open`/`open_plain` count a connected disk that cannot be read as lost (`Opened::Degraded.broken`); a
+  refused key is always an error. Its partition UUID goes to `/run/alp/pool-broken`; `usable()` skips it for the
+  recovery words, `missing_disks()` names it. T-MIRROR-01 part 5. Every open without a disk uses
+  `rescue=nologreplay`, or the log replay after a power cut changes the good disk only (T-MIRROR-01 parts 2 to 4).
+- **8:** `disks::ArchiveHealth` keeps each archive disk's last SMART word until that disk says another; a disk that is
+  not connected raises no alarm (uploads go to the other one) until it is back.
+- **14:** `Waiting::done`: the count is noted when the new backup file is there and synced; a dump already being
+  written when it is asked for does not count.
+- **15:** the restore note is written before Postgres first starts; while it is there each start of the photo service
+  begins with a new database; kept backups stay. Not while the pool is open without a disk (`settle_database`).
+  T-IMMICH-03 parts 4 to 6.
+- A disk that only gives I/O errors is no longer taken for an empty one (`probe_sure`, and `has_marks` when a second disk
+  is added).
+- Open: SMART is never asked for an archive on the system's own disk (`archive::partitions` leaves that disk out); a first start cut off while Postgres
+  makes its database, with no backup to restore, still leaves a database that cannot start.
+
+## Three audited faults (branch M/audit-disks, 2026-12-23)
+
+- **Recovery words:** `recovery_commit` checks every member before it writes "commit"; once confirmed, an old slot that
+  cannot be removed answers `recovery.old_left` (keep the new words), and asking again finishes it (`commit_steps`).
+  The slot that goes next never counts as a working code (`going_slot`).
+- **Safe to unplug:** `disks::in_use` counts held disks and every disk of the open archive; list, eject and check use it.
+- **A mirror's disk that drops out and returns:** ADR 0067, `alp-live/src/repair.rs`, done by the damage check,
+  T-MIRROR-01 (CI group `installed-f`).
+- Open: a gallery database made before this keeps `chattr +C`, so a drop can leave it with two different copies that a
+  scrub cannot tell apart (ADR 0067, open points).
+
 ## Plan: change the password with three recovery words (owner option A 2026-12-22, branch pwchange)
 
 ADR 0054. Files: `crates/alp-storage/src/{password_change,restart_unlock,lib}.rs` (cryptsetup steps, slot 29),

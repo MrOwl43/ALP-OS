@@ -303,7 +303,17 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
             });
         });
         let p = places(&m.root, &same, secret.is_some());
-        let res = import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f));
+        // A photo binned just now must not count as "imported before".
+        let res = read_disk(
+            &p.notes.join("done"),
+            || {
+                let _ = crate::bin_files::look();
+            },
+            || {
+                let _writing = import::writing();
+                import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f))
+            },
+        );
         let folders = res.as_ref().map(|_| Folders::read(&p)).unwrap_or_default();
         update(|j| match &res {
             Ok(f) => {
@@ -319,6 +329,20 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
         drop(secret);
     });
     Ok(())
+}
+
+/// Looks at the recycle bin, then reads the disk; and once more when a look
+/// after it forgot what the disk had (`done`): something was binned while the
+/// disk was read.
+fn read_disk<T>(done: &Path, mut look: impl FnMut(), mut scan: impl FnMut() -> T) -> T {
+    look();
+    let had = done.exists();
+    let res = scan();
+    look();
+    if had && !done.exists() {
+        return scan();
+    }
+    res
 }
 
 fn busy() -> Fail {
@@ -465,6 +489,8 @@ pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
                 ));
             });
         });
+        // Waits while the recycle bin erases.
+        let _writing = import::writing();
         let p = places(&m.root, &same, secret.is_some());
         let kept = match &picked {
             Choice::All => Ok(()),
@@ -483,6 +509,10 @@ pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
             from: label,
             by_cable_camera: false,
         };
+        // The gallery never hears of what is in the Secret folder.
+        if secret.is_none() {
+            immich::note_imports();
+        }
         let zone = zone_seconds();
         let mut meta = Exif {
             root: m.root.clone(),
@@ -513,12 +543,11 @@ pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
             if res.is_ok() { "done" } else { "stopped" }
         );
         let into = import::added(&p.catalog, before);
-        // The gallery never hears of what is in the Secret folder.
         if secret.is_none()
             && at.photos + at.videos > 0
-            && let Err(e) = immich::show_imports()
+            && let Err(e) = immich::show_noted()
         {
-            // The files are safe; the gallery finds them in its nightly look.
+            // The files are safe; `immich::imports_tick` tries again.
             eprintln!("alpd: import: the gallery was not told: {}", e.message);
         }
         update(|j| {
@@ -782,7 +811,7 @@ pub fn json() -> Value {
         "media": j.media,
         "label": j.label,
         "found": {"photos": j.found.photos, "videos": j.found.videos, "beside": j.found.beside, "bytes": j.found.bytes,
-                  "known": j.found.known, "unread": j.found.unread},
+                  "known": j.found.known, "unread": j.found.unread, "left": j.found.left},
         "files": j.at.files, "all_files": j.at.all_files,
         "bytes": j.at.bytes, "all_bytes": j.at.all_bytes,
         "photos": j.at.photos, "videos": j.at.videos,
@@ -841,6 +870,27 @@ mod tests {
             assert!(found(Some(&j), !secret).is_none());
         }
         assert!(found(None, false).is_none());
+    }
+
+    #[test]
+    fn a_disk_is_read_again_when_something_was_binned_meanwhile() {
+        let done = std::env::temp_dir().join(format!("alp-read-{}", std::process::id()));
+        for (binned, reads) in [(false, 1), (true, 2)] {
+            std::fs::write(&done, "").unwrap();
+            let (mut looks, mut scans) = (0, 0);
+            read_disk(
+                &done,
+                || {
+                    looks += 1;
+                    if binned && looks == 2 {
+                        let _ = std::fs::remove_file(&done);
+                    }
+                },
+                || scans += 1,
+            );
+            assert_eq!(scans, reads);
+        }
+        let _ = std::fs::remove_file(&done);
     }
 
     #[test]

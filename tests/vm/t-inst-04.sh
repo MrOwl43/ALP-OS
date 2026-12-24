@@ -148,7 +148,7 @@ expect "reopen install finished" '^RESULT ok' "$out"
 export ALP_OVERLAY="$work/installed2.qcow2" ALP_TPM_STATE="$work/tpm2"
 probe5="$(QA_HTTP_TIMEOUT=90 post SETUP /api/v1/live/password/setup "{\"password\":\"$pw\",\"protection\":\"console\"}")
 $(state_probe)
-$(QA_HTTP_TIMEOUT=30 post POOL /api/v1/live/archive/create-pool '')
+$(QA_HTTP_TIMEOUT=30 post POOL /api/v1/live/archive/create-pool '{}')
 $wait_open
 -/bin/bash -c \"journalctl -b -o cat --no-pager | grep -iE 'reopen|pool|ALP-STO' | tail -12 | sed s/^/DIAG-LOG=/\"
 $show

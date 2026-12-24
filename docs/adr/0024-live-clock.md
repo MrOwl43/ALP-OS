@@ -79,9 +79,69 @@ The certificate maker (`alp-live-tls`, Live and installed) now:
    years) becomes a visible step later.
 3. Replaces a CA that is "not valid yet" (made while the clock was ahead)
    only once systemd-timesyncd has set the clock.
+   Amended 2026-12-24 (audit R1): never while a phone that is not removed is paired, or while the phone list
+   cannot be read in full. The network time is not authenticated; a time that is too early locked out every
+   phone. The CA then waits until it is valid, or until the phones are removed. A server certificate that is
+   missing is still made.
 4. Leaves the server certificate alone while the CA is not valid on the
    current clock. A server certificate renewed on a clock pushed ahead
    starts in the future; once the clock is right, `openssl verify` refuses
    it and it is made again, under the same CA.
 
 Checked on the host by `tests/ci/check-live-tls.sh` (CI shell job).
+
+## Addendum 2026-12-23: an empty hardware clock starts every time at the image's date
+
+Field, 0.2.95 (a laptop): every start begins at 2026-10-16 02:32:45 UTC, the image's `SourceDateEpoch`, also a warm
+restart after hours with a synced clock. Why:
+
+- At start systemd moves a clock that is earlier than its epoch up to it: the newest of the built-in time,
+  `/usr/lib/clock-epoch` and `/var/lib/systemd/timesync/clock` (v257 `src/core/clock-warp.c`). So this laptop's
+  hardware clock reads earlier than the image's date (empty, reset or wrong).
+- We never write the hardware clock (decision 2), so the network time never reaches it.
+- systemd-timesyncd's own memory of the time, the clock file, is in `/var`, a tmpfs on Live and installed
+  (`systemd.volatile=state`; only `/var/lib/alp` is kept). It is lost at every restart.
+
+What follows on such a computer, until the network answers (and for good without one):
+
+- Scheduled restart: it looped; fixed in ADR 0053 ("Only a restart that is due").
+- Planned restart: the one-time unlock is judged out of time, so the password is asked (ADR 0053).
+- Certificates: nothing is renewed against an older CA (addendum 2026-11-26); one made first at such a start is
+  dated at the image's date, which phones accept.
+- Snapshots: none are taken or pruned by time today; whoever adds that must wait for a synced clock.
+- Lock waiting times use the monotonic clock: not affected.
+- Logs and file dates from the first seconds, or from a server without a network, carry the old date.
+
+**Decided (owner, 2026-12-23): ALP-OS remembers the last time known to be right.** Live and installed.
+
+- Kept in `/var/lib/alp/live/last-time` (seconds; written atomically). Written only when the clock was right in
+  this start (the network set it, or the person answered about the hardware clock), or when this start took the
+  kept time for an empty clock (it is then never ahead of the true time, and each start carries it on). By alpd
+  soon after that, again after the first network sync, then every 30 minutes, and at its restarts and shutdowns
+  (waiting at most 5 s), after the restart ticket, so the two agree. A shutdown that does not go through alpd
+  leaves a value at most 30 minutes old.
+- Applied by `alpctl live archive state-mount` right after the state partition is mounted (before
+  `sysinit.target`, so before alpd, certificates and timers), together with the kept "local time" answer:
+  `clock = max(hardware - zone offset, remembered)` **only when the clock is empty**: it reads earlier than the
+  image's date plus 10 minutes (where systemd puts an empty one). Any other clock is never touched by the
+  remembered time, so a working clock behaves as before and a wrong remembered time cannot keep it in the future.
+  The zone's offset is never taken off a remembered time. The hardware clock is still never written.
+- A missing or damaged file, or a time more than 15 years past the image's date, is ignored. A failure never
+  stops a start. A wrong later time (a bad time server) is replaced at the next network sync, downwards too.
+- Not timesyncd's clock file (v257): `load_clock_timestamp` writes the current clock into it at every start
+  before any sync (`advance_tstamp`), and its save timer writes it unsynced, so a hardware clock set into the
+  future would be remembered; it has no upper limit; and PID 1 reads it before the state partition is mounted.
+
+By case, at a start without a network:
+
+| Hardware clock | Clock after the start |
+|---|---|
+| right, UTC | unchanged |
+| local time, answer kept | hardware minus the zone's offset (as before) |
+| local time, never answered | unchanged (off by the offset, as before) |
+| empty, or earlier than the image's date | the remembered time: behind by the time the computer was off |
+| wrong but later than the image's date (behind or ahead) | unchanged; never remembered until the network corrects it |
+
+A computer that never reaches a network and is never answered for remembers nothing and behaves as before.
+An empty-clock computer that loses the network goes on from the remembered time: it falls behind by the time it
+is off, and planned and scheduled restarts go on working.

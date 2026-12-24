@@ -14,7 +14,10 @@
 //! signature check, no own partition writing.
 
 use std::fs;
+use std::path::Path;
 use std::process::{Command, Stdio};
+
+use alp_hw::inspect;
 
 use crate::fail::Fail;
 
@@ -26,8 +29,9 @@ const XBOOTLDR: &str = "bc13c2ff-59e6-4262-a352-b275fd6f7172";
 /// Where sysupdate and bless-boot look for the XBOOTLDR partition.
 const BOOT: &str = "/boot";
 const UKI_DIR: &str = "/boot/EFI/Linux";
-/// One update action at a time, also between alpd and `alpctl`.
-const LOCK: &str = "/run/alp/update.lock";
+/// One update action at a time, also between alpd and `alpctl`; the installer
+/// holds it while it copies from the stick.
+pub const LOCK: &str = "/run/alp/update.lock";
 
 /// The version systemd compares, from a release name: the third number is
 /// read as two digits, so that 0.2.7 (0.2.70) is newer than 0.2.61. Same
@@ -121,6 +125,30 @@ pub fn supported() -> bool {
     boot_partition().is_some()
 }
 
+/// Why this computer cannot take a new version in place.
+pub fn unsupported() -> Fail {
+    let r = inspect::inspect(&inspect::Roots::system());
+    unsupported_on(crate::target::system_disk(&r.disks).map(inspect::is_start_stick))
+}
+
+/// An installed disk has another layout than the stick; updates for it do not
+/// exist yet (docs/plans/installed-updates.md), and a new stick does not help.
+/// `None`: the disk ALP-OS runs from is not known.
+fn unsupported_on(stick: Option<bool>) -> Fail {
+    Fail::new(
+        "update.unsupported",
+        match stick {
+            Some(true) => {
+                "This stick has no room for a new version. Write the new version to the stick instead."
+            }
+            Some(false) => {
+                "ALP-OS installed on this computer cannot be updated yet, and a new USB stick does not update it either. Nothing was changed."
+            }
+            None => "ALP-OS cannot update itself here. Nothing was changed.",
+        },
+    )
+}
+
 fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
     let o = Command::new(cmd)
         .args(args)
@@ -134,6 +162,27 @@ fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
             String::from_utf8_lossy(&o.stderr).trim()
         ))
     }
+}
+
+/// The update lock at `path` ([`LOCK`]), waiting up to `wait` for another
+/// action to end. Free again when the file is dropped.
+pub fn lock_at(path: &Path, wait: std::time::Duration) -> Result<fs::File, Fail> {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let lock = fs::File::create(path)
+        .map_err(|e| Fail::new("update.failed", format!("The update could not start: {e}.")))?;
+    let start = std::time::Instant::now();
+    while lock.try_lock().is_err() {
+        if start.elapsed() >= wait {
+            return Err(Fail::new(
+                "update.busy",
+                "An update is already being checked or written. Try again in a moment.",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    Ok(lock)
 }
 
 /// alp-boot mounted at /boot, for one action; unmounted when dropped. Holds
@@ -151,27 +200,10 @@ impl Boot {
     /// (marking a version good must not fail because someone pressed
     /// "Check" at that moment).
     fn open_within(wait: std::time::Duration) -> Result<Self, Fail> {
-        let unsupported = || {
-            Fail::new(
-                "update.unsupported",
-                "This stick has no room for a new version. Write the new version to the stick instead.",
-            )
-        };
         let part = boot_partition().ok_or_else(unsupported)?;
         let internal =
             |e: String| Fail::new("update.failed", format!("The update could not start: {e}."));
-        let _ = fs::create_dir_all("/run/alp");
-        let lock = fs::File::create(LOCK).map_err(|e| internal(e.to_string()))?;
-        let start = std::time::Instant::now();
-        while lock.try_lock().is_err() {
-            if start.elapsed() >= wait {
-                return Err(Fail::new(
-                    "update.busy",
-                    "An update is already being checked or written. Try again in a moment.",
-                ));
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
+        let lock = lock_at(Path::new(LOCK), wait)?;
         // Left mounted by an action that was killed: with the lock held
         // nobody else uses it, so it is taken off and mounted afresh.
         let dev = format!("/dev/{part}");
@@ -292,6 +324,13 @@ fn sysupdate_failed(e: String) -> Fail {
         Fail::new(
             "update.bad_signature",
             "The update files are not signed by the ALP-OS project. Nothing was changed.",
+        )
+    } else if low.contains("sha256sums failed with code 404") {
+        // The update address exists from the first release with update
+        // files on.
+        Fail::new(
+            "update.failed",
+            "There are no update files for this ALP-OS on the update server yet. Nothing was changed.",
         )
     } else if low.contains("resolve")
         || low.contains("connect")
@@ -617,7 +656,31 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_computer_is_not_told_to_write_a_stick() {
+        assert!(
+            unsupported_on(Some(true))
+                .message
+                .contains("Write the new version")
+        );
+        let unknown = unsupported_on(None).message;
+        assert!(
+            !unknown.contains("stick") && !unknown.contains("installed"),
+            "{unknown}"
+        );
+        let f = unsupported_on(Some(false));
+        assert_eq!(f.key, "update.unsupported");
+        assert!(f.message.contains("cannot be updated yet"), "{}", f.message);
+        assert!(!f.message.contains("Write"), "{}", f.message);
+    }
+
+    #[test]
     fn failures_are_said_plainly() {
+        // systemd 257 on an address that does not exist yet.
+        let f = sysupdate_failed(
+            "HTTP request to https://github.com/x/updates/SHA256SUMS failed with code 404.\nFailed to retrieve image file. (Wrong URL?)\nExiting.\n(sd-pull) failed with exit status 1."
+                .into(),
+        );
+        assert!(f.message.contains("no update files"), "{}", f.message);
         assert_eq!(
             sysupdate_failed(
                 "gpg: BAD signature\nDOWNLOAD INVALID: Signature verification failed.".into()

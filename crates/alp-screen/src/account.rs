@@ -33,7 +33,6 @@ pub struct AccountUi {
     rec_make: gtk4::Button,
     enc_row: adw::ActionRow,
     enc_chip: gtk4::Label,
-    enc_btn: gtk4::Button,
     last: RefCell<Option<(Account, bool, bool, String)>>,
     /// The state's newest account facts, for the flows.
     now: RefCell<Account>,
@@ -166,13 +165,11 @@ impl AccountUi {
         group.add(&rec_row);
 
         let enc_row = crate::icon_row(&ctx.t("set.enc"), "alp:lockO", Tone::Lime);
-        let enc_btn = suffix(&ctx.t("enc.row.go"), "go-next-symbolic");
         let enc_chip = gtk4::Label::builder()
             .css_classes(["pill-chip"])
             .valign(gtk4::Align::Center)
             .build();
         enc_row.add_suffix(&enc_chip);
-        enc_row.add_suffix(&enc_btn);
         group.add(&enc_row);
         // Offered here and on the Files page, never in setup (ADR 0037).
         let secret_row = crate::icon_row(&ctx.t("secret.title"), "alp:lockC", Tone::Violet);
@@ -220,7 +217,6 @@ impl AccountUi {
             rec_make: rec_make.clone(),
             enc_row,
             enc_chip,
-            enc_btn: enc_btn.clone(),
             last: RefCell::new(None),
             now: RefCell::new(Account::default()),
             watching: Cell::new(false),
@@ -242,8 +238,6 @@ impl AccountUi {
             rec_replace.connect_clicked(move |b| u.replace_recovery(b));
             let u = ui.clone();
             rec_make.connect_clicked(move |_| u.setup.open_recovery(None));
-            let u = ui.clone();
-            enc_btn.connect_clicked(move |_| u.encrypt_step1());
             let c = ctx.clone();
             secret_btn.connect_clicked(move |_| {
                 c.stack.set_visible_child_name(crate::secret_page::PAGE);
@@ -305,7 +299,6 @@ impl AccountUi {
             "summary.open"
         }));
         (if locked { Tone::Blue } else { Tone::Lime }).apply(&self.enc_chip);
-        self.enc_btn.set_visible(a.can_encrypt_later());
         *self.last.borrow_mut() = Some(key);
     }
 

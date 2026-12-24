@@ -18,7 +18,7 @@ use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
 #[path = "add_disk.rs"]
-mod add_disk;
+pub mod add_disk;
 mod files_check;
 mod health;
 use files_check::FilesCheck;
@@ -127,6 +127,7 @@ impl DiskUi {
         let second = add_disk::AddDisk::new(ctx);
         page.add(&second.joining);
         page.add(&second.offer);
+        page.add(&second.refused);
 
         // One disk or two, and what a broken one would cost (ours: the demo
         // has no word about it).

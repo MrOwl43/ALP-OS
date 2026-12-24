@@ -159,15 +159,14 @@ mod tests {
     fn pool_check_event_has_title_and_text() {
         let state = serde_json::json!({
             "events": [{
-                "id": "e1",
+                "at": 1,
                 "kind": "pool.check",
-                "level": "info",
-                "message": "Check complete"
+                "result": "done"
             }]
         });
         let mut log = crate::set::ErrLog::default();
         assert!(log.sync(&state, 100, &|k: &str| k.to_string()));
-        let msg = log.list.iter().find(|m| m.id == "sv:e1").unwrap();
+        let msg = log.list.iter().find(|m| m.id == "sv:1:pool.check").unwrap();
         assert_eq!(msg.key.as_deref(), Some("pool.check"));
 
         let (title, text) = event_text_keys("pool.check").unwrap();

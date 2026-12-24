@@ -73,9 +73,11 @@ jobs:
       # crate's v4_14 / v1_5 features expect.
       - run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libvte-2.91-gtk4-dev
+          sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libvte-2.91-gtk4-dev xvfb xauth
       - run: cargo clippy -p alp-screen --features gui --all-targets --locked -- -D warnings
       - run: cargo test -p alp-screen --features gui --locked
+      # The tests that need a (virtual) display.
+      - run: xvfb-run -a cargo test -p alp-screen --features gui --locked --bin alp-screen -- --ignored
       # T-NOLOG-01/02 (ADR 0062): no password, key or code in a log. The
       # image's terminals, sudo and nginx, and the real alpd with stand-in
       # programs, in their own namespaces.
@@ -144,9 +146,12 @@ jobs:
       - run: shellcheck --version && shellcheck tests/vm/*.sh tests/ci/*.sh tests/contracts/*.sh tests/e2e/*.sh tests/lib/*.sh
       - run: tests/ci/check-snapshot-epoch.sh image/mkosi.conf
       - run: tests/ci/check-live-tls.sh
+      - run: tests/ci/check-immich-load.sh
       - run: tests/ci/check-network.sh
       - run: tests/ci/check-terminal.sh
       - run: tests/ci/check-boot.sh
+      - run: tests/contracts/check-update-version.sh
+      - run: tests/ci/check-refcell-if-let.sh
       - run: python3 -I tests/ci/check-no-secret-prints.py --self-test && python3 -I tests/ci/check-no-secret-prints.py
       - run: python3 -I tests/lib/mdns-probe.py --self-test
       - run: tools/refind-label.py --self-test
@@ -188,7 +193,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e"]') }}
+        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "storage", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f", "installed-g"]') }}
     name: image (${{ matrix.group }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

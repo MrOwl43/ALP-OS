@@ -31,6 +31,8 @@ pub struct DiskPage {
     list: gtk4::Box,
     texts: Rc<Texts>,
     on_pick: OnPick,
+    /// Warnings shown right under a disk's card, by disk name.
+    warnings: std::cell::RefCell<Vec<(String, String)>>,
 }
 
 fn chip(c: Chip) -> gtk4::Box {
@@ -347,7 +349,13 @@ impl DiskPage {
             list,
             texts,
             on_pick,
+            warnings: Default::default(),
         })
+    }
+
+    /// Set before the cards are drawn.
+    pub fn set_warnings(&self, w: Vec<(String, String)>) {
+        *self.warnings.borrow_mut() = w;
     }
 
     /// Draws the cards of `page` for `disks`.
@@ -509,6 +517,9 @@ impl DiskPage {
                         }
                     }
                     None => self.list.append(&self.card(c, classes)),
+                }
+                for (_, w) in self.warnings.borrow().iter().filter(|w| w.0 == c.disk) {
+                    self.list.append(&style::Note::new("warn", w).root);
                 }
             }
         }
@@ -814,6 +825,7 @@ impl DiskPage {
         let before = window.as_ref().and_then(|w| w.focus());
         let page = DeletePage::new(w, self.texts.clone(), move |ok| {
             host2.remove_overlay(&shade2);
+            behind(&host2, true);
             // Back to the button that was pressed. Left alone, the keyboard
             // went to the first button of the window, Power, and an Enter
             // still held on Cancel pressed that.
@@ -827,6 +839,7 @@ impl DiskPage {
         page.root.set_hexpand(true);
         shade.append(&page.root);
         host.add_overlay(&shade);
+        behind(&host, false);
         // It lies over the whole window: when this page goes (the screen
         // locks), it goes too, and nothing was confirmed.
         let (host, shade) = (host.downgrade(), shade.downgrade());
@@ -837,12 +850,21 @@ impl DiskPage {
                 && s.parent().as_ref() == Some(h.upcast_ref())
             {
                 h.remove_overlay(&s);
+                behind(&h, true);
             }
             if let Some(id) = gone2.take() {
                 page.disconnect(id);
             }
         });
         *gone.borrow_mut() = Some(id);
+    }
+}
+
+/// Whether what lies under the wizard's shade can take the keyboard: Tab
+/// must not reach the cards and Power behind it.
+fn behind(host: &gtk4::Overlay, on: bool) {
+    if let Some(c) = host.child() {
+        c.set_can_focus(on);
     }
 }
 

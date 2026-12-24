@@ -822,7 +822,8 @@ fn out_bounded(secs: u32, cmd: &str, args: &[&str]) -> String {
 
 /// `journalctl` arguments for the screen lines of the boot log: the kernel's
 /// messages about the firmware framebuffer, the console and the graphics
-/// drivers. Fixed text; nothing typed reaches it.
+/// drivers, and about programs that crashed (0.2.95 laptop test: the screen
+/// ended and no line said why). Fixed text; nothing typed reaches it.
 const SCREEN_LOG_ARGS: [&str; 10] = [
     "-k",
     "-b",
@@ -832,17 +833,19 @@ const SCREEN_LOG_ARGS: [&str; 10] = [
     "-n",
     "150",
     "-g",
-    "efifb|fbcon|Console:|frame buffer device|i915|nouveau|vgaarb|fb0|simpledrm",
+    "efifb|fbcon|Console:|frame buffer device|i915|nouveau|vgaarb|fb0|simpledrm|segfault|traps:",
     "-q",
 ];
 
 /// ALPArchive's own units, in start order.
-const BOOT_UNITS: [&str; 14] = [
+const BOOT_UNITS: [&str; 16] = [
     "alp-live-protect.service",
     "alp-live-state.service",
     "alp-live-report.service",
     "alpd.service",
     "alp-kiosk.service",
+    // The installed system's screen: its exit code says if it crashed.
+    "alp-screen.service",
     "alp-live-screen.service",
     "alp-live-index.service",
     "alp-live-archive.service",
@@ -850,6 +853,8 @@ const BOOT_UNITS: [&str; 14] = [
     "alp-immich.service",
     "user@50000.service",
     "nginx.service",
+    // Which phone came from outside the home, direct or by the relay.
+    "alp-tunnel.service",
     "iwd.service",
     // The maintenance login (Ctrl+Alt+F2; T38: it failed on a laptop).
     LOGIN_UNIT,
@@ -1072,6 +1077,16 @@ mod boot_log_tests {
         use super::SCREEN_LOG_ARGS as a;
         assert!(a.contains(&"-k") && a.contains(&"-b"));
         assert!(a.iter().any(|x| x.contains("frame buffer device")));
+        assert!(a.iter().any(|x| x.contains("segfault")));
+    }
+
+    /// Questions the 0.2.95 laptop test's log could not answer: why the
+    /// screen ended, and whether an upload came direct or by the relay.
+    #[test]
+    fn the_screen_and_the_tunnel_are_in_the_boot_log() {
+        for u in ["alp-screen.service", "alp-tunnel.service"] {
+            assert!(super::BOOT_UNITS.contains(&u), "{u}");
+        }
     }
 
     use super::*;

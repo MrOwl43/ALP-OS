@@ -111,6 +111,30 @@ opens by itself). alpd skips it, and says why in the log, while setup is not fin
 (create, format, encrypt, check, Start over), an install, or an update runs, or a restart or shutdown is already
 under way. A missed time (the computer was off) is not caught up.
 
+**Only a restart that is due (2026-12-23, field: a restart loop on 0.2.95).** A computer with an empty or old
+hardware clock starts at the image's date (ADR 0024). systemd computes the timer's next time from that date; when
+the network then moves the clock forward, it recalculates from the timer's start time (systemd v257 `timer.c`,
+`timer_time_change` and `timer_enter_waiting`), gets a time in the past and fires at once. The computer restarted
+about every 45 s. The timer firing is therefore only a question to alpd, which restarts only when all of these hold,
+and otherwise logs one line saying why not (`reboot_schedule::gate`):
+
+- the scheduled time, in the schedule's zone, lies within the last 10 minutes;
+- the computer has been up for more than 10 minutes (`/proc/uptime`, not the clock);
+- that scheduled time (local date and time, kept in `scheduled-restart` beside the preferences) was not acted on
+  already. Without a network every start begins at the same date, so the same time would come round again: with a
+  daily 03:00, 27 minutes after each start. It also gives one restart when 02:30 comes twice (end of daylight saving).
+
+A skip costs nothing: systemd re-arms the timer from the moment it fired, so the next time comes. Accepted: a time
+that daylight saving jumps over, or one in the first 10 minutes after a start, is skipped.
+
+**The ticket's age on a computer without a working clock (2026-12-23).** Each start there began at the image's
+date, so the ticket was always "out of time" and a planned restart asked for the password. ALP-OS now moves such
+a clock up to the last known time (ADR 0024); the ticket's checks are unchanged. Accepted by the owner: on such a
+computer a ticket left by a cut-off planned restart can still open the archive at the next start, once, even days
+later, because no time passes for it while the computer is off. "Without a working clock" means: it reads no later
+than the image's date (plus 10 minutes). Any other clock is not touched by the last known time, so nothing is
+weaker there.
+
 ## Consequences
 
 - A planned restart, a scheduled one, an update restart and the Restart button bring the server back with the

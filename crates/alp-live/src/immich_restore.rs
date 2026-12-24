@@ -67,7 +67,7 @@ fn mark_path() -> PathBuf {
     Path::new(SECRETS).join("restore-pending")
 }
 
-/// The number of photos and videos at the last backup alpd asked for.
+/// The number of photos and videos at the last backup that is on the disk.
 fn count_path() -> PathBuf {
     Path::new(SECRETS).join("backup-count")
 }
@@ -81,8 +81,9 @@ fn backups_dir() -> PathBuf {
 /// after a failed restore would push the real one out within hours. This
 /// folder is not Immich's, so nothing rotates it.
 fn kept_dir() -> PathBuf {
-    backups_dir().join("alp-kept")
+    backups_dir().join(KEPT)
 }
+const KEPT: &str = "alp-kept";
 
 /// A real folder (not a link someone put on the disk), made if missing.
 fn real_dir(dir: &Path) -> bool {
@@ -97,6 +98,11 @@ fn real_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.len() > 0)
 }
 
+/// Is all of this file on the disk now?
+fn synced(path: &Path) -> bool {
+    fs::File::open(path).and_then(|f| f.sync_all()).is_ok()
+}
+
 /// Copy `name` from one folder to the other, through a temporary name.
 fn copy_backup(from: &Path, to: &Path, name: &str) -> bool {
     if !backup_name_ok(name) || !real_file(&from.join(name)) || !real_dir(to) {
@@ -104,12 +110,12 @@ fn copy_backup(from: &Path, to: &Path, name: &str) -> bool {
     }
     let tmp = to.join(format!(".{name}.alp-tmp"));
     let _ = fs::remove_file(&tmp);
-    // On the disk before it gets its name: the older copies go right after,
-    // and a power cut must not leave half a backup as the only one.
+    // On the disk before it gets its name: a power cut must not leave half
+    // a backup that counts as kept.
     let ok = fs::copy(from.join(name), &tmp).is_ok()
-        && fs::File::open(&tmp).and_then(|f| f.sync_all()).is_ok()
+        && synced(&tmp)
         && fs::rename(&tmp, to.join(name)).is_ok()
-        && fs::File::open(to).and_then(|d| d.sync_all()).is_ok();
+        && synced(to);
     if ok {
         // The photo service reads its backups as its own user. A disk
         // without owners (exFAT) refuses this and does not need it.
@@ -120,43 +126,54 @@ fn copy_backup(from: &Path, to: &Path, name: &str) -> bool {
     ok
 }
 
-/// Keep `name` outside Immich's rotation; older kept copies go.
-fn keep_copy(name: &str) {
-    let kept = kept_dir();
-    if real_file(&kept.join(name)) {
-        return;
-    }
-    if !copy_backup(&backups_dir(), &kept, name) {
+/// Keep `name` outside Immich's rotation. Older kept copies stay: after a
+/// restore that failed, one of them may be the only backup of the real
+/// gallery (one file per new stick, so they do not pile up).
+fn keep_copy(backups: &Path, name: &str) {
+    let kept = backups.join(KEPT);
+    if !real_file(&kept.join(name)) && !copy_backup(backups, &kept, name) {
         eprintln!("ALP-OS Live: gallery: the backup could not be kept aside");
-        return;
     }
-    for e in fs::read_dir(&kept).into_iter().flatten().flatten() {
-        let other = e.file_name();
-        if other
-            .to_str()
-            .is_some_and(|o| o != name && backup_name_ok(o))
-        {
-            let _ = fs::remove_file(e.path());
-        }
-    }
+}
+
+/// The restore is over (or not wanted): not pending any more, also after a
+/// power cut, or the next start would throw the database away (ADR 0072).
+fn unmark() -> Result<(), String> {
+    fs::remove_file(mark_path()).map_err(|e| e.to_string())?;
+    crate::pool::sync_parent(&mark_path())
+}
+
+/// The backup named in the marker.
+fn marker_name(marker: &str) -> Option<String> {
+    let name = marker.lines().next()?.trim();
+    backup_name_ok(name).then(|| name.to_string())
 }
 
 /// The backup the pending restore is for (noted in the marker), in
 /// `backups/` again if Immich rotated it away since.
 fn marked_backup() -> Option<String> {
-    let name = fs::read_to_string(mark_path())
-        .ok()?
-        .lines()
-        .next()?
-        .trim()
-        .to_string();
-    if !backup_name_ok(&name) {
-        return None;
-    }
+    let name = marker_name(&fs::read_to_string(mark_path()).ok()?)?;
     if !real_file(&backups_dir().join(&name)) && !copy_backup(&kept_dir(), &backups_dir(), &name) {
         return None;
     }
     Some(name)
+}
+
+/// A restore waits: is the backup it was noted for on this archive? `None`:
+/// no restore waits.
+pub fn noted() -> Option<bool> {
+    pending().then(|| {
+        let marker = fs::read_to_string(mark_path()).unwrap_or_default();
+        on_archive(&marker, &backups_dir())
+    })
+}
+
+/// Is the marker's backup in `backups`, or kept aside there? Only looks: one
+/// that is there but cannot be copied back now (a full disk) is still the
+/// one to restore, never a newer one of an empty gallery.
+fn on_archive(marker: &str, backups: &Path) -> bool {
+    marker_name(marker)
+        .is_some_and(|n| real_file(&backups.join(&n)) || real_file(&backups.join(KEPT).join(&n)))
 }
 
 /// Is a restore waiting or running?
@@ -194,8 +211,7 @@ pub fn answer(restore: bool) -> Result<(), Fail> {
         immich::write_secret(&mark_path(), &format!("{name}\n"))
     } else {
         eprintln!("alpd: gallery: not brought back (the person's choice); starting empty");
-        fs::remove_file(mark_path())
-            .map_err(|e| immich::failed(format!("the choice could not be kept: {e}")))
+        unmark().map_err(|e| immich::failed(format!("the choice could not be kept: {e}")))
     }
 }
 
@@ -225,31 +241,36 @@ pub fn backup_name_ok(name: &str) -> bool {
 /// The newest backup in `dir`: the name carries its time. Empty files and
 /// other names (unfinished `.tmp`, uploads) do not count.
 pub fn newest_backup(dir: &Path) -> Option<String> {
+    all_backups(dir).into_iter().max()
+}
+
+fn all_backups(dir: &Path) -> Vec<String> {
     fs::read_dir(dir)
-        .ok()?
+        .into_iter()
+        .flatten()
         .filter_map(Result::ok)
         .filter(|e| e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|n| backup_name_ok(n))
-        .max()
+        .collect()
 }
 
 /// At the photo service's start with a new index: a backup on the archive
-/// means there is a gallery to bring back.
-pub fn mark_if_backup() {
+/// means there is a gallery to bring back. An error: it could not be noted,
+/// and without the note the photo service must not start.
+pub fn mark_if_backup() -> Result<(), Fail> {
     let Some(name) = newest_backup(&backups_dir()) else {
-        return;
+        return Ok(());
     };
-    keep_copy(&name);
+    keep_copy(&backups_dir(), &name);
     let ask = if crate::archive::open_is_plain() {
         "ask\n"
     } else {
         ""
     };
-    match immich::write_secret(&mark_path(), &format!("{name}\n{ask}")) {
-        Ok(()) => eprintln!("ALP-OS Live: gallery: a backup is on the disk; it will be put back"),
-        Err(e) => eprintln!("ALP-OS Live: gallery: restore not noted: {}", e.message),
-    }
+    immich::write_secret(&mark_path(), &format!("{name}\n{ask}"))?;
+    eprintln!("ALP-OS Live: gallery: a backup is on the disk; it will be put back");
+    Ok(())
 }
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -275,6 +296,9 @@ pub fn tick() {
             .1
             .is_some_and(|t| t.elapsed() < TRY_AGAIN_AFTER)
         || !immich::ping()
+        || immich::database_works()
+            .inspect_err(|e| eprintln!("alpd: gallery: the restore waits: {}", e.message))
+            .is_err()
         || RUNNING.swap(true, Ordering::SeqCst)
     {
         return;
@@ -284,7 +308,9 @@ pub fn tick() {
         match run() {
             Ok(name) => {
                 eprintln!("alpd: gallery: back ({name})");
-                let _ = fs::remove_file(mark_path());
+                if let Err(e) = unmark() {
+                    eprintln!("alpd: gallery: the end of the restore was not noted: {e}");
+                }
             }
             Err(e) => {
                 let mut tries = TRIES
@@ -299,7 +325,7 @@ pub fn tick() {
                 if tries.0 >= MAX_TRIES {
                     // Not for ever: the gallery starts empty. The backup
                     // stays on the disk, outside Immich's rotation.
-                    let _ = fs::remove_file(mark_path());
+                    let _ = unmark();
                 }
             }
         }
@@ -407,6 +433,8 @@ impl Watch {
 }
 
 fn run() -> Result<String, Fail> {
+    // The database that comes back knows other items than the bin noted.
+    crate::bin_files::clear();
     let name =
         marked_backup().ok_or_else(|| immich::failed("no backup of the gallery on the disk"))?;
     let r = immich::call(
@@ -421,6 +449,13 @@ fn run() -> Result<String, Fail> {
         // after the database was back) is the gallery taken over; any
         // other refusal (still starting, an error) is tried again.
         if has_owner() != Some(true) {
+            // Left in its maintenance mode by an alpd that ended in the
+            // middle: only that one had the sign-in. Started again, the
+            // photo service gets a new database (`immich::prepare`).
+            if status("").is_some_and(|s| s["active"] == json!(true)) {
+                eprintln!("alpd: gallery: a cut-off restore; starting the photo service again");
+                let _ = crate::pool::run("systemctl", &["restart", immich::UNIT]);
+            }
             return Err(immich::failed(format!(
                 "the photo service did not start the restore (answer {})",
                 r.status
@@ -520,6 +555,8 @@ fn adopt() -> Result<(), Fail> {
         key = immich::key_as_admin(&password);
     }
     let auth = immich::api_key_header(&key?);
+    // The brought back database may know fewer imports than the folders hold.
+    immich::note_imports();
     for queue in ["thumbnailGeneration", "videoConversion"] {
         let r = immich::call(
             "PUT",
@@ -636,7 +673,7 @@ fn kept_count() -> Option<u64> {
 }
 
 /// Is a new backup due: the gallery holds something, and not what it held
-/// at the last backup alpd asked for?
+/// at the last backup?
 pub fn backup_due(now: u64, kept: Option<u64>) -> bool {
     now > 0 && kept != Some(now)
 }
@@ -649,38 +686,27 @@ pub fn gap_after(took: Duration) -> Duration {
         .clamp(BACKUP_EVERY, BACKUP_EVERY_MAX)
 }
 
-/// Ask Immich for a database backup now (its own job, as from its
-/// administration page). `true`: asked. It counts as made only when its
-/// file is there ([`Ask::arrived`]): one that is cut off (the computer
-/// turned off, the disk full) must be asked for again.
-fn ask_backup(auth: &str) -> bool {
-    AGAIN.store(false, Ordering::SeqCst);
-    immich::call(
-        "POST",
-        "/jobs",
-        auth,
-        Some(&json!({"name": "backup-database"})),
-    )
-    .is_ok_and(|r| (200..300).contains(&r.status))
-}
-
 /// A backup asked for whose file is not there yet.
 #[derive(Debug, Clone)]
 struct Ask {
     at: Instant,
     /// Photos and videos in the gallery when it was asked for.
     n: u64,
-    /// The newest backup before it.
-    before: Option<String>,
+    /// The backups that were there before, or already being written: such a
+    /// one does not hold what came in since it began.
+    before: Vec<String>,
 }
 
 impl Ask {
-    /// Immich writes to a `.tmp` name and renames it when it is whole, so
-    /// a newer name in the folder is a finished backup.
-    fn arrived(&self, newest: Option<&str>) -> bool {
-        newest > self.before.as_deref()
+    /// Is there a new backup in `dir`, all of it on the disk? Immich gives a
+    /// backup its name only when it is complete (`.tmp` until then).
+    fn arrived(&self, dir: &Path) -> bool {
+        all_backups(dir)
+            .iter()
+            .any(|n| !self.before.contains(n) && synced(&dir.join(n)))
     }
 
+    /// No other backup is due until the gallery changes.
     fn note_done(&self) {
         if AGAIN.load(Ordering::SeqCst) {
             return;
@@ -697,6 +723,38 @@ static AGAIN: AtomicBool = AtomicBool::new(false);
 pub fn backup_again() {
     AGAIN.store(true, Ordering::SeqCst);
     let _ = fs::remove_file(count_path());
+}
+
+/// The names of the backups in `dir`, also of those Immich is writing now.
+fn names_taken(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .map(|n| n.strip_suffix(".tmp").map_or(n.clone(), str::to_string))
+        .filter(|n| backup_name_ok(n))
+        .collect()
+}
+
+/// Ask Immich for a database backup now (its own job, as from its
+/// administration page). It counts as made only when its file is there
+/// ([`Ask::arrived`]): one that is cut off (the computer turned off, the
+/// disk full) must be asked for again.
+fn ask_backup(auth: &str, n: u64) -> Option<Ask> {
+    AGAIN.store(false, Ordering::SeqCst);
+    let before = names_taken(&backups_dir());
+    immich::call(
+        "POST",
+        "/jobs",
+        auth,
+        Some(&json!({"name": "backup-database"})),
+    )
+    .is_ok_and(|r| (200..300).contains(&r.status))
+    .then(|| Ask {
+        at: Instant::now(),
+        n,
+        before,
+    })
 }
 
 struct Asked {
@@ -722,9 +780,10 @@ fn asked() -> std::sync::MutexGuard<'static, Asked> {
 }
 
 /// A restore runs or a database backup is on its way: work that is not
-/// done only because the computer is idle has the disks.
+/// done only because the computer is idle has the disks. A restore that
+/// waits for the person's answer is no work: it could wait for weeks.
 pub fn working() -> bool {
-    pending() || RUNNING.load(Ordering::SeqCst) || asked().waiting.is_some()
+    (pending() && !asking()) || RUNNING.load(Ordering::SeqCst) || asked().waiting.is_some()
 }
 
 /// A backup of the gallery's database was asked for and is not there yet.
@@ -749,11 +808,10 @@ pub fn backup_tick() {
     if pending() || !crate::index::is_open() || !crate::archive::is_open() {
         return;
     }
-    let newest = newest_backup(&backups_dir());
     {
         let mut a = asked();
         if let Some(w) = a.waiting.clone() {
-            if w.arrived(newest.as_deref()) {
+            if w.arrived(&backups_dir()) {
                 w.note_done();
                 a.last = Some((Instant::now(), gap_after(w.at.elapsed())));
             } else if w.at.elapsed() < BACKUP_LIMIT {
@@ -771,13 +829,12 @@ pub fn backup_tick() {
     let auth = immich::api_key_header(&key);
     let Some(n) = count(&auth) else { return };
     let still = asked().seen.replace(n) == Some(n);
-    if still && backup_due(n, kept_count()) && ask_backup(&auth) {
+    if still
+        && backup_due(n, kept_count())
+        && let Some(ask) = ask_backup(&auth, n)
+    {
         eprintln!("alpd: gallery: backup of the gallery's database asked for");
-        asked().waiting = Some(Ask {
-            at: Instant::now(),
-            n,
-            before: newest,
-        });
+        asked().waiting = Some(ask);
     }
 }
 
@@ -797,23 +854,12 @@ pub fn backup_now(wait: Duration) -> bool {
     }
     // One that is already running for this same gallery is waited for.
     let running = asked().waiting.clone().filter(|w| w.n == n);
-    let ask = match running {
-        Some(w) => w,
-        None => {
-            let before = newest_backup(&backups_dir());
-            if !ask_backup(&auth) {
-                return false;
-            }
-            Ask {
-                at: Instant::now(),
-                n,
-                before,
-            }
-        }
+    let Some(ask) = running.or_else(|| ask_backup(&auth, n)) else {
+        return false;
     };
     let t = Instant::now();
     while t.elapsed() < wait {
-        if ask.arrived(newest_backup(&backups_dir()).as_deref()) {
+        if ask.arrived(&backups_dir()) {
             ask.note_done();
             return true;
         }
@@ -919,6 +965,79 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_of_another_archive_is_told_from_a_kept_backup() {
+        let dir = std::env::temp_dir().join(format!("alp-restore-here-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(KEPT)).unwrap();
+        let name = "immich-db-backup-20261115T101500-v3.3.3-pg14.19.sql.gz";
+        let marker = format!("{name}\nask\n");
+        // This archive's own newest does not count for it.
+        let own = "immich-db-backup-20261220T101500-v3.3.3-pg14.19.sql.gz";
+        fs::write(dir.join(own), b"x").unwrap();
+        assert!(!on_archive(&marker, &dir));
+        assert!(!on_archive("", &dir), "a marker that says nothing");
+        // Rotated away by Immich, still kept aside.
+        fs::write(dir.join(KEPT).join(name), b"x").unwrap();
+        assert!(on_archive(&marker, &dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_older_kept_backup_is_never_removed() {
+        let dir = std::env::temp_dir().join(format!("alp-restore-old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let old = "immich-db-backup-20261115T101500-v3.3.3-pg14.19.sql.gz";
+        let new = "immich-db-backup-20261120T101500-v3.3.3-pg14.19.sql.gz";
+        fs::write(dir.join(old), b"the real gallery").unwrap();
+        keep_copy(&dir, old);
+        // Its restore failed, Immich rotated it away, and an almost empty
+        // gallery made the next backup.
+        fs::remove_file(dir.join(old)).unwrap();
+        fs::write(dir.join(new), b"almost empty").unwrap();
+        keep_copy(&dir, new);
+        let kept = dir.join(KEPT);
+        assert_eq!(fs::read(kept.join(old)).unwrap(), b"the real gallery");
+        assert_eq!(fs::read(kept.join(new)).unwrap(), b"almost empty");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_counts_only_when_its_file_is_there() {
+        let dir = std::env::temp_dir().join(format!("alp-restore-new-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let old = "immich-db-backup-20261115T101500-v3.3.3-pg14.19.sql.gz";
+        // Named by a clock that was wrong before: still the new one.
+        let new = "immich-db-backup-20250101T000100-v3.3.3-pg14.19.sql.gz";
+        let none = Ask {
+            at: Instant::now(),
+            n: 5,
+            before: names_taken(&dir),
+        };
+        assert!(!none.arrived(&dir), "no backup at all");
+        fs::write(dir.join(old), b"x").unwrap();
+        assert!(none.arrived(&dir), "the first one");
+        // Being written already when the new one is asked for.
+        let earlier = "immich-db-backup-20261121T020000-v3.3.3-pg14.19.sql.gz";
+        fs::write(dir.join(format!("{earlier}.tmp")), b"half").unwrap();
+        let w = Ask {
+            at: Instant::now(),
+            n: 5,
+            before: names_taken(&dir),
+        };
+        assert!(!w.arrived(&dir), "only asked for");
+        fs::rename(dir.join(format!("{earlier}.tmp")), dir.join(earlier)).unwrap();
+        assert!(!w.arrived(&dir), "that one is without the newest photos");
+        fs::write(dir.join(format!("{new}.tmp")), b"half").unwrap();
+        fs::write(dir.join(new), b"").unwrap();
+        assert!(!w.arrived(&dir), "being written, or empty");
+        fs::write(dir.join(new), b"x").unwrap();
+        assert!(w.arrived(&dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_restore_ends_when_immich_leaves_maintenance_or_reports_an_error() {
         assert_eq!(
             step_of(
@@ -968,23 +1087,6 @@ mod tests {
         let mut w = Watch::new(t0);
         assert!(w.alive(Some(&s(1)), None, at(60)));
         assert!(!w.alive(Some(&s(1)), None, at(181)));
-    }
-
-    #[test]
-    fn a_backup_counts_only_when_its_file_is_there() {
-        let old = "immich-db-backup-20261114T020000-v3.3.3-pg14.19.sql.gz";
-        let new = "immich-db-backup-20261115T101500-v3.3.3-pg14.19.sql.gz";
-        let ask = |before: Option<&str>| Ask {
-            at: Instant::now(),
-            n: 5,
-            before: before.map(str::to_string),
-        };
-        assert!(ask(Some(old)).arrived(Some(new)));
-        assert!(ask(None).arrived(Some(new)));
-        assert!(!ask(Some(old)).arrived(Some(old)));
-        assert!(!ask(Some(new)).arrived(Some(old)));
-        assert!(!ask(Some(old)).arrived(None));
-        assert!(!ask(None).arrived(None));
     }
 
     #[test]

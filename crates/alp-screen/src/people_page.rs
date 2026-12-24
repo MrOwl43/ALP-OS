@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use alp_screen::people_view::{self, Action, FaceBox, Group, Person, Reply, Review, State};
 use gtk4::prelude::*;
-use gtk4::{gdk, glib};
+use gtk4::{gdk, gdk_pixbuf, gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
@@ -28,6 +28,9 @@ use crate::style::{self, Tone};
 
 /// Largest face picture read from alpd (a preview JPEG).
 const PICTURE_MAX: usize = 4 * 1024 * 1024;
+
+/// Most faces kept: about 31 MB at double scale.
+const KEPT: usize = 1000;
 
 /// The page's name in the window's stack.
 const PAGE: &str = "people";
@@ -47,7 +50,7 @@ pub struct PeoplePage {
     all_groups: Cell<bool>,
     /// The switch is being set by the page, not by a person.
     quiet: Cell<bool>,
-    /// Full pictures already read, by photo.
+    /// Faces already cut, by photo, place in it and size.
     pictures: RefCell<HashMap<String, gdk::Texture>>,
     /// The row in Advanced, its line kept up to date.
     entry: adw::ActionRow,
@@ -574,33 +577,37 @@ impl PeoplePage {
         let Some(face) = face.cloned() else {
             return frame.upcast();
         };
-        let asset = face.asset.clone();
+        let px = style::px(size) * self.groups.scale_factor();
+        let key = format!("{face:?} {px}");
         let show = {
             let frame = frame.clone();
             move |t: &gdk::Texture| {
-                if let Some(cut) = cut(t, &face) {
-                    // A fixed square: the picture never stretches the row.
-                    let img = gtk4::Image::from_paintable(Some(&cut));
-                    img.set_pixel_size(style::px(size));
-                    frame.remove(&icon);
-                    frame.append(&img);
-                }
+                // A fixed square: the picture never stretches the row.
+                let img = gtk4::Image::from_paintable(Some(t));
+                img.set_pixel_size(style::px(size));
+                frame.remove(&icon);
+                frame.append(&img);
             }
         };
-        let known = self.pictures.borrow().get(&asset).cloned();
+        let known = self.pictures.borrow().get(&key).cloned();
         if let Some(t) = known {
             show(&t);
             return frame.upcast();
         }
-        let (me, key) = (self.clone(), asset.clone());
+        let me = self.clone();
         self.ctx.run(
-            move |c| c.get_face_picture(&asset, PICTURE_MAX),
-            move |r| {
-                let Ok(bytes) = r else { return };
-                if let Ok(t) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
-                    show(&t);
-                    me.pictures.borrow_mut().insert(key, t);
+            move |c| {
+                let bytes = c.get_face_picture(&face.asset, PICTURE_MAX).ok()?;
+                cut(bytes, &face, px)
+            },
+            move |t| {
+                let Some(t) = t else { return };
+                show(&t);
+                let mut kept = me.pictures.borrow_mut();
+                if kept.len() >= KEPT {
+                    kept.clear();
                 }
+                kept.insert(key, t);
             },
         );
         frame.upcast()
@@ -612,25 +619,54 @@ fn rtl() -> bool {
     gtk4::Widget::default_direction() == gtk4::TextDirection::Rtl
 }
 
-/// The face's square, cut from the full picture.
-fn cut(t: &gdk::Texture, f: &FaceBox) -> Option<gdk::MemoryTexture> {
-    let (w, h) = (t.width().max(1) as u32, t.height().max(1) as u32);
-    let (x, y, side) = people_view::crop(f, w, h);
-    let stride = w as usize * 4;
-    let mut all = vec![0u8; stride * h as usize];
-    t.download(&mut all, stride);
-    let rows = (y + side).min(h) - y;
-    let cols = side.min(w - x);
-    let mut out = Vec::with_capacity(rows as usize * cols as usize * 4);
-    for line in y..y + rows {
-        let start = line as usize * stride + x as usize * 4;
-        out.extend_from_slice(all.get(start..start + cols as usize * 4)?);
+/// The face's square, cut from the full picture and no larger than `px`.
+/// On a worker.
+fn cut(bytes: Vec<u8>, f: &FaceBox, px: i32) -> Option<gdk::Texture> {
+    /// Unpacked one at a time: a page of whole previews at once would take
+    /// the screen's memory.
+    static UNPACK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = UNPACK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let s = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
+    let all = gdk_pixbuf::Pixbuf::from_stream(&s, gio::Cancellable::NONE).ok()?;
+    let (w, h) = (all.width(), all.height());
+    let (x, y, side) = people_view::crop(f, w as u32, h as u32);
+    let (x, y, side) = (x as i32, y as i32, side as i32);
+    let px = px.min(side);
+    let face = all
+        .new_subpixbuf(x, y, side.min(w - x), side.min(h - y))
+        .scale_simple(px, px, gdk_pixbuf::InterpType::Bilinear)?;
+    Some(gdk::Texture::for_pixbuf(&face))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_small_face_is_kept_of_a_picture() {
+        let all =
+            gdk_pixbuf::Pixbuf::new(gdk_pixbuf::Colorspace::Rgb, false, 8, 1000, 500).unwrap();
+        all.fill(0x0000_00ff);
+        // The face's square is 160 wide, at 420, 170 (see `crop`'s test).
+        all.new_subpixbuf(420, 170, 160, 160).fill(0xff00_00ff);
+        let png = all.save_to_bufferv("png", &[]).unwrap();
+        let f = FaceBox {
+            asset: "a".into(),
+            x: 0.45,
+            y: 0.4,
+            w: 0.1,
+            h: 0.2,
+        };
+        let t = cut(png.clone(), &f, 88).unwrap();
+        assert_eq!((t.width(), t.height()), (88, 88));
+        let mut b = vec![0u8; 88 * 88 * 4];
+        t.download(&mut b, 88 * 4);
+        // Blue, green, red, alpha: all of it is the face.
+        assert!(b.chunks(4).all(|p| p == [0, 0, 255, 255]));
+        // A face smaller than its place is not made larger.
+        assert_eq!(cut(png, &f, 400).unwrap().width(), 160);
+        assert!(cut(vec![1, 2, 3], &f, 88).is_none());
     }
-    Some(gdk::MemoryTexture::new(
-        cols as i32,
-        rows as i32,
-        gdk::MemoryFormat::B8g8r8a8Premultiplied,
-        &glib::Bytes::from_owned(out),
-        cols as usize * 4,
-    ))
 }

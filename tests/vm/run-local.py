@@ -8,6 +8,8 @@ Usage: tests/vm/run-local.py [--reset] <disk-image(.img or .img.xz)>
             settings, TPM) and start clean
 Env:   ALP_RAM=<size>      guest memory (default 4G, the ALP-OS minimum)
        ALP_DATA_SIZE=<s>   each data disk, sparse (default 80G: the installer wants 64G+)
+       ALP_DISKS=<list>    data disks attached (default "1 2"); "1 3:72G" leaves disk 2
+                           out (broken or pulled) and adds a third, smaller one
        ALP_VM_DIR=<dir>    where state lives (default <workspace>/builds/vm-local)
        ALP_HEADLESS=1      no window; drive it with tests/lib/vmctl.py
        ALP_TPM=1           virtual TPM 2.0 (swtpm; not on Windows)
@@ -120,8 +122,11 @@ def main(argv):
 
     create('system.qcow2', '-F', 'raw', '-b', str(image), '16G')
     data_size = env.get('ALP_DATA_SIZE', '80G')
-    create('data1.qcow2', data_size)
-    create('data2.qcow2', data_size)
+    data = [d.partition(':') for d in env.get('ALP_DISKS', '1 2').split()]
+    for n, _, size in data:
+        if n not in ('1', '2', '3', '4'):
+            fail(f'ALP_DISKS: disk numbers are 1 to 4, not {n!r}')
+        create(f'data{n}.qcow2', size or data_size)
 
     # A Unix socket path holds about 100 bytes; deep state folders go over that.
     socks = state
@@ -142,9 +147,9 @@ def main(argv):
             '-drive', f"if=pflash,format=raw,file={state / 'vars.fd'}"]
     # Every disk has a serial: without one the guest has no /dev/disk/by-id name and the
     # installer stops at step 0 (ALP-INST-403).
-    for ident, name, serial, extra in (('sys', 'system', 'ALPSYS001', ',bootindex=0'),
-                                       ('data1', 'data1', 'ALPDATA001', ''),
-                                       ('data2', 'data2', 'ALPDATA002', '')):
+    for name, serial, extra in [('system', 'ALPSYS001', ',bootindex=0')] + [
+            (f'data{n}', f'ALPDATA00{n}', '') for n, _, _ in data]:
+        ident = 'sys' if name == 'system' else name
         args += ['-drive', f"if=none,id={ident},format=qcow2,file={state / (name + '.qcow2')}",
                  '-device', f'virtio-blk-pci,drive={ident},serial={serial}{extra}']
     args += ['-device', 'virtio-vga', '-display', display, '-qmp', qmp,

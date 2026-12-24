@@ -9,6 +9,12 @@
 //! scheduled`, which asks alpd for the same restart as the Restart button
 //! (the archive opens by itself afterwards).
 //!
+//! **The timer firing is not enough** (field, 0.2.95: a restart loop). A
+//! computer with an empty hardware clock starts at the image's date; when
+//! the network then moves the clock forward, systemd fires the calendar
+//! timer at once. So alpd restarts only when [`gate`] says the restart is
+//! really due.
+//!
 //! Only a restart asked by a signed-in console or by root on this computer
 //! (the timer) opens the archive by itself (crypto review 2026-12-22). Root
 //! proves itself with [`ROOT_TOKEN`]: a random value alpd writes at every
@@ -253,6 +259,8 @@ pub fn run_args(s: &Schedule, zone: Option<&str>) -> Vec<String> {
         // A time missed while the computer was off is not caught up.
         "--timer-property=Persistent=false".to_string(),
         "--timer-property=AccuracySec=1min".to_string(),
+        // 1: alpd answered "not now" ([`cli`]); that is no failed service.
+        "--property=SuccessExitStatus=1".to_string(),
         "--collect".to_string(),
     ];
     a.extend(COMMAND.iter().map(|c| c.to_string()));
@@ -351,6 +359,72 @@ pub fn skip_reason(b: &Busy) -> Option<String> {
         };
         format!("{what} is running ({j})")
     })
+}
+
+/// A restart is due for this long after its scheduled time, and never
+/// earlier than this after a start (by /proc/uptime, not the clock).
+pub const DUE_SECS: u64 = 600;
+/// The file beside the preferences that keeps the last scheduled time acted
+/// on (local date and time of the schedule's zone).
+pub const DONE_FILE: &str = "scheduled-restart";
+
+/// Seconds since this computer started.
+pub fn uptime_secs() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/uptime").ok()?;
+    text.split(['.', ' ']).next()?.parse().ok()
+}
+
+/// `t` as `"YYYY-MM-DD <weekday 1=Monday> HH:MM"` in the timer's zone
+/// (tzdata's rules, by `date`).
+pub fn local_in(zone: Option<&str>) -> impl Fn(u64) -> Option<String> {
+    let zone = zone_for_timer(zone).unwrap_or("UTC").to_string();
+    move |t| {
+        let o = std::process::Command::new("date")
+            .env("TZ", &zone)
+            .args(["-d", &format!("@{t}"), "+%Y-%m-%d %u %H:%M"])
+            .output()
+            .ok()?;
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+}
+
+/// May the timer's restart happen now? Yes when the scheduled time lies
+/// within the last [`DUE_SECS`], the computer has been up longer than that,
+/// and `done` does not already hold that time: a clock that starts over at
+/// the same date after each restart (no network) comes back to it. The time
+/// is written to `done` before the answer is yes.
+pub fn gate(
+    s: &Schedule,
+    now: u64,
+    uptime: Option<u64>,
+    local: impl Fn(u64) -> Option<String>,
+    done: &Path,
+) -> Result<(), String> {
+    if uptime.is_none_or(|u| u <= DUE_SECS) {
+        return Err("this computer started only a moment ago".into());
+    }
+    let at = format!("{:02}:{:02}", s.hour, s.minute);
+    let day_matches = |date: &str, weekday: &str| match &s.every {
+        Every::Day => true,
+        Every::Week(w) => weekday.parse() == Ok(w + 1),
+        Every::Month(d) => date.rsplit('-').next().and_then(|x| x.parse().ok()) == Some(*d),
+        Every::Once { year, month, day } => date == format!("{year:04}-{month:02}-{day:02}"),
+    };
+    let moment = (0..=DUE_SECS / 60)
+        .filter_map(|back| local(now.saturating_sub(back * 60)))
+        .find(|l| {
+            let mut p = l.split(' ');
+            matches!((p.next(), p.next(), p.next()),
+                (Some(date), Some(wd), Some(time)) if time == at && day_matches(date, wd))
+        })
+        .ok_or("it is not the scheduled time (the clock was moved)")?;
+    if std::fs::read_to_string(done).is_ok_and(|d| d == moment) {
+        return Err("it already restarted for this time".into());
+    }
+    crate::index::write_atomic(done, &moment)
+        .map_err(|e| format!("the restart could not be noted ({e})"))
 }
 
 /// The request the timer's `alpctl live power scheduled` sends to alpd's
@@ -497,6 +571,7 @@ mod tests {
         assert_eq!(a[0], "--unit=alp-scheduled-reboot");
         assert!(a.contains(&"--on-calendar=*-*-* 03:15:00 UTC".to_string()));
         assert!(a.contains(&"--timer-property=Persistent=false".to_string()));
+        assert!(a.contains(&"--property=SuccessExitStatus=1".to_string()));
         assert_eq!(a[a.len() - 4..], COMMAND.map(String::from));
         // An unknown or odd zone is not passed to systemd.
         assert_eq!(zone_for_timer(Some("../../etc/passwd")), None);
@@ -546,6 +621,83 @@ mod tests {
         );
         assert!(r.contains(&format!("Content-Length: {}\r\n", body.len())));
         assert_eq!(cli(&["now"]), 2);
+    }
+
+    /// 2026-10-16 02:32:45 UTC, a Friday: the image's date, where a
+    /// computer with an empty hardware clock starts.
+    const IMAGE: u64 = 1_792_117_965;
+    /// 2026-12-23 10:04:00 UTC, a Wednesday.
+    const DEC_23: u64 = 1_798_020_240;
+    /// 2026-12-27 03:00:00 UTC, a Sunday.
+    const SUN_3AM: u64 = 1_798_340_400;
+
+    fn done_file(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("alp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    fn sched(v: Value) -> Schedule {
+        s(v).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_clock_that_jumps_after_a_start_restarts_nothing() {
+        // The field loop (0.2.95): October at the start, the network moves
+        // the clock to December, systemd fires the timer 40 s after it.
+        let weekly = sched(json!({"every": "week", "time": "03:00", "weekday": "sun"}));
+        let done = done_file("loop");
+        let utc = local_in(None);
+        assert!(gate(&weekly, DEC_23, Some(40), &utc, &done).is_err());
+        // The same jump after hours without a network.
+        assert!(gate(&weekly, DEC_23, Some(9000), &utc, &done).is_err());
+        // A start inside the window, and no uptime at all.
+        assert!(gate(&weekly, SUN_3AM + 120, Some(40), &utc, &done).is_err());
+        assert!(gate(&weekly, SUN_3AM + 120, None, &utc, &done).is_err());
+        assert!(!done.exists(), "a skip notes nothing");
+    }
+
+    #[test]
+    fn without_a_network_one_scheduled_time_restarts_once() {
+        // Every start begins at the image's date: 03:00 comes 27 minutes
+        // later, again and again.
+        let daily = sched(json!({"every": "day", "time": "03:00"}));
+        let done = done_file("nonet");
+        let utc = local_in(None);
+        let three = IMAGE + 27 * 60 + 15;
+        assert_eq!(gate(&daily, three, Some(1650), &utc, &done), Ok(()));
+        assert!(gate(&daily, three, Some(1650), &utc, &done).is_err());
+        let _ = std::fs::remove_file(&done);
+    }
+
+    #[test]
+    fn a_restart_that_is_due_happens() {
+        let weekly = sched(json!({"every": "week", "time": "03:00", "weekday": "sun"}));
+        let done = done_file("due");
+        let utc = local_in(None);
+        let up = Some(3 * 86_400);
+        assert!(gate(&weekly, SUN_3AM - 60, up, &utc, &done).is_err());
+        assert!(gate(&weekly, SUN_3AM + 660, up, &utc, &done).is_err());
+        assert_eq!(gate(&weekly, SUN_3AM + 20, up, &utc, &done), Ok(()));
+        assert_eq!(gate(&weekly, SUN_3AM + 7 * 86_400, up, &utc, &done), Ok(()));
+        let _ = std::fs::remove_file(&done);
+        // Past midnight it is still yesterday's time.
+        let late = sched(json!({"every": "once", "time": "23:55", "date": "2026-12-26"}));
+        assert_eq!(
+            gate(&late, SUN_3AM - 3 * 3600 + 180, up, &utc, &done),
+            Ok(())
+        );
+        let _ = std::fs::remove_file(&done);
+        let month = sched(json!({"every": "month", "time": "03:00", "day": 27}));
+        assert_eq!(gate(&month, SUN_3AM, up, &utc, &done), Ok(()));
+        let _ = std::fs::remove_file(&done);
+        // Daylight saving ends: 02:30 comes twice in Berlin, one restart.
+        let night = sched(json!({"every": "day", "time": "02:30"}));
+        let berlin = local_in(Some("Europe/Berlin"));
+        let first = 1_792_888_200; // 2026-10-25 00:30 UTC
+        assert_eq!(gate(&night, first, up, &berlin, &done), Ok(()));
+        assert!(gate(&night, first + 3600, up, &berlin, &done).is_err());
+        let _ = std::fs::remove_file(&done);
     }
 
     #[test]

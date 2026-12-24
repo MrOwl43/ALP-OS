@@ -440,7 +440,7 @@ pub const IDLE_SESSION_SECS: u64 = 60 * 24 * 3600;
 
 /// Seconds since 1970 of an ISO 8601 UTC time as the photo service writes
 /// it (`2026-10-28T10:00:00.000Z`); `None` for anything else.
-fn unix_of_iso(t: &str) -> Option<u64> {
+pub(crate) fn unix_of_iso(t: &str) -> Option<u64> {
     let b = t.as_bytes();
     if b.len() < 20
         || b[4] != b'-'
@@ -610,7 +610,22 @@ pub(crate) fn write_secret(path: &Path, value: &str) -> Result<(), Fail> {
     f.write_all(value.as_bytes())
         .and_then(|()| f.sync_all())
         .map_err(io)?;
-    fs::rename(&tmp, path).map_err(io)
+    fs::rename(&tmp, path).map_err(io)?;
+    crate::pool::sync_parent(path).map_err(|e| failed(format!("Could not store a secret: {e}")))
+}
+
+/// A request's path for the log: words only, no id of a photo or a person.
+fn without_ids(path: &str) -> String {
+    path.split('?')
+        .next()
+        .unwrap_or_default()
+        .split('/')
+        .map(|p| {
+            let word = p.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+            if word { p } else { "…" }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 pub(crate) fn call(
@@ -625,6 +640,7 @@ pub(crate) fn call(
     } else {
         vec![auth.to_string()]
     };
+    let start = Instant::now();
     http::request(
         API,
         method,
@@ -632,7 +648,16 @@ pub(crate) fn call(
         &headers,
         body.as_deref(),
     )
-    .map_err(|_| {
+    .map_err(|e| {
+        // Refused at once: not up yet. Later: it is up and too slow, which
+        // the sentence for the person does not say.
+        let secs = start.elapsed().as_secs();
+        if secs > 0 {
+            eprintln!(
+                "alpd: photo service: no answer to {method} {} after {secs} s: {e}",
+                without_ids(path)
+            );
+        }
         Fail::new(
             "immich.starting",
             "The photo service is still starting. Please wait a moment.",
@@ -691,6 +716,8 @@ pub fn admin_key() -> Result<Zeroizing<String>, Fail> {
             return Ok(k);
         }
     }
+    // Before anyone can own the gallery, so before the first photo.
+    database_works()?;
     let password = admin_password()?;
     let r = call(
         "POST",
@@ -1263,6 +1290,107 @@ pub fn asset(id: &str) -> Result<Option<Asset>, Fail> {
     })
 }
 
+/// What the photo service has of one item of an imported or uploaded file.
+#[derive(Debug, Clone)]
+pub struct Item {
+    /// Its file in the archive's folders, when it is one of those.
+    pub at: Option<PathBuf>,
+    /// In the recycle bin because someone deleted it: not because the
+    /// service lost sight of its file.
+    pub trashed: bool,
+    pub live: Option<String>,
+}
+
+/// `Ok(None)`: it does not have it (any more). See [`asset`].
+pub fn item(id: &str) -> Result<Option<Item>, Fail> {
+    let id = safe_id(&json!(id)).ok_or_else(|| failed("not an id"))?;
+    as_family(|auth| {
+        let r = call("GET", &format!("/assets/{id}"), auth, None)?;
+        if not_there(&r) {
+            return Ok(None);
+        }
+        let v = r
+            .json()
+            .filter(|_| r.status == 200)
+            .ok_or_else(|| failed(format!("The photo service did not answer ({}).", r.status)))?;
+        Ok(Some(Item {
+            at: crate::gallerylist::imported(&v["originalPath"]),
+            trashed: v["isTrashed"] == true && v["isOffline"] != true,
+            live: safe_id(&v["livePhotoVideoId"]),
+        }))
+    })
+}
+
+/// The search for `id` if it was put in the bin after the second `after`
+/// (with a second to spare) and not later than `now`.
+fn binned_query(id: &str, after: i64, now: i64) -> Value {
+    let iso = |t: i64| {
+        let s = t.rem_euclid(86_400);
+        format!(
+            "{}T{:02}:{:02}:{:02}.000Z",
+            crate::importjob::day_of(t).day_folder(),
+            s / 3600,
+            s / 60 % 60,
+            s % 60
+        )
+    };
+    json!({"filter": {"id": {"eq": id},
+        "trashedAt": {"gt": iso(after + 2), "lte": iso(now)}}, "size": 1})
+}
+
+/// Was `id` put in the recycle bin after the second `after`? A time that is
+/// not yet (a wrong clock) says no. The answers have no time of deletion, so
+/// the service compares: its `trashedAt` filter is the column `deletedAt`
+/// (v3.3.3 `server/src/utils/database.ts`).
+pub fn binned_after(id: &str, after: i64) -> Result<bool, Fail> {
+    let id = safe_id(&json!(id)).ok_or_else(|| failed("not an id"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    as_family(|auth| {
+        let q = binned_query(&id, after, now);
+        let r = call("POST", "/search/metadata", auth, Some(&q))?;
+        let v = r
+            .json()
+            .filter(|_| r.status == 200)
+            .ok_or_else(|| failed(format!("no time of deletion (answer {})", r.status)))?;
+        Ok(v["assets"]["items"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|a| a["id"] == id.as_str())))
+    })
+}
+
+/// Every id in the family's recycle bin. VERIFY as at [`trash_list`].
+pub fn binned() -> Result<Vec<String>, Fail> {
+    as_family(|auth| {
+        let mut out = Vec::new();
+        let mut cursor = Value::Null;
+        for _ in 0..4000 {
+            let mut q = json!({"filter": {"trashedAt": {"ne": null}}, "size": 250});
+            if !cursor.is_null() {
+                q["cursor"] = cursor.take();
+            }
+            let r = call("POST", "/search/metadata", auth, Some(&q))?;
+            let v = r
+                .json()
+                .filter(|_| r.status == 200)
+                .ok_or_else(|| failed(format!("no trash list (answer {})", r.status)))?;
+            let items = v["assets"]["items"].as_array().cloned().unwrap_or_default();
+            out.extend(
+                items
+                    .iter()
+                    .filter(|a| a["isTrashed"] == true && a["isOffline"] != true)
+                    .filter_map(|a| safe_id(&a["id"])),
+            );
+            cursor = v["assets"]["nextCursor"].clone();
+            if cursor.is_null() || items.is_empty() {
+                return Ok(out);
+            }
+        }
+        Err(failed("The recycle bin is too large to read."))
+    })
+}
+
 /// The hex of a checksum in Base64.
 fn hex_of(b: &str) -> Option<String> {
     let (mut out, mut bits, mut n) = (String::new(), 0u32, 0);
@@ -1423,7 +1551,7 @@ pub const TRASH_LIST_MAX: usize = 2000;
 /// deletion.
 pub fn trash_list() -> Result<Vec<Value>, Fail> {
     let today = days_now();
-    as_family(|auth| {
+    let out = as_family(|auth| {
         let mut out = Vec::new();
         let mut cursor = Value::Null;
         // At most 10 pages (review 2026-12-24): if the filter were ignored,
@@ -1451,7 +1579,17 @@ pub fn trash_list() -> Result<Vec<Value>, Fail> {
         }
         out.truncate(TRASH_LIST_MAX);
         Ok(out)
-    })
+    })?;
+    listed(out, trash_count)
+}
+
+/// An empty list while the service counts photos in its trash means the
+/// search did not see them: that is an error, never "the bin is empty".
+fn listed(out: Vec<Value>, count: impl FnOnce() -> Result<u64, Fail>) -> Result<Vec<Value>, Fail> {
+    if out.is_empty() && count()? > 0 {
+        return Err(failed("no trash list (the trash is not empty)"));
+    }
+    Ok(out)
 }
 
 /// One line of [`trash_list`]; `None` for what is not in the trash or is
@@ -1738,6 +1876,119 @@ fn unbind(dst: &str) -> Result<(), String> {
     Err(format!("{dst} could not be unmounted"))
 }
 
+/// What [`settle_database`] needs to know.
+struct Before {
+    /// The pool is open without one of its disks: read-only, and maybe older
+    /// than it really is (its log is not replayed), so nothing is concluded
+    /// from what is not there.
+    degraded: bool,
+    /// Postgres runs already: this start is not the first since the computer
+    /// was turned on.
+    running: bool,
+    /// A gallery waits to be brought back, and whether the backup it was
+    /// noted for is on this archive.
+    noted: Option<bool>,
+    /// alpd has a key of this gallery: its database worked, whatever
+    /// [`first_mark`] says (an older version does not know the mark).
+    owned: bool,
+}
+
+/// There from before Postgres makes the database folder `pg` until that
+/// database worked once (ADR 0071). Beside the folder, so it goes where the
+/// database goes.
+fn first_mark(pg: &Path) -> PathBuf {
+    pg.with_extension("first")
+}
+
+/// The database answered: from now on no start sets it aside. Synced before
+/// it returns; an error means nobody may own the gallery yet.
+pub(crate) fn database_works() -> Result<(), Fail> {
+    unmark_first(&Path::new(DATA).join("postgres"))
+        .map_err(|e| failed(format!("The gallery's first start could not be noted: {e}")))
+}
+
+fn unmark_first(pg: &Path) -> Result<(), String> {
+    let mark = first_mark(pg);
+    match fs::remove_file(&mark) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => crate::pool::sync_parent(&mark),
+    }
+}
+
+/// The database folder `pg` and the note of a restore, before Postgres can
+/// start (ADR 0072); `true`: Postgres will make a new database there. While
+/// a restore waits, what a cut-off start or restore left in the folder holds
+/// nothing of its own and may not even start: it is removed. A new database
+/// on an archive that already holds a gallery (`note` looks): its backup is
+/// put back once the photo service runs (ADR 0025).
+///
+/// A database that never worked since it was made (turned off in its first
+/// start) may never start: it is moved aside and a new one is made (ADR
+/// 0071). One without [`first_mark`] is never touched.
+fn settle_database(
+    pg: &Path,
+    now: &Before,
+    note: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
+    let io = |e: std::io::Error| format!("{}: {e}", pg.display());
+    if now.degraded {
+        return Ok(false);
+    }
+    if now.noted.is_some() && !now.running && pg.exists() {
+        eprintln!("ALP-OS Live: gallery: starting again with a new database for the restore");
+        fs::remove_dir_all(pg).map_err(io)?;
+    }
+    // Empty: the computer was turned off before Postgres first started.
+    let empty = || match fs::read_dir(pg) {
+        Ok(mut d) => Ok(d.next().is_none()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(io(e)),
+    };
+    let mut new = empty()?;
+    if !new && !now.running && !now.owned && first_mark(pg).exists() {
+        eprintln!(
+            "ALP-OS Live: gallery: its first start was cut off; starting with a new database"
+        );
+        // One is kept, not one for each cut.
+        let aside = pg.with_extension("unfinished");
+        match fs::remove_dir_all(&aside) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+            _ => fs::rename(pg, &aside).map_err(io)?,
+        }
+        new = true;
+    }
+    // Another archive than the one the note was made for: its own newest.
+    if now.noted.map_or(new, |here| !here) {
+        note()?;
+    }
+    if new {
+        // Never through a link: this folder is the photo service's user's.
+        let mark = first_mark(pg);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&mark)
+            .and_then(|f| f.sync_all())
+        {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(io(e)),
+            _ => crate::pool::sync_parent(&mark)?,
+        }
+    }
+    Ok(new)
+}
+
+/// Does the photo service's database run already?
+fn postgres_running() -> bool {
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|p| {
+            fs::read_to_string(p.path().join("comm"))
+                .is_ok_and(|c| matches!(c.trim(), "postgres" | "initdb"))
+        })
+}
+
 fn db_password() -> Result<Zeroizing<String>, String> {
     let path = Path::new(SECRETS).join("db-password");
     if let Ok(p) = fs::read_to_string(&path) {
@@ -1977,24 +2228,17 @@ pub fn prepare() -> Result<(), String> {
     // Index: home, database, cache, thumbnails (btrfs, real owners).
     let data = Path::new(DATA);
     let pg = data.join("postgres");
+    let running = postgres_running();
     let two_disks = crate::pool::record().is_some_and(|r| r.members.len() > 1);
-    if two_disks && let Err(e) = checksums_again(data, &no_checksums, &copy_folder) {
+    // First: a copy that was cut off may have left the database under its
+    // other name, and `settle_database` would take that for a missing one.
+    // Also with one disk (the second one may have left since), where nothing
+    // is copied. Never under a database that runs (`prepare` can run again).
+    if !running
+        && let Err(e) = checksums_again(data, &|p| two_disks && no_checksums(p), &copy_folder)
+    {
         // The database stays as it was and works.
         eprintln!("alp: the gallery's database keeps no checksums yet: {e}");
-    }
-    let pg_new = !pg.exists();
-    ensure_dir(&pg, 0o700, UID, UID, false)?;
-    // A new index on an archive that already holds a gallery: its backup is
-    // put back once the photo service runs (ADR 0025).
-    let restore = pg_new;
-    if pg_new && !two_disks {
-        // No copy-on-write for the database on btrfs (fewer writes on the
-        // stick; Postgres has its own checksums). Best effort.
-        // Never on a pool of two disks: without copy-on-write btrfs keeps no
-        // checksums, so after one disk dropped out for a while (a loose USB
-        // cable) it cannot tell its old database pages from the new ones
-        // and reads both.
-        let _ = Command::new("chattr").arg("+C").arg(&pg).output();
     }
     ensure_dir(&data.join("valkey"), 0o700, UID, UID, false)?;
     ensure_dir(&data.join("data"), 0o750, UID, UID, true)?;
@@ -2025,8 +2269,30 @@ pub fn prepare() -> Result<(), String> {
         return Err(format!("{}: is a link, not a folder", imports.display()));
     }
     bind(&imports.to_string_lossy(), IMPORTS_BIND)?;
-    if restore {
-        crate::immich_restore::mark_if_backup();
+    let now = Before {
+        degraded: crate::pool::is_degraded(),
+        running,
+        noted: crate::immich_restore::noted(),
+        owned: key_path().exists(),
+    };
+    let pg_new = settle_database(&pg, &now, || {
+        crate::immich_restore::mark_if_backup().map_err(|e| e.message)
+    })?;
+    ensure_dir(&pg, 0o700, UID, UID, false)?;
+    if pg_new && key_path().exists() {
+        // Of a database that is gone; it would count as this one's.
+        fs::remove_file(key_path())
+            .map_err(|e| e.to_string())
+            .and_then(|()| crate::pool::sync_parent(&key_path()))?;
+    }
+    if pg_new && !two_disks {
+        // No copy-on-write for the database on btrfs (fewer writes on the
+        // stick; Postgres has its own checksums). Best effort.
+        // Never on a pool of two disks: files without copy-on-write have no
+        // checksums, so after one disk dropped out for a while (a loose USB
+        // cable) neither btrfs nor a repair can tell the old database pages
+        // from the new ones, and both are read (ADR 0067).
+        let _ = Command::new("chattr").arg("+C").arg(&pg).output();
     }
     // The photo service's settings (smart search, ADR 0056): the server
     // reads this copy; alpd rewrites it when smart search is turned on or
@@ -2233,6 +2499,97 @@ pub fn let_go() -> Result<(), String> {
     last
 }
 
+/// Held while the gallery is told and the note goes, and while it is made:
+/// so no telling takes away the note of an import that began meanwhile.
+static UNSEEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The gallery is not asked again sooner than this.
+const TELL_AGAIN: Duration = Duration::from_secs(300);
+
+fn unseen() -> std::sync::MutexGuard<'static, ()> {
+    UNSEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// On the index while imported files may not be in the gallery yet.
+fn unseen_note() -> PathBuf {
+    crate::index::path("alp/imports-unseen")
+}
+
+/// Made before files are copied, and lasting: after a power cut or a
+/// photo service that does not answer, alpd tells it later.
+fn leave_note(at: &Path) -> std::io::Result<()> {
+    let dir = at.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(dir)?;
+    fs::File::create(at)?.sync_all()?;
+    fs::File::open(dir)?.sync_all()
+}
+
+pub fn note_imports() {
+    let _one = unseen();
+    if let Err(e) = leave_note(&unseen_note()) {
+        eprintln!("alpd: import: no note for the gallery: {e}");
+    }
+}
+
+fn tell(at: &Path, show: impl FnOnce() -> Result<(), Fail>) -> Result<(), Fail> {
+    show()?;
+    let _ = fs::remove_file(at);
+    Ok(())
+}
+
+/// [`show_imports`] by an import that just ended; the note goes with it.
+pub fn show_noted() -> Result<(), Fail> {
+    let _one = unseen();
+    tell(&unseen_note(), show_imports)
+}
+
+/// alpd's tick: tell the gallery of imports it has not heard of.
+pub fn imports_tick() {
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let at = unseen_note();
+    if !crate::index::is_open()
+        || !crate::archive::is_open()
+        || crate::immich_restore::pending()
+        || !at.exists()
+    {
+        return;
+    }
+    {
+        let mut last = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|t| t.elapsed() < TELL_AGAIN) || !ping() {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let _one = unseen();
+    // An import that is still copying tells the gallery itself.
+    if crate::importjob::working() {
+        return;
+    }
+    if let Err(e) = tell(&at, show_imports) {
+        eprintln!("alpd: import: the gallery was not told: {}", e.message);
+    }
+}
+
+/// The id of the library of imports; `None`: there is none yet.
+pub fn imports_library_id() -> Result<Option<String>, Fail> {
+    let Some(k) = kept_admin_key() else {
+        return Ok(None);
+    };
+    let Some(owner) = family_id(&k)? else {
+        return Ok(None);
+    };
+    let list = call("GET", "/libraries", &api_key_header(&k), None)?;
+    let v = list
+        .json()
+        .filter(|_| list.status == 200)
+        .ok_or_else(|| failed(format!("no library list (answer {})", list.status)))?;
+    Ok(imports_library(&v, &owner))
+}
+
 /// Show what was imported in the gallery: the family's external library over
 /// the imported folders (made once), and a look through it now. It reads
 /// new files only.
@@ -2360,6 +2717,38 @@ pub fn cli(args: &[&str]) -> i32 {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn an_empty_bin_list_is_checked_against_the_count() {
+        use super::{failed, listed};
+        assert!(listed(vec![], || Ok(0)).unwrap().is_empty());
+        assert!(listed(vec![], || Ok(2)).is_err());
+        assert!(listed(vec![], || Err(failed("no count"))).is_err());
+        let one = vec![serde_json::json!({})];
+        assert_eq!(listed(one, || panic!("not asked")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_bin_time_is_asked_after_the_change_and_not_in_the_future() {
+        let q = super::binned_query("x", 1_794_644_153, 1_794_700_000);
+        assert_eq!(
+            q["filter"]["trashedAt"],
+            serde_json::json!({"gt": "2026-11-14T08:15:55.000Z", "lte": "2026-11-14T23:46:40.000Z"})
+        );
+        assert_eq!(q["filter"]["id"]["eq"], "x");
+    }
+
+    #[test]
+    fn the_note_stays_until_the_gallery_was_told() {
+        use super::{failed, fs, leave_note, tell};
+        let at = std::env::temp_dir().join(format!("alp-unseen-{}/note", std::process::id()));
+        leave_note(&at).unwrap();
+        assert!(tell(&at, || Err(failed("starting"))).is_err());
+        assert!(at.exists());
+        tell(&at, || Ok(())).unwrap();
+        assert!(!at.exists());
+        let _ = fs::remove_dir_all(at.parent().unwrap());
+    }
+
+    #[test]
     fn the_recycle_bin_list() {
         use super::{TRASH_DAYS, day_number, trashed};
         use serde_json::json;
@@ -2420,6 +2809,154 @@ mod tests {
         assert!(!super::start_needed(skipped, false));
         assert!(super::start_needed(skipped, true));
         assert!(!super::start_needed("ActiveState=active\n", true));
+    }
+
+    /// `(new database, note written)`; `folder`: `None` missing, `Some(false)`
+    /// empty, `Some(true)` with a database. Then whether that is still there.
+    fn settle(folder: Option<bool>, now: super::Before) -> (bool, bool, bool) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let pg = std::env::temp_dir().join(format!("alp-pg-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&pg);
+        if let Some(full) = folder {
+            std::fs::create_dir(&pg).unwrap();
+            if full {
+                std::fs::write(pg.join("PG_VERSION"), "14").unwrap();
+            }
+        }
+        let mut noted = false;
+        let new = super::settle_database(&pg, &now, || {
+            noted = true;
+            Ok(())
+        })
+        .unwrap();
+        let kept = pg.join("PG_VERSION").exists();
+        let _ = std::fs::remove_dir_all(&pg);
+        (new, noted, kept)
+    }
+
+    #[test]
+    fn a_restore_is_noted_before_postgres_first_starts() {
+        let now = |noted| super::Before {
+            degraded: false,
+            running: false,
+            noted,
+            owned: false,
+        };
+        assert_eq!(settle(None, now(None)), (true, true, false));
+        // Turned off after the folder was made, before Postgres started.
+        assert_eq!(settle(Some(false), now(None)), (true, true, false));
+        // A database is never touched, unless a restore still waits.
+        assert_eq!(settle(Some(true), now(None)), (false, false, true));
+        // Then it is made new; the note (and the person's answer) stays.
+        assert_eq!(settle(Some(true), now(Some(true))), (true, false, false));
+        assert_eq!(settle(None, now(Some(true))), (true, false, false));
+        // Not noted: the photo service must not start.
+        let gone = std::env::temp_dir().join("alp-pg-never-there");
+        assert!(super::settle_database(&gone, &now(None), || Err("full".into())).is_err());
+    }
+
+    /// Audit P5: the power went while Postgres made its first database, and
+    /// the photo service never started again.
+    #[test]
+    fn a_database_that_never_worked_is_moved_aside_and_no_other() {
+        let now = |running, owned| super::Before {
+            degraded: false,
+            running,
+            noted: None,
+            owned,
+        };
+        let d = std::env::temp_dir().join(format!("alp-pg-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        let (pg, aside) = (d.join("postgres"), d.join("postgres.unfinished"));
+        let start = |now| super::settle_database(&pg, &now, || Ok(())).unwrap();
+        // What Postgres leaves in the folder.
+        let write = |what: &str| {
+            std::fs::create_dir_all(&pg).unwrap();
+            std::fs::write(pg.join("PG_VERSION"), what).unwrap();
+        };
+        let has = |dir: &std::path::Path| std::fs::read_to_string(dir.join("PG_VERSION")).ok();
+
+        // Made before there was a mark: never touched.
+        write("old");
+        assert!(!start(now(false, false)));
+        assert_eq!(has(&pg).as_deref(), Some("old"));
+        std::fs::remove_dir_all(&pg).unwrap();
+
+        // Cut off in its first start, twice: a new one each time.
+        assert!(start(now(false, false)));
+        for half in ["half 1", "half 2"] {
+            write(half);
+            // Not under a Postgres that runs.
+            assert!(!start(now(true, false)));
+            assert_eq!(has(&pg).as_deref(), Some(half));
+            assert!(start(now(false, false)));
+            assert_eq!((has(&pg), has(&aside).as_deref()), (None, Some(half)));
+        }
+
+        // It has an owner (set up by a version without the mark): kept.
+        write("mine");
+        assert!(!start(now(false, true)));
+        // It answered once: kept for good.
+        super::unmark_first(&pg).unwrap();
+        super::unmark_first(&pg).unwrap();
+        assert!(!start(now(false, false)));
+        assert_eq!(has(&pg).as_deref(), Some("mine"));
+
+        // The mark cannot be made: Postgres must not start.
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(super::settle_database(&pg, &now(false, false), || Ok(())).is_err());
+    }
+
+    #[test]
+    fn a_running_database_or_one_on_a_mirror_without_a_disk_is_left_alone() {
+        let now = |degraded, noted| super::Before {
+            degraded,
+            running: !degraded,
+            noted,
+            owned: false,
+        };
+        assert_eq!(
+            settle(Some(true), now(false, Some(true))),
+            (false, false, true)
+        );
+        for folder in [None, Some(false), Some(true)] {
+            for noted in [None, Some(true), Some(false)] {
+                let kept = folder == Some(true);
+                assert_eq!(settle(folder, now(true, noted)), (false, false, kept));
+            }
+        }
+    }
+
+    /// Real processes: `prepare` runs again while the database is in use.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_running_postgres_is_seen() {
+        let exe = std::env::temp_dir()
+            .join(format!("alp-pg-comm-{}", std::process::id()))
+            .join("postgres");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&exe);
+        // The process is named after the link.
+        std::os::unix::fs::symlink("/bin/sleep", &exe).unwrap();
+        let mut p = std::process::Command::new(&exe).arg("60").spawn().unwrap();
+        let seen = super::postgres_running();
+        let _ = p.kill();
+        let _ = p.wait();
+        let _ = std::fs::remove_dir_all(exe.parent().unwrap());
+        assert!(seen);
+    }
+
+    #[test]
+    fn a_note_made_for_another_archive_is_made_anew() {
+        let now = super::Before {
+            degraded: false,
+            running: false,
+            noted: Some(false),
+            owned: false,
+        };
+        assert_eq!(settle(Some(true), now), (true, true, false));
     }
 
     #[test]
@@ -2877,6 +3414,29 @@ mod tests {
         for other in [0, 1000, 49_999, 54_097, 58_415, 200_000] {
             assert!(!is_ours(other), "{other}");
         }
+    }
+
+    /// The first start's setup server answers on the socket only: a check
+    /// without a host calls the database ready while nothing can connect.
+    #[test]
+    fn the_database_counts_as_ready_only_over_tcp() {
+        let unit = include_str!(
+            "../../../image/extra/etc/containers/systemd/users/50000/immich-postgres.container"
+        );
+        let checks: Vec<&str> = unit.lines().filter(|l| l.contains("pg_isready")).collect();
+        assert_eq!(checks.len(), 2);
+        for c in checks {
+            assert!(c.contains(" --host=127.0.0.1 "), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_logged_path_holds_no_id() {
+        assert_eq!(
+            super::without_ids("/admin/users/0a1b-22/sessions?name=x"),
+            "/admin/users/…/sessions"
+        );
+        assert_eq!(super::without_ids("/api-keys"), "/api-keys");
     }
 
     /// systemd.service(5): a oneshot unit stopped while it is still starting

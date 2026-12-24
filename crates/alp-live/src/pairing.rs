@@ -31,11 +31,13 @@ pub const REQUEST_TTL: Duration = Duration::from_secs(5 * 60);
 const APPROVE_SETTLE: Duration = Duration::from_secs(3);
 /// Wrong tokens before an open window closes.
 pub const MAX_WRONG: u32 = 10;
-/// Days a device certificate is valid. Long until phones renew their own
-/// (the ALPArchive app, 0.2.5): access is decided by the allowlist, so a
-/// removed phone is refused whatever its certificate says (review of 0.2.4:
-/// an expired one would lock a phone out of nginx with a 400).
-pub const DEVICE_DAYS: &str = "825";
+/// Days a device certificate was valid until 0.2.95: the end of a register
+/// line that does not say it. New certificates end with their CA (access is
+/// decided by the allowlist, so a removed phone is refused whatever its
+/// certificate says; an expired one gets a 400 from nginx).
+const OLD_DEVICE_SECS: u64 = 825 * 86_400;
+/// How long before its certificate ends a phone shows "pair again".
+const PAIR_AGAIN_SECS: u64 = 60 * 86_400;
 /// nginx's allowlist of device certificate serials (`map` include).
 pub const DEVICES_MAP: &str = "/run/alp/devices-map.conf";
 /// Strict mode for nginx (ADR 0017 §3): only paired devices on the API.
@@ -196,7 +198,7 @@ pub fn pair_uri(id: &Identity, token: &str, addresses: &[String], name: &str, ex
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestState {
     Pending,
-    Approved { cert: String },
+    Approved { cert: String, serial: String },
     Rejected,
 }
 
@@ -363,6 +365,11 @@ impl Pairing {
 
     /// `GET /alp/pair/v1/status?id=`: what the phone polls.
     pub fn status(&mut self, id: &str) -> Value {
+        self.status_in(id, Path::new(TLS_DIR))
+    }
+
+    /// [`Self::status`] with the device register in the folder `dir`.
+    fn status_in(&mut self, id: &str, dir: &Path) -> Value {
         self.requests.retain(|r| r.created.elapsed() < REQUEST_TTL);
         match self.requests.iter().find(|r| r.id == id) {
             None => json!({"state": "unknown"}),
@@ -376,7 +383,17 @@ impl Pairing {
                     json!({"state": "pending", "code": r.code})
                 }
                 RequestState::Rejected => json!({"state": "rejected"}),
-                RequestState::Approved { cert } => {
+                // Removed again within the 5 minutes: "approved" also hands
+                // out the phone password, so only a phone still on the list
+                // gets it.
+                RequestState::Approved { serial, .. }
+                    if !devices_in(dir)
+                        .iter()
+                        .any(|d| !d.revoked && d.serial == *serial) =>
+                {
+                    json!({"state": "unknown"})
+                }
+                RequestState::Approved { cert, .. } => {
                     let ident = identity();
                     json!({
                         "state": "approved", "certificate": cert,
@@ -413,13 +430,14 @@ impl Pairing {
             eprintln!("alpd: pairing: a remote-access key already in use was not registered");
         }
         let serial = serial_hex(random::<16>()?);
-        let cert = sign_device(&r.csr, &serial)?;
+        let (cert, ends) = sign_device(Path::new(TLS_DIR), &r.csr, &serial)?;
         let dev = Device {
             serial,
             name: r.name.clone(),
             model: r.model.clone(),
             os: r.os.clone(),
             added: now.to_string(),
+            ends: Some(ends),
             revoked: false,
             tunnel_id,
             phone_ref: r.phone_ref.clone(),
@@ -444,7 +462,10 @@ impl Pairing {
             match revoke(&serial, now) {
                 // Its old photo sign-in goes too (ADR 0033 §17), in the
                 // background: the approval does not wait on the photo service.
-                Ok(()) => {
+                Ok(told) => {
+                    if let Err(e) = told {
+                        eprintln!("alpd: pairing: nginx not told: {}", e.key);
+                    }
                     std::thread::spawn(move || crate::immich::sign_out_pairing(&serial));
                 }
                 Err(e) => eprintln!(
@@ -453,7 +474,10 @@ impl Pairing {
                 ),
             }
         }
-        r.state = RequestState::Approved { cert };
+        r.state = RequestState::Approved {
+            cert,
+            serial: dev.serial.clone(),
+        };
         // The phone has 5 minutes from now to fetch it.
         r.created = Instant::now();
         self.window = None;
@@ -534,10 +558,32 @@ pub fn p256_key_text(text: &str) -> bool {
             .any(|l| l.trim().starts_with("Public-Key: (256 bit)"))
 }
 
-/// `date -u -d <when>` as `openssl ca` wants it (YYYYMMDDHHMMSSZ).
-fn openssl_date(when: &str) -> Result<String, String> {
+/// When the CA in `dir` ends, RFC 3339.
+fn ca_end(dir: &Path) -> Result<String, String> {
+    let out = run_in(
+        "openssl",
+        &[
+            "x509",
+            "-in",
+            &dir.join("ca.crt").to_string_lossy(),
+            "-noout",
+            "-enddate",
+            "-dateopt",
+            "iso_8601",
+        ],
+        "",
+    )?;
+    out.trim()
+        .strip_prefix("notAfter=")
+        .map(|d| d.replace(' ', "T"))
+        .filter(|d| crate::immich::unix_of_iso(d).is_some())
+        .ok_or_else(|| "the certificate authority's end could not be read".into())
+}
+
+/// `date -u -d '1 day ago'` as `openssl ca` wants it (YYYYMMDDHHMMSSZ).
+fn yesterday() -> Result<String, String> {
     let out = std::process::Command::new("date")
-        .args(["-u", "-d", when, "+%Y%m%d%H%M%SZ"])
+        .args(["-u", "-d", "1 day ago", "+%Y%m%d%H%M%SZ"])
         .output()
         .map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -566,27 +612,31 @@ fn device_ca_config(w: &str) -> String {
 /// starts one day back: the computer's clock can be hours ahead of the
 /// phone's, and the phone refuses a certificate that is "not valid yet"
 /// (alpha 0.2.6 field report). `openssl ca` is used because it takes an
-/// explicit start date; its bookkeeping files are thrown away.
-fn sign_device(csr: &str, serial: &str) -> Result<String, Fail> {
+/// explicit start date; its bookkeeping files are thrown away. It ends when
+/// the CA in `dir` ends (never later); returns the certificate and that end.
+// shortcut: nothing renews the CA (10 years); "pair again" cannot help then.
+// Renew or replace it in an update before the first homes get there.
+fn sign_device(dir: &Path, csr: &str, serial: &str) -> Result<(String, String), Fail> {
     let failed = |e: String| {
         Fail::new(
             "pair.failed",
             format!("The phone's certificate could not be made: {e}."),
         )
     };
-    let dir = Path::new(TLS_DIR);
     let w = dir.join(format!("sign-{}", &serial[..8]));
     let _ = fs::remove_dir_all(&w);
-    let made = (|| -> Result<String, String> {
+    let made = (|| -> Result<(String, String), String> {
         let ws = w.to_string_lossy().to_string();
         fs::create_dir(&w).map_err(|e| e.to_string())?;
         fs::write(w.join("index"), "").map_err(|e| e.to_string())?;
         fs::write(w.join("serial"), format!("{serial}\n")).map_err(|e| e.to_string())?;
         let cnf = w.join("ca.cnf");
         fs::write(&cnf, device_ca_config(&ws)).map_err(|e| e.to_string())?;
-        let start = openssl_date("1 day ago")?;
-        let end = openssl_date(&format!("{DEVICE_DAYS} days"))?;
-        run_in(
+        let start = yesterday()?;
+        let ends = ca_end(dir)?;
+        let mut end: String = ends.chars().filter(char::is_ascii_digit).collect();
+        end.push('Z');
+        let pem = run_in(
             "openssl",
             &[
                 "ca",
@@ -610,12 +660,13 @@ fn sign_device(csr: &str, serial: &str) -> Result<String, Fail> {
                 "/dev/stdin",
             ],
             csr,
-        )
+        )?;
+        Ok((pem, ends))
     })();
     let _ = fs::remove_dir_all(&w);
-    let pem = made.map_err(failed)?;
+    let (pem, ends) = made.map_err(failed)?;
     if pem.contains("-----BEGIN CERTIFICATE-----") {
-        Ok(pem)
+        Ok((pem, ends))
     } else {
         Err(failed("no certificate came back".into()))
     }
@@ -629,6 +680,9 @@ pub struct Device {
     pub model: String,
     pub os: String,
     pub added: String,
+    /// When its certificate ends (RFC 3339); `None` for phones paired
+    /// before this was kept (825 days after `added`).
+    pub ends: Option<String>,
     pub revoked: bool,
     /// The phone's tunnel id (ADR 0033 §14); `None` for phones paired
     /// without one (older app, or before remote access).
@@ -639,10 +693,28 @@ pub struct Device {
 }
 
 impl Device {
+    /// `soon` or `ended` when the phone must be paired again.
+    pub fn pair_again(&self, now: u64) -> Option<&'static str> {
+        let t = crate::immich::unix_of_iso;
+        let ends = match &self.ends {
+            Some(e) => t(e)?,
+            None => t(&self.added)? + OLD_DEVICE_SECS,
+        };
+        match ends.checked_sub(now) {
+            _ if self.revoked => None,
+            None | Some(0) => Some("ended"),
+            Some(left) => (left <= PAIR_AGAIN_SECS).then_some("soon"),
+        }
+    }
+
     /// For the console: never the tunnel id, only whether there is one.
     pub fn json(&self) -> Value {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
         json!({"serial": self.serial, "name": self.name, "model": self.model, "os": self.os,
-               "added": self.added, "revoked": self.revoked, "remote": self.tunnel_id.is_some()})
+               "added": self.added, "revoked": self.revoked, "remote": self.tunnel_id.is_some(),
+               "pair_again": self.pair_again(now)})
     }
 
     /// A register line's entry (signed into the chain). `tunnel_id` only
@@ -650,6 +722,9 @@ impl Device {
     pub fn entry(&self) -> Value {
         let mut e = json!({"serial": self.serial, "name": self.name, "model": self.model,
                            "os": self.os, "added": self.added, "revoked": self.revoked});
+        if let Some(t) = &self.ends {
+            e["ends"] = t.as_str().into();
+        }
         if let Some(t) = &self.tunnel_id {
             e["tunnel_id"] = t.as_str().into();
         }
@@ -776,9 +851,9 @@ fn register_append_entry(entry: &Value) -> Result<(), Fail> {
     append_line(&register_path(), &line).map_err(|e| failed(e.to_string()))
 }
 
-/// Add one whole line to `path`. A line cut off by a full disk or a power
-/// cut must not swallow the next one: a removed phone whose line was glued
-/// to such a rest would be let in again after a restart.
+/// Add `line` as a line of its own, durably: after a power cut in the middle
+/// of a write it must not be glued to the half line (both would be lost, a
+/// removal among them).
 fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
     use std::os::unix::fs::OpenOptionsExt;
@@ -824,6 +899,7 @@ pub(crate) fn devices_in(dir: &Path) -> Vec<Device> {
             model: s("model"),
             os: s("os"),
             added: s("added"),
+            ends: e["ends"].as_str().map(str::to_string),
             revoked: e["revoked"].as_bool().unwrap_or(false),
             tunnel_id: e["tunnel_id"]
                 .as_str()
@@ -974,9 +1050,25 @@ pub fn set_strict(on: bool) -> Result<(), Fail> {
     Ok(())
 }
 
+/// nginx reads the new allowlist (nothing to do when it is not running).
+fn tell_nginx(systemctl: &str) -> Result<(), Fail> {
+    let told = Command::new(systemctl)
+        .args(["try-reload-or-restart", "nginx.service"])
+        .status()
+        .is_ok_and(|s| s.success());
+    told.then_some(()).ok_or_else(|| {
+        Fail::new(
+            "pair.reload",
+            "The phone was taken off the list, but the web server could not be told, so the phone may still get in. Restart the computer now.",
+        )
+    })
+}
+
 /// Revoke a paired device: a register line, a new allowlist, nginx
 /// reloaded so its open connections close within seconds (ADR 0017 §4).
-pub fn revoke(serial: &str, now: &str) -> Result<(), Fail> {
+/// The outer error: nothing was removed. The inner one: it is removed, but
+/// nginx still serves the old list.
+pub fn revoke(serial: &str, now: &str) -> Result<Result<(), Fail>, Fail> {
     let Some(d) = devices()
         .into_iter()
         .find(|d| d.serial == serial && !d.revoked)
@@ -992,11 +1084,9 @@ pub fn revoke(serial: &str, now: &str) -> Result<(), Fail> {
         register_append_entry(&e)?;
         write_map_locked()?;
     }
-    let _ = Command::new("systemctl")
-        .args(["reload", "nginx.service"])
-        .status();
+    let told = tell_nginx("systemctl");
     reload_tunnel();
-    Ok(())
+    Ok(told)
 }
 
 /// `alpctl live pair write-map`: the allowlist and mode for nginx, from the
@@ -1027,6 +1117,130 @@ pub fn cli(args: &[&str]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new phone's certificate ends with its CA, never later; and the
+    /// phone list says "pair again" 60 days before an end, old phones too.
+    /// The status answer carries the phone password while "approved": a phone
+    /// removed within its 5 minutes must not get it any more.
+    #[test]
+    fn a_removed_phone_is_not_approved_any_more() {
+        let dir = std::env::temp_dir().join(format!("alp-removed-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let register = dir.join("devices.jsonl");
+        let line = |revoked: bool| {
+            let entry = json!({"serial": "AB", "name": "Phone", "revoked": revoked});
+            format!("{}\n", json!({"entry": entry}))
+        };
+        let mut p = Pairing::default();
+        p.requests.push(Request {
+            id: "one".into(),
+            name: "Phone".into(),
+            model: String::new(),
+            os: String::new(),
+            code: "0000".into(),
+            csr: String::new(),
+            tunnel_id: None,
+            phone_ref: None,
+            created: Instant::now().checked_sub(APPROVE_SETTLE).unwrap(),
+            state: RequestState::Approved {
+                cert: "cert".into(),
+                serial: "AB".into(),
+            },
+        });
+        fs::write(&register, line(false)).unwrap();
+        assert_eq!(p.status_in("one", &dir)["state"], "approved");
+        fs::write(&register, line(false) + &line(true)).unwrap();
+        assert_eq!(p.status_in("one", &dir), json!({"state": "unknown"}));
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(p.status_in("one", &dir), json!({"state": "unknown"}));
+    }
+
+    #[test]
+    fn a_phone_certificate_ends_with_its_ca_and_warns_before() {
+        let dir = std::env::temp_dir().join(format!("alp-dev-cert-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let key = [
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-noenc",
+        ];
+        let ssl = |args: &[&str]| run_in("openssl", args, "").unwrap();
+        let ca: Vec<&str> = [&["req", "-x509"][..], &key].concat();
+        let (ck, cc) = (p("ca.key"), p("ca.crt"));
+        ssl(&[
+            &ca[..],
+            &[
+                "-days", "3000", "-subj", "/CN=ca", "-keyout", &ck, "-out", &cc,
+            ],
+        ]
+        .concat());
+        let req: Vec<&str> = [&["req", "-new"][..], &key].concat();
+        let pk = p("phone.key");
+        let csr = ssl(&[&req[..], &["-subj", "/CN=phone", "-keyout", &pk]].concat());
+        let serial = serial_hex([7; 16]);
+        let (pem, ends) = sign_device(&dir, &csr, &serial).unwrap();
+        fs::write(p("dev.crt"), pem).unwrap();
+        let end = |f: &str| ssl(&["x509", "-in", f, "-noout", "-enddate"]);
+        assert_eq!(end(&p("dev.crt")), end(&cc));
+        ssl(&[
+            "verify",
+            "-purpose",
+            "sslclient",
+            "-CAfile",
+            &cc,
+            &p("dev.crt"),
+        ]);
+        let _ = fs::remove_dir_all(&dir);
+
+        let day = 86_400;
+        let t = |s: &str| crate::immich::unix_of_iso(s).unwrap();
+        let mut d = Device {
+            serial,
+            name: "A".into(),
+            model: String::new(),
+            os: String::new(),
+            added: "2026-01-01T00:00:00Z".into(),
+            ends: Some(ends.clone()),
+            revoked: false,
+            tunnel_id: None,
+            phone_ref: None,
+        };
+        assert_eq!(d.entry()["ends"], ends.as_str());
+        assert_eq!(d.pair_again(t(&ends) - 61 * day), None);
+        assert_eq!(d.pair_again(t(&ends) - 59 * day), Some("soon"));
+        assert_eq!(d.pair_again(t(&ends)), Some("ended"));
+        // Paired before the end was kept: 825 days after it was added.
+        d.ends = None;
+        let added = t("2026-01-01T00:00:00Z");
+        assert_eq!(d.pair_again(added + 764 * day), None);
+        assert_eq!(d.pair_again(added + 766 * day), Some("soon"));
+        assert_eq!(d.pair_again(added + 826 * day), Some("ended"));
+        d.revoked = true;
+        assert_eq!(d.pair_again(added + 826 * day), None);
+    }
+
+    #[test]
+    fn a_register_line_is_never_glued_to_a_half_line() {
+        let f = std::env::temp_dir().join(format!("alp-register-half-{}", std::process::id()));
+        let _ = fs::remove_file(&f);
+        append_line(&f, "one").unwrap();
+        append_line(&f, "two").unwrap();
+        fs::write(&f, "one\n{\"entry\": {\"ser").unwrap();
+        append_line(&f, "three").unwrap();
+        let text = fs::read_to_string(&f).unwrap();
+        assert_eq!(text, "one\n{\"entry\": {\"ser\nthree\n");
+        let _ = fs::remove_file(&f);
+    }
+
+    #[test]
+    fn a_reload_that_fails_is_reported() {
+        assert!(tell_nginx("true").is_ok());
+        assert_eq!(tell_nginx("false").unwrap_err().key, "pair.reload");
+    }
 
     #[test]
     fn only_a_p256_key_passes() {
@@ -1150,6 +1364,7 @@ mod tests {
             model: String::new(),
             os: String::new(),
             added: String::new(),
+            ends: None,
             revoked: r,
             tunnel_id: None,
             phone_ref: None,
@@ -1219,6 +1434,7 @@ mod tests {
             model: String::new(),
             os: String::new(),
             added: String::new(),
+            ends: None,
             revoked: r,
             tunnel_id: t.map(str::to_string),
             phone_ref: None,
@@ -1242,6 +1458,7 @@ mod tests {
             model: String::new(),
             os: String::new(),
             added: "t".into(),
+            ends: None,
             revoked: false,
             tunnel_id: None,
             phone_ref: None,

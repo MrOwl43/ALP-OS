@@ -183,21 +183,24 @@ fn main() -> ExitCode {
     let delete_os = confirmed_disk("--delete-os");
     // The same for the disk whose old archive is destroyed.
     let destroy_archive = confirmed_disk("--destroy-archive");
+    let sd_cards = alp_hw::inspect::sd_cards(&alp_hw::inspect::Roots::system().sys);
     let ctx = Context {
         boot_disk: boot.as_deref(),
+        sd_cards: &sd_cards,
         limits,
         delete_os: delete_os.as_deref(),
         destroy_archive: destroy_archive.as_deref(),
     };
     let mut runner = SystemRunner;
+    // Held until the list is made: one run never unmounts another's look, nor
+    // takes a partition the other looks at for one in use.
+    let guard = (!matches!(args.first().map(String::as_str), Some("list")))
+        .then(alp_installer::look::lock)
+        .flatten();
     let disks = match lsblk(&mut runner, LSBLK_LIST_ARGS).and_then(|j| {
         let mut probe = SystemRunner;
         let mut looker = SystemRunner;
         // `list` is the developer's view: no looks inside.
-        // Held until the list is made: one run never unmounts another's look.
-        let guard = (!matches!(args.first().map(String::as_str), Some("list")))
-            .then(alp_installer::look::lock)
-            .flatten();
         let looks = guard.is_some();
         if looks {
             alp_installer::look::clean_up(&mut looker);
@@ -219,6 +222,8 @@ fn main() -> ExitCode {
         Ok(d) => d,
         Err(e) => return fail("ALP-INST-400", &e),
     };
+    // Free again: the install takes it itself for its own list.
+    drop(guard);
     let Some(cmd) = args.first() else {
         eprintln!("usage: alp-installer list | install ... | keep-running ...");
         return ExitCode::from(2);
@@ -399,7 +404,7 @@ fn main() -> ExitCode {
             "the disks changed after they were confirmed (or no --confirm-token)",
         );
     }
-    let mut cfg = ExecConfig::image_defaults(boot, limits);
+    let mut cfg = ExecConfig::image_defaults(boot, sd_cards, limits);
     cfg.delete_os = delete_os.clone();
     cfg.destroy_archive = destroy_archive.clone();
     cfg.image_version = std::fs::read_to_string("/etc/os-release")
@@ -515,6 +520,7 @@ mod tests {
         let j = serde_json::json!({"blockdevices":
             [usb("sdb", "alp-data"), usb("sdc", "photos"), usb("sdd", "alp-data")]});
         let ctx = Context {
+            sd_cards: &[],
             boot_disk: None,
             limits: Limits {
                 system_bytes: 1,

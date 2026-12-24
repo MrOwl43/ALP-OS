@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copies the archive to a second disk that was added in Settings (ADR 0058,
-# crates/alp-live/src/diskadd.rs), or goes back to one disk. alpd starts it:
-# @both and @one from the beginning, @resume where it stopped. Never enabled
+# crates/alp-live/src/diskadd.rs), goes back to one disk, or replaces a broken
+# one (ADR 0068). alpd starts it:
+# @both, @one and @replace from the beginning, @resume where it stopped. Never enabled
 # by itself. Its own unit, so a restart of alpd leaves it alone. Bound to the
 # archive: closing it (and switching off) pauses the copy first. The place is
 # kept on the disks themselves, so a power cut costs nothing.

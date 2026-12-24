@@ -11,7 +11,7 @@ contract change (one PR updating every user).
 | `alp-firstboot.target` | C/D (block 7) | First-boot setup is running (key generation, pool creation, console PIN, recovery sheet, phone join). Pulled in only while first boot is not complete. Outside `alp-healthy.target`'s dependency tree: a failed first boot never causes a rollback. |
 | `alp-console.target` | D (block 7, console) | The local console kiosk session is wanted (a display is connected). Not part of `alp-healthy.target`; supervised separately (spec block 8 "Local console" rule 1). |
 | `alpd.service` | C | The daemon. `Type=notify`. API socket path from `alp_core::state::paths()` (`/run/alp/alpd.sock`). |
-| `alp-healthy-report.service` | A | Prints `ALP-OS: alp-healthy.target reached` on the console; the VM tests depend on this exact line. |
+| `alp-healthy-report.service` | A | Prints `ALP-OS: alp-healthy.target reached` on the console; the VM tests depend on this exact line. Then clears an installer mark left on a system that is in use (ADR 0069); a failure is ignored. |
 
 Rules
 

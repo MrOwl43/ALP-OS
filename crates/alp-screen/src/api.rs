@@ -45,7 +45,7 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    fn unreachable() -> Self {
+    pub fn unreachable() -> Self {
         ApiError {
             key: "api.unreachable".into(),
             message: String::new(),

@@ -99,6 +99,8 @@ pub enum Go {
     Gallery,
     /// Restart the photo service (`immich/restart`).
     RestartGallery,
+    /// Bring the old gallery back, yes or no (ADR 0025).
+    AskGallery,
     /// Save the photo service's log to the USB stick.
     SaveLog,
     /// The Files page.
@@ -126,6 +128,8 @@ pub struct Banner {
 pub enum GalleryState {
     Ready,
     Starting,
+    /// The person must say whether the old gallery comes back.
+    Ask,
     /// Starting for longer than alpd allows (`immich.stuck`).
     Slow,
     Failed,
@@ -214,6 +218,7 @@ pub fn gallery_state(w: &Value) -> GalleryState {
     match i["state"].as_str() {
         Some("ready") if crate::model::gallery::url(w).is_some() => GalleryState::Ready,
         Some("failed") => GalleryState::Failed,
+        _ if i["restore_ask"].as_bool() == Some(true) => GalleryState::Ask,
         _ if i["stuck"].as_bool() == Some(true) => GalleryState::Slow,
         _ => GalleryState::Starting,
     }
@@ -232,10 +237,18 @@ pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
     let mut icon = crate::model::ATTENTION_ICON;
     let sub = if g == GalleryState::NoDisk {
         Some(Line::key("home3.sub.later"))
+    } else if let Some(old) = w["archive"]["replaces"]
+        .as_str()
+        .filter(|_| crate::awaiting::REPLACE_DISK)
+    {
+        // ALP-STO-001 with something to do about it: where to go.
+        Some(Line::with("home3.sub.replace", &[("old", old.into())]))
     } else if disk_gone(w) {
         Some(Line::key("home3.sub.gone"))
     } else if g == GalleryState::Failed {
         Some(Line::key("home3.sub.gallery"))
+    } else if g == GalleryState::Ask {
+        Some(Line::key("home3.gallery.ask"))
     } else {
         // Anything else alpd counts as needing the person: its own words.
         let level = w["status"]["level"].as_str().unwrap_or("ok");
@@ -291,6 +304,13 @@ fn gallery_tile(w: &Value, g: GalleryState) -> Tile {
                 Why::Key(_) => Line::key("home3.gallery.starting"),
             });
             t.lines.push(Line::key("home3.gallery.first"));
+        }
+        GalleryState::Ask => {
+            t.tone = "warn";
+            t.lines.push(Line::key("home3.gallery.ask"));
+            t.buttons
+                .push(("home3.gallery.ask.do", Go::AskGallery, true));
+            t.go = Some(Go::AskGallery);
         }
         GalleryState::Slow => {
             t.lines.push(Line::key("home3.gallery.slow"));
@@ -397,7 +417,12 @@ fn phones_tile(w: &Value, tiles: &Tiles, now: u64) -> Tile {
         },
         &[("n", tiles.phones.to_string())],
     ));
-    if let Some(then) = last_backup(w) {
+    if !tiles.pair_again.is_empty() {
+        let names = home::names_line(&tiles.pair_again, 2);
+        t.lines
+            .push(Line::with("home.phones.again", &[("names", names)]));
+        t.tone = "warn";
+    } else if let Some(then) = last_backup(w) {
         t.lines.push(last_backup_line(then, now));
     }
     t
@@ -588,6 +613,8 @@ pub const KEYS: &[&str] = &[
     "home3.gallery.open",
     "home3.gallery.starting",
     "home3.gallery.first",
+    "home3.gallery.ask",
+    "home3.gallery.ask.do",
     "home3.gallery.slow",
     "home3.gallery.restart",
     "home3.gallery.log",
@@ -640,6 +667,24 @@ mod tests {
     use serde_json::json;
 
     const NOW: u64 = 1_766_361_600; // 2025-12-22T00:00:00Z
+
+    #[test]
+    fn a_broken_disk_sends_the_person_to_backup_disk() {
+        let w = json!({"archive": {"state": "open", "missing_disks": ["Old disk"],
+                                   "replaces": "Old disk"}});
+        let b = banner(&w, GalleryState::Ready);
+        if !crate::awaiting::REPLACE_DISK {
+            assert_eq!(b.sub.key, "home3.sub.gone");
+            return;
+        }
+        assert_eq!(b.sub.key, "home3.sub.replace");
+        let t = texts();
+        let line = t.fill(b.sub.key, &[("old", &b.sub.values[0].1)]);
+        assert!(
+            line.contains("Old disk") && line.contains("Settings > Backup Disk"),
+            "{line}"
+        );
+    }
 
     fn texts() -> Texts {
         Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap()
@@ -722,6 +767,15 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_to_pair_again_is_named_in_its_tile() {
+        let mut w = good();
+        w["pairing"]["devices"] = json!([{"name": "Pixel", "pair_again": "soon"}]);
+        let phones = &home_view(&w, NOW, Local::default()).tiles[2];
+        assert_eq!(phones.lines[1].text(&texts()), "Pair again: Pixel");
+        assert_eq!(phones.tone, "warn");
+    }
+
+    #[test]
     fn a_missing_disk_needs_a_look() {
         let mut w = good();
         w["archive"]["missing_disks"] = json!(["Toshiba Canvio"]);
@@ -741,6 +795,13 @@ mod tests {
         assert_eq!(h.gallery_state, GalleryState::Starting);
         assert!(h.tiles[0].spinner && h.tiles[0].buttons.is_empty());
         assert!(!h.banner.attention);
+
+        // Never a spinner nobody ends: phones wait for this answer.
+        w["immich"] = json!({"state": "starting", "restoring": true, "restore_ask": true});
+        let h = home_view(&w, NOW, Local::default());
+        assert_eq!(h.gallery_state, GalleryState::Ask);
+        assert_eq!(h.tiles[0].buttons[0].1, Go::AskGallery);
+        assert!(!h.tiles[0].spinner && h.banner.attention);
 
         w["immich"] = json!({"state": "starting", "stuck": true});
         let h = home_view(&w, NOW, Local::default());

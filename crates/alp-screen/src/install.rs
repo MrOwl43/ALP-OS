@@ -3055,6 +3055,14 @@ impl InstallUi {
         self.slide.set_visible(slide_here);
         self.slide_hint.set_visible(slide_here);
         self.slide.set_value(0.0);
+        if slide_here {
+            // Held Enter must reach the slide (a single press does
+            // nothing there). After the page is on the screen.
+            let slide = self.slide.clone();
+            gtk4::glib::idle_add_local_once(move || {
+                slide.grab_focus();
+            });
+        }
         self.go.set_sensitive(!slide_here);
         self.confirm_note.set_label("");
         self.sync_next();

@@ -87,7 +87,13 @@ source).
   archive the person is asked first (feature `restore_ask`:
   `state.immich.restore_ask`, `POST gallery/restore {"restore": bool}`;
   the marker carries a second line `ask` until then). "No" starts an
-  empty gallery; the backup stays in `backups/alp-kept/`. An encrypted
+  empty gallery; the backup stays in `backups/alp-kept/`. The photo files
+  stay too, but photos saved by phones show again (gallery and Files) only
+  when the phones send them again. **Corrected 2026-12-24 (audit I1):** a
+  pool that is not encrypted (one disk or two) counts as well; it was
+  restored unasked. Home on the screen asks (gallery tile), pairing says
+  `pair.gallery_ask`, and a question nobody answered holds up no restart,
+  disk check or second disk. An encrypted
   archive restores by itself as before. Covered by unit tests and the UI
   smoke test, not yet by a VM test (T-IMMICH-02 uses an encrypted
   archive).
@@ -100,6 +106,9 @@ source).
   without a restore only when Immich itself says it has an owner
   (`GET /api/server/config`, `isInitialized`), not on any refusal.
   Folders and files that are links are not used for this.
+  **Amended by ADR 0072 (2026-12-23):** kept copies are never removed; a
+  restore survives a power cut at any step; a backup counts only once its
+  file is there.
   The photo service's folders on the archive are refused when one of
   them is a link (root would change the owner of, or mount, what it
   points to).

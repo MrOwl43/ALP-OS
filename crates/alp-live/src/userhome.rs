@@ -8,8 +8,9 @@
 //! pool closes.
 //!
 //! The file is the size limit (owner decision 2026-12-18): 10 % of the
-//! pool, fixed when it is made. It is sparse and `nodatacow` (`chattr +C`,
-//! so the pool never copies it on write), and the home is mounted with
+//! pool, fixed when it is made. It is sparse and an ordinary
+//! copy-on-write file: with `chattr +C` it would have no checksums, and a
+//! two-disk archive could not mend it (ADR 0067). The home is mounted with
 //! `discard`, so it takes from the pool only what the user really stores.
 //! At the limit the user's own writes fail with "No space left on device";
 //! the photos keep the rest of the pool. No pool-wide btrfs feature
@@ -185,7 +186,7 @@ fn replace_old_folder(top: &str) {
     }
 }
 
-/// Makes the home's file system: a sparse `nodatacow` file of
+/// Makes the home's file system: a sparse file of
 /// [`limit_for`] the pool, ext4 owned by the user at its top. Made next to
 /// its place and renamed in, so a half-made file is never mounted.
 fn make_image(top: &str, img: &str) -> Result<(), String> {
@@ -202,10 +203,6 @@ fn make_image(top: &str, img: &str) -> Result<(), String> {
         .mode(0o600)
         .open(&tmp)
         .map_err(|e| format!("{tmp}: {e}"))?;
-    // Only an empty file can be made nodatacow (btrfs).
-    if let Err(e) = run("chattr", &["+C", &tmp]) {
-        eprintln!("alp-live: the Terminal user's home stays copy-on-write: {e}");
-    }
     file.set_len(limit).map_err(|e| format!("{tmp}: {e}"))?;
     drop(file);
     let owner = format!("root_owner={UID}:{UID},lazy_itable_init=1,lazy_journal_init=1");

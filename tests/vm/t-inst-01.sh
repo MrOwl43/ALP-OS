@@ -190,7 +190,7 @@ netprobe='-/usr/lib/systemd/systemd-networkd-wait-online --ipv4 --timeout=90
 -/usr/bin/sh -c "grep -h -e ^ADDRESS= -e ^CLIENTID= /run/systemd/netif/leases/* | sed s/^/LEASE-/"
 -/usr/bin/sh -c "echo MACHINEID-SUM=$(sha256sum /etc/machine-id | cut -c1-16)"
 -/usr/bin/sh -c "echo AVAHI=$(systemctl is-active avahi-daemon.service)"
--/usr/bin/sh -c "for n in 1 2 3 4 5 6 7 8 9 10; do busctl call -- org.freedesktop.Avahi / org.freedesktop.Avahi.Server ResolveHostName iisiu -1 0 alparchive.local 0 0 && break; sleep 3; done | sed s/^/MDNS=/"
+-/usr/bin/sh -c "for n in 1 2 3 4 5 6 7 8 9 10; do busctl call -- org.freedesktop.Avahi / org.freedesktop.Avahi.Server ResolveHostName iisiu -1 0 alparchive.local 0 0 | grep -vF 127.0.0. && break; sleep 3; done | sed s/^/MDNS=/"
 -/usr/bin/sh -c "nft list chain inet alp input | grep -c dport.5353 | sed s/^/MDNS-RULES=/"
 -/usr/bin/sh -c "echo AVAHI-SERVICES=$(ls -A /etc/avahi/services | wc -l) AVAHI-ALIAS=$(systemctl show -p Id --value dbus-org.freedesktop.Avahi.service)"
 -/usr/bin/sh -c "grep -qw systemd.machine_id=firmware /proc/cmdline && echo MID-FIRMWARE=yes || echo MID-FIRMWARE=no"'
@@ -201,7 +201,7 @@ probe2+=$'\n'"$netprobe"
 . "$here/../lib/qa.sh"
 origin=http://127.0.0.1:8411
 probe2+=$'\n'"$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" '{"password":"alpha-test-password-1"}')"
-probe2+=$'\n'"$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '')"
+probe2+=$'\n'"$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '{}')"
 # The seed goes only after the mount, the gallery and the record (alp-live
 # pool.rs, contract rule 4): wait for it rather than look once just after
 # the mount appears (CI run 50968248787 looked in between).

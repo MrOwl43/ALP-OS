@@ -806,8 +806,11 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let bin = d.join("alp-faces");
         let calls = d.join("calls");
+        // Copied by `cp`: a file this process wrote itself can still be open in
+        // another test's child, and then it cannot run ("text file busy").
+        let src = d.join("alp-faces.sh");
         std::fs::write(
-            &bin,
+            &src,
             format!(
                 "#!/bin/sh\nprintf '%s|' \"$@\" >>{}\necho >>{}\n{script}\n",
                 calls.display(),
@@ -815,7 +818,9 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cp = std::process::Command::new("cp").args([&src, &bin]).status();
+        assert!(cp.unwrap().success());
         (Faces::direct(&bin), calls)
     }
 

@@ -13,6 +13,14 @@ thread_local! {
     static DOWN: RefCell<Down> = RefCell::default();
 }
 
+#[cfg(test)]
+pub fn press(code: u32) {
+    DOWN.with_borrow_mut(|d| {
+        d.release(code);
+        d.press(code);
+    });
+}
+
 /// Watches the keys of every window, those made later too.
 pub fn watch() {
     let windows = gtk4::Window::toplevels();
@@ -28,9 +36,22 @@ pub fn watch() {
 fn on(w: &gtk4::Window) {
     let keys = gtk4::EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    keys.connect_key_pressed(|_, _, code, _| {
+    let weak = w.downgrade();
+    keys.connect_key_pressed(move |_, key, code, _| {
         DOWN.with_borrow_mut(|d| d.press(code));
-        gtk4::glib::Propagation::Proceed
+        // Enter held down on one page must not press its way through the
+        // next ones.
+        use gtk4::gdk::Key;
+        let held = matches!(key, Key::Return | Key::KP_Enter | Key::space) && !fresh();
+        let on_button = weak
+            .upgrade()
+            .and_then(|w| gtk4::prelude::GtkWindowExt::focus(&w))
+            .is_some_and(|f| f.is::<gtk4::Button>() || f.is::<gtk4::ListBoxRow>());
+        if held && on_button {
+            gtk4::glib::Propagation::Stop
+        } else {
+            gtk4::glib::Propagation::Proceed
+        }
     });
     keys.connect_key_released(|_, _, code, _| DOWN.with_borrow_mut(|d| d.release(code)));
     w.add_controller(keys);

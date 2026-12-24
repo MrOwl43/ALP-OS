@@ -205,7 +205,7 @@ pub fn out(way: Hold, b: &Value) -> Result<Response, Fail> {
     let all = sum(&Ask::default(), &mut |say| files(say));
     export::start(
         &media,
-        all,
+        export::All::Known(all.0, all.1),
         Box::new(move |copy| {
             let mut go_on = true;
             files(&mut |f| go_on = go_on && copy(f));

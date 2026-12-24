@@ -46,6 +46,8 @@ pub struct Ctx {
     pub note: Rc<style::Note>,
     /// The messages behind the (i): a failed action is kept there too.
     pub errs: Rc<RefCell<set::ErrLog>>,
+    /// Signed in; false while the screen is locked.
+    pub open: Rc<Cell<bool>>,
 }
 
 impl Ctx {
@@ -110,19 +112,37 @@ impl Ctx {
         }
     }
 
-    /// Replaces the page `name` in the stack with `page` and shows it.
+    /// Replaces the page `name` in the stack with `page` and shows it. An
+    /// answer that arrives after the lock shows nothing: a page that holds a
+    /// password is dropped, any other (a running job's) waits unseen.
     pub fn show_page(&self, name: &str, page: &impl IsA<gtk4::Widget>) {
         if let Some(old) = self.stack.child_by_name(name) {
             self.stack.remove(&old);
         }
+        let open = self.open.get();
+        if !open && crate::lockdown::FORGOTTEN_PAGES.contains(&name) {
+            return;
+        }
         self.stack.add_named(page, Some(name));
-        self.stack.set_visible_child_name(name);
+        if open {
+            self.stack.set_visible_child_name(name);
+        }
     }
 
-    /// Back to Settings, on the category `cat`.
+    /// Shows a page that is always there and needs the sign-in; an answer
+    /// that arrives after the lock must not bring it over the lock page.
+    pub fn go(&self, name: &str) {
+        if self.open.get() {
+            self.stack.set_visible_child_name(name);
+        }
+    }
+
+    /// Back to Settings, on the category `cat`; never over the lock page.
     pub fn back_to(&self, cat: &str) {
-        self.stack.set_visible_child_name("settings");
-        self.open_cat(cat);
+        self.go("settings");
+        if self.open.get() {
+            self.open_cat(cat);
+        }
     }
 }
 
@@ -415,9 +435,11 @@ impl Slide {
         // only when it starts on the knob.
         let held = Rc::new(Cell::new(false));
         let drag = gtk4::GestureDrag::new();
+        // Weak: the slide's owner keeps it; its own widgets must not.
         {
-            let (s2, st, hd) = (s.clone(), start.clone(), held.clone());
+            let (w, st, hd) = (Rc::downgrade(&s), start.clone(), held.clone());
             drag.connect_drag_begin(move |_, x, y| {
+                let Some(s2) = w.upgrade() else { return };
                 let on_knob = s2.knob.compute_bounds(&s2.track).is_some_and(|b| {
                     b.contains_point(&gtk4::graphene::Point::new(x as f32, y as f32))
                 });
@@ -427,8 +449,9 @@ impl Slide {
                     s2.knob.grab_focus();
                 }
             });
-            let (s2, st, hd) = (s.clone(), start.clone(), held.clone());
+            let (w, st, hd) = (Rc::downgrade(&s), start.clone(), held.clone());
             drag.connect_drag_update(move |_, dx, _| {
+                let Some(s2) = w.upgrade() else { return };
                 if s2.done.get() || !hd.get() {
                     return;
                 }
@@ -439,8 +462,9 @@ impl Slide {
                 };
                 s2.set(st.get() + sign * dx / s2.range());
             });
-            let (s2, hd) = (s.clone(), held.clone());
+            let (w, hd) = (Rc::downgrade(&s), held.clone());
             drag.connect_drag_end(move |_, _, _| {
+                let Some(s2) = w.upgrade() else { return };
                 if s2.done.get() || !hd.replace(false) {
                     return;
                 }
@@ -454,8 +478,11 @@ impl Slide {
         track.add_controller(drag);
         let keys = gtk4::EventControllerKey::new();
         {
-            let s2 = s.clone();
+            let w = Rc::downgrade(&s);
             keys.connect_key_pressed(move |_, key, _, _| {
+                let Some(s2) = w.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
                 if s2.done.get() {
                     return glib::Propagation::Proceed;
                 }
@@ -480,60 +507,21 @@ impl Slide {
                 glib::Propagation::Stop
             });
         }
-        // Enter or Space held for two seconds fills it (demo 0.28); let go
-        // early, it goes back.
-        let since: Rc<Cell<Option<std::time::Instant>>> = Rc::new(Cell::new(None));
-        let hold = gtk4::EventControllerKey::new();
-        {
-            let (s2, since) = (s.clone(), since.clone());
-            hold.connect_key_pressed(move |_, key, _, _| {
-                use alp_screen::holdkey;
-                use gtk4::gdk::Key;
-                if !matches!(key, Key::Return | Key::KP_Enter | Key::space) {
-                    return glib::Propagation::Proceed;
-                }
-                // Enter still down from the page before is not a new press.
-                if s2.done.get() || since.get().is_some() || !style::held::fresh() {
-                    return glib::Propagation::Stop;
-                }
-                since.set(Some(std::time::Instant::now()));
-                // Never out of sight while it fills.
-                style::reveal(&s2.root);
-                let (s3, since) = (s2.clone(), since.clone());
-                glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
-                    let Some(t) = since.get() else {
-                        return glib::ControlFlow::Break;
-                    };
-                    let ms = t.elapsed().as_millis() as u64;
-                    s3.set(holdkey::value_after(ms) / 100.0);
-                    if holdkey::confirmed(ms) {
-                        since.set(None);
-                        s3.finish();
-                        return glib::ControlFlow::Break;
-                    }
-                    glib::ControlFlow::Continue
-                });
-                glib::Propagation::Stop
-            });
-        }
-        let let_go = {
-            let (s2, since) = (s.clone(), since);
-            move || {
-                if since.take().is_some() && !s2.done.get() {
-                    s2.set(0.0);
-                }
-            }
-        };
-        {
-            let f = let_go.clone();
-            hold.connect_key_released(move |_, _, _, _| f());
-        }
-        // Away from the knob, or the page gone: the hold is over.
-        let focus = gtk4::EventControllerFocus::new();
-        focus.connect_leave(move |_| let_go());
         knob.add_controller(keys);
-        knob.add_controller(hold);
-        knob.add_controller(focus);
+        let (a, b) = (Rc::downgrade(&s), Rc::downgrade(&s));
+        style::hold_keys(
+            &knob,
+            move || a.upgrade().is_some_and(|s| s.done.get()),
+            move |v| {
+                let Some(s2) = b.upgrade().filter(|s| !s.done.get()) else {
+                    return;
+                };
+                s2.set(v / 100.0);
+                if v >= 100.0 {
+                    s2.finish();
+                }
+            },
+        );
         s
     }
 
@@ -542,6 +530,11 @@ impl Slide {
         self.track.set_sensitive(open);
         if !open && !self.done.get() {
             self.set(0.0);
+        }
+        // Ticking the last box leaves the focus on the box: Enter must
+        // reach the slide.
+        if open && !self.done.get() {
+            self.knob.grab_focus();
         }
     }
 
@@ -616,9 +609,10 @@ pub struct Danger {
 pub struct DangerHandle {
     ctx: Ctx,
     note: style::Note,
-    cancel: gtk4::Button,
+    // Weak: the page's Cancel button owns the handle (no cycle).
+    cancel: glib::WeakRef<gtk4::Button>,
     slide: RefCell<Option<Rc<Slide>>>,
-    button: RefCell<Option<gtk4::Button>>,
+    button: RefCell<Option<glib::WeakRef<gtk4::Button>>>,
     working: String,
 }
 
@@ -626,8 +620,15 @@ impl DangerHandle {
     /// The action started: say so and lock the way back.
     pub fn working(&self) {
         self.note.say("", &self.working);
-        self.cancel.set_sensitive(false);
-        if let Some(b) = self.button.borrow().as_ref() {
+        if let Some(c) = self.cancel.upgrade() {
+            c.set_sensitive(false);
+        }
+        if let Some(b) = self
+            .button
+            .borrow()
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+        {
             b.set_sensitive(false);
         }
     }
@@ -635,8 +636,15 @@ impl DangerHandle {
     /// The action failed: show why and let the person try again.
     pub fn fail(&self, e: &ApiError) {
         self.note.say("bad", &self.ctx.err_text(e));
-        self.cancel.set_sensitive(true);
-        if let Some(b) = self.button.borrow().as_ref() {
+        if let Some(c) = self.cancel.upgrade() {
+            c.set_sensitive(true);
+        }
+        if let Some(b) = self
+            .button
+            .borrow()
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+        {
             b.set_sensitive(true);
         }
         if let Some(s) = self.slide.borrow().as_ref() {
@@ -723,7 +731,7 @@ pub fn danger(ctx: &Ctx, d: Danger) {
     let handle = Rc::new(DangerHandle {
         ctx: ctx.clone(),
         note: style::Note::new("bad", ""),
-        cancel: cancel.clone(),
+        cancel: cancel.downgrade(),
         slide: RefCell::new(None),
         button: RefCell::new(None),
         working: d.working.clone().unwrap_or_else(|| ctx.t("danger.working")),
@@ -731,10 +739,12 @@ pub fn danger(ctx: &Ctx, d: Danger) {
     let go = d.on_confirm.clone();
     match &d.confirm {
         Confirm::Slide(label) => {
-            let h = handle.clone();
+            let h = Rc::downgrade(&handle);
             let s = Slide::new(ctx, label, move || {
-                h.working();
-                go(h.clone());
+                if let Some(h) = h.upgrade() {
+                    h.working();
+                    go(h);
+                }
             });
             kids.push(s.root.clone().upcast());
             *handle.slide.borrow_mut() = Some(s);
@@ -745,12 +755,15 @@ pub fn danger(ctx: &Ctx, d: Danger) {
             let h = handle.clone();
             b.connect_clicked(move |_| go(h.clone()));
             kids.push(b.clone().upcast());
-            *handle.button.borrow_mut() = Some(b);
+            *handle.button.borrow_mut() = Some(b.downgrade());
         }
     }
     kids.push(handle.note.root.clone().upcast());
-    let cb = d.on_cancel.clone();
-    cancel.connect_clicked(move |_| cb());
+    let (cb, owner) = (d.on_cancel.clone(), handle.clone());
+    cancel.connect_clicked(move |_| {
+        let _ = &owner;
+        cb();
+    });
     let refs: Vec<&gtk4::Widget> = kids.iter().collect();
     let page = style::panel_pinned(&refs, cancel.upcast_ref(), 760);
     ctx.show_page("danger", &page);

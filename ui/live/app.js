@@ -327,47 +327,6 @@
     const m = /(alpha|beta)\s+[\d.]+/i.exec(release || "");
     return m ? h("span", { class: "ver" }, m[0].toLowerCase()) : null;
   }
-  // T41 (ADR 0018): encrypt an unprotected ALPArchive later, behind three screens: what happens, the password, a slide.
-  function encryptLater() {
-    const level = S.lock.protection;
-    const step1 = () => sheet(h("h2", { style: "margin-top:0" }, t("enc.1.title")),
-      h("ul", { class: "warnlist" }, ["enc.1.a", "enc.1.b", "enc.1.c", "enc.1.d", "enc.1.e"].map((k) => h("li", {}, t(k, { room: fmtGB(S.arch.size - S.arch.free) })))),
-      h("div", { class: "row" }, h("button", { class: "primary", type: "button", onclick: step2 }, t("common.continue")), h("button", { class: "secondary", type: "button", "data-back": "", onclick: closeModal }, t("common.cancel"))));
-    const step2 = () => {
-      const p1 = h("input", { type: "password", id: "ep1", autocomplete: "new-password", maxlength: 128, "data-focus": "" });
-      const p2 = h("input", { type: "password", id: "ep2", autocomplete: "new-password", maxlength: 128 }), res = h("div");
-      const f = h("form", { onsubmit: (ev) => { ev.preventDefault();
-        if (p1.value.length < 8) { res.replaceChildren(banner("bad", { key: "password.too_short" })); return; }
-        if (level === "none" && p1.value !== p2.value) { res.replaceChildren(h("div", { class: "banner bad" }, t("pw.mismatch"))); return; }
-        step3(p1.value); } },
-        h("div", { class: "field c-alp" }, codeLabel("alp", "ep1", t(level === "console" ? "enc.2.current" : "pw.label")), p1),
-        level === "none" ? h("div", { class: "field c-alp" }, codeLabel("alp", "ep2", t("pw.again")), p2) : null, res,
-        h("div", { class: "row" }, h("button", { class: "primary", type: "submit" }, t("common.continue")), h("button", { class: "secondary", type: "button", "data-back": "", onclick: closeModal }, t("common.cancel"))));
-      sheet(h("h2", { style: "margin-top:0" }, t("enc.2.title")), h("p", { class: "fine" }, t(level === "console" ? "enc.2.sub.console" : "enc.2.sub")), f);
-      p1.focus();
-    };
-    const step3 = (pw) => {
-      const res = h("div");
-      sheet(h("h2", { style: "margin-top:0" }, t("enc.3.title")), h("p", {}, t("enc.3.sub")), res,
-        slideConfirm(t("enc.3.slide"), async () => {
-          try { await alp.encryptArchive(pw); pw = null; watch(); } catch (e) { res.replaceChildren(banner("bad", e)); }
-        }),
-        h("div", { class: "row" }, h("button", { class: "secondary btn-cancel", type: "button", "data-back": "", onclick: () => { pw = null; closeModal(); } }, t("common.cancel"))));
-    };
-    const watch = () => {
-      const line = h("p", { class: "fine" }), bar = h("progress", { max: 100, value: 0 });
-      sheet(h("h2", { style: "margin-top:0" }, t("enc.run.title")), h("p", { class: "fine" }, t("enc.run.sub")), bar, line);
-      modalEl.dataset.encrypt = "1";
-      const timer = setInterval(() => {
-        if (!modalEl || !modalEl.dataset.encrypt) { clearInterval(timer); return; }
-        const j = S.arch.job;
-        if (j) { line.textContent = j.message || ""; bar.value = j.percent || 0; }
-        if (j && j.state === "done") { clearInterval(timer); line.textContent = t("enc.done"); bar.value = 100; }
-        if (j && j.state === "failed") { clearInterval(timer); line.replaceChildren(banner("bad", j.error || { message: j.message })); }
-      }, 1000);
-    };
-    step1();
-  }
   // T40: the recovery code is never stored, so it cannot be shown again; this checks the words someone kept.
   function checkRecovery() {
     const words = h("textarea", { id: "rcw", rows: 3, autocomplete: "off", spellcheck: "false", "data-focus": "" });
@@ -416,6 +375,11 @@
     sheet(h("h2", { style: "margin-top:0" }, t("power.restart.title")), h("p", { class: "fine", style: "margin:0" }, t("power.restart.sub")),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: () => { closeModal(); powerOff(true); } }, t("power.restart.yes")),
         h("button", { class: "secondary", "data-back": "", onclick: closeModal }, t("common.cancel"))));
+  }
+  function askNoRestore(go) {   // a No to the old gallery cannot be taken back
+    sheet(h("h2", { style: "margin-top:0" }, t("restore.no.title")), h("p", { class: "fine", style: "margin:0" }, t("restore.no.text")),
+      h("div", { class: "row" }, h("button", { class: "primary", "data-back": "", onclick: closeModal }, t("common.cancel")),
+        h("button", { class: "secondary", onclick: () => { closeModal(); go(); } }, t("restore.ask.no"))));
   }
   function askPowerOff() {
     sheet(h("h2", { style: "margin-top:0" }, t("power.title")), h("p", { class: "fine", style: "margin:0" }, t("power.sub")),
@@ -1221,7 +1185,7 @@
       slideConfirm(t("pair.approve.slide"), async () => {
         try {
           await alp.pairApprove(r.id); closeModal(); await refresh(); if (current) current.update(S);
-          // The phone's own password for the app (never the ALP-OS Password), shown once alpd has it.
+          // The phone password for the app (one for all phones, never the ALP-OS Password).
           const v = await alp.pair().catch(() => null);
           if (!(v && v.password && v.uses_main_password !== true)) sheet(h("h2", { style: "margin-top:0" }, t("pair.pw.wait.title")), h("p", { class: "fine" }, t("pair.pw.wait.sub", { why: (v && v.immich && v.immich.reason) || "" })),
             h("div", { class: "row" }, h("button", { class: "primary", type: "button", onclick: closeModal }, t("common.done"))));
@@ -1285,7 +1249,14 @@
             appQr.replaceChildren(h("button", { class: "secondary", type: "button", onclick: openAppQr }, t("phone.qr.new")));
             appLeft.textContent = t("phone.qr.expired");
           }, 1000);
-        } catch (e) {   // an older alpd has no app pairing: the other ways are the way
+        } catch (e) {
+          if (["pair.gallery_ask", "pair.gallery_starting", "pair.gallery_stopped", "pair.password_late"].includes(e.key)) {
+            // The gallery is not up yet: say so and ask again until the code can be shown.
+            appQr.replaceChildren(h("p", { class: "fine", role: "status" }, t("err." + e.key)));
+            if (!stopped) qrTick = setTimeout(openAppQr, 3000);
+            return;
+          }
+          // an older alpd has no app pairing: the other ways are the way
           appQr.replaceChildren(banner("bad", e)); others.open = true;
         }
       }
@@ -1354,7 +1325,7 @@
         } else {   // connect: QR code or the address typed, then email and ALP password
           const list = addresses();
           const pwBox = R && R.password && R.uses_main_password !== true ? h("div", { class: "addr pw", dir: "ltr" }, R.password)   // older alpd: family password
-            : h("div", { class: "pwnote" }, t("phone.pw.later"));   // never the ALP-OS Password: each phone has its own
+            : h("div", { class: "pwnote" }, t("phone.pw.later"));   // never the ALP-OS Password: one phone password for all phones
           body.replaceChildren(h("div", { class: "pair" },
             R && R.qr_svg ? h("figure", { class: "qrbox" }, svgImg(R.qr_svg, "qr", t("phone.qr.alt")), h("figcaption", { class: "fine" }, t("phone.qr.caption"))) : h("div", { class: "qr qr-none" }, iconEl("qr")),
             h("div", {}, h("h2", { style: "margin-top:0" }, t("phone.connect.title")),
@@ -1995,7 +1966,7 @@
         const askRestore = has("restore_ask") && s.immich.state === "starting" && s.immich.restoreAsk && !miss && !empty;
         if (askRestore !== !!restoreBox.firstChild) {
           const yes = h("button", { class: "primary", type: "button" }, t("restore.ask.yes")), no = h("button", { class: "secondary", type: "button" }, t("restore.ask.no"));
-          yes.onclick = () => restoreAnswer(true, [yes, no]); no.onclick = () => restoreAnswer(false, [yes, no]);
+          yes.onclick = () => restoreAnswer(true, [yes, no]); no.onclick = () => askNoRestore(() => restoreAnswer(false, [yes, no]));
           restoreBox.replaceChildren(...(askRestore ? [h("div", { class: "rem restore-ask", role: "group", "aria-label": t("restore.ask.title") },
             h("div", {}, h("b", {}, t("restore.ask.title")), h("span", { class: "d" }, t("restore.ask.text"))), h("div", { class: "restore-ask-btns" }, yes, no))] : []));
         }
@@ -2225,7 +2196,7 @@
               ? row([codeIcon("rec"), t("set.recovery")], made ? t("set.recovery.d", { date: made }) : t("set.recovery.d0"), btn(t("set.recovery.check"), checkRecovery), has("recovery_commit") ? btn(t("set.recovery.replace"), replaceRecovery, "link") : null)
               : row([codeIcon("rec"), t("set.recovery")], t("set.recovery.none"), btn(t("set.recovery.make"), () => navigate("recovery"))))
               : null,
-            row(t("set.enc"), t("about.protection." + (S.lock.protection || "none")), enc ? null : btn(t("enc.row.go"), encryptLater)))];
+            row(t("set.enc"), t("about.protection." + (S.lock.protection || "none"))))];
         },
         disk() {
           const a = S.arch, place = a.place ? a.place.label || a.place.name : null, used = Math.max(0, a.size - a.free);
@@ -2234,8 +2205,7 @@
           const pct = a.size ? Math.round((used / a.size) * 100) : 0;
           return [group(row([iconEl("disk"), place || t("set.disk")], t("set.disk.d", { free: fmtGB(a.free), size: fmtGB(a.size), health: t("health." + hl) })),
             h("div", { class: "spacebar", role: "img", "aria-label": t("set.disk.used", { used: fmtGB(used), pct }) }, h("i", { style: "inline-size:" + pct + "%" })),
-            h("p", { class: "d" }, t("set.disk.used", { used: fmtGB(used), pct }) + " · " + t("where.room", { photos: roomPhotos(a.free) }))),
-            S.lock.protection === "none" || S.lock.protection === "console" ? group(row(t("enc.row"), t("set.enc.d"), btn(t("enc.row.go"), encryptLater))) : null];
+            h("p", { class: "d" }, t("set.disk.used", { used: fmtGB(used), pct }) + " · " + t("where.room", { photos: roomPhotos(a.free) })))];
         },
         chain() {
           const member = S.chain.state === "member";

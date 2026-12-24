@@ -101,6 +101,25 @@ pub fn is_ipv4(a: &str) -> bool {
         })
 }
 
+/// The addresses the certificate names: the private IPv4 ranges the CA's
+/// name constraints permit. A provider's 100.64/10 or a self-given 169.254
+/// is left out on purpose (no phone would accept it), so it is never
+/// checked for either. `alp-live-tls` filters by the same rule (tested).
+pub fn in_certificate(a: &str) -> bool {
+    a.parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|a| a.is_private())
+}
+
+/// Those of `addresses` the certificate names: what is checked, what goes
+/// into the pairing QR and what phones are told.
+pub fn named(addresses: &[String]) -> Vec<String> {
+    addresses
+        .iter()
+        .filter(|a| in_certificate(a))
+        .cloned()
+        .collect()
+}
+
 /// The first PEM certificate in `text` (as `openssl s_client` prints it).
 pub fn first_pem(text: &str) -> Option<String> {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
@@ -211,7 +230,7 @@ pub fn ensure(addresses: &[String]) -> Result<(), NotServed> {
     let _one = ENSURE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let addresses: Vec<String> = addresses.iter().filter(|a| is_ipv4(a)).cloned().collect();
+    let addresses = named(addresses);
     let out = Command::new(TLS_TOOL).args(&addresses).output();
     let changed = match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).contains("changed"),
@@ -363,6 +382,70 @@ mod tests {
         assert!(!is_ipv4("1.2.3.4;rm"));
         assert!(!is_ipv4("-connect"));
         assert!(!is_ipv4("fe80::1"));
+    }
+
+    /// The check and the tool agree on which addresses belong in the
+    /// certificate (a disagreement restarted nginx every 5 minutes), and a
+    /// changed address is picked up. Runs the real `alp-live-tls`.
+    #[test]
+    fn tool_and_check_name_the_same_addresses() {
+        let tool = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../image/extra/usr/lib/alp/alp-live-tls"
+        );
+        let dir = std::env::temp_dir().join(format!("alp-tls-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The addresses the certificate names after a run.
+        let run = |addrs: &[&str]| -> Vec<String> {
+            let out = Command::new("sh")
+                .arg(tool)
+                .args(addrs)
+                .env("ALP_TLS_DIR", dir.join("tls"))
+                .env("ALP_TLS_PUB", dir.join("pub/tls"))
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let pem = std::fs::read_to_string(dir.join("tls/server.crt")).unwrap();
+            describe(&pem)
+                .1
+                .iter()
+                .filter_map(|n| n.strip_prefix("IP Address:").map(str::to_string))
+                .collect()
+        };
+        let all = [
+            "10.0.0.9",
+            "100.64.1.2",
+            "169.254.7.7",
+            "172.15.0.1",
+            "172.16.0.1",
+            "172.31.255.1",
+            "172.32.0.1",
+            "192.168.1.5",
+            "203.0.113.4",
+        ];
+        let expected: Vec<&str> = all.into_iter().filter(|a| in_certificate(a)).collect();
+        assert_eq!(
+            expected,
+            ["10.0.0.9", "172.16.0.1", "172.31.255.1", "192.168.1.5"]
+        );
+        assert_eq!(run(&all), expected);
+        // The router gives a new address: it is named after the next run.
+        assert_eq!(run(&["192.168.1.77", "100.64.1.2"]), ["192.168.1.77"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_named_addresses_are_checked() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            named(&a(&["100.64.0.9", "192.168.1.5", "169.254.1.1"])),
+            a(&["192.168.1.5"])
+        );
     }
 
     #[test]

@@ -58,6 +58,11 @@ fn below(v: &Value, top: &str) -> Option<PathBuf> {
         .then_some(p)
 }
 
+/// Its place in the archive's folders from the service's own path.
+pub(crate) fn imported(v: &Value) -> Option<PathBuf> {
+    below(v, IMPORTS)
+}
+
 /// Its place in the store from the service's own path (`/data/upload/…`).
 pub fn in_store(v: &Value) -> Option<PathBuf> {
     below(v, "/data/").filter(|p| p.starts_with("upload") || p.starts_with("library"))
