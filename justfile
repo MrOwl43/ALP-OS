@@ -256,7 +256,7 @@ test-vm-installed-g:
     tests/vm/t-mirror-02.sh {{image}}
 
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
-# format) and T-LIVE-06 (read-only Files): external disks, in their own CI job.
+# format) and T-LIVE-06 (read-only Files): external disks, CI group `storage`.
 test-vm-storage:
     tests/vm/t-live-04.sh {{image}}
     tests/vm/t-live-05.sh {{image}}

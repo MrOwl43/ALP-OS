@@ -14,7 +14,7 @@ edit the Status column in that branch). Owner decisions:
 | T05 | Advanced settings: file-system access (read-only browser of the archive) and admin terminal entry | `ui/live`, API | open |
 | T06 | `GET live/disks` (all disks: stick, external, internal; role; safe-to-remove) for the Disks page | `crates/alp-live`, API doc | open |
 | T07 | Wi-Fi signal strength in `network.ports[].signal` (0–4) | `crates/alp-live/src/wifi.rs` | open |
-| T08 | VM test for `live/reset` and archive-creation cancel (T-LIVE-03) | `tests/vm/` | done: `tests/vm/t-live-04.sh` (reset and archive-creation cancel), on CI |
+| T08 | VM test for `live/reset` and archive-creation cancel (T-LIVE-03) | `tests/vm/` | done: `tests/vm/t-live-04.sh` (reset and archive-creation cancel); in CI only since 2026-12-24 (group `storage`, not yet green) |
 | T09 | Skipped setup steps remembered across restarts (server-side setup state) | API, `ui/live` | done (2026-11-14, alpha 0.2.6): `setup/finish` and `setup/progress` keep finished and skipped steps on the stick; T-LIVE-02 checks it across a restart; goes to: official |
 | T10 | Separate mkosi Live profile (`just build-live`, out/live/) so the installer base stays clean | `image/`, `justfile`, `tests/` | open |
 | T11 | Security review of everything since 2026-10-18 (archive job, reset, TPM, lock screen) | `docs/security/` | open |

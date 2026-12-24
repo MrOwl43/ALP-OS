@@ -153,6 +153,8 @@ jobs:
       - run: tests/ci/check-network.sh
       - run: tests/ci/check-terminal.sh
       - run: tests/ci/check-boot.sh
+      - run: tests/contracts/check-update-version.sh
+      - run: tests/ci/check-refcell-if-let.sh
       - run: python3 -I tests/ci/check-no-secret-prints.py --self-test && python3 -I tests/ci/check-no-secret-prints.py
       - run: python3 -I tests/lib/mdns-probe.py --self-test
       - run: python3 -I tools/split-spec.py --check
@@ -193,7 +195,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f", "installed-g", "installed-update"]') }}
+        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "storage", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f", "installed-g", "installed-update"]') }}
     name: image (${{ matrix.group }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
