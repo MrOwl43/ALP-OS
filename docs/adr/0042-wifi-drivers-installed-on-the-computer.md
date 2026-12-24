@@ -67,8 +67,17 @@ next to the router rarely needs more, and a cable stays the fast option.
   immutable system.
 - A tiny allowlist of chips and sources has to be kept up to date.
 - The first Wi-Fi on such a computer always needs a cable once.
-- On the start stick (Live) the state lives in memory, so a driver
-  installed during setup is offered again once ALP-OS runs from the disk.
+- The driver is installed once (field report 0.3.3: a laptop with two USB
+  ports has no port left for a phone). It stays on the stick's state
+  partition, a full install copies it to the installed disk
+  (`target::carry_over`), and at every start alpd loads the driver again
+  when the kernel looked for the firmware before that partition was mounted
+  (`wifidriver::start_installed`). An install counts only once the radio is
+  there; else it is offered again.
+- Checked 2026-12-24 without the hardware: the pinned archive, the same tar
+  and `b43-fwcutter` commands write `b43/ucode29_mimo.fw` and
+  `ht0*initvals29.fw`, the files for the BCM4331. Not yet seen: the radio
+  itself starting on a MacBook.
 - Code: `alp_hw::wifidrivers` (known chips), `alp_live::wifidriver`
   (download, check, install, remove), alpd `drivers/install` and
   `drivers/remove`. The checksum in `wifidriver.rs` is empty until it is

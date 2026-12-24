@@ -48,6 +48,9 @@ const INDEX_LABEL: &str = "alp-index";
 /// the installed disk gets it when it opens for the first time.
 const CARRY_FILES: [&str; 2] = ["live/prefs.json", crate::name::WAITING];
 const CARRY_DIR: &str = "iwd";
+/// The Wi-Fi firmware installed in setup (ADR 0042), so the installed
+/// system has Wi-Fi at its first start without the phone or cable again.
+const CARRY_FIRMWARE: &str = "firmware";
 
 static DISK: OnceLock<String> = OnceLock::new();
 
@@ -319,6 +322,28 @@ pub(crate) fn carry_over(from: &Path, to: &Path) -> Result<(), String> {
                 copy(&p, &out.join(e.file_name()))?;
             }
         }
+    }
+    let (fw, out) = (from.join(CARRY_FIRMWARE), to.join(CARRY_FIRMWARE));
+    for k in alp_hw::wifidrivers::KNOWN {
+        let mark = alp_hw::wifidrivers::marker(&fw, k.plan);
+        if !mark.is_file() {
+            continue;
+        }
+        // Optional: the driver can be downloaded again.
+        let entries = match fs::read_dir(fw.join(k.plan)) {
+            Ok(entries) => entries,
+            Err(e) => {
+                eprintln!("alpd: Wi-Fi driver not kept: {e}");
+                continue;
+            }
+        };
+        for e in entries.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_file()) {
+                copy(&e.path(), &out.join(k.plan).join(e.file_name()))?;
+            }
+        }
+        // Last: it says that the files are complete.
+        copy(&mark, &alp_hw::wifidrivers::marker(&out, k.plan))?;
     }
     Ok(())
 }
@@ -972,6 +997,11 @@ mod tests {
         fs::write(from.join("live/archive-name-new"), "Family\n").unwrap();
         fs::write(from.join("iwd/Home.psk"), "[Security]\n").unwrap();
         fs::write(from.join("live/admin.pwd"), "not carried").unwrap();
+        fs::create_dir_all(from.join("firmware/b43")).unwrap();
+        fs::write(from.join("firmware/b43/ucode29_mimo.fw"), "fw").unwrap();
+        carry_over(&from, &to).unwrap();
+        assert!(!to.join("firmware").exists(), "an unfinished install");
+        fs::write(from.join("firmware/.installed-b43"), "").unwrap();
         carry_over(&from, &to).unwrap();
         assert_eq!(
             fs::read_to_string(to.join("live/prefs.json")).unwrap(),
@@ -984,6 +1014,8 @@ mod tests {
             0o600
         );
         assert!(!to.join("live/admin.pwd").exists());
+        assert!(to.join("firmware/b43/ucode29_mimo.fw").is_file());
+        assert!(to.join("firmware/.installed-b43").is_file());
         assert!(!to.join("iwd/sub").exists());
         // Nothing to carry is fine.
         carry_over(&base.join("none"), &base.join("to2")).unwrap();

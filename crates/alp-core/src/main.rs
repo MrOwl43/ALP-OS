@@ -61,6 +61,9 @@ fn main() {
     // Settings > Network: the kept settings, also after a change that was
     // not kept before a restart (ADR 0045).
     live.restore_network();
+    // An installed Wi-Fi driver whose firmware was not mounted yet when the
+    // kernel looked for it (ADR 0042).
+    std::thread::spawn(alp_live::wifidriver::start_installed);
     live.watch_hardware();
     live.watch_space();
     live.watch_status();

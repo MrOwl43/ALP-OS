@@ -119,6 +119,51 @@ fn reload(plan: &str) {
     let _ = Command::new("modprobe").arg(plan).status();
 }
 
+/// Whether a Wi-Fi radio run by the kernel driver `plan` is there.
+fn radio(sys: &Path, plan: &str) -> bool {
+    fs::read_dir(sys.join("class/ieee80211"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| fs::canonicalize(e.path().join("device/driver")).ok())
+        .any(|d| d.file_name().is_some_and(|n| n == plan))
+}
+
+/// Waits until the radio is there: the driver reads its firmware in the
+/// background after it is loaded.
+fn wait_radio(plan: &str) -> bool {
+    for _ in 0..40 {
+        if radio(Path::new("/sys"), plan) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    false
+}
+
+/// At start: b43 asks for its firmware when it finds the chip, which can
+/// be before the state partition with the firmware is mounted; it does not
+/// ask again by itself. A chip whose driver was installed but whose radio
+/// is missing gets the driver loaded again, now that the files are there.
+pub fn start_installed() {
+    for f in wifidrivers::found(Path::new("/sys"), Path::new(FIRMWARE_DIR)) {
+        let plan = f.chip.plan;
+        if !f.installed || radio(Path::new("/sys"), plan) {
+            continue;
+        }
+        point_kernel(Path::new(FIRMWARE_DIR));
+        reload(plan);
+        eprintln!(
+            "alpd: Wi-Fi driver {plan} loaded again with its installed firmware: {}",
+            if wait_radio(plan) {
+                "the Wi-Fi is there"
+            } else {
+                "still no Wi-Fi"
+            }
+        );
+    }
+}
+
 /// Download, check, cut out, keep; then reload. `say` gets plain progress
 /// lines.
 pub fn install(pci_id: &str, say: &dyn Fn(&str)) -> Result<(), Fail> {
@@ -202,6 +247,14 @@ pub fn install(pci_id: &str, say: &dyn Fn(&str)) -> Result<(), Fail> {
     result?;
     point_kernel(&dir);
     reload(k.plan);
+    if !wait_radio(k.plan) {
+        // Not kept as installed, so it is offered again.
+        let _ = fs::remove_file(wifidrivers::marker(&dir, k.plan));
+        return Err(fail(
+            "driver.failed",
+            "The driver files are here, but the Wi-Fi did not start. Try again, or connect a network cable.",
+        ));
+    }
     eprintln!("alpd: Wi-Fi driver installed for {} ({})", k.name, k.pci_id);
     Ok(())
 }
@@ -230,6 +283,21 @@ mod tests {
             assert!(s.sha256.is_empty() || s.sha256.len() == 64);
             assert!(!s.member.contains(".."));
         }
+    }
+
+    #[test]
+    fn a_radio_counts_only_with_its_own_driver() {
+        let r = std::env::temp_dir().join(format!("alp-radio-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&r);
+        assert!(!radio(&r, "b43"));
+        let dev = r.join("class/ieee80211/phy0/device");
+        fs::create_dir_all(&dev).unwrap();
+        assert!(!radio(&r, "b43"), "no driver yet");
+        fs::create_dir_all(r.join("bus/bcma/drivers/b43")).unwrap();
+        std::os::unix::fs::symlink(r.join("bus/bcma/drivers/b43"), dev.join("driver")).unwrap();
+        assert!(radio(&r, "b43"));
+        assert!(!radio(&r, "wl"));
+        fs::remove_dir_all(&r).unwrap();
     }
 
     #[test]
