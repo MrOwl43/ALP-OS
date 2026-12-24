@@ -210,7 +210,7 @@ s.serve_forever()
 PY
 for _ in $(seq 50); do sudo test -S /run/alp/api/phone.sock && break; sleep 0.1; done
 sudo systemctl stop nginx 2>/dev/null || true
-sudo nginx || bad "nginx did not start"
+sudo nginx || { sudo ss -Htlnp "sport = :443"; bad "nginx did not start"; }
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8412/api/users/me)
 [[ $code == 200 ]] || bad "the console's gallery answers $code"
 # Only at that address, however it is written.

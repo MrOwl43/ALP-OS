@@ -349,13 +349,14 @@ s, v = sign_in(pa, "A")
 check("a changed family password is set again by itself", s == 201 and P.users["fam"]["pw"] == inner, s)
 
 # --- several phones at once after such a change: set again only once.
+# (Two keys each time: the gallery's and its live line's.)
 P.users["fam"]["pw"] = "something else"
 keys = len(P.keys)
 got = []
 ts = [threading.Thread(target=lambda: got.append(sign_in(pb, "B")[0])) for _ in range(4)]
 for t in ts: t.start()
 for t in ts: t.join()
-check("four sign-ins at once after such a change", got == [201] * 4 and len(P.keys) == keys + 1, (got, len(P.keys) - keys))
+check("four sign-ins at once after such a change", got == [201] * 4 and len(P.keys) == keys + 2, (got, len(P.keys) - keys))
 
 # --- which phone sent a photo (ADR 0077): with a certificate, away from home,
 # without pairing on both doors; not what was refused.

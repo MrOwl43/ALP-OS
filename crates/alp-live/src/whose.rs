@@ -200,7 +200,7 @@ fn lines(at: &Path) -> impl Iterator<Item = String> {
 }
 
 /// Every place and tag, as the files say now.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Whose {
     words: Vec<String>,
     /// The phone that sent it, as a number of `words`.

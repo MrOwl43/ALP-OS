@@ -10,10 +10,10 @@ use serde_json::Value;
 /// Buttons and switches (`S.acc`): the name and the colour.
 pub const ACCENTS: [(&str, &str); 6] = [
     ("blue", "#3584e4"),
-    ("green", "#2ec27e"),
+    ("green", "#239460"),
     ("violet", "#c061cb"),
     ("pink", "#e66a9b"),
-    ("teal", "#33d1c9"),
+    ("teal", "#23918c"),
     ("grey", "#8f8f98"),
 ];
 
@@ -278,6 +278,13 @@ mod tests {
             for dark in [true, false] {
                 assert!(c.css(dark).contains("a_acc_fg #ffffff;"));
             }
+        }
+    }
+
+    #[test]
+    fn words_can_be_read_on_every_button() {
+        for (name, accent) in ACCENTS {
+            assert!(contrast(accent, ON_ACCENT) >= 3.0, "{name}");
         }
     }
 
