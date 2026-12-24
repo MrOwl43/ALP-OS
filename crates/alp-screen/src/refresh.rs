@@ -5,8 +5,8 @@
 //! second press within 10 seconds asks whether to restart ALP-OS (only on
 //! a signed-in screen, where Power works too).
 //!
-//! A screen that is frozen for good never sees the keys: then the screen
-//! watchdog restarts it (alp-screen.service, `WatchdogSec`).
+//! A refresh happens only when the person asks for it (owner,
+//! 2026-12-24): ALP-OS never refreshes or restarts the screen by itself.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

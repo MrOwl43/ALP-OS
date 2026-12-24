@@ -355,7 +355,12 @@ impl TopBar {
 
         // Left: logo and name on app pages; the way home from the pages
         // that have no Back of their own.
-        self.logo.set_visible(l.logo);
+        // The version tag stays on every page, setup and lock included
+        // (owner, 2026-12-24: which build is this, from its first screen?);
+        // only the logo and the name follow the layout.
+        self.logo.set_visible(l.logo || b.version.is_some());
+        self.logo_g.img.set_visible(l.logo);
+        self.title.set_visible(l.logo);
         let everyday = signed_in && matches!(page, "settings" | "gallery");
         // Settings leads home with its own Done.
         self.home
@@ -367,7 +372,7 @@ impl TopBar {
         };
         self.title.set_label(&name);
         self.tag.set_label(b.version.as_deref().unwrap_or_default());
-        self.tag.set_visible(b.version.is_some() && !everyday);
+        self.tag.set_visible(b.version.is_some());
         // Not while disks are being written (install, archive being made).
         self.power
             .set_visible(open && !matches!(page, "install-progress" | "setup-pool"));

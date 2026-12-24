@@ -25,12 +25,13 @@ struct Source {
     member: &'static str,
 }
 
-/// The b43 plan. VERIFY (ADR 0042) before a test build: the URL, the
-/// checksum and the member must match what Debian's `firmware-b43-installer`
-/// in trixie fetches. Until the checksum is filled in, installing refuses.
+/// The b43 plan, as the `firmware-b43-installer` package of Debian and
+/// Ubuntu (019-14) fetches it: the same file at the same address, checked
+/// 2026-12-24 against that package's pinned SHA-512 (`0144894f...1ae9`).
+/// The address is a mirror; the pinned checksum is what makes it safe.
 const B43: Source = Source {
-    url: "https://www.lwfinger.com/b43-firmware/broadcom-wl-6.30.163.46.tar.bz2",
-    sha256: "",
+    url: "https://github.com/minios-linux/b43-firmware/releases/download/b43-firmware/broadcom-wl-6.30.163.46.tar.bz2",
+    sha256: "a07c3b6b277833c7dbe61daa511f908cd66c5e2763eb7a0859abc36cd9335c2d",
     member: "broadcom-wl-6.30.163.46.wl_apsta.o",
 };
 

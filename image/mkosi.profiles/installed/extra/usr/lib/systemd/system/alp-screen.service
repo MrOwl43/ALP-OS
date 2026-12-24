@@ -69,7 +69,8 @@ RestartSec=3
 # No WatchdogSec= (field report 0.3.1): pam_systemd moves alp-screen out
 # of this unit into the logind session scope, and systemd takes
 # WATCHDOG=1 only from the unit's own processes, so every 45 s the screen
-# was restarted although it worked. A frozen screen needs another watcher.
+# was restarted although it worked. The screen is refreshed only by hand
+# (Ctrl+Alt+R or Settings > Display; owner, 2026-12-24).
 # direct: a crash that is restarted does not pass through "failed", so
 # OnFailure= (the text screen) runs only once systemd gives up after
 # StartLimitBurst= starts. With the default (normal) every crash started
