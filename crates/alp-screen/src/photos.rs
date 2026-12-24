@@ -36,6 +36,7 @@ pub struct PhotosUi {
     last: RefCell<Option<(String, Arc<Client>)>>,
     /// Goes to the Secret folder (set by main.rs).
     on_secret: RefCell<Option<Rc<dyn Fn()>>>,
+    on_upload: RefCell<Option<Rc<dyn Fn()>>>,
     /// A top bar button pressed in the gallery window.
     on_bar: RefCell<Option<OnBar>>,
     /// Goes to Home (set by main.rs).
@@ -91,6 +92,7 @@ impl PhotosUi {
             child: RefCell::new(None),
             last: RefCell::new(None),
             on_secret: RefCell::new(None),
+            on_upload: RefCell::new(None),
             on_bar: RefCell::new(None),
             on_home: RefCell::new(None),
         });
@@ -127,6 +129,11 @@ impl PhotosUi {
         *self.on_secret.borrow_mut() = Some(Rc::new(f));
     }
 
+    /// The gallery window's Upload: Files' import page (demo 0.36).
+    pub fn set_on_upload(&self, f: impl Fn() + 'static) {
+        *self.on_upload.borrow_mut() = Some(Rc::new(f));
+    }
+
     pub fn set_on_home(&self, f: impl Fn() + 'static) {
         *self.on_home.borrow_mut() = Some(Box::new(f));
     }
@@ -154,6 +161,12 @@ impl PhotosUi {
                     }
                     Ended::Secret => {
                         let f = u.on_secret.borrow().clone();
+                        if let Some(f) = f {
+                            f();
+                        }
+                    }
+                    Ended::Upload => {
+                        let f = u.on_upload.borrow().clone();
                         if let Some(f) = f {
                             f();
                         }

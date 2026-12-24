@@ -1028,6 +1028,8 @@ fn build(app: &adw::Application) {
         let u = ui.clone();
         ui.gallery
             .set_on_secret(move || u.files3.open_secret_from_gallery());
+        // Upload in the gallery window: Files' import page (demo 0.36).
+        ui.gallery.set_on_upload(import_page::open_from_gallery);
         // The gallery window's other top bar buttons: what they do here.
         let u = ui.clone();
         ui.gallery.set_on_bar(move |p| {

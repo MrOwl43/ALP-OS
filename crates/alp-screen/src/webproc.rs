@@ -181,7 +181,8 @@ pub fn start(
 }
 
 /// Reads what the web window says on its stdout: "touch" (used), "home"
-/// (Home pressed) or "secret" (Secret folder pressed); it exits after those.
+/// (Home pressed), "secret" (Secret folder pressed) or "upload" (Upload
+/// pressed); it exits after those.
 fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, home: Rc<Cell<Option<Ended>>>) {
     let s2 = s.clone();
     s.read_bytes_async(
@@ -320,7 +321,10 @@ fn build(app: &adw::Application, kind: Kind, safe: bool, url: &str, session: Opt
     // close the window and do on the main screen what they always do.
     let full = (kind == Kind::Gallery).then(|| gallery_bar(&texts));
     if let Some(tb) = &full {
-        tb.add_end(&secret_button(&texts));
+        let own = gtk4::Box::builder().spacing(style::px(6)).build();
+        own.append(&secret_button(&texts));
+        own.append(&upload_button(&texts));
+        tb.add_end(&own);
     }
     let shell = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -397,6 +401,20 @@ fn secret_button(texts: &Texts) -> gtk4::Button {
     b.set_tooltip_text(Some(&texts.t("files3.secret.ask")));
     b.connect_clicked(|_| {
         say("secret");
+        std::process::exit(0);
+    });
+    b
+}
+
+/// Upload at the gallery's top right (demo 0.36): Files' import page opens
+/// on the main screen, where the person picks a camera, a phone or a
+/// folder. The photo service's own Upload stays hidden (gallery.css).
+fn upload_button(texts: &Texts) -> gtk4::Button {
+    let b = style::button("alp:imp", &texts.t("gallery.upload"), &["suggested-action"]);
+    b.set_valign(gtk4::Align::Center);
+    b.set_tooltip_text(Some(&texts.t("gallery.upload.tip")));
+    b.connect_clicked(|_| {
+        say("upload");
         std::process::exit(0);
     });
     b

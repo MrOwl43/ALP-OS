@@ -108,6 +108,10 @@ pub enum Ended {
     /// window (owner, 2026-12-23: the bar stays inside the gallery); the
     /// main screen does what its own button does.
     Bar(BarPress),
+    /// The person pressed Upload in the gallery window (demo 0.36): Files'
+    /// import page opens on the main screen (the photo service's own
+    /// upload froze the screen).
+    Upload,
     /// Anything else: a crash, a kill, an error.
     Stopped,
 }
@@ -166,6 +170,8 @@ pub fn goes_to(said: &str) -> Option<Ended> {
         Some(Ended::Bar(b))
     } else if said.contains("secret") {
         Some(Ended::Secret)
+    } else if said.lines().any(|l| l.trim() == "upload") {
+        Some(Ended::Upload)
     } else {
         said.contains("home").then_some(Ended::Home)
     }
@@ -274,6 +280,7 @@ mod tests {
         assert_eq!(goes_to("touch\n"), None);
         assert_eq!(goes_to("touch\nhome\n"), Some(Ended::Home));
         assert_eq!(goes_to("touch\nsecret\n"), Some(Ended::Secret));
+        assert_eq!(goes_to("touch\nupload\n"), Some(Ended::Upload));
         assert_eq!(
             goes_to("touch\nbar:settings\n"),
             Some(Ended::Bar(BarPress::Settings))

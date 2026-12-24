@@ -22,6 +22,19 @@ use crate::style::{self, Tone};
 /// The page's name in the stack.
 pub const PAGE: &str = "import3";
 
+thread_local! {
+    /// The page, for the gallery window's Upload (demo 0.36).
+    static PAGE_UI: RefCell<std::rc::Weak<ImportUi>> = RefCell::new(std::rc::Weak::new());
+}
+
+/// The gallery window's Upload (demo 0.36): this page, for the archive
+/// (never the Secret folder).
+pub fn open_from_gallery() {
+    if let Some(me) = PAGE_UI.with_borrow(std::rc::Weak::upgrade) {
+        me.open(false);
+    }
+}
+
 type Hook = Rc<dyn Fn()>;
 type OpenFolder = Rc<dyn Fn(Vec<String>, bool)>;
 
@@ -144,6 +157,7 @@ impl ImportUi {
             760,
         ));
         ctx.stack.add_named(&page, Some(PAGE));
+        PAGE_UI.set(Rc::downgrade(&me));
         me
     }
 

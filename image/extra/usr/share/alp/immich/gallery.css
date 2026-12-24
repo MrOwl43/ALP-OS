@@ -46,7 +46,8 @@ button:has(svg > path[d^="M12,17C10.89,17 10,16.1 10,15C10,13.89 10.89,13 12,13A
 [role="menuitem"]:has(svg > path[d^="M12,17C10.89,17 10,16.1 10,15C10,13.89 10.89,13 12,13A2,2 0 0,1 14,15A2,2 0 0,1 "]),
 button:has(svg > path[d^="M10 13C11.1 13 12 13.89 12 15C12 16.11 11.11 17 10 17S8 16.11 8 15 8.9 13 10 13M"]),
 [role="menuitem"]:has(svg > path[d^="M10 13C11.1 13 12 13.89 12 15C12 16.11 11.11 17 10 17S8 16.11 8 15 8.9 13 10 13M"]),
-/* Upload: files come in through Files > Import (QA #2) */
+/* Upload: files come in through Files > Import (QA #2); the screen's own
+   Upload button in the top bar opens it (demo 0.36) */
 button:has(svg > path[d^="M2 12H4V17H20V12H22V17C22 18.11 21.11 19 20 19H4C2.9 19 2 18.11 2 17V12M12 2L6.4"]),
 [role="menuitem"]:has(svg > path[d^="M2 12H4V17H20V12H22V17C22 18.11 21.11 19 20 19H4C2.9 19 2 18.11 2 17V12M12 2L6.4"]),
 /* Refresh faces, metadata, thumbnails, videos: ALP-OS runs this work (QA #3) */
