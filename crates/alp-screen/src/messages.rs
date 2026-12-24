@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use alp_screen::msgkind::{ALL, kind_of};
-use alp_screen::set::{self, Msg};
+use alp_screen::set::{self, HOT_ID, Msg};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -288,7 +288,11 @@ impl MessagesUi {
                 .build();
 
             let kind = kind_of(m);
-            let img = gtk4::Image::from_icon_name(kind.icon_name());
+            let img = if m.id == HOT_ID {
+                style::glyph(alp_screen::model::HEAT_ICON, style::Tone::Warn, 20)
+            } else {
+                gtk4::Image::from_icon_name(kind.icon_name())
+            };
             img.add_css_class(kind.css_class());
             img.set_valign(gtk4::Align::Center);
             line.append(&img);

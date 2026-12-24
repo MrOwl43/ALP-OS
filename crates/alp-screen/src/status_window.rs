@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use alp_screen::home_view::HomeView;
 use alp_screen::i18n::Texts;
-use alp_screen::set::Msg;
+use alp_screen::set::{HOT_ID, Msg};
 use alp_screen::status_view::{self, News, Placement};
 use gtk4::prelude::*;
 
@@ -329,9 +329,13 @@ impl StatusWin {
             self.list.append(&l);
             return;
         }
-        for (i, (_, text, sub)) in drawn.iter().enumerate() {
+        for (i, (id, text, sub)) in drawn.iter().enumerate() {
             let row = gtk4::Box::builder().spacing(style::px(6)).build();
-            let mark: gtk4::Widget = if i == 0 && fresh {
+            let mark: gtk4::Widget = if id == HOT_ID {
+                let b = style::glyph(alp_screen::model::HEAT_ICON, Tone::Warn, 20);
+                b.set_valign(gtk4::Align::Start);
+                b.upcast()
+            } else if i == 0 && fresh {
                 gtk4::Box::builder()
                     .css_classes(["green-dot"])
                     .valign(gtk4::Align::Start)

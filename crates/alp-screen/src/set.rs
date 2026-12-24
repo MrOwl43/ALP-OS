@@ -1265,6 +1265,9 @@ impl ErrLog {
     }
 }
 
+/// The message "This computer is too hot" ([`warnings`]).
+pub const HOT_ID: &str = "st:status.bad.hot";
+
 /// The problems the state itself reports, as the web console listed them.
 pub fn warnings(w: &Value) -> Vec<(Lv, &'static str)> {
     let a = &w["archive"];
@@ -1589,6 +1592,18 @@ pub fn idle_over(idle_seconds: u64, since_last_touch: u64, in_gallery: bool) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn too_hot_is_a_message_until_it_is_over() {
+        let mut log = ErrLog::default();
+        let t = |k: &str| k.to_string();
+        let hot = |on: bool| json!({"network": {"online": true}, "system": {"too_hot": on}});
+        assert!(log.sync(&hot(true), 100, &t));
+        let m = log.list.iter().find(|m| m.id == HOT_ID).unwrap();
+        assert!(!m.resolved && m.level == Lv::Bad);
+        assert!(log.sync(&hot(false), 130, &t));
+        assert!(log.list.iter().find(|m| m.id == HOT_ID).unwrap().resolved);
+    }
+
     #[test]
     fn the_reset_page_stays_until_the_restart() {
         let w = |state: &str, step: &str| {

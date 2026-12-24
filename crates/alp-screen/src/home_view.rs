@@ -114,6 +114,8 @@ pub enum Go {
 pub struct Banner {
     /// "Needs a look" (amber, warning sign) instead of "All good".
     pub attention: bool,
+    /// The sign beside it, when it needs a look.
+    pub icon: &'static str,
     pub title: Line,
     pub sub: Line,
 }
@@ -227,6 +229,7 @@ pub(crate) fn disk_gone(w: &Value) -> bool {
 }
 
 pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
+    let mut icon = crate::model::ATTENTION_ICON;
     let sub = if g == GalleryState::NoDisk {
         Some(Line::key("home3.sub.later"))
     } else if disk_gone(w) {
@@ -237,6 +240,7 @@ pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
         // Anything else alpd counts as needing the person: its own words.
         let level = w["status"]["level"].as_str().unwrap_or("ok");
         if matches!(level, "action" | "now" | "critical") {
+            icon = crate::model::attention_icon(w);
             Some(
                 w["status"]["message"]
                     .as_str()
@@ -251,11 +255,13 @@ pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
     match sub {
         Some(sub) => Banner {
             attention: true,
+            icon,
             title: Line::key("home3.title.look"),
             sub,
         },
         None => Banner {
             attention: false,
+            icon,
             title: Line::key("home3.title.ok"),
             sub: Line::key("home.sub.ok"),
         },
@@ -775,6 +781,16 @@ mod tests {
             h.banner.sub.words.as_deref(),
             Some("The disk is nearly full.")
         );
+        assert_eq!(h.banner.icon, crate::model::ATTENTION_ICON);
+        // Too hot has its own sign, unless the banner says something else.
+        w["status"] = json!({"level": "now", "key": "system.too_hot", "message": "Hot."});
+        let hot = home_view(&w, NOW, Local::default());
+        assert_eq!(hot.banner.icon, crate::model::HEAT_ICON);
+        assert!(crate::icons::known("hazardheat").is_some());
+        let mut gone = w.clone();
+        gone["archive"]["state"] = json!("missing");
+        let gone = home_view(&gone, NOW, Local::default());
+        assert_eq!(gone.banner.icon, crate::model::ATTENTION_ICON);
         w["status"] = json!({"level": "now", "message": "  "});
         assert_eq!(
             home_view(&w, NOW, Local::default()).banner.sub.key,

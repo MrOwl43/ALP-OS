@@ -113,6 +113,7 @@ pub const PACK: &[&str] = &[
     "globe",
     "hazard",
     "hazardb",
+    "hazardheat",
     "hdd",
     "hddar",
     "hddin",

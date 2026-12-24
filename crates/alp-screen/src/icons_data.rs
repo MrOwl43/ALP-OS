@@ -358,6 +358,10 @@ pub(crate) const DATA: &[(&str, &str)] = &[
         include_str!("../../../assets/icons/pack/light/hazardb.svg"),
     ),
     (
+        "pack/light/hazardheat.svg",
+        include_str!("../../../assets/icons/pack/light/hazardheat.svg"),
+    ),
+    (
         "pack/light/hdd.svg",
         include_str!("../../../assets/icons/pack/light/hdd.svg"),
     ),
@@ -768,6 +772,10 @@ pub(crate) const DATA: &[(&str, &str)] = &[
     (
         "pack/dark/hazardb.svg",
         include_str!("../../../assets/icons/pack/dark/hazardb.svg"),
+    ),
+    (
+        "pack/dark/hazardheat.svg",
+        include_str!("../../../assets/icons/pack/dark/hazardheat.svg"),
     ),
     (
         "pack/dark/hdd.svg",

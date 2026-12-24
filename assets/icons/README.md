@@ -2,11 +2,12 @@
 # ALP-OS 0.3 icons
 
 Taken from the project's clickable demo (0.28) by `tools/extract-demo-icons.mjs`; nothing was
-redrawn except four line icons (below). The list in `ids.txt` and
+redrawn except four line icons (below) and `hazardheat`, the pack's `hazard` with a thermometer
+(owner, 2026-12-24). The list in `ids.txt` and
 `crates/alp-screen/src/icons.rs` must match the files (a test checks it).
 
 - `ui/` 49 line icons, 24 x 24, `stroke="currentColor"`.
-- `pack/light/`, `pack/dark/` 103 glyph icons, 128 x 128 (icon pack v6). The main shape is
+- `pack/light/`, `pack/dark/` 104 glyph icons, 128 x 128 (icon pack v6). The main shape is
   `currentColor`; the colours that carry meaning are fixed per mode, from the demo's palette.
 
 Two fixes while extracting: the demo names its stripe patterns at random, so they get fixed

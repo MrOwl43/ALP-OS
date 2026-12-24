@@ -104,6 +104,20 @@ pub struct Alert {
     pub code: Option<String>,
 }
 
+/// The icon for a state that needs a look: too hot has its own (owner,
+/// 2026-12-24).
+pub fn attention_icon(w: &Value) -> &'static str {
+    if w["status"]["key"] == "system.too_hot" {
+        HEAT_ICON
+    } else {
+        ATTENTION_ICON
+    }
+}
+
+pub const ATTENTION_ICON: &str = "dialog-warning-symbolic";
+/// A warning sign with a thermometer.
+pub const HEAT_ICON: &str = "alp:hazardheat";
+
 /// The wire `alerts` list, worst first (same level: alpd's order).
 pub fn alert_list(w: &Value) -> Vec<Alert> {
     let mut list: Vec<Alert> = w["alerts"]

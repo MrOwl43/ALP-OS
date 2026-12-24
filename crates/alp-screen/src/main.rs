@@ -1526,7 +1526,7 @@ fn handle(ui: &Ui, m: Msg) {
                     alp_screen::home_view::Local::default(),
                 );
                 let (icon, tone) = if view.banner.attention {
-                    ("dialog-warning-symbolic", Tone::Warn)
+                    (view.banner.icon, Tone::Warn)
                 } else {
                     level_look(s.level)
                 };
@@ -1616,7 +1616,10 @@ fn handle(ui: &Ui, m: Msg) {
                 let t = model::home::Tiles::from_state(&w);
                 ui.lock.tiles.show(&ui.texts, &view, t.archive_locked);
                 ui.lock.activity.set_visible(ui.local.get().activity);
-                let (icon, tone) = if s.level.needs_user() {
+                let sign = model::attention_icon(&w);
+                let (icon, tone) = if sign == model::HEAT_ICON {
+                    (sign, Tone::Warn)
+                } else if s.level.needs_user() {
                     level_look(s.level)
                 } else if view.status.attention {
                     ("dialog-warning-symbolic", Tone::Warn)

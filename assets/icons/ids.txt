@@ -90,6 +90,7 @@ gauge
 globe
 hazard
 hazardb
+hazardheat
 hdd
 hddar
 hddin
