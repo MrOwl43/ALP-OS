@@ -61,8 +61,7 @@ fn the_image_carries_the_sound_system() {
 }
 
 /// Video on the screen (owner, 2026-12-23): WebKit and GTK play through
-/// GStreamer; libav decodes phone videos. And a screen that hangs is
-/// restarted: the unit has a watchdog that alp-screen feeds.
+/// GStreamer; libav decodes phone videos. No systemd watchdog on the unit.
 #[test]
 fn the_image_plays_video_and_restarts_a_frozen_screen() {
     for want in [
@@ -79,6 +78,7 @@ fn the_image_plays_video_and_restarts_a_frozen_screen() {
     let unit = include_str!(
         "../../../image/mkosi.profiles/installed/extra/usr/lib/systemd/system/alp-screen.service"
     );
-    assert!(unit.lines().any(|l| l.starts_with("WatchdogSec=")));
-    assert!(unit.lines().any(|l| l == "NotifyAccess=all"));
+    // Field report 0.3.1: alp-screen runs in the logind session scope, not
+    // in the unit, so systemd's watchdog restarted a working screen.
+    assert!(!unit.lines().any(|l| l.starts_with("WatchdogSec=")));
 }
