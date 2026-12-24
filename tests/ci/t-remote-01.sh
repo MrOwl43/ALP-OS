@@ -136,6 +136,32 @@ PY
 python3 -I standin.py >"$w/www.log" 2>&1 &
 pids+=($!)
 
+# The account's password and lasting keys (audit R2): no phone changes them,
+# at home (443), away (the door, 8414), over port 80 or in the gallery (8412).
+mtls=(--cacert tls/ca.crt --cert tls/phone.crt --key tls/phone.key)
+status() { # <method> <door> <path as sent>
+    local u="https://alparchive.local:$2" o=("${mtls[@]}" --resolve "alparchive.local:$2:127.0.0.1")
+    case $2 in 18080 | 18412) u="http://127.0.0.1:$2" o=() ;; esac
+    curl -s -m 15 --path-as-is -o /dev/null -w '%{http_code}' "${o[@]}" -X "$1" "$u$3" || true
+}
+open= shut=
+for door in 18443 18414 18080 18412; do
+    for r in "POST /api/auth/change-password" "POST /api/auth/Change-Password/" "POST /api//auth/change%2Dpassword" \
+        "POST /api/api-keys" "PUT /api/api-keys/0a1b" "POST /API/API-KEYS/" "POST /api/x/../api-keys" \
+        "PUT /api/users/me" "PUT /api/users/me/" "PUT /api/Users//Me" "PUT /api/users/%6De" "PATCH /api/users/me"; do
+        out=$(status "${r% *}" $door "${r#* }")
+        [[ $out == 403 ]] || open+=" [$door $r: $out]"
+    done
+done
+[[ -z $open ]] && ok "no door lets the password or the keys be changed" || bad "not refused:$open"
+for door in 18443 18414 18080; do
+    for r in "GET /api/users/me" "PUT /api/users/me/preferences" "POST /api/users/profile-image"; do
+        out=$(status "${r% *}" $door "${r#* }")
+        [[ $out == 403 || $out == 000 ]] && shut+=" [$door $r: $out]"
+    done
+done
+[[ -z $shut ]] && ok "the app's own account calls still pass" || bad "refused:$shut"
+
 # --- relay, home, phones.
 "$relay_bin" --dev >relay.log 2>&1 &
 pids+=($!)

@@ -40,6 +40,10 @@ routes ignore case):
 - every method on `/api/admin`, `/api/system-config`, `/api/system-metadata`,
   `/api/jobs`, `/api/queues`, `/api/libraries`, `/api/trash`,
   `/api/auth/admin-sign-up`;
+- every method on `/api/api-keys` and `/api/auth/change-password`, and PUT,
+  PATCH and POST on `/api/users/me` (2026-12-24: the one account's password
+  and lasting keys are not a phone's to change; checked at every door by
+  `tests/ci/t-remote-01.sh`);
 - every `DELETE`, except `DELETE /api/sync/ack` (sync checkpoints) and
   `DELETE /api/assets/{id}/video/stream/{session}` (end a video stream);
   neither removes a photo, video or album;
