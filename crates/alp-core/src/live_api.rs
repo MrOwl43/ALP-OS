@@ -5056,6 +5056,9 @@ impl Live {
                     std::path::Path::new(alp_hw::wifidrivers::FIRMWARE_DIR),
                 )
                 .iter()
+                // Installed ones stay listed (Remove); one that cannot be
+                // installed in this version is not offered.
+                .filter(|f| f.installed || wifidriver::ready(f.chip.plan))
                 .map(|f| json!({
                     "pci_id": f.chip.pci_id,
                     "name": f.chip.name,

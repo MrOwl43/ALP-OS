@@ -43,7 +43,7 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 - Owner's decision 2026-12-24: a first disk that missed files, then the new disk dies: the archive may go on, with a
   warning. Built (ADR 0068, third addendum); no VM test. Still look-only: a normal mirror whose left disk is older.
 - Saying "No" to "Bring your old gallery back?" now warns first that it cannot be undone (screen and web page).
-- Merged main (5fcf8227, new screens) on 2026-12-24. On main T-SCREEN-01 fails: systemd's `WatchdogSec=` killed a healthy
+- Merged main (5fcf8227, new screens; 1ad34777, PR 32) on 2026-12-24. On main T-SCREEN-01 fails: systemd's `WatchdogSec=` killed a healthy
   screen every 45 s (its messages come from the session scope, not the unit). Here alp-screen ends itself when frozen
   (`refresh.rs`); no test freezes a running screen yet. Main's ADR 0063 (gallery trash) is now ADR 0069.
 - Next: T-MIRROR-01 (CI group `installed-f`) once more, then a VM test for going on with one disk. No version bump, no image before the owner's 0.2.95 checklist is done.

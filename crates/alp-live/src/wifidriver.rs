@@ -41,6 +41,14 @@ fn fail(key: &'static str, msg: impl Into<String>) -> Fail {
     Fail::new(key, msg.into())
 }
 
+/// Whether ALP-OS can install the driver of `plan` in this version: its
+/// download is known and its checksum is pinned. A chip whose driver is
+/// not ready is not offered at all (field report 0.3.1: an Install button
+/// that could only answer "not ready").
+pub fn ready(plan: &str) -> bool {
+    source(plan).is_some_and(|s| !s.sha256.is_empty())
+}
+
 fn source(plan: &str) -> Option<&'static Source> {
     (plan == "b43").then_some(&B43)
 }
