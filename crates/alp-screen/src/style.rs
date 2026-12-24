@@ -163,7 +163,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .topbar button { min-height: 40px; min-width: 40px; padding: 0; border-radius: 8px;
   background: transparent; color: @a_txt; box-shadow: none; border: none; }
 .topbar button:hover { background-color: @a_surf2; }
-.topbar .home-btn { background-color: @a_surf2; }
+.topbar .home-btn { background-color: @a_surf2; padding-left: 12px; padding-right: 12px; }
 .topbar .tone-ok { color: @a_txt; }
 .topbar .tone-warn { color: @a_cat; }
 .topbar .tone-bad { color: @a_crt; }
@@ -557,6 +557,7 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .alp levelbar block { min-height: 8px; border-radius: 4px; border: none; }
 .alp levelbar block.filled { background-color: #57e389; }
 .alp .edge-phones levelbar block.filled { background-color: #3584e4; }
+.alp .edge-warn levelbar block.filled { background-color: #f5c211; }
 .alp levelbar block.empty { background: none; }
 
 /* Settings: the list of pages on the left */
@@ -957,6 +958,32 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .files-grid > child:selected { background-color: @a_surf2; }
 .files-grid > child:selected .files-th { box-shadow: 0 0 0 3px #3584e4; }
 .files-grid > child:selected label { background-color: #3584e4; color: #ffffff; border-radius: 6px; padding: 1px 8px; }
+/* Photos chosen to be moved or tagged (demo 0.42). */
+.files-marked { background-color: alpha(#3584e4, 0.28); border-radius: 8px; box-shadow: 0 0 0 5px alpha(#3584e4, 0.28); outline: 2px solid #3584e4; outline-offset: 4px; }
+.files-list .files-marked, .files-col .files-marked { border-radius: 6px; box-shadow: 0 0 0 3px alpha(#3584e4, 0.28); outline: none; }
+.files-grid.marking > child:selected { background-color: transparent; }
+.files-grid.marking > child:selected .files-th { box-shadow: 0 0 0 1px alpha(black, 0.16); }
+.files-grid.marking > child:selected label { background-color: transparent; color: inherit; }
+.alp .files-list.marking > row:selected, .files-col.marking > row:selected { background-color: @a_surf2; color: @a_txt; }
+.alp .files-list.marking > row:selected .dim-label { color: @a_sub; }
+.alp checkbutton.files-ck { min-height: 0; min-width: 0; padding: 0; }
+.alp checkbutton.files-ck check { min-width: 18px; min-height: 18px; border-radius: 999px; border: 2px solid @a_mut; background-color: transparent; box-shadow: none; }
+.alp checkbutton.files-ck.over { margin: 6px; }
+.alp checkbutton.files-ck.over check { border-color: #ffffff; background-color: rgba(0,0,0,0.5); color: #ffffff; }
+.alp checkbutton.files-ck check:checked, .alp checkbutton.files-ck.over check:checked { background-color: #3584e4; border-color: #ffffff; color: #ffffff; }
+.alp checkbutton.files-ck:focus-visible check { outline: 2px solid #62a0ea; outline-offset: 2px; }
+.files-tag, .files-grid > child label.files-tag, .files-grid.marking > child:selected label.files-tag { font-size: 8.6pt; background-color: @h_pu; color: @a_txt; border-radius: 999px; padding: 1px 8px; }
+.files-info { background-color: @a_hb; border-radius: 10px; padding: 10px 14px; }
+.files-info.warn { background-color: @h_or; border: 1px solid @i_or; }
+.files-info label { font-size: 10.4pt; }
+.files-act-count, .files-opt-name { font-weight: 700; }
+.files-act { background-color: @a_top; border-radius: 10px; padding: 7px 12px; }
+.alp .files-act button.files-act-go { min-height: 26px; padding: 4px 14px; font-size: 10.6pt; }
+.alp button.files-undo label { color: @a_cbt; }
+.alp button.files-opt { padding: 10px 14px; border-radius: 10px; background-color: @a_surf2; border: 2px solid transparent; }
+.alp button.files-opt label, .alp button.files-chip label { color: @a_txt; }
+.alp button.files-opt:checked, .alp button.files-chip:checked { border-color: #3584e4; background-color: alpha(#3584e4, 0.28); color: @a_txt; }
+.alp button.files-chip { min-height: 22px; padding: 5px 14px; border-radius: 999px; background-color: @a_surf2; border: 2px solid transparent; font-weight: 400; }
 .files-grid > child:focus-visible .files-th { box-shadow: 0 0 0 3px #62a0ea; }
 .alp .files-list > row:selected { background-color: #3584e4; color: #ffffff; }
 .alp .files-list > row:selected .dim-label { color: alpha(white, 0.85); opacity: 1; }
@@ -1151,14 +1178,20 @@ pub fn scale() -> f64 {
     SCALE.with(Cell::get)
 }
 
+/// The screen's width and height in pixels.
+pub fn screen_size() -> (i32, i32) {
+    gtk4::gdk::Display::default()
+        .and_then(|d| d.monitors().item(0))
+        .and_downcast::<gtk4::gdk::Monitor>()
+        .map_or((1366, 768), |m| {
+            (m.geometry().width(), m.geometry().height())
+        })
+}
+
 /// Whether a page has room for its picture: at least 740 px of height at
 /// scale 1.0 (a 1366 x 768 screen at 100%).
 pub fn roomy() -> bool {
-    let height = gtk4::gdk::Display::default()
-        .and_then(|d| d.monitors().item(0))
-        .and_downcast::<gtk4::gdk::Monitor>()
-        .map_or(768, |m| m.geometry().height());
-    f64::from(height) / scale() >= 740.0
+    f64::from(screen_size().1) / scale() >= 740.0
 }
 
 /// `n` pixels at scale 1.0, in pixels for this screen.
@@ -1253,7 +1286,11 @@ fn load_css() {
 /// sheet, and the icons and windows made so far. Returns false when it did
 /// not change.
 pub fn set_scale(s: f64) -> bool {
-    let s = s.clamp(0.5, 4.0);
+    // Never so large that a page is wider than this screen (QA U05).
+    let most = *alp_screen::set::scales_for(screen_size().0)
+        .last()
+        .unwrap_or(&1.0);
+    let s = s.clamp(0.5, most);
     if (scale() - s).abs() < 0.001 {
         return false;
     }

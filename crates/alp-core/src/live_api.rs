@@ -3876,6 +3876,13 @@ impl Live {
         if route == "phone/login" {
             return self.phone_login(req, post);
         }
+        if route == "phone/sent" {
+            return if get {
+                live_files::sent(req)
+            } else {
+                Response::json(405, &json!({}))
+            };
+        }
         if route == "gallery/trash" {
             return if req.method == "DELETE" {
                 self.gallery_trash(req)
@@ -4220,6 +4227,19 @@ impl Live {
             "files/info" if req.method == "GET" => {
                 self.need_open().and_then(|()| live_files::info(req))
             }
+            // Where a photo stands, and its tags (demo 0.42).
+            "files/place" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::move_to(&b)),
+            "files/tag" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::tag(&b)),
+            "files/undo" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_files::undo(&b)),
             // The person's own photos behind Home (demo 0.28 Display).
             "home/background" if post => self
                 .need_open()
@@ -4496,6 +4516,9 @@ impl Live {
             | "files/view"
             | "files/play"
             | "files/info"
+            | "files/place"
+            | "files/tag"
+            | "files/undo"
             | "home/background"
             | "home/background/photo"
             | "files/export/find"
@@ -5464,8 +5487,9 @@ impl Live {
             "account": fam.as_ref().map(|_| immich::FAMILY_EMAIL),
             "paired": !devices.is_empty(),
             "phones": devices.len(),
-            "photos": fam.as_ref().map_or(0, |f| f.photos),
-            "last_upload": null,
+            // Null, not 0, while the photo service cannot say (QA U04).
+            "photos": fam.as_ref().map(|f| f.photos),
+            "last_upload": index::is_open().then(live_files::last_upload).flatten(),
             "devices": devices,
             "connected_now": if st == immich::State::Ready { immich::clients_now() } else { vec![] },
         });
@@ -7029,6 +7053,10 @@ impl Live {
         let Some(b) = req.json() else {
             return say(400, "Bad Request", "Send an email address and a password.");
         };
+        // Another phone's sign-in may be setting the account's password right
+        // now: "not ready" is over when it is done.
+        static REPAIRS: Mutex<u64> = Mutex::new(0);
+        let repairs = *lock(&REPAIRS);
         if !immich::family_ready() {
             return say(
                 503,
@@ -7050,8 +7078,6 @@ impl Live {
             .iter()
             .filter_map(|k| Some(format!("{k}: {}", req.header(k)?)))
             .collect();
-        static REPAIRS: Mutex<u64> = Mutex::new(0);
-        let repairs = *lock(&REPAIRS);
         let answer = phonelogin::sign_in(&phone, text("password"), || {
             let r = match immich::sign_in_phone(&headers) {
                 // Not the phone's fault: the family account's own password
@@ -12184,6 +12210,9 @@ mod tests {
             "files/view",
             "files/play",
             "files/info",
+            "files/place",
+            "files/tag",
+            "files/undo",
             "gallery/trash/list",
             "gallery/trash/restore",
             "files/export/find",

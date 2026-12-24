@@ -461,12 +461,20 @@ impl ScreenRows {
         *self.on_scale.borrow_mut() = Some(Rc::new(f));
     }
 
+    /// The largest size this screen has room for.
+    fn most(&self) -> f64 {
+        *set::scales_for(style::screen_size().0)
+            .last()
+            .unwrap_or(&1.0)
+    }
+
     fn scale_now(&self) -> f64 {
         self.last
             .borrow()
             .as_ref()
             .and_then(|l| l.scale.or(l.auto_scale))
             .unwrap_or(1.0)
+            .min(self.most())
     }
 
     /// Picks a scale as if chosen in the list.
@@ -527,7 +535,7 @@ impl ScreenRows {
     /// "50%" … "200%".
     fn fill_scales(&self) {
         let list = gtk4::StringList::new(&[]);
-        for v in set::SCALE_STEPS {
+        for v in set::scales_for(style::screen_size().0) {
             list.append(&format!("{}%", (v * 100.0).round() as u32));
         }
         self.scale.set_model(Some(&list));
@@ -547,8 +555,9 @@ impl ScreenRows {
         }
         *self.last.borrow_mut() = Some(p.clone());
         self.quiet.set(true);
-        self.scale
-            .set_selected(set::scale_index(p.scale.or(p.auto_scale)) as u32);
+        self.scale.set_selected(set::scale_index(
+            p.scale.or(p.auto_scale).map(|s| s.min(self.most())),
+        ) as u32);
         self.quiet.set(false);
         let hook = self.on_scale.borrow().clone();
         if let Some(f) = hook {
@@ -594,6 +603,9 @@ impl ScreenRows {
             None => self.ctx.t("set.res.d"),
         };
         self.set_quiet(|| {
+            // Another resolution has room for other text sizes.
+            self.fill_scales();
+            self.choose_scale(self.scale_now());
             self.res.set_model(Some(&list));
             if let Some(i) = modes.iter().position(|m| m.current) {
                 self.res.set_selected(i as u32);

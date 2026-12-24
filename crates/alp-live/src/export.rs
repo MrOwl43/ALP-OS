@@ -7,7 +7,10 @@
 //! Made for hundreds of gigabytes: files are taken from the lists one by
 //! one, only names are held in memory, and an export that stopped (the disk
 //! unplugged or full, a power cut) goes on where it was: what is safely on
-//! the disk is on a list of ours and is not copied again.
+//! the disk is on a list of ours and is not copied again. Every copy is read
+//! back from the disk before it gets its name, and the list says under which
+//! name each file is there: one that was deleted or changed since is copied
+//! again (ADR 0079).
 
 use std::collections::HashSet;
 use std::fs;
@@ -18,6 +21,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use bitcoin_hashes::{Hash, HashEngine, sha256};
 use serde_json::{Value, json};
 
 use crate::fail::Fail;
@@ -38,6 +42,9 @@ const BLOCK: usize = 1 << 20;
 const KEEP_FREE: u64 = 32 << 20;
 /// FAT32's largest file.
 const FAT32_MAX: u64 = u32::MAX as u64;
+/// So many of a file's numbered names in no use end the look for it: the
+/// person may have deleted one between two others.
+const HOLES: u32 = 4;
 /// The disk is asked to keep what it has after so much, or so many files.
 const KEEP_BYTES: u64 = 512 << 20;
 const KEEP_FILES: usize = 500;
@@ -96,6 +103,9 @@ impl Item {
         live: &dyn Fn(&str) -> Option<(String, PathBuf)>,
     ) -> Vec<Item> {
         let mut folder = PathBuf::from(clean_name(&f.device, "Unknown device"));
+        if !f.from.is_empty() {
+            folder.push(clean_name(&f.from, "Other"));
+        }
         if let Some(d) = f.day {
             folder.extend(crate::filelist::dated(d));
         }
@@ -144,7 +154,6 @@ impl Item {
 /// the archive leaves none behind there. Lists from before 2026-12-22 have
 /// the names (`<size> <place>`).
 fn noted(line: &str) -> String {
-    use bitcoin_hashes::{Hash, sha256};
     sha256::Hash::hash(line.as_bytes()).to_string()
 }
 
@@ -185,6 +194,42 @@ struct Fresh {
     folder: PathBuf,
     name: String,
     line: String,
+    /// What was read from the archive.
+    sha: String,
+}
+
+/// The line of the file `line` (its size and place) that is on the disk under
+/// its `n`th name.
+fn there_as(line: &str, n: u32) -> String {
+    noted(&format!("{line} > {n}"))
+}
+
+/// Do both have the same date? FAT keeps every second one only.
+fn same_date(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.mtime().abs_diff(b.mtime()) <= 2
+}
+
+/// What the disk itself has, not what the memory still knows of it. Best
+/// effort: without it the copy is still compared.
+fn from_the_disk(at: &Path) {
+    let _ = Command::new("dd")
+        .arg(format!("if={}", at.display()))
+        .args(["iflag=nocache", "count=0", "status=none"])
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+fn sha_of(at: &Path) -> std::io::Result<String> {
+    let mut f = fs::File::open(at)?;
+    let mut e = sha256::HashEngine::default();
+    let mut buf = vec![0u8; BLOCK];
+    loop {
+        match f.read(&mut buf)? {
+            0 => return Ok(sha256::Hash::from_engine(e).to_string()),
+            n => e.input(&buf[..n]),
+        }
+    }
 }
 
 struct Work<'a> {
@@ -284,11 +329,11 @@ fn clear_parts(dir: &Path) {
 }
 
 /// The first of a file's names in `folder` that is free.
-fn free_name(folder: &Path, name: &str) -> Result<PathBuf, Stop> {
+fn free_name(folder: &Path, name: &str) -> Result<(u32, PathBuf), Stop> {
     for n in 1..10_000 {
         let at = folder.join(numbered(name, n));
         match fs::symlink_metadata(&at) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(at),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((n, at)),
             Err(e) => return Err(disk(e)),
             Ok(_) => {}
         }
@@ -306,7 +351,8 @@ fn disk(e: std::io::Error) -> Stop {
 }
 
 impl Work<'_> {
-    /// Make what was copied safe, then give it its name, then note it:
+    /// Make what was copied safe, read it back, then give it its name, then
+    /// note it:
     /// never the other way round. A file under a photo's name is whole, also
     /// after a power cut.
     fn keep(&mut self) -> Result<(), Stop> {
@@ -320,8 +366,18 @@ impl Work<'_> {
             text.push('\n');
         }
         for f in std::mem::take(&mut self.fresh) {
-            fs::rename(&f.part, free_name(&f.folder, &f.name)?).map_err(disk)?;
-            text.push_str(&f.line);
+            from_the_disk(&f.part);
+            if !sha_of(&f.part).is_ok_and(|s| s == f.sha) {
+                // Not what was written (or the disk is gone, which the
+                // removal tells): counted, not noted, so copied next time.
+                eprintln!("alpd: export: a copy did not read back as it was written");
+                fs::remove_file(&f.part).map_err(disk)?;
+                self.at.failed += 1;
+                continue;
+            }
+            let (n, to) = free_name(&f.folder, &f.name)?;
+            fs::rename(&f.part, to).map_err(disk)?;
+            text.push_str(&there_as(&f.line, n));
             text.push('\n');
         }
         self.fresh_at.clear();
@@ -364,17 +420,27 @@ impl Work<'_> {
         self.at.all_bytes = (self.at.all_bytes + size).saturating_sub(i.size);
         let before = self.at.bytes;
         let there = |n: u32| folder.join(numbered(&i.name, n));
-        let line = noted(&format!("{size} {}", i.line()));
-        if self.known.contains(&line) {
-            for n in 1..50 {
-                match fs::metadata(there(n)) {
-                    Ok(t) if t.is_file() && t.len() == size => {
-                        self.at.bytes = before + size;
-                        return Ok(Copied::Same);
-                    }
-                    Ok(_) => {}
-                    Err(_) => break,
+        let line = format!("{size} {}", i.line());
+        // Noted under this very name, with the size and date the copy got.
+        // Else (also by a list from before 2026-12-24, that has no names)
+        // what is there is compared below.
+        let mut missing = 0;
+        for n in 1..10_000 {
+            match fs::metadata(there(n)) {
+                Ok(t)
+                    if t.is_file()
+                        && t.len() == size
+                        && same_date(&t, &m)
+                        && self.known.contains(&there_as(&line, n)) =>
+                {
+                    self.at.bytes = before + size;
+                    return Ok(Copied::Same);
                 }
+                Ok(_) => {}
+                Err(_) => missing += 1,
+            }
+            if missing == HOLES {
+                break;
             }
         }
         if self.t.fat32 && size > FAT32_MAX {
@@ -397,14 +463,20 @@ impl Work<'_> {
         fs::create_dir_all(&folder).map_err(disk)?;
         // The very same file under one of the names is a file that an
         // earlier export copied but could not note any more.
+        let mut missing = 0;
         for n in 1..10_000 {
             let at = there(n);
             match fs::metadata(&at) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    missing += 1;
+                    if missing == HOLES {
+                        break;
+                    }
+                }
                 Err(e) => return Err(disk(e)),
                 Ok(t) if t.is_file() && t.len() == size => {
                     if self.equal(&mut src, &at)? {
-                        self.found.push(line);
+                        self.found.push(there_as(&line, n));
                         self.at.bytes = before + size;
                         if self.found.len() >= KEEP_FILES {
                             self.keep()?;
@@ -417,6 +489,7 @@ impl Work<'_> {
         }
         let (part, mut out) = self.part()?;
         let mut buf = vec![0u8; BLOCK];
+        let mut sha = sha256::HashEngine::default();
         let mut all = 0u64;
         let mut read_ok = true;
         let res = loop {
@@ -434,6 +507,7 @@ impl Work<'_> {
             if let Err(e) = out.write_all(&buf[..n]) {
                 break Err(disk(e));
             }
+            sha.input(&buf[..n]);
             all += n as u64;
             self.at.bytes = before + all;
             say(self.at);
@@ -454,6 +528,7 @@ impl Work<'_> {
             folder,
             name: i.name.clone(),
             line,
+            sha: sha256::Hash::from_engine(sha).to_string(),
         });
         self.fresh_at.insert(key);
         self.fresh_bytes += size;
@@ -936,6 +1011,77 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_is_gone_or_changed_is_made_again() {
+        let t = Two::new("gone-copy");
+        let items = [
+            t.item("a/IMG.jpg", Some("AAAA")),
+            t.item("b/IMG.jpg", Some("BBBB")),
+        ];
+        let dir = t.d.join("disk").join(FOLDER).join("Pixel/2026/12");
+        let bodies = || t.has().into_iter().map(|(_, b)| b).collect::<Vec<_>>();
+        t.run(&items, ROOM, &|| Ok(())).unwrap();
+        // The second photo's copy is deleted: the first one's is not taken
+        // for it.
+        fs::remove_file(dir.join("IMG (2).jpg")).unwrap();
+        let at = t.run(&items, ROOM, &|| Ok(())).unwrap();
+        assert_eq!((at.same, at.failed), (1, 0));
+        assert_eq!(bodies(), ["BBBB", "AAAA"]);
+        // The first one's: the name is free, the second stays where it is.
+        fs::remove_file(dir.join("IMG.jpg")).unwrap();
+        t.run(&items, ROOM, &|| Ok(())).unwrap();
+        assert_eq!(bodies(), ["BBBB", "AAAA"]);
+        // Changed on the disk to other bytes of the same length: kept, and
+        // the photo copied beside it.
+        fs::write(dir.join("IMG.jpg"), "CCCC").unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(dir.join("IMG.jpg"))
+            .and_then(|f| f.set_modified(later))
+            .unwrap();
+        t.run(&items, ROOM, &|| Ok(())).unwrap();
+        assert_eq!(bodies(), ["BBBB", "AAAA", "CCCC"]);
+        assert_eq!(t.run(&items, ROOM, &|| Ok(())).unwrap().same, 2);
+        // A list from before that has no names: compared.
+        let old = |at: &str| {
+            noted(&format!(
+                "4 {}",
+                t.item(at, Some(if at < "b" { "AAAA" } else { "BBBB" }))
+                    .line()
+            ))
+        };
+        fs::write(
+            t.d.join("notes/done"),
+            format!("{}\n{}\n", old("a/IMG.jpg"), old("b/IMG.jpg")),
+        )
+        .unwrap();
+        fs::remove_file(dir.join("IMG (2).jpg")).unwrap();
+        t.run(&items, ROOM, &|| Ok(())).unwrap();
+        assert_eq!(bodies(), ["BBBB", "AAAA", "CCCC"]);
+    }
+
+    #[test]
+    fn a_copy_that_reads_back_wrong_is_no_copy() {
+        let t = Two::new("wrong");
+        let items = [t.item("a.jpg", Some("12345678"))];
+        let parts = t.d.join("disk").join(FOLDER).join(PARTS);
+        let at = t
+            .run(&items, ROOM, &|| {
+                for e in fs::read_dir(&parts).into_iter().flatten().flatten() {
+                    fs::write(e.path(), "123X5678").unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!((at.files, at.failed), (1, 1));
+        assert!(t.has().is_empty());
+        // The next export makes it.
+        let at = t.run(&items, ROOM, &|| Ok(())).unwrap();
+        assert_eq!((at.same, at.failed), (0, 0));
+        assert_eq!(t.has(), [("a.jpg".into(), "12345678".into())]);
+    }
+
+    #[test]
     fn what_was_not_kept_is_not_noted() {
         let t = Two::new("kept");
         let items = [t.item("a.jpg", Some("one"))];
@@ -1034,6 +1180,8 @@ mod tests {
             size: 5,
             day: Day::new(2026, 12, 10),
             device: "Apple iPhone 15".into(),
+            from: String::new(),
+            tags: Vec::new(),
             store: Some("upload/a/b.heic".into()),
             live: Some("y".into()),
         };
@@ -1052,6 +1200,13 @@ mod tests {
         let v = Item::of(&f, archive::FILES_MNT, &live);
         assert_eq!(v.len(), 2);
         assert_eq!(v[1].at, Path::new("-"));
+        // A screenshot has its folder below the phone.
+        f.from = "Screenshots".into();
+        assert_eq!(
+            Item::of(&f, archive::FILES_MNT, &live)[0].folder,
+            Path::new("Apple iPhone 15/Screenshots/2026/12/2026-12-10")
+        );
+        f.from.clear();
         f.day = None;
         f.live = None;
         f.device = "../x".into();

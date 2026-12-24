@@ -170,7 +170,7 @@ mod tests {
                 files: 7,
                 notes: vec![
                     "2 files were on the disk already.".into(),
-                    "1 file could not be read from the archive.".into()
+                    "1 file was not copied, because it could not be read or its copy was not right. Export again to try it once more.".into()
                 ],
                 whole: false
             }

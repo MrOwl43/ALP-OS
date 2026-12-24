@@ -17,11 +17,9 @@ use crate::gallerylist::List;
 use crate::import::{Catalog, word};
 use crate::layout::{self, Day};
 use crate::pick::short;
+use crate::whose::{OTHER_FILES, Whose};
 
 pub const DEVICES: &str = "Files from devices";
-/// Photos and videos of the gallery whose phone names no model (demo
-/// 0.35: no "Unknown" device; the gallery's photos come from phones).
-pub const OTHER_PHONES: &str = "Other phones";
 /// Imported photos and videos of a camera that names no model.
 pub const OTHER_CAMERAS: &str = "Other cameras";
 /// Other files of a device nobody named (a drop into the Inbox).
@@ -125,6 +123,11 @@ pub struct File {
     pub size: u64,
     pub day: Option<Day>,
     pub device: String,
+    /// The folder below the device where the photo names no device itself, or
+    /// where the person put it (`whose`); empty: right in it.
+    pub from: String,
+    /// What the person tagged it with.
+    pub tags: Vec<String>,
     /// In the photo service's store (`gallerylist::Asset`), and the moving
     /// half of a live photo.
     pub store: Option<PathBuf>,
@@ -164,7 +167,7 @@ fn action_camera(name: &str) -> bool {
 /// and the "Other" groups last, then by name.
 fn device_order(devices: BTreeMap<String, DeviceKind>) -> Vec<(String, DeviceKind)> {
     let mut v: Vec<(String, DeviceKind)> = devices.into_iter().collect();
-    let other = |n: &str| [OTHER_PHONES, OTHER_CAMERAS, OTHER_DEVICES].contains(&n);
+    let other = |n: &str| [OTHER_FILES, OTHER_CAMERAS, OTHER_DEVICES].contains(&n);
     v.sort_by_key(|(n, k)| (other(n), *k, n.to_lowercase()));
     v
 }
@@ -211,6 +214,13 @@ impl File {
         };
         there.then(|| {
             let mut at = vec![self.device.clone()];
+            // What waits for the person stands together, not by date.
+            if self.device == OTHER_FILES {
+                return at;
+            }
+            if !self.from.is_empty() {
+                at.push(self.from.clone());
+            }
             at.extend(self.day.map_or_else(|| vec![NO_DATE.into()], dated));
             at
         })
@@ -225,16 +235,18 @@ impl File {
         (at.len() >= open.len() && at[..open.len()] == *open).then(|| at.split_off(open.len()))
     }
 
-    /// Every word is in its name, kind, device or day.
+    /// Every word is in its name, kind, device, folder, tags or day.
     fn matches(&self, words: &[String]) -> bool {
         if words.is_empty() {
             return true;
         }
         let hay = format!(
-            "{} {} {} {}",
+            "{} {} {} {} {} {}",
             self.name,
             self.kind.word(),
             self.device,
+            self.from,
+            self.tags.join(" "),
             self.day.map_or(String::new(), Day::day_folder)
         )
         .to_lowercase();
@@ -394,6 +406,8 @@ pub struct Page {
     pub device_kinds: Vec<DeviceKind>,
     /// Folders of the picker's menu, when asked for.
     pub dirs: Vec<Vec<String>>,
+    /// How many files of the archive each of `devices` has.
+    pub device_files: Vec<u64>,
 }
 
 /// Gives every file to what it is called with.
@@ -415,8 +429,10 @@ pub fn cataloged(catalog: &Path, say: &mut dyn FnMut(File)) {
             key: Key::Archive(at),
             name,
             size,
-            day,
+            day: day.filter(|d| *d != layout::NO_DAY),
             device,
+            from: String::new(),
+            tags: Vec::new(),
             store: None,
             live: None,
         });
@@ -424,22 +440,21 @@ pub fn cataloged(catalog: &Path, say: &mut dyn FnMut(File)) {
 }
 
 /// Every file of the archive, one after the other.
-pub fn each(catalog: &Path, gallery: &List, say: &mut dyn FnMut(File)) {
+pub fn each(catalog: &Path, gallery: &List, whose: &Whose, say: &mut dyn FnMut(File)) {
     cataloged(catalog, say);
     gallery.each(&mut |a| {
         // Imported files are in the catalog already.
         if a.at.is_none() {
+            let place = whose.place(&a);
             say(File {
                 kind: Kind::of(&a.name),
                 key: Key::Gallery(a.id),
                 name: a.name,
                 size: a.size,
                 day: a.day,
-                device: if a.device.is_empty() {
-                    OTHER_PHONES.into()
-                } else {
-                    a.device
-                },
+                device: place.device,
+                from: place.from,
+                tags: place.tags,
                 store: a.store,
                 live: a.live,
             });
@@ -457,6 +472,7 @@ pub fn page(ask: &Ask, each: Each) -> Page {
     let mut folders: BTreeMap<String, u64> = BTreeMap::new();
     let mut formats = BTreeSet::new();
     let mut devices = BTreeMap::new();
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
     let mut best: Vec<File> = Vec::new();
     let mut dirs = Dirs {
         depth: MENU_DEPTH,
@@ -469,6 +485,11 @@ pub fn page(ask: &Ask, each: Each) -> Page {
             && ask.kind.is_none_or(|k| k == f.kind)
         {
             dirs.add(&f);
+        }
+        if let Some(n) = counts.get_mut(&f.device) {
+            *n += 1;
+        } else if counts.len() < MOST_NAMES {
+            counts.insert(f.device.clone(), 1);
         }
         if formats.len() < MOST_NAMES {
             let x = extension(&f.name);
@@ -521,6 +542,11 @@ pub fn page(ask: &Ask, each: Each) -> Page {
     p.folders.sort_by_key(|(n, _)| n.to_lowercase());
     p.formats = formats.into_iter().collect();
     (p.devices, p.device_kinds) = device_order(devices).into_iter().unzip();
+    p.device_files = p
+        .devices
+        .iter()
+        .map(|d| counts.get(d).copied().unwrap_or(0))
+        .collect();
     p.dirs = dirs.list.into_iter().collect();
     p
 }
@@ -552,6 +578,8 @@ mod tests {
             size,
             day: Day::parse(day),
             device: device.into(),
+            from: String::new(),
+            tags: Vec::new(),
             store: None,
             live: None,
         }
@@ -564,7 +592,7 @@ mod tests {
             f("VID.mp4", false, 100, "2026-11-01", "Pixel"),
             f("R6.CR3", true, 30, "2026-12-10", "Canon EOS"),
             f("Letter.pdf", true, 1, "2025-01-02", "WD Elements"),
-            f("old.jpg", false, 2, "", OTHER_PHONES),
+            f("old.jpg", false, 2, "", OTHER_FILES),
         ]
     }
 
@@ -596,7 +624,7 @@ mod tests {
         );
         assert_eq!(
             get(&ask("Photos")).0,
-            ["Canon EOS 1", "Other phones 1", "Pixel 2"]
+            ["Canon EOS 1", "Other files 1", "Pixel 2"]
         );
         assert_eq!(get(&ask("Photos/Pixel")).0, ["2026 2"]);
         assert_eq!(get(&ask("Photos/Pixel/2026")).0, ["12 2"]);
@@ -608,7 +636,7 @@ mod tests {
             get(&ask("Photos/Pixel/2026/12/2026-12-11")),
             (none.clone(), vec!["img_1.jpg".into()])
         );
-        assert_eq!(get(&ask("Photos/Other phones/No date")).1, ["old.jpg"]);
+        assert_eq!(get(&ask("Photos/Other files")).1, ["old.jpg"]);
         assert_eq!(
             get(&ask("Imported/Canon EOS/2026/12/2026-12-10")).1,
             ["R6.CR3"]
@@ -639,7 +667,7 @@ mod tests {
                 "Canon EOS",
                 "WD Elements",
                 "GoPro HERO12",
-                "Other phones",
+                "Other files",
                 "Other cameras"
             ]
         );
@@ -648,6 +676,9 @@ mod tests {
             kinds,
             ["phone", "camera", "camera", "action", "phone", "camera"]
         );
+        let of = |d: &str| all.iter().filter(|f| f.device == d).count() as u64;
+        let counts: Vec<u64> = p.devices.iter().map(|d| of(d)).collect();
+        assert_eq!(p.device_files, counts);
     }
 
     #[test]

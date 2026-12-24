@@ -242,6 +242,8 @@ mod tests {
             size: 1,
             day: None,
             device: "Pixel".into(),
+            from: String::new(),
+            tags: Vec::new(),
             store: None,
             live: None,
         };

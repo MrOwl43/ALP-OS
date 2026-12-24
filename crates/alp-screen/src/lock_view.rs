@@ -140,7 +140,8 @@ mod tests {
             "archive": {"state": "open", "health": "ok", "space": "ok", "missing_disks": [],
                         "size_bytes": 1_000_000_000_000u64, "free_bytes": 620_000_000_000u64},
             "immich": {"state": "ready", "gallery_url": "http://127.0.0.1:8412/"},
-            "phone": {"phones": 1, "devices": [{"last_seen": "2025-12-21T22:00:00Z"}]}
+            "phone": {"phones": 1, "last_upload": "2025-12-21T22:00:00Z",
+                      "devices": [{"last_seen": "2025-12-21T23:30:00Z"}]}
         })
     }
 

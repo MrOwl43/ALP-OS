@@ -184,7 +184,7 @@ pub(crate) fn as_tcp<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// The only routes the phone socket serves: the two pairing calls, a phone's
-/// sign-in (ADR 0073), the gallery gate and the gallery's Delete (to the
+/// sign-in (ADR 0073), word of an upload (ADR 0077), the gallery gate and the gallery's Delete (to the
 /// trash, never for good). Exact paths; anything else (a query string is
 /// already cut off, a trailing slash or a different case is a different path)
 /// is `false`.
@@ -192,7 +192,12 @@ pub fn phone_allows(path: &str) -> bool {
     path.strip_prefix(PREFIX).is_some_and(|r| {
         matches!(
             r,
-            "pair/v1/request" | "pair/v1/status" | "phone/login" | "gallery/gate" | "gallery/trash"
+            "pair/v1/request"
+                | "pair/v1/status"
+                | "phone/login"
+                | "phone/sent"
+                | "gallery/gate"
+                | "gallery/trash"
         )
     })
 }

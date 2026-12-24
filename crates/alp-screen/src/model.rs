@@ -1699,6 +1699,9 @@ pub mod home {
         pub pair_again: Vec<String>,
         /// The last upload, as alpd sent it (RFC 3339).
         pub last_upload: Option<String>,
+        /// The photo service cannot say yet how many photos and phones there
+        /// are: never shown as none (QA U04).
+        pub checking: bool,
         /// `ok`, `warn` or `bad`.
         pub health: String,
         /// Where the archive is kept (disk label or name).
@@ -1781,6 +1784,9 @@ pub mod home {
                     .map(|d| d["name"].as_str().unwrap_or_default().to_string())
                     .collect(),
                 last_upload: ph["last_upload"].as_str().map(str::to_string),
+                checking: state == "open"
+                    && ph.get("photos").is_some_and(Value::is_null)
+                    && matches!(w["immich"]["state"].as_str(), Some("starting" | "ready")),
                 health,
                 place: place["label"]
                     .as_str()
@@ -1817,6 +1823,22 @@ pub mod home {
             line.push_str(&format!(" +{}", names.len() - max));
         }
         line
+    }
+
+    /// How full a disk is, in whole percent, the same on every screen. 100
+    /// only when nothing is left, 0 only when nothing is used.
+    pub fn percent(used: u64, size: u64) -> u8 {
+        if size == 0 {
+            return 0;
+        }
+        let used = u128::from(used.min(size));
+        let size = u128::from(size);
+        let near = ((used * 200 + size) / (size * 2)) as u8;
+        match used {
+            0 => 0,
+            u if u == size => 100,
+            _ => near.clamp(1, 99),
+        }
     }
 
     /// `12,345` (English digit groups; translation comes after beta).
@@ -3721,6 +3743,15 @@ mod tests {
         assert_eq!(asked(&json!({"check": [2, 9, 14]})), Some([2, 9, 14]));
         assert_eq!(asked(&json!({"check": [0, 9, 14]})), None);
         assert_eq!(asked(&json!({"check": [2, 9]})), None);
+    }
+
+    #[test]
+    fn one_way_to_say_how_full() {
+        use super::home::percent;
+        assert_eq!(percent(42_931_826_688 - 21_489_299_456, 42_931_826_688), 50);
+        assert_eq!((percent(0, 9), percent(1, 9_000), percent(5, 0)), (0, 1, 0));
+        assert_eq!((percent(8_999, 9_000), percent(9_000, 9_000)), (99, 100));
+        assert_eq!((percent(895, 1000), percent(894, 1000)), (90, 89));
     }
 
     #[test]

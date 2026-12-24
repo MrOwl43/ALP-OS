@@ -28,6 +28,8 @@ use crate::import_page::ImportUi;
 use crate::secret_page::{self, SecretUi};
 use crate::style::{self, Tone};
 
+mod sorting;
+
 /// The page's name in the stack.
 pub const PAGE: &str = "files3";
 /// Small pictures kept while the page is used: at most this many, and at
@@ -44,6 +46,9 @@ enum Row {
     Folder(String, String, &'static str),
     File(FileItem),
 }
+
+/// What a folder says under its name, on a phone's page (demo 0.42).
+type Counts = Rc<RefCell<HashMap<String, String>>>;
 
 pub struct FilesUi {
     ctx: Ctx,
@@ -135,6 +140,16 @@ pub struct FilesUi {
     bin: gtk4::Box,
     bin_count: Cell<Option<u64>>,
     bin_hides: Vec<gtk4::Widget>,
+    /// Photos chosen to be moved or tagged (demo 0.42).
+    marking: Rc<sorting::Marking>,
+    bar: sorting::Bar,
+    /// The folder and the question they were chosen in.
+    marked_at: RefCell<Value>,
+    counts: Counts,
+    grid: gtk4::GridView,
+    list: gtk4::ListView,
+    /// "13 items" and Preview.
+    status_row: gtk4::Box,
 }
 
 thread_local! {
@@ -415,7 +430,11 @@ fn sign_factory(svg: &'static str) -> gtk4::SignalListItemFactory {
 
 /// A column of Columns over `model` (demo 0.35 `fcol`): folders with a
 /// "›", files with a small picture.
-fn column_view(ctx: &Ctx, model: &gtk4::SingleSelection) -> gtk4::ListView {
+fn column_view(
+    ctx: &Ctx,
+    model: &gtk4::SingleSelection,
+    marking: Option<Rc<sorting::Marking>>,
+) -> gtk4::ListView {
     let f = gtk4::SignalListItemFactory::new();
     let t = ctx.texts.clone();
     let c = ctx.clone();
@@ -439,6 +458,10 @@ fn column_view(ctx: &Ctx, model: &gtk4::SingleSelection) -> gtk4::ListView {
             Row::File(x) => {
                 let (id, color) = icon_of(x.kind);
                 let sign = drawn(id, 16, color).upcast();
+                if let Some(m) = marking.as_ref().filter(|m| m.is_on() && x.sortable()) {
+                    let name = t.fill("files3.sort.mark", &[("name", &x.name)]);
+                    b.append(&m.tick(&b, x, &name));
+                }
                 b.append(&tile_picture(&c, &x.key, x.kind, sign, (34, 24)));
                 let n = line(&x.name, &[], 0);
                 n.set_hexpand(true);
@@ -460,6 +483,21 @@ fn column_view(ctx: &Ctx, model: &gtk4::SingleSelection) -> gtk4::ListView {
 
 impl FilesUi {
     pub fn new(ctx: &Ctx, on_back: impl Fn() + 'static) -> Rc<Self> {
+        let me = Self::make(ctx, on_back);
+        me.wire_sorting();
+        me
+    }
+
+    /// A photo's tick has the focus: Space is its own.
+    fn on_a_tick(&self) -> bool {
+        self.ctx
+            .stack
+            .root()
+            .and_then(|r| r.focus())
+            .is_some_and(|w| w.has_css_class("files-ck"))
+    }
+
+    fn make(ctx: &Ctx, on_back: impl Fn() + 'static) -> Rc<Self> {
         Rc::new_cyclic(|weak: &std::rc::Weak<Self>| {
             let go = |f: fn(&Rc<Self>)| {
                 let w = weak.clone();
@@ -619,33 +657,57 @@ impl FilesUi {
                 .autoselect(false)
                 .can_unselect(true)
                 .build();
+            let marking: Rc<sorting::Marking> = Rc::default();
+            let counts: Counts = Rc::default();
             let grid = {
                 let f = gtk4::SignalListItemFactory::new();
                 let t = ctx.texts.clone();
                 let c = ctx.clone();
+                let (m, counts) = (marking.clone(), counts.clone());
                 f.connect_bind(move |_, i| {
                     let Some(r) = row_of(i) else { return };
+                    // Smaller where photos are chosen (demo 0.42): the words
+                    // above and the bar below them take their room.
+                    let (wide, high) = if m.is_on() { (150, 92) } else { (168, 112) };
                     let (icon, name) = match &r {
                         Row::Folder(_, words, mark) => {
                             let f = gtk4::Box::builder()
-                                .width_request(style::px(168))
-                                .height_request(style::px(112))
+                                .width_request(style::px(wide))
+                                .height_request(style::px(high))
                                 .build();
-                            let m = folder(mark, 58);
-                            m.set_hexpand(true);
-                            m.set_valign(gtk4::Align::Center);
-                            f.append(&m);
+                            let sign = folder(mark, 58);
+                            sign.set_hexpand(true);
+                            sign.set_valign(gtk4::Align::Center);
+                            f.append(&sign);
                             (f.upcast(), words.clone())
                         }
                         Row::File(x) => {
                             let (id, color) = icon_of(x.kind);
                             let sign = drawn(id, 44, color).upcast();
-                            let p = tile_picture(&c, &x.key, x.kind, sign, (168, 112));
+                            let p = tile_picture(&c, &x.key, x.kind, sign, (wide, high));
                             (p, x.name.clone())
                         }
                     };
                     let b = col(6);
-                    b.append(&icon);
+                    let file = match &r {
+                        Row::File(x) if m.is_on() && x.sortable() => Some(x),
+                        _ => None,
+                    };
+                    if let Some(x) = file {
+                        let name = t.fill("files3.sort.mark", &[("name", &x.name)]);
+                        let tick = m.tick(&b, x, &name);
+                        tick.set_halign(gtk4::Align::Start);
+                        tick.set_valign(gtk4::Align::Start);
+                        tick.add_css_class("over");
+                        let o = gtk4::Overlay::builder()
+                            .child(&icon)
+                            .halign(gtk4::Align::Center)
+                            .build();
+                        o.add_overlay(&tick);
+                        b.append(&o);
+                    } else {
+                        b.append(&icon);
+                    }
                     let l = gtk4::Label::builder()
                         .label(&name)
                         .wrap(true)
@@ -658,6 +720,17 @@ impl FilesUi {
                         .visible(!NAMES_OFF.get())
                         .build();
                     b.append(&l);
+                    match &r {
+                        Row::Folder(n, ..) => {
+                            if let Some(words) = counts.borrow().get(n) {
+                                b.append(&style::text(words, &["dim-label"], true));
+                            }
+                        }
+                        Row::File(x) if !x.tags.is_empty() => {
+                            b.append(&sorting::tag_pills(&x.tags));
+                        }
+                        Row::File(_) => {}
+                    }
                     set_child(i, Some(b.upcast_ref()), &spoken(&t, &r));
                 });
                 f.connect_unbind(|_, i| set_child(i, None, ""));
@@ -675,6 +748,7 @@ impl FilesUi {
                 let f = gtk4::SignalListItemFactory::new();
                 let t = ctx.texts.clone();
                 let c = ctx.clone();
+                let m = marking.clone();
                 f.connect_bind(move |_, i| {
                     let Some(r) = row_of(i) else { return };
                     let b = gtk4::Box::builder().spacing(style::px(10)).build();
@@ -699,10 +773,22 @@ impl FilesUi {
                             )
                         }
                     };
+                    if let Row::File(x) = &r
+                        && m.is_on()
+                        && x.sortable()
+                    {
+                        let name = t.fill("files3.sort.mark", &[("name", &x.name)]);
+                        b.append(&m.tick(&b, x, &name));
+                    }
                     b.append(&icon);
                     let n = line(&name, &[], 120);
                     n.set_hexpand(true);
                     b.append(&n);
+                    if let Row::File(x) = &r
+                        && !x.tags.is_empty()
+                    {
+                        b.append(&sorting::tag_pills(&x.tags));
+                    }
                     // The kind with its sign (demo 0.37).
                     let (sign, tone) = match &r {
                         Row::Folder(..) => ("folder", Tone::Warn),
@@ -727,7 +813,7 @@ impl FilesUi {
                     .build()
             };
             // The last column of Columns: the same rows (demo 0.35).
-            let last_col = column_view(ctx, &picked);
+            let last_col = column_view(ctx, &picked, Some(marking.clone()));
             let looks = gtk4::Stack::builder()
                 .vhomogeneous(false)
                 .hexpand(true)
@@ -752,6 +838,7 @@ impl FilesUi {
                 .build();
             let cols_frame = gtk4::Box::builder()
                 .css_classes(["files-cols"])
+                .margin_end(style::px(24))
                 .vexpand(true)
                 .overflow(gtk4::Overflow::Hidden)
                 .build();
@@ -790,6 +877,7 @@ impl FilesUi {
                     if key == gdk::Key::space
                         && mods.is_empty()
                         && let Some(me) = w.upgrade()
+                        && !me.on_a_tick()
                         && me.preview_picked(false)
                     {
                         return glib::Propagation::Stop;
@@ -840,6 +928,8 @@ impl FilesUi {
             bin.set_vexpand(true);
             main.add_named(&bin, Some("bin"));
             main.set_vexpand(true);
+
+            let bar = sorting::Bar::new(ctx);
 
             let note = style::Note::new("bad", "");
             let reading = style::text("", &["dim-label"], false);
@@ -937,8 +1027,10 @@ impl FilesUi {
                 crumb_row.upcast_ref(),
                 note.root.upcast_ref(),
                 reading.upcast_ref(),
+                bar.info.upcast_ref(),
                 main.upcast_ref(),
                 more.upcast_ref(),
+                bar.act.upcast_ref(),
                 status_row.upcast_ref(),
                 about.upcast_ref(),
             ] {
@@ -948,7 +1040,6 @@ impl FilesUi {
                     w.set_margin_end(style::px(24));
                 }
             }
-            pane_scroll.set_margin_end(style::px(24));
             let side = col(2);
             side.set_width_request(style::px(190));
             let side_scroll = style::scroll(&side);
@@ -1122,9 +1213,16 @@ impl FilesUi {
                 bin_hides: vec![
                     tools.upcast(),
                     crumb_row.upcast(),
-                    status_row.upcast(),
+                    status_row.clone().upcast(),
                     about_w,
                 ],
+                marking,
+                bar,
+                marked_at: RefCell::default(),
+                counts,
+                grid,
+                list,
+                status_row,
             }
         })
     }
@@ -1244,6 +1342,7 @@ impl FilesUi {
             "files3.title"
         }));
         if inside {
+            self.hide_sorting();
             self.draw_band(&v);
         }
     }
@@ -1523,6 +1622,8 @@ impl FilesUi {
         } else {
             gtk4::Align::Start
         });
+        self.pane_scroll
+            .set_margin_end(style::px(if cols { 0 } else { 24 }));
         self.pane_scroll.set_propagate_natural_height(!cols);
         self.pane_scroll
             .set_width_request(style::px(if cols { 222 } else { 254 }));
@@ -1729,7 +1830,7 @@ impl FilesUi {
             {
                 sel.set_selected(n as u32);
             }
-            let view = column_view(&self.ctx, &sel);
+            let view = column_view(&self.ctx, &sel, None);
             view.add_css_class("up");
             let w = Rc::downgrade(self);
             sel.connect_selected_notify(move |s| {
@@ -2046,11 +2147,15 @@ impl FilesUi {
         self.draw_menus(&q, &s);
         self.draw_side(&q, &s);
         self.draw_crumbs(&q);
+        let other_ticks = self.sorting_here(&q, &s);
+        self.count_folders(&q, &s);
         // The same files again (while the list grows): nothing moves.
         let kept = if from_start { 0 } else { old.files.len() };
         if !from_start
             || s.folders != old.folders
             || s.files != old.files
+            || s.folder_files != old.folder_files
+            || other_ticks
             || self.rows.n_items() == 0
         {
             self.filling.set(true);
@@ -2098,6 +2203,20 @@ impl FilesUi {
                 .set_label(&t.fill("files3.reading", &[("n", &n.to_string())]));
         }
         let left = s.all.saturating_sub(s.files.len() as u64);
+        // alpd gives no more than so many of one question: never hidden.
+        if s.reading.is_none() && !s.more && left > 0 {
+            self.reading.set_visible(true);
+            self.reading.set_label(&t.fill(
+                "files3.cut",
+                &[
+                    (
+                        "shown",
+                        &alp_screen::model::home::number(s.files.len() as u64),
+                    ),
+                    ("n", &alp_screen::model::home::number(s.all)),
+                ],
+            ));
+        }
         self.more.set_visible(s.more && left > 0);
         self.more
             .set_label(&t.fill("files3.more", &[("n", &left.to_string())]));
@@ -2108,18 +2227,35 @@ impl FilesUi {
         let part = !q.path.is_empty() || asked;
         self.move_folder
             .set_visible(!self.inside.get() && part && !s.empty());
-        self.nothing.set_label(&t.t(if asked {
-            "files3.nothing"
-        } else if self.inside.get() {
-            "secret.empty"
-        } else {
-            "files3.none"
-        }));
+        self.nothing
+            .set_label(&t.t(if q.other_files() && q.search.trim().is_empty() {
+                // Said at the top of the page.
+                "files3.other.none"
+            } else if asked {
+                "files3.nothing"
+            } else if self.inside.get() {
+                "secret.empty"
+            } else {
+                "files3.none"
+            }));
         self.main
             .set_visible_child_name(if s.empty() { "nothing" } else { "files" });
         clear(&self.view);
         self.draw_status();
         self.draw_pane();
+        self.draw_sorting(&q, &s);
+    }
+
+    /// The folders of a phone say how much they hold (demo 0.42).
+    fn count_folders(&self, q: &Query, s: &Shown) {
+        let mut c = self.counts.borrow_mut();
+        c.clear();
+        if q.on_device().is_some() && !self.inside.get() {
+            for f in &s.folders {
+                let n = s.folder_count(f).unwrap_or(0);
+                c.insert(f.clone(), count(&self.ctx.texts, "files3.n.files", n));
+            }
+        }
     }
 
     /// The row at `n`.
@@ -2285,7 +2421,16 @@ impl FilesUi {
         let mut v = if inside {
             files_view::side(&[], &[], &Query::default())
         } else {
-            files_view::side(&s.devices, &s.device_kinds, q)
+            let (mut names, mut kinds) = (s.devices.clone(), s.device_kinds.clone());
+            // The last photo of Other files was just moved: it stands in the
+            // list as long as it is open.
+            let other = files_view::OTHER_FILES;
+            if q.other_files() && !names.iter().any(|n| n == other) {
+                kinds.resize(names.len(), String::new());
+                names.push(other.into());
+                kinds.push("phone".into());
+            }
+            files_view::side(&names, &kinds, q)
         };
         if inside || in_bin {
             v.favorites.iter_mut().for_each(|p| p.on = false);
@@ -2320,7 +2465,12 @@ impl FilesUi {
             } else {
                 p.label.clone()
             };
-            let (id, color) = place_icon(p);
+            let other = device && p.path.get(1).is_some_and(|n| n == files_view::OTHER_FILES);
+            let (id, color) = if other {
+                ("help", Tone::Orange)
+            } else {
+                place_icon(p)
+            };
             let b = self.side_button(id, color, &words);
             if editing && files_view::Hidden::key(p).is_some() {
                 let tick = gtk4::CheckButton::builder()
@@ -2353,7 +2503,9 @@ impl FilesUi {
             }
             let (me, path) = (self.clone(), p.path.clone());
             if device {
-                b.set_tooltip_text(Some(&t.t("files3.device.tip")));
+                if !other {
+                    b.set_tooltip_text(Some(&t.t("files3.device.tip")));
+                }
                 // Demo 0.30: the device's row stays marked, with a blue
                 // "All files" pill while its files show in one list.
                 let flat = !in_bin
@@ -2368,6 +2520,14 @@ impl FilesUi {
                         pill.set_halign(gtk4::Align::End);
                         row.append(&pill);
                     }
+                } else if let (Some(row), Some(name)) = (b_row(&b), p.path.get(1)) {
+                    let n = s.device_count(name).unwrap_or(0);
+                    let l = style::text(&n.to_string(), &["dim-label", "files-bin-n"], false);
+                    l.set_hexpand(true);
+                    l.set_halign(gtk4::Align::End);
+                    // Clear of the side list's scroll bar.
+                    l.set_margin_end(style::px(12));
+                    row.append(&l);
                 }
             }
             b.connect_clicked(move |_| {
@@ -2477,6 +2637,7 @@ impl FilesUi {
         self.reading.set_visible(false);
         self.more.set_visible(false);
         self.move_folder.set_visible(false);
+        self.hide_sorting();
         self.note.set("");
         clear(&self.bin);
         self.main.set_visible_child_name("bin");

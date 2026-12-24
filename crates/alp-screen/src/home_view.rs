@@ -385,25 +385,19 @@ pub fn last_backup_line(then: u64, now: u64) -> Line {
     Line::with(if n == 1 { one } else { many }, &[("n", n.to_string())])
 }
 
-/// The newest backup time: `phone.last_upload`, else the newest
-/// `phone.devices[].last_seen`.
+/// When a photo from a phone last arrived (`phone.last_upload`). When a
+/// phone was last seen says nothing about its photos (QA U01).
 pub(crate) fn last_backup(w: &Value) -> Option<u64> {
-    let ph = &w["phone"];
-    ph["last_upload"]
-        .as_str()
-        .and_then(utc_seconds)
-        .or_else(|| {
-            ph["devices"]
-                .as_array()?
-                .iter()
-                .filter_map(|d| d["last_seen"].as_str().and_then(utc_seconds))
-                .max()
-        })
+    w["phone"]["last_upload"].as_str().and_then(utc_seconds)
 }
 
 fn phones_tile(w: &Value, tiles: &Tiles, now: u64) -> Tile {
     let mut t = Tile::new(Line::key("home3.phones.title"), "phones");
     t.go = Some(Go::Settings("phones"));
+    if tiles.phones == 0 && tiles.checking {
+        t.lines.push(Line::key("home3.checking"));
+        return t;
+    }
     if tiles.phones == 0 {
         t.lines.push(Line::key("home3.phones.none"));
         t.buttons.push(("home3.phones.add", Go::AddPhone, false));
@@ -422,8 +416,11 @@ fn phones_tile(w: &Value, tiles: &Tiles, now: u64) -> Tile {
         t.lines
             .push(Line::with("home.phones.again", &[("names", names)]));
         t.tone = "warn";
-    } else if let Some(then) = last_backup(w) {
-        t.lines.push(last_backup_line(then, now));
+    } else {
+        t.lines.push(last_backup(w).map_or_else(
+            || Line::key("home3.last.none"),
+            |then| last_backup_line(then, now),
+        ));
     }
     t
 }
@@ -440,10 +437,11 @@ fn archive_tile(w: &Value, tiles: &Tiles) -> Tile {
         if gone { "warn" } else { "ok" },
     );
     t.go = Some(Go::Settings("disk"));
-    t.lines.push(Line::with(
-        "home3.archive.kept",
-        &[("n", home::number(tiles.photos))],
-    ));
+    t.lines.push(if tiles.checking {
+        Line::key("home3.checking")
+    } else {
+        Line::with("home3.archive.kept", &[("n", home::number(tiles.photos))])
+    });
     if tiles.free_bytes > 0 && !gone {
         t.lines.push(Line::with(
             "home3.archive.room",
@@ -540,7 +538,7 @@ fn disks_tile(w: &Value, tiles: &Tiles) -> Tile {
         t.lines.push(Line::key("home3.sub.gone"));
     } else if size > 0 {
         let used = size - free;
-        let pct = (used.saturating_mul(100) / size).min(100);
+        let pct = home::percent(used, size);
         t.lines.push(Line::with(
             "home3.disks.photos",
             &[("name", tiles.place.clone().unwrap_or_default())],
@@ -553,7 +551,7 @@ fn disks_tile(w: &Value, tiles: &Tiles) -> Tile {
                 ("pct", pct.to_string()),
             ],
         ));
-        t.bar = Some(pct as u8);
+        t.bar = Some(pct);
         if pct >= 90 {
             t.tone = "warn";
         }
@@ -576,6 +574,7 @@ pub fn home_view(w: &Value, now: u64, local: Local) -> HomeView {
     HomeView {
         banner: banner(w, g),
         phone_banner: tiles.phones == 0
+            && !tiles.checking
             && g != GalleryState::NoDisk
             && !hidden.iter().any(|h| h == PHONE_BANNER),
         gallery_state: g,
@@ -626,6 +625,8 @@ pub const KEYS: &[&str] = &[
     "home3.phones.add",
     "home3.phones.one",
     "home3.phones.many",
+    "home3.last.none",
+    "home3.checking",
     "home3.last.now",
     "home3.last.minute",
     "home3.last.minutes",
@@ -698,8 +699,8 @@ mod tests {
                         "size_bytes": 1_000_000_000_000u64, "free_bytes": 620_000_000_000u64,
                         "place": {"label": "Toshiba Canvio", "name": "sdb1"}, "missing_disks": []},
             "immich": {"state": "ready", "gallery_url": "http://127.0.0.1:8412/"},
-            "phone": {"phones": 1, "photos": 3800,
-                      "devices": [{"name": "Pixel", "last_seen": "2025-12-21T22:00:00Z"}]},
+            "phone": {"phones": 1, "photos": 3800, "last_upload": "2025-12-21T22:00:00Z",
+                      "devices": [{"name": "Pixel", "last_seen": "2025-12-21T23:30:00Z"}]},
             "network": {"online": true, "address": "192.168.1.23",
                         "ports": [{"name": "wlan0", "kind": "wifi", "address": "192.168.1.23", "ssid": "Home"}]},
             "system": {"temperature_c": 41.2}
@@ -859,6 +860,28 @@ mod tests {
         );
         w["status"] = json!({"level": "note", "message": "fyi"});
         assert!(!home_view(&w, NOW, Local::default()).banner.attention);
+    }
+
+    #[test]
+    fn a_phone_that_was_seen_is_not_a_backup() {
+        let t = texts();
+        let mut w = good();
+        w["phone"]["last_upload"] = Value::Null;
+        let h = home_view(&w, NOW, Local::default());
+        assert_eq!(h.tiles[2].lines[1].text(&t), "No new backup seen yet");
+    }
+
+    #[test]
+    fn a_photo_service_that_starts_is_not_an_empty_library() {
+        let t = texts();
+        let mut w = good();
+        w["immich"] = json!({"state": "starting"});
+        w["phone"] = json!({"phones": 0, "photos": null, "devices": []});
+        let h = home_view(&w, NOW, Local::default());
+        assert!(!h.phone_banner);
+        assert_eq!(h.tiles[2].lines[0].text(&t), "Checking your library...");
+        assert!(h.tiles[2].buttons.is_empty());
+        assert_eq!(h.tiles[3].lines[0].text(&t), "Checking your library...");
     }
 
     #[test]

@@ -297,12 +297,19 @@ pub struct ArchiveDisk {
     pub health: String,
     /// `one_disk`, `mirror` or `all_space` (alpd's `archive.safety`).
     pub safety: Option<String>,
+    /// One of its disks is not connected now.
+    pub part_gone: bool,
 }
 
 impl ArchiveDisk {
     /// The quiet line on Backup Disk about what a broken disk would cost:
     /// text keys for its title and the line under it.
     pub fn safety_keys(&self) -> Option<(&'static str, &'static str)> {
+        // Never promise a second copy that is not there (QA U03).
+        if self.part_gone {
+            return (self.safety.as_deref()? == "mirror")
+                .then_some(("disk.safety.two", "disk.safety.two.gone"));
+        }
         match self.safety.as_deref()? {
             "one_disk" => Some(("disk.safety.one", "disk.safety.one.d")),
             "mirror" => Some(("disk.safety.two", "disk.safety.two.d")),
@@ -323,6 +330,7 @@ impl ArchiveDisk {
             // While a second disk is joining, its own lines say how many
             // copies there are (`add_disk_view`).
             safety: s(&a["safety"]["disks"]).filter(|_| a["adding"].is_null()),
+            part_gone: !missing_disks(w).is_empty(),
         }
     }
 
@@ -332,11 +340,7 @@ impl ArchiveDisk {
 
     /// Percent used, 0 to 100.
     pub fn percent(&self) -> u32 {
-        if self.size == 0 {
-            0
-        } else {
-            ((self.used() as f64 / self.size as f64) * 100.0).round() as u32
-        }
+        u32::from(crate::model::home::percent(self.used(), self.size))
     }
 
     /// Without an archive the row offers "Set up".
@@ -352,6 +356,17 @@ impl ArchiveDisk {
 pub const SCALE_STEPS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 /// The entry of 100% in [`SCALE_STEPS`].
 const SCALE_100: usize = 2;
+/// The narrowest screen the pages are made for, in pixels at 100%: the text
+/// can be made larger until the screen has only this much room.
+pub const LEAST_WIDTH: f64 = 680.0;
+
+/// The choices of [`SCALE_STEPS`] at which a screen `width` pixels wide still
+/// holds every page; 100% is always there.
+pub fn scales_for(width: i32) -> &'static [f64] {
+    let fits = |s: &&f64| **s <= 1.0 || f64::from(width) / **s >= LEAST_WIDTH;
+    &SCALE_STEPS[..SCALE_STEPS.iter().take_while(fits).count()]
+}
+
 /// The lock screen's items the person can hide.
 pub const LOCK_ITEMS: [&str; 4] = ["phones", "network", "space", "backup"];
 /// The idle lock choices, in seconds ("never" is not offered).
@@ -1615,6 +1630,26 @@ pub fn idle_over(idle_seconds: u64, since_last_touch: u64, in_gallery: bool) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn larger_text_stays_on_the_screen() {
+        let most = |w| *scales_for(w).last().unwrap();
+        assert_eq!((most(640), most(1024), most(1280)), (1.0, 1.5, 1.75));
+        assert_eq!((most(1366), most(1920)), (2.0, 2.0));
+        assert_eq!(scale_index(Some(0.5)), 0);
+    }
+
+    #[test]
+    fn two_copies_are_not_promised_while_a_disk_is_gone() {
+        let mut w = json!({"archive": {"state": "open", "missing_disks": [],
+            "safety": {"disks": "mirror"}, "adding": null}});
+        let keys = |w: &Value| ArchiveDisk::from_state(w).safety_keys().map(|k| k.1);
+        assert_eq!(keys(&w), Some("disk.safety.two.d"));
+        w["archive"]["missing_disks"] = json!(["WDC"]);
+        assert_eq!(keys(&w), Some("disk.safety.two.gone"));
+        w["archive"]["safety"]["disks"] = json!("all_space");
+        assert_eq!(keys(&w), None);
+    }
+
     #[test]
     fn too_hot_is_a_message_until_it_is_over() {
         let mut log = ErrLog::default();

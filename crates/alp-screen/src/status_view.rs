@@ -146,12 +146,57 @@ pub const KEYS: [&str; 14] = [
     "disp.status.window",
 ];
 
+/// How Home shares the screen with the status window, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    /// Kept free on the left.
+    pub start: i32,
+    /// Kept free on the right, so that the tiles stand in the middle.
+    pub end: i32,
+    /// No room for the window beside the tiles: it starts as its round
+    /// button, and lies over them when opened.
+    pub tight: bool,
+}
+
+/// `screen`: the screen's width; `scale`: the text size (1.0 = 100%).
+pub fn room(screen: i32, scale: f64) -> Room {
+    /// The window and its edge; the round button and its edges; what Home
+    /// takes at most, and what it needs.
+    const WINDOW: f64 = 176.0;
+    const BUTTON: f64 = 62.0;
+    const MOST: f64 = 1000.0;
+    const LEAST: f64 = 440.0;
+    let width = f64::from(screen) / scale;
+    let tight = width - WINDOW < LEAST;
+    let start = if tight { BUTTON } else { WINDOW };
+    let end = (width - start - MOST).clamp(0.0, start);
+    let px = |v: f64| (v * scale).round() as i32;
+    Room {
+        start: px(start),
+        end: px(end),
+        tight,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::i18n::Texts;
     use crate::set::Lv;
     use serde_json::json;
+
+    #[test]
+    fn the_tiles_keep_the_room_they_need() {
+        let r = |w, s| {
+            let r = room(w, s);
+            (r.start, r.end, r.tight)
+        };
+        assert_eq!(r(1920, 1.0), (176, 176, false));
+        assert_eq!(r(1366, 1.0), (176, 176, false));
+        assert_eq!(r(1366, 1.5), (264, 0, false));
+        assert_eq!(r(1366, 2.0), (352, 0, false));
+        assert_eq!(r(1024, 1.75), (109, 0, true));
+    }
 
     #[test]
     fn on_by_default_and_items_in_order() {

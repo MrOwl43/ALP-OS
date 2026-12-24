@@ -227,7 +227,17 @@ impl Home3 {
             inner.append(&bar);
         }
         if !t.chips.is_empty() {
-            let row = gtk4::Box::builder().spacing(style::px(6)).build();
+            // One below the other where the tile is narrow.
+            let row = gtk4::FlowBox::builder()
+                .selection_mode(gtk4::SelectionMode::None)
+                .max_children_per_line(t.chips.len() as u32)
+                .column_spacing(style::px(6) as u32)
+                .row_spacing(style::px(4) as u32)
+                .halign(gtk4::Align::Start)
+                .css_classes(["home-tiles"])
+                .can_focus(false)
+                .can_target(false)
+                .build();
             for c in &t.chips {
                 let words = tx.t(c.key());
                 let lock = match c {

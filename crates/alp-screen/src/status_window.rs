@@ -53,6 +53,8 @@ pub struct StatusWin {
     temp: Rc<Cell<Option<i64>>>,
     news: RefCell<News>,
     placement: RefCell<Placement>,
+    /// The screen's width and the text size it was placed for.
+    placed: Cell<(i32, f64)>,
     /// What the message lines say now (built again only on a change).
     /// (id, words, how long ago) of each line.
     drawn: RefCell<Vec<(String, String, String)>>,
@@ -219,6 +221,7 @@ impl StatusWin {
                 on: false,
                 window: Vec::new(),
             }),
+            placed: Cell::new((style::screen_size().0, style::scale())),
             drawn: RefCell::new(Vec::new()),
             drawn_fresh: Cell::new(false),
             pad: pad.clone().upcast(),
@@ -247,7 +250,8 @@ impl StatusWin {
     }
 
     fn toggle(&self) {
-        if !self.placement.borrow().on {
+        let (screen, scale) = self.placed.get();
+        if !self.placement.borrow().on || status_view::room(screen, scale).tight {
             self.peek.set(!self.peek.get());
             self.place();
             return;
@@ -267,8 +271,14 @@ impl StatusWin {
         let min = self.news.borrow().minimised;
         // Switched off, a warning still has its button.
         let (warn, peek) = (self.warn.get(), self.peek.get());
-        let win = if on { !min } else { warn && peek };
-        let pill = if on { min } else { warn && !peek };
+        let (screen, scale) = self.placed.get();
+        let room = status_view::room(screen, scale);
+        let win = match (on, room.tight) {
+            (true, true) => peek,
+            (true, false) => !min,
+            (false, _) => warn && peek,
+        };
+        let pill = (on || warn) && !win;
         self.win.set_visible(win);
         self.pill.set_visible(pill);
         if warn {
@@ -279,21 +289,32 @@ impl StatusWin {
         let top = self.top();
         let fresh = on && self.news.borrow().fresh(top.as_deref());
         self.pill_dot.set_visible(pill && (warn || fresh));
-        let room = if on { style::px(WIDTH + EDGE) } else { 0 };
-        self.pad.set_margin_start(room);
-        self.pad.set_margin_end(room);
+        let (start, end) = if on { (room.start, room.end) } else { (0, 0) };
+        self.pad.set_margin_start(start);
+        self.pad.set_margin_end(end);
+    }
+
+    /// Another text size or resolution, while it stands there (QA U06).
+    fn resize(&self) {
+        let now = (style::screen_size().0, style::scale());
+        if self.placed.replace(now) == now {
+            return;
+        }
+        self.win.set_width_request(style::px(WIDTH));
+        let edge = style::px(EDGE);
+        self.win.set_margin_start(edge);
+        self.win.set_margin_top(edge);
+        self.win.set_margin_bottom(edge);
+        self.pill.set_margin_start(edge);
+        self.pill.set_margin_bottom(edge);
+        self.place();
     }
 
     /// alpd's state: what Settings chose, how things are (`says`: the words
     /// and, when there is more to say, a line), the running work and the
     /// numbers. `warn`: something needs a look.
-    pub fn show_state(
-        &self,
-        w: &serde_json::Value,
-        v: &HomeView,
-        says: (&str, &str),
-        warn: bool,
-    ) {
+    pub fn show_state(&self, w: &serde_json::Value, v: &HomeView, says: (&str, &str), warn: bool) {
+        self.resize();
         let p = Placement::from_state(w);
         if *self.placement.borrow() != p {
             for (item, g) in &self.lines {

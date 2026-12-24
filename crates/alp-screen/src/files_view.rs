@@ -19,6 +19,8 @@ use crate::import_view::size;
 
 /// The virtual top folder that lists files by device, then by day.
 pub const DEVICES: &str = "Files from devices";
+/// The device alpd gives photos nobody knows the phone of (demo 0.42).
+pub const OTHER_FILES: &str = "Other files";
 
 /// What kind of file (the demo's type filter and the Favorites).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +171,10 @@ impl Query {
     /// its files in one list; again, its folder (owner 2026-12-23).
     pub fn toggle_device(&mut self, name: &str) {
         let folder = [DEVICES.to_string(), name.to_string()];
+        // It has no folders: it is one list already.
+        if name == OTHER_FILES {
+            return self.open(&folder);
+        }
         let all = self.device.as_deref() == Some(name);
         let shown = self.path == folder && self.search.trim().is_empty();
         if !all && shown {
@@ -177,6 +183,20 @@ impl Query {
         } else {
             self.open(&folder);
         }
+    }
+
+    /// The device whose files are on the page, below Files from devices.
+    pub fn on_device(&self) -> Option<&str> {
+        match &self.path[..] {
+            [top, d, ..] if top == DEVICES => Some(d),
+            [] => self.device.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Where the photos nobody knows the phone of wait.
+    pub fn other_files(&self) -> bool {
+        self.on_device() == Some(OTHER_FILES)
     }
 
     /// Open a folder shown in the current one.
@@ -209,9 +229,21 @@ pub struct FileItem {
     pub folder: Vec<String>,
     /// What alpd wants back to show it; null: it cannot be shown.
     pub key: Value,
+    /// Its number in a choice of files.
+    pub id: String,
+    /// What the person tagged it with.
+    pub tags: Vec<String>,
+    /// The folder its name asks for ("Screenshots", "WhatsApp", "Other").
+    pub usual: String,
 }
 
 impl FileItem {
+    /// A photo of the gallery can stand under another phone or have a tag; a
+    /// file on a disk stands where it is.
+    pub fn sortable(&self) -> bool {
+        self.key["gallery"].is_string() && !self.id.is_empty()
+    }
+
     /// "JPEG image", "Video", "PDF document" (the demo's `kindLabel`), else
     /// the word for its kind.
     pub fn kind_key(&self) -> &'static str {
@@ -247,6 +279,8 @@ impl FileItem {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Shown {
     pub folders: Vec<String>,
+    /// How many files each of `folders` holds.
+    pub folder_files: Vec<u64>,
     pub files: Vec<FileItem>,
     /// All files here, also those of the next pages.
     pub all: u64,
@@ -257,6 +291,12 @@ pub struct Shown {
     pub devices: Vec<String>,
     /// The kind of each device: `phone`, `camera`, `action`, `computer`.
     pub device_kinds: Vec<String>,
+    /// How many files each device has.
+    pub device_files: Vec<u64>,
+    /// Where photos can be moved to.
+    pub phones: Vec<String>,
+    /// The tags in use, the most used first.
+    pub tags: Vec<String>,
     /// The gallery is read for the first time: so many photos so far.
     pub reading: Option<u64>,
 }
@@ -279,6 +319,12 @@ impl Shown {
                 .flatten()
                 .map(|f| text(&f["name"]))
                 .collect(),
+            folder_files: v["folders"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| f["files"].as_u64().unwrap_or(0))
+                .collect(),
             files: v["files"]
                 .as_array()
                 .into_iter()
@@ -291,6 +337,9 @@ impl Shown {
                     device: text(&f["device"]),
                     folder: words(&f["folder"]),
                     key: f["key"].clone(),
+                    id: text(&f["id"]),
+                    tags: words(&f["tags"]),
+                    usual: text(&f["usual"]),
                 })
                 .collect(),
             all: v["all"].as_u64().unwrap_or(0),
@@ -299,6 +348,14 @@ impl Shown {
             formats: words(&v["formats"]),
             devices: words(&v["devices"]),
             device_kinds: words(&v["device_kinds"]),
+            device_files: v["device_files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|n| n.as_u64().unwrap_or(0))
+                .collect(),
+            phones: words(&v["phones"]),
+            tags: words(&v["tags"]),
             reading: v["reading"].as_u64(),
         }
     }
@@ -321,6 +378,139 @@ impl Shown {
         let n = self.devices.iter().position(|d| d == name)?;
         self.device_kinds.get(n).map(String::as_str)
     }
+
+    /// How many files the device `name` has.
+    pub fn device_count(&self, name: &str) -> Option<u64> {
+        let n = self.devices.iter().position(|d| d == name)?;
+        self.device_files.get(n).copied()
+    }
+
+    pub fn folder_count(&self, name: &str) -> Option<u64> {
+        let n = self.folders.iter().position(|d| d == name)?;
+        self.folder_files.get(n).copied()
+    }
+
+    /// Photos can be chosen here to be moved to a phone or tagged: a phone's
+    /// page and Other files.
+    pub fn sorts(&self, q: &Query) -> bool {
+        q.on_device()
+            .is_some_and(|d| d == OTHER_FILES || self.device_kind(d) == Some("phone"))
+    }
+}
+
+/// The photos chosen to be moved or tagged.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Marks {
+    /// "Select all": every file the page finds, also those not shown yet.
+    /// `items` are then the ones taken out again.
+    every: Option<Value>,
+    items: std::collections::BTreeMap<String, FileItem>,
+}
+
+impl Marks {
+    pub fn has(&self, id: &str) -> bool {
+        self.every.is_some() != self.items.contains_key(id)
+    }
+
+    /// Chosen now not, not chosen now is. False: no more can be taken in one
+    /// go (alpd's limit).
+    pub fn flip(&mut self, f: &FileItem) -> bool {
+        if self.items.remove(&f.id).is_some() {
+            return true;
+        }
+        if self.items.len() >= MOST_MARKS {
+            return false;
+        }
+        self.items.insert(f.id.clone(), f.clone());
+        true
+    }
+
+    /// All that `q` finds.
+    pub fn all(q: &Query) -> Self {
+        Self {
+            every: Some(q.ask(0)),
+            items: Default::default(),
+        }
+    }
+
+    /// How many, of the `all` files the page finds.
+    pub fn count(&self, all: u64) -> u64 {
+        let n = self.items.len() as u64;
+        if self.every.is_some() {
+            all.saturating_sub(n)
+        } else {
+            n
+        }
+    }
+
+    /// Only photos are chosen (else they are called files). Of "Select all"
+    /// this is told by the files the page has.
+    pub fn photos(&self, shown: &Shown) -> bool {
+        let photo = |f: &FileItem| f.kind == FileType::Photo;
+        if self.every.is_some() {
+            !shown.more && shown.files.iter().filter(|f| self.has(&f.id)).all(photo)
+        } else {
+            self.items.values().all(photo)
+        }
+    }
+
+    /// The folder they all ask for by their names; empty: not the same.
+    pub fn usual(&self, shown: &Shown) -> String {
+        let one = |mut l: std::collections::BTreeSet<&str>| {
+            let first = l.pop_first().unwrap_or_default();
+            if l.is_empty() { first } else { "" }.to_string()
+        };
+        if self.every.is_none() {
+            one(self.items.values().map(|f| f.usual.as_str()).collect())
+        } else if shown.more {
+            String::new()
+        } else {
+            let on = shown.files.iter().filter(|f| self.has(&f.id));
+            one(on.map(|f| f.usual.as_str()).collect())
+        }
+    }
+
+    /// The choice as alpd reads it.
+    pub fn picked(&self) -> Value {
+        let ids: Vec<&String> = self.items.keys().collect();
+        match &self.every {
+            None => json!({ "files": ids }),
+            Some(q) => json!({"groups": [q],
+                "except": ids.iter().map(|i| json!([i, 1])).collect::<Vec<_>>()}),
+        }
+    }
+}
+
+/// So many files one by one in a choice (alpd's `pick::MOST`).
+const MOST_MARKS: usize = 3000;
+/// Letters in a folder of one's own, and in a tag.
+pub const FOLDER_MOST: i32 = 40;
+pub const TAG_MOST: i32 = 30;
+/// The folders to move to; alpd names them the same.
+pub const MOVE_FOLDERS: [&str; 3] = ["Screenshots", "WhatsApp", "Other"];
+
+/// "3 photos", "1 file".
+pub fn how_many(t: &Texts, n: u64, photos: bool) -> String {
+    let key = if photos {
+        "files3.n.photos"
+    } else {
+        "files3.n.files"
+    };
+    crate::import_view::count(t, key, n)
+}
+
+/// The tags to choose from: the suggested ones, then those in use.
+pub fn tag_choices(t: &Texts, used: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = ["family", "work", "holiday", "receipts"]
+        .iter()
+        .map(|k| t.t(&format!("files3.tag.{k}")))
+        .collect();
+    for u in used {
+        if v.len() < 12 && !v.contains(u) {
+            v.push(u.clone());
+        }
+    }
+    v
 }
 
 /// One file in the recycle bin (`gallery/trash/list`, demo 0.38).
@@ -459,7 +649,7 @@ impl Info {
         let mut device = Vec::new();
         if !f.device.is_empty() {
             device.push((t.t("files3.info.device"), f.device.clone()));
-            let other = matches!(f.device.as_str(), "Other phones" | "Other cameras");
+            let other = matches!(f.device.as_str(), OTHER_FILES | "Other cameras");
             let k = kind.map(|k| match k {
                 "phone" if other => "files3.type.phone.other",
                 "camera" if other => "files3.type.camera.other",
@@ -677,6 +867,43 @@ pub fn folder_mark(path: &[String], name: &str) -> &'static str {
 
 /// Every text key this module and its page name (checked against en.json).
 pub const KEYS: &[&str] = &[
+    "files3.cut",
+    "files3.n.photos",
+    "files3.n.photos.one",
+    "files3.n.files",
+    "files3.n.files.one",
+    "files3.sort.selected",
+    "files3.sort.pick",
+    "files3.sort.all",
+    "files3.sort.clear",
+    "files3.sort.tag",
+    "files3.sort.move",
+    "files3.sort.undo",
+    "files3.sort.undone",
+    "files3.sort.close",
+    "files3.sort.mark",
+    "files3.sort.most",
+    "files3.other.info.title",
+    "files3.other.info.title.one",
+    "files3.other.info",
+    "files3.other.none",
+    "files3.phone.info",
+    "files3.move.title",
+    "files3.move.sub",
+    "files3.move.folder",
+    "files3.move.own",
+    "files3.move.go",
+    "files3.move.done",
+    "files3.move.nophone",
+    "files3.tag.title",
+    "files3.tag.sub",
+    "files3.tag.own",
+    "files3.tag.go",
+    "files3.tag.done",
+    "files3.tag.family",
+    "files3.tag.work",
+    "files3.tag.holiday",
+    "files3.tag.receipts",
     "files3.title",
     "files3.all",
     "files3.photos",
@@ -886,7 +1113,99 @@ mod tests {
             device: "Bill's Pixel".into(),
             folder: names(&["Photos", "Bill's Pixel", "2026", "12"]),
             key: json!({"gallery": "x"}),
+            id: name.into(),
+            tags: Vec::new(),
+            usual: "Other".into(),
         }
+    }
+
+    #[test]
+    fn photos_are_chosen_to_be_moved_or_tagged() {
+        let shot = |n: &str| FileItem {
+            usual: "Screenshots".into(),
+            ..item(n, FileType::Photo)
+        };
+        let (a, b, c) = (shot("a"), shot("b"), item("c", FileType::Video));
+        let mut page = Shown {
+            files: vec![a.clone(), b.clone(), c.clone()],
+            all: 3,
+            ..Shown::default()
+        };
+        let mut m = Marks::default();
+        assert!(m.flip(&a) && m.flip(&b) && m.has("a") && !m.has("c"));
+        assert_eq!((m.count(3), m.photos(&page)), (2, true));
+        assert_eq!(m.usual(&page), "Screenshots");
+        assert_eq!(m.picked(), json!({"files": ["a", "b"]}));
+        m.flip(&c);
+        assert_eq!((m.usual(&page).as_str(), m.photos(&page)), ("", false));
+        m.flip(&a);
+        assert!(!m.has("a"));
+
+        // All of them, also those not on the page yet, less one.
+        let mut q = Query::default();
+        q.toggle_device(OTHER_FILES);
+        let mut m = Marks::all(&q);
+        assert!(m.has("c") && m.flip(&c) && !m.has("c"));
+        assert_eq!((m.count(3), m.photos(&page)), (2, true));
+        assert_eq!(m.usual(&page), "Screenshots");
+        assert_eq!(
+            m.picked(),
+            json!({"groups": [q.ask(0)], "except": [["c", 1]]})
+        );
+        page.more = true;
+        assert_eq!((m.usual(&page).as_str(), m.photos(&page)), ("", false));
+
+        // Not a file of a disk, and not too many.
+        let disk = FileItem {
+            key: json!({"at": ["x"]}),
+            ..a.clone()
+        };
+        assert!(a.sortable() && !disk.sortable());
+        let mut m = Marks::default();
+        for n in 0..MOST_MARKS {
+            assert!(m.flip(&shot(&n.to_string())));
+        }
+        assert!(!m.flip(&a) && !m.has("a"));
+    }
+
+    #[test]
+    fn only_a_phones_page_and_other_files_sort() {
+        let page = Shown {
+            devices: names(&["Pixel", "EOS", OTHER_FILES]),
+            device_kinds: names(&["phone", "camera", "phone"]),
+            device_files: vec![4, 5, 6],
+            ..Shown::default()
+        };
+        let at = |p: &[&str]| Query {
+            path: names(p),
+            ..Query::default()
+        };
+        assert!(page.sorts(&at(&[DEVICES, "Pixel", "2026"])));
+        assert!(!page.sorts(&at(&[DEVICES, "EOS"])));
+        assert!(!page.sorts(&at(&[DEVICES])) && !page.sorts(&at(&["Photos", "Pixel"])));
+        // Emptied: it still stands there while it is open.
+        assert!(Shown::default().sorts(&at(&[DEVICES, OTHER_FILES])));
+        assert!(at(&[DEVICES, OTHER_FILES]).other_files());
+        assert_eq!(page.device_count("EOS"), Some(5));
+        // Other files has no folders to switch from.
+        let mut q = Query::default();
+        q.toggle_device(OTHER_FILES);
+        q.toggle_device(OTHER_FILES);
+        assert_eq!((q.device.is_none(), q.other_files()), (true, true));
+        q.toggle_device("Pixel");
+        q.toggle_device("Pixel");
+        assert!(page.sorts(&q));
+    }
+
+    #[test]
+    fn tags_in_use_come_after_the_suggested_ones() {
+        let t = Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        assert_eq!(
+            tag_choices(&t, &names(&["Work", "Garden"])),
+            ["Family", "Work", "Holiday", "Receipts", "Garden"]
+        );
+        assert_eq!(how_many(&t, 1, true), "1 photo");
+        assert_eq!(how_many(&t, 5, false), "5 files");
     }
 
     #[test]
@@ -968,7 +1287,7 @@ mod tests {
         assert_eq!(i.place.as_deref(), Some("Dor, Israel"));
         assert_eq!(i.path, "Photos/Bill's Pixel/2026/12/IMG_2041.JPG");
         let mut v = item("GOPR0231.mp4", FileType::Video);
-        v.device = "Other phones".into();
+        v.device = OTHER_FILES.into();
         let i = Info::of(
             &t,
             &v,

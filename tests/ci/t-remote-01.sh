@@ -73,9 +73,10 @@ sed -e '/^user /d' -e '/listen \[::\]/d' \
     -e 's#listen 127.0.0.1:8412;#listen 127.0.0.1:18412;#' \
     -e 's#listen 127.0.0.1:8414 ssl;#listen 127.0.0.1:18414 ssl;#' \
     -e 's#access_log syslog:[^;]*;#access_log off;#' \
-    -e "s#/etc/nginx/alp-phone-login.conf#$w/alp-phone-login.conf#" \
+    -e "s#/etc/nginx/alp-phone-#$w/alp-phone-#" \
     "$root/image/extra/etc/nginx/nginx.conf" >nginx.conf
 sed "s#/run/#$w/run/#g" "$root/image/extra/etc/nginx/alp-phone-login.conf" >alp-phone-login.conf
+sed "s#/run/#$w/run/#g" "$root/image/extra/etc/nginx/alp-phone-sent.conf" >alp-phone-sent.conf
 grep -q 'listen 127.0.0.1:18414 ssl;' nginx.conf || { echo "FAIL: the tunnel door is not in nginx.conf" >&2; exit 1; }
 nginx -t -p "$w" -c "$w/nginx.conf" -g "error_log $w/nginx.err warn;" 2>"$w/nginx-t.log" ||
     { cat "$w/nginx-t.log" >&2; echo "FAIL: nginx -t" >&2; exit 1; }

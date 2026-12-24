@@ -56,6 +56,7 @@ pub mod tls;
 pub mod update;
 pub mod userhome;
 pub mod vault;
+pub mod whose;
 pub mod wifi;
 pub mod wifidriver;
 pub mod wipe;

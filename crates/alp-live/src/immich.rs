@@ -440,7 +440,7 @@ pub const IDLE_SESSION_SECS: u64 = 60 * 24 * 3600;
 
 /// Seconds since 1970 of an ISO 8601 UTC time as the photo service writes
 /// it (`2026-10-28T10:00:00.000Z`); `None` for anything else.
-pub(crate) fn unix_of_iso(t: &str) -> Option<u64> {
+pub fn unix_of_iso(t: &str) -> Option<u64> {
     let b = t.as_bytes();
     if b.len() < 20
         || b[4] != b'-'
@@ -1712,6 +1712,36 @@ pub fn photos_kept() -> Option<u64> {
     let k = Zeroizing::new(fs::read_to_string(key_path()).ok()?.trim().to_string());
     let id = family_id(&k).ok()??;
     photos_of(&id, &api_key_header(&k))
+}
+
+/// The phones signed in to the family's gallery without pairing, by the
+/// model they say. `None`: the photo service does not tell.
+pub fn unpaired_phones() -> Option<Vec<String>> {
+    let k = Zeroizing::new(fs::read_to_string(key_path()).ok()?.trim().to_string());
+    let Some(id) = family_id(&k).ok()? else {
+        return Some(Vec::new());
+    };
+    let all = family_devices(&id, &api_key_header(&k))?;
+    Some(
+        all.into_iter()
+            .filter(|d| d.kind != "browser" && d.pairing.is_none())
+            .map(|d| d.name)
+            .collect(),
+    )
+}
+
+/// The phone whose request has these headers, by the model it said when it
+/// signed in. Its sign-in is in them: they are only sent on.
+pub fn sender(headers: &[String]) -> Option<String> {
+    let v = call_with("GET", "/sessions", headers, None).ok()?;
+    let v = v.json().filter(|_| v.status == 200)?;
+    let mine: Vec<&Value> = (v.as_array()?.iter())
+        .filter(|s| s["current"] == true)
+        .collect();
+    devices(&json!(mine))
+        .into_iter()
+        .map(|d| d.name)
+        .find(|n| !n.is_empty())
 }
 
 fn family_devices(id: &str, auth: &str) -> Option<Vec<Device>> {

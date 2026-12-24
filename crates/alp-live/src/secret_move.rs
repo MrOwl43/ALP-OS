@@ -1600,6 +1600,8 @@ mod tests {
                     size,
                     day: Day::parse("2024-01-05"),
                     device: "Phone / one".into(),
+                    from: String::new(),
+                    tags: Vec::new(),
                     store: store.map(Into::into),
                     live: live.map(Into::into),
                 };

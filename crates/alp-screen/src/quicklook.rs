@@ -596,6 +596,9 @@ pub(crate) fn full_screen_goes_when_it_locks(ctx: &Ctx, win: &adw::ApplicationWi
         device: String::new(),
         folder: Vec::new(),
         key: Value::Null,
+        id: String::new(),
+        tags: Vec::new(),
+        usual: String::new(),
     };
     let open = || {
         let place = Place {

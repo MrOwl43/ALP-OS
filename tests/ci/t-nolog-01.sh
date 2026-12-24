@@ -112,12 +112,13 @@ sed -e '/^user /d' -e '/listen \[::\]/d' \
     -e 's#127.0.0.1:2283#127.0.0.1:12283#' \
     -e "s#error_log stderr warn;#error_log $w/own.log warn;#" -e "s#error_log stderr emerg;#error_log $w/error.log emerg;#" \
     -e "s#access_log syslog:[^ ]* alp #access_log $w/access.log alp #" \
-    -e "s#/etc/nginx/alp-phone-login.conf#$w/alp-phone-login.conf#" \
+    -e "s#/etc/nginx/alp-phone-#$w/alp-phone-#" \
     "$etc/nginx/nginx.conf" >"$w/nginx.conf"
 sed "s#/run/#$w/run/#g" "$etc/nginx/alp-phone-login.conf" >"$w/alp-phone-login.conf"
-[[ $(grep -cE '^[^#]*error_log ' "$w/nginx.conf") == 2 && $(grep -cE '^[^#]*access_log ' "$w/nginx.conf") == 1 ]] &&
+sed "s#/run/#$w/run/#g" "$etc/nginx/alp-phone-sent.conf" >"$w/alp-phone-sent.conf"
+[[ $(grep -cE '^[^#]*error_log ' "$w/nginx.conf") == 2 && $(grep -cE '^[^#]*access_log ' "$w/nginx.conf") == 2 ]] &&
     grep -q "error_log $w/own.log" "$w/nginx.conf" && grep -q "^    error_log $w/error.log emerg;" "$w/nginx.conf" &&
-    grep -q "access_log $w/access.log alp if" "$w/nginx.conf" || bad "nginx.conf: its log lines have changed; this test must follow"
+    grep -q "access_log $w/access.log alp if" "$w/nginx.conf" && grep -q "log_format alp_sent '\$request_id \$content_length \$msec';" "$w/nginx.conf" || bad "nginx.conf: its log lines have changed; this test must follow"
 nginx -p "$w" -c "$w/nginx.conf" 2>"$w/nginx.err" || { cat "$w/nginx.err" >&2; bad "nginx does not start"; }
 ask() { curl -sk -m 5 -o /dev/null "$@" || true; }
 for base in http://127.0.0.1:18080 https://127.0.0.1:18443 https://127.0.0.1:18414 http://127.0.0.1:18412; do

@@ -426,14 +426,23 @@ impl Reminders {
             .build();
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .halign(gtk4::Align::Center)
-            .width_request(style::px(560))
-            .spacing(style::px(12))
             .visible(false)
             .build();
         let card = card_page::CardNote::new(ctx);
-        root.append(&card.list);
-        root.append(&list);
+        let both = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .build();
+        both.append(&card.list);
+        both.append(&list);
+        // Narrower where the screen is (sp: follows the text size).
+        root.append(
+            &adw::Clamp::builder()
+                .maximum_size(560)
+                .tightening_threshold(560)
+                .child(&both)
+                .build(),
+        );
         Rc::new(Reminders {
             root,
             list,

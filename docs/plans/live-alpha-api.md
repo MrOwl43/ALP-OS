@@ -573,8 +573,8 @@ listed here, newest first, before the code changes.
   1. `hardware.checks[].id`: stable id (`cpu`, `memory`, `uefi`,
      `secure_boot`, `tpm`, `storage`, `graphics`, `wired_network`; other
      checks: the item in snake_case).
-  2. `phone.phones` (phones logged in) and `phone.last_upload` (always
-     `null` in the alpha: Immich has no cheap admin call for it).
+  2. `phone.phones` (phones logged in) and `phone.last_upload` (when a
+     photo a phone sent last arrived, since ADR 0077; until then `null`).
   3. `POST live/phone/pair` is now idempotent: the same login every call
      (until 2026-12-24, ADR 0073).
      New `POST live/phone/reset` makes a new password.
@@ -722,8 +722,9 @@ area starts.
   `paused` (no room left; see `error`) | `failed`.
 - `phone`: `server_url` and `account` are `null` until the first pairing;
   `paired` = a phone is logged in to the family account; `phones` = how
-  many; `photos` = photos and videos kept (0 if unknown); `last_upload`:
-  RFC 3339 time or `null` (always `null` in the alpha).
+  many; `photos` = photos and videos kept (`null` while the photo
+  service cannot say, never 0 for that); `last_upload`: when a photo a phone
+  sent last arrived, RFC 3339, or `null` when none is noted.
 - `hardware.checks[].id` is stable; `item`, `value`, `advice` are English
   text for display.
 - `chain.state`: `none` | `member`; `role`: `created` | `joined`;

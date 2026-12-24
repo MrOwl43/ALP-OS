@@ -193,17 +193,81 @@ impl Item {
 
     /// Its line in the list of what is done: no name, so a file that leaves
     /// the archive leaves none behind there.
-    fn done(&self) -> String {
-        format!("#{:016x}", self.key())
+    fn done(&self, mark: u64) -> String {
+        format!("#{:016x}.{mark:016x}", self.key())
+    }
+}
+
+/// The start and the end of a file, as a number: a photo edited or exchanged
+/// under its old name, size and date has another one (ADR 0079). Reading all
+/// of every known file would take as long as the import did.
+fn mark(f: &mut fs::File, size: u64) -> std::io::Result<u64> {
+    let mut e = sha256::HashEngine::default();
+    let mut buf = Vec::new();
+    f.rewind()?;
+    f.take(MARK).read_to_end(&mut buf)?;
+    e.input(&buf);
+    if size > MARK {
+        buf.clear();
+        f.seek(SeekFrom::Start((size - MARK).max(MARK)))?;
+        f.take(MARK).read_to_end(&mut buf)?;
+        e.input(&buf);
+    }
+    let b = sha256::Hash::from_engine(e).to_byte_array();
+    f.rewind()?;
+    Ok(b[..8].iter().fold(0, |n, x| n << 8 | u64::from(*x)))
+}
+
+/// So much of a file's start and of its end.
+const MARK: u64 = 64 << 10;
+
+/// What was imported from a disk before.
+#[derive(Default)]
+struct Known {
+    /// By name, size and date only (lists from before 2026-12-24).
+    old: HashSet<u64>,
+    keys: HashSet<u64>,
+    marks: HashSet<(u64, u64)>,
+}
+
+impl Known {
+    fn read(at: &Path) -> Self {
+        let mut k = Self::default();
+        for l in lines(at) {
+            match done_key(&l) {
+                Some((key, Some(mark))) => {
+                    k.keys.insert(key);
+                    k.marks.insert((key, mark));
+                }
+                Some((key, None)) => {
+                    k.old.insert(key);
+                }
+                None => {}
+            }
+        }
+        k
+    }
+
+    /// Is this file in the archive's notes as it is now? One that cannot be
+    /// read is not: the import then counts it.
+    fn has(&self, source: &Path, i: &Item) -> bool {
+        let key = i.key();
+        self.old.contains(&key)
+            || self.keys.contains(&key)
+                && open_file(source, &i.path)
+                    .and_then(|mut f| mark(&mut f, i.size))
+                    .is_ok_and(|m| self.marks.contains(&(key, m)))
     }
 }
 
 /// The key of a line of the list of what is done; lists from before
-/// 2026-12-22 have the names.
-fn done_key(l: &str) -> Option<u64> {
-    match l.strip_prefix('#') {
-        Some(k) => u64::from_str_radix(k, 16).ok(),
-        None => Item::parse(l).map(|i| i.key()),
+/// 2026-12-22 have the names, and those from before 2026-12-24 no [`mark`].
+fn done_key(l: &str) -> Option<(u64, Option<u64>)> {
+    let hex = |t: &str| u64::from_str_radix(t, 16).ok();
+    match l.strip_prefix('#').map(|l| l.split_once('.')) {
+        Some(Some((k, m))) => Some((hex(k)?, Some(hex(m)?))),
+        Some(None) => Some((hex(l.strip_prefix('#')?)?, None)),
+        None => Item::parse(l).map(|i| (i.key(), None)),
     }
 }
 
@@ -255,7 +319,8 @@ pub(crate) fn forget_names(all: &Path) -> std::io::Result<()> {
             }
         }
         rewrite(&n.done(), &|l| {
-            (!l.is_empty() && !l.starts_with('#')).then(|| Item::parse(l).map(|i| i.done()))
+            (!l.is_empty() && !l.starts_with('#'))
+                .then(|| Item::parse(l).map(|i| format!("#{:016x}", i.key())))
         })?;
     }
     Ok(())
@@ -334,8 +399,8 @@ impl Notes {
         self.dir.join("into")
     }
 
-    fn known(&self) -> HashSet<u64> {
-        lines(&self.done()).filter_map(|l| done_key(&l)).collect()
+    fn known(&self) -> Known {
+        Known::read(&self.done())
     }
 }
 
@@ -608,7 +673,7 @@ pub fn scan(
         }
         here.sort_by(|a, b| a.path.cmp(&b.path));
         for i in here {
-            if known.contains(&i.key()) {
+            if known.has(&p.source, &i) {
                 found.known += 1;
                 continue;
             }
@@ -1638,7 +1703,7 @@ pub fn run(
     let mut at = At::default();
     let known = notes.known();
     for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
-        if !known.contains(&i.key()) {
+        if !known.has(&p.source, &i) {
             at.all_files += 1;
             at.all_bytes += i.size;
         }
@@ -1680,7 +1745,7 @@ impl Work<'_> {
     fn all(
         &mut self,
         notes: &Notes,
-        known: &HashSet<u64>,
+        known: &Known,
         source: &Source,
         meta: &mut dyn Meta,
         day: &dyn Fn(i64) -> Day,
@@ -1689,7 +1754,7 @@ impl Work<'_> {
         let mut batch: Vec<Item> = Vec::new();
         let open = notes.open();
         for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
-            if known.contains(&i.key()) {
+            if known.has(&self.p.source, &i) {
                 continue;
             }
             // A new batch between two files that are not a pair.
@@ -1769,7 +1834,8 @@ impl Work<'_> {
                 (m, s)
             })
             .collect();
-        let plan = layout::plan(source, &files, &months);
+        let mut plan = layout::plan(source, &files, &months);
+        let found = self.late_sidecars(items, &mut plan.placements)?;
         let folders: std::collections::BTreeSet<String> =
             plan.placements.iter().map(|p| word(&p.folder)).collect();
         let list: String = folders.iter().map(|f| format!("{f}\n")).collect();
@@ -1802,7 +1868,7 @@ impl Work<'_> {
             let before = self.at.bytes;
             let key = pair(&pl.folder, i);
             let names = wants.get(&key).cloned().unwrap_or_default();
-            let number = numbers.get(&key).copied();
+            let number = numbers.get(&key).or(found.get(&i.path)).copied();
             match self.one(i, pl, &names, number, say) {
                 Ok(Some(n)) => {
                     numbers.insert(key, n);
@@ -1844,6 +1910,7 @@ impl Work<'_> {
         let folder = pl.folder.as_path();
         let mut src = open_file(&self.p.source, &i.path).map_err(|_| Copy::Unread)?;
         let m = src.metadata().map_err(|_| Copy::Unread)?;
+        let done = i.done(mark(&mut src, m.len()).map_err(|_| Copy::Unread)?);
         let tmp = self.p.archive.join(STAGING).join("copy");
         let mut out = fs::File::create(&tmp).map_err(Copy::written)?;
         let mut at = self.at;
@@ -1862,7 +1929,7 @@ impl Work<'_> {
         {
             // Before the file counts as done.
             seen_again(&self.p.archive, &at).map_err(Copy::written)?;
-            self.done.add(&i.done()).map_err(Copy::written)?;
+            self.done.add(&done).map_err(Copy::written)?;
             return Ok(None);
         }
         // Its own date: a photo without one inside has only this.
@@ -1906,7 +1973,7 @@ impl Work<'_> {
                         pl.day,
                         &folder.join(numbered(&name, number.unwrap_or(1))),
                     )
-                    .and_then(|()| self.done.add(&i.done()))
+                    .and_then(|()| self.done.add(&done))
                     .map_err(Copy::written)?;
                 return Ok(None);
             }
@@ -1921,9 +1988,75 @@ impl Work<'_> {
         put(self.p, &tmp, &folder.join(&new)).map_err(Copy::written)?;
         self.catalog
             .add(&sha, size, pl.day, &folder.join(&new))
-            .and_then(|()| self.done.add(&i.done()))
+            .and_then(|()| self.done.add(&done))
             .map_err(Copy::written)?;
         Ok(Some(n))
+    }
+
+    /// An edit file (`.xmp`) that comes after its photo was imported goes
+    /// beside it, under its number: the photo may be `IMG (2).jpg` by now.
+    /// The number for each such file.
+    fn late_sidecars(
+        &mut self,
+        items: &[Item],
+        placements: &mut [layout::Placement],
+    ) -> Result<HashMap<PathBuf, u32>, Stop> {
+        let mut out = HashMap::new();
+        let text = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        let family = |p: &Path| {
+            let name = text(p).unwrap_or_default();
+            (
+                p.parent().map(Path::to_path_buf),
+                stem(&name).to_lowercase(),
+            )
+        };
+        let media = |p: &Path| Kind::of(&p.to_string_lossy()).is_media();
+        let with: HashSet<_> = items
+            .iter()
+            .filter(|i| media(&i.path))
+            .map(|i| family(&i.path))
+            .collect();
+        for (i, pl) in items.iter().zip(placements) {
+            let key = family(&i.path);
+            if media(&i.path) || with.contains(&key) {
+                continue;
+            }
+            let dir = i.path.parent().unwrap_or(Path::new(""));
+            let Ok(there) = open_dir(&self.p.source, dir).and_then(fs::read_dir) else {
+                continue;
+            };
+            let mut photos: Vec<PathBuf> = there
+                .flatten()
+                .map(|e| dir.join(e.file_name()))
+                .filter(|p| media(p) && family(p) == key)
+                .collect();
+            photos.sort();
+            for photo in photos {
+                let Ok(mut f) = open_file(&self.p.source, &photo) else {
+                    continue;
+                };
+                let (sha, size) = match pass(&mut f, None, self.cancel, &mut |_| {}) {
+                    Ok(x) => x,
+                    Err(Copy::Unread) => continue,
+                    Err(Copy::Stop(s)) => return Err(s),
+                };
+                let at = self
+                    .catalog
+                    .find(&self.p.archive, &sha, size)
+                    .map_err(|e| Stop::Archive(e.to_string()))?;
+                let Some((at, name)) = at.zip(text(&photo)) else {
+                    continue;
+                };
+                let (has, folder) = (text(&at), at.parent().map(Path::to_path_buf));
+                let n = (1..1000).find(|n| has.as_ref() == Some(&numbered(&name, *n)));
+                if let (Some(n), Some(folder)) = (n, folder) {
+                    out.insert(i.path.clone(), n);
+                    pl.folder = folder;
+                    break;
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -2233,6 +2366,49 @@ mod tests {
         fs::remove_dir_all(&t.p.notes).unwrap();
         fs::rename(&other.notes, &t.p.notes).unwrap();
         assert_eq!(t.run(ROOM).unwrap().photos, 1);
+    }
+
+    #[test]
+    fn a_photo_exchanged_under_its_name_size_and_date_is_new() {
+        let t = Disk::new("exchanged");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let put = |body: &str| {
+            t.put("IMG.jpg", body);
+            let f = fs::File::options()
+                .write(true)
+                .open(t.p.source.join("IMG.jpg"));
+            f.and_then(|f| f.set_modified(old)).unwrap();
+        };
+        put("AAAA");
+        t.scan();
+        t.run(ROOM).unwrap();
+        assert_eq!((t.scan().known, t.scan().photos), (1, 0));
+        put("BBBB");
+        let f = t.scan();
+        assert_eq!((f.known, f.photos), (0, 1));
+        assert_eq!(t.run(ROOM).unwrap().photos, 1);
+        let both = [format!("{AUG}/IMG (2).jpg"), format!("{AUG}/IMG.jpg")];
+        assert_eq!(t.has(), both);
+        assert_eq!(t.scan().known, 1);
+        // Its edit file comes later: it goes with the photo it is for.
+        t.put("IMG.xmp", "edit");
+        let f = t.scan();
+        assert_eq!((f.known, f.beside), (1, 1));
+        t.run(ROOM).unwrap();
+        assert!(
+            t.has().contains(&format!("{AUG}/IMG (2).xmp")),
+            "{:?}",
+            t.has()
+        );
+        // A list from before, without marks: known by name, size and date.
+        let done = t.p.notes.join("done");
+        let text = fs::read_to_string(&done).unwrap();
+        let cut: Vec<&str> = text
+            .lines()
+            .map(|l| l.split_once('.').map_or(l, |(k, _)| k))
+            .collect();
+        fs::write(&done, cut.join("\n") + "\n").unwrap();
+        assert_eq!(t.scan().known, 2);
     }
 
     #[test]

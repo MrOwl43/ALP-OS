@@ -88,6 +88,13 @@ pub struct Day {
 /// back to), and some write nonsense.
 const FIRST_YEAR: u16 = 1971;
 const LAST_YEAR: u16 = 2099;
+/// The day of a file with no date of its own: no camera's, for a disk has no
+/// file date before 1980 (FAT). Files shows it as "No date".
+pub const NO_DAY: Day = Day {
+    year: FIRST_YEAR,
+    month: 1,
+    day: 1,
+};
 
 impl Day {
     /// A real calendar day, or `None` (no 31 April, 29 February only in
@@ -215,7 +222,7 @@ impl Kind {
         }
     }
 
-    fn is_media(self) -> bool {
+    pub(crate) fn is_media(self) -> bool {
         matches!(self, Kind::Photo | Kind::Video)
     }
 }

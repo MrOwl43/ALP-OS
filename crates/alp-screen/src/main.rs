@@ -1355,6 +1355,37 @@ fn build(app: &adw::Application) {
         }
         std::process::exit(0);
     }
+    // The same once alpd has answered, with what the page shows then:
+    // `MIN-WIDTH live <needed> of <screen>`, and what is too wide.
+    if std::env::var_os("ALP_SCREEN_MEASURE_LIVE").is_some() {
+        let (shell, stack) = (shell.clone(), stack.clone());
+        glib::timeout_add_seconds_local_once(6, move || {
+            let room = shell.width();
+            let (min, ..) = shell.measure(gtk4::Orientation::Horizontal, -1);
+            let page = stack.visible_child_name().unwrap_or_default();
+            println!("MIN-WIDTH live {page} {min} of {}", style::screen_size().0);
+            fn walk(w: &gtk4::Widget, room: i32, depth: usize) {
+                let (m, ..) = w.measure(gtk4::Orientation::Horizontal, -1);
+                if m <= room {
+                    return;
+                }
+                let page = w
+                    .parent()
+                    .and_downcast::<gtk4::Stack>()
+                    .and_then(|s| s.page(w).name())
+                    .unwrap_or_default();
+                let class = w.type_().name();
+                println!("{:depth$}{class} {:?} {page} {m}", "", w.css_classes());
+                let mut c = w.first_child();
+                while let Some(x) = c {
+                    walk(&x, room, depth + 1);
+                    c = x.next_sibling();
+                }
+            }
+            walk(shell.upcast_ref(), room.min(style::screen_size().0) / 2, 0);
+            std::process::exit(0);
+        });
+    }
     win.present();
 }
 
@@ -2179,6 +2210,15 @@ struct Tile {
     tone: Tone,
 }
 
+/// The border of a lock screen tile while all is well.
+fn tile_edge(tone: Tone) -> &'static str {
+    if tone == Tone::Ok {
+        "edge-ok"
+    } else {
+        "edge-phones"
+    }
+}
+
 impl Tile {
     fn new(key: &str, icon: &str, tone: Tone, big: bool) -> Self {
         let frame = gtk4::Box::builder()
@@ -2239,11 +2279,7 @@ impl Tile {
         frame.append(&inner);
         // Demo 0.28 (lock screen): no icon, the name first, the border in
         // the tile's colour.
-        frame.add_css_class(if tone == Tone::Ok {
-            "edge-ok"
-        } else {
-            "edge-phones"
-        });
+        frame.add_css_class(tile_edge(tone));
         chip.set_visible(false);
         Tile {
             frame,
@@ -2265,6 +2301,14 @@ impl Tile {
         };
         self.frame.set_tooltip_text(Some(&tip));
         self.note.set_visible(!note.is_empty());
+        // The border says it too (QA U08).
+        if alarm {
+            self.frame.remove_css_class(tile_edge(self.tone));
+            self.frame.add_css_class("edge-warn");
+        } else {
+            self.frame.remove_css_class("edge-warn");
+            self.frame.add_css_class(tile_edge(self.tone));
+        }
         if alarm {
             self.value.add_css_class("warning");
             Tone::Warn.apply(&self.chip);

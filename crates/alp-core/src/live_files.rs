@@ -7,6 +7,7 @@
 //! when the page is used (`gallerylist`): the page shows what the list has
 //! and never waits for the photo service.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -14,10 +15,11 @@ use std::time::{Duration, Instant};
 
 use alp_live::fail::{Fail, display_safe};
 use alp_live::filelist::{self, Ask, Filter, Key, Kind, Sort};
-use alp_live::gallerylist::List;
+use alp_live::gallerylist::{Asset, List};
 use alp_live::pick::{self, Picked};
 use alp_live::secret::Hold;
-use alp_live::{archive, export, immich, import, importjob, index, layout, live};
+use alp_live::whose::{self, Notes, Who};
+use alp_live::{archive, export, immich, import, importjob, index, layout, live, pairing};
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
@@ -67,13 +69,105 @@ fn gallery() -> List {
     List::new(&index::path("alp"))
 }
 
+/// Which phone the photos came from, beside the list (ADR 0077).
+fn notes() -> Notes {
+    Notes::new(&index::path("alp"))
+}
+
+/// When a photo a phone sent last arrived, as RFC 3339.
+pub fn last_upload() -> Option<String> {
+    let at = notes().last_sent()?;
+    Some(alp_live::live::rfc3339_ago(
+        whose::unix_now().saturating_sub(at),
+    ))
+}
+
+/// What a paired phone calls itself; an iPhone's model is only a number
+/// ("iPhone15,2"), then its name.
+fn own_words(d: &pairing::Device) -> String {
+    let model = d.model.trim();
+    if model.is_empty() || model.contains(',') {
+        d.name.trim().to_string()
+    } else {
+        model.to_string()
+    }
+}
+
+/// The phone that sends an upload.
+fn sender(w: &Who) -> Option<String> {
+    let n = match w {
+        Who::Serial(s) => pairing::devices()
+            .iter()
+            .find(|d| d.serial == *s)
+            .map(own_words),
+        Who::Session(h) => {
+            // The same phone sends many: asked once.
+            static SEEN: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
+            let mut seen = SEEN
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mark = whose::mark(h);
+            if let Some(n) = seen.get(&mark) {
+                return n.clone();
+            }
+            let lines: Vec<String> = h.lines().map(str::to_string).collect();
+            let n = immich::sender(&lines);
+            if seen.len() > 500 {
+                seen.clear();
+            }
+            // Not answered: asked again with its next photo.
+            if n.is_some() {
+                seen.insert(mark, n.clone());
+            }
+            n
+        }
+    };
+    n.filter(|n| !n.is_empty())
+}
+
+/// Every phone that was ever connected, each once.
+fn phones_ever() -> Option<Vec<String>> {
+    let mut all: Vec<String> = pairing::devices().iter().map(own_words).collect();
+    all.extend(immich::unpaired_phones()?);
+    let mut had = std::collections::BTreeSet::new();
+    all.retain(|n| !n.is_empty() && had.insert(n.to_lowercase()));
+    Some(all)
+}
+
+/// `GET phone/sent`: nginx tells of an upload that begins (never a phone;
+/// `console::phone_allows`). Its answer does not matter to the upload.
+pub fn sent(req: &Request) -> Response {
+    let head = |k: &str| req.header(k).filter(|v| !v.is_empty());
+    let who = match head("x-alp-serial") {
+        Some(s) => Some(Who::Serial(s.to_string())),
+        None => {
+            let mut lines = zeroize::Zeroizing::new(String::new());
+            for k in [
+                "authorization",
+                "x-immich-user-token",
+                "x-immich-session-token",
+                "cookie",
+            ] {
+                if let Some(v) = head(k) {
+                    lines.push_str(&format!("{k}: {v}\n"));
+                }
+            }
+            (!lines.is_empty()).then_some(Who::Session(lines))
+        }
+    };
+    if let (Some(id), Some(who)) = (head("x-alp-request"), who) {
+        whose::began(id, who, sender, notes);
+    }
+    Response::json(200, &json!({}))
+}
+
 pub fn catalog() -> PathBuf {
     index::path("alp/files.catalog")
 }
 
 /// Every file of the archive.
 pub fn each(say: &mut dyn FnMut(filelist::File)) {
-    filelist::each(&catalog(), &gallery(), say);
+    filelist::each(&catalog(), &gallery(), &notes().load(), say);
 }
 
 /// Bring the gallery's list up to date, beside. `again`: however new the
@@ -144,7 +238,15 @@ fn read_gallery() -> Result<(), String> {
     let l = gallery();
     let now = live::rfc3339_ago(OVERLAP);
     let mut ask = |q: Value| immich::search_assets(&q);
-    let mut changes = l.read_changes(&now, &mut ask)?;
+    whose::look(sender, &notes());
+    let mut whose = notes().reading(&phones_ever);
+    let mut see = |a: &Asset, at: Option<u64>| whose.see(a, at);
+    let mut changes = l.read_changes(&now, &mut ask, &mut see)?;
+    if whose.whole {
+        // Whose the photos from before are, is found once in all of them.
+        changes = false;
+    }
+    let done = |w: whose::Reading| w.done().map_err(|e| e.to_string());
     if changes {
         // Deleted for good, or moved to the gallery's locked folder: those
         // are in no list of changes, only the numbers tell.
@@ -156,17 +258,19 @@ fn read_gallery() -> Result<(), String> {
         r.differs = differs;
     }
     if changes {
-        return Ok(());
+        return done(whose);
     }
     reading().whole = Some(Instant::now());
-    l.read_all(&now, &mut ask, &mut |n| {
+    let mut see = |a: &Asset, at: Option<u64>| whose.see(a, at);
+    l.read_all(&now, &mut ask, &mut see, &mut |n| {
         // Only for a look of `refresh`: who else reads (`fresh`) never
         // ends a count, and a count left over stops every later look.
         if let Some(m) = reading().now.as_mut() {
             *m = n;
         }
         index::is_open() && archive::is_open()
-    })
+    })?;
+    done(whose)
 }
 
 fn text<'a>(b: &'a Value, k: &str) -> Result<Option<&'a str>, Fail> {
@@ -399,8 +503,8 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
         Default::default()
     };
     let mut v = shown(&a, Path::new(archive::FILES_MNT), &p, &|f, v| {
+        v["id"] = pick::hex(f.id()).into();
         if a.flat {
-            v["id"] = pick::hex(f.id()).into();
             v["group"] = pick::last_group(&groups, |g| g.finds(f)).into();
             v["folder"] = f.folder().into();
             if let Key::Archive(at) = &f.key
@@ -411,6 +515,24 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
         }
     });
     let now = reading().now;
+    // Where photos can be moved to: the connected phones, then those that
+    // only their photos name.
+    let w = notes().load();
+    let mut phones: Vec<String> = pairing::devices()
+        .iter()
+        .filter(|d| !d.revoked)
+        .map(|d| w.folder(&own_words(d)))
+        .collect();
+    let named = p.devices.iter().zip(&p.device_kinds);
+    phones.extend(
+        named
+            .filter(|(d, k)| **k == filelist::DeviceKind::Phone && *d != whose::OTHER_FILES)
+            .map(|(d, _)| d.clone()),
+    );
+    let mut had = std::collections::BTreeSet::new();
+    phones.retain(|d| had.insert(d.clone()));
+    v["phones"] = json!(phones);
+    v["tags"] = json!(w.all_tags().into_iter().take(20).collect::<Vec<_>>());
     // The first reading of a gallery: the list is still growing.
     v["reading"] = json!(now.filter(|_| !gallery().complete()));
     Ok(Response::json(200, &v))
@@ -439,6 +561,7 @@ fn shown(
         .map(|f| {
             let mut v = json!({"name": f.name, "kind": f.kind.word(), "size_bytes": f.size,
                 "day": f.day.map(layout::Day::day_folder), "device": f.device,
+                "tags": f.tags, "usual": whose::folder_of(&f.name),
                 "folder": f.folder(), "key": key(&f.key)});
             more(f, &mut v);
             v
@@ -449,6 +572,7 @@ fn shown(
         "files": files, "all": p.all, "bytes": p.bytes, "more": p.more,
         "offset": a.offset, "next": a.offset + p.files.len(),
         "formats": p.formats, "devices": p.devices,
+        "device_files": p.device_files,
         "device_kinds": p.device_kinds.iter().map(|k| k.word()).collect::<Vec<_>>(),
         "dirs": p.dirs,
     })
@@ -542,6 +666,70 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
         None,
     )?;
     Ok(Response::json(202, &json!({})))
+}
+
+/// The photos of the gallery among what was chosen; an imported file keeps
+/// the place it has on the disk.
+fn chosen(b: &Value) -> Result<Vec<String>, Fail> {
+    let mut ids = Vec::new();
+    Wanted::read(b)?.each(&mut |f| {
+        if let Key::Gallery(id) = f.key {
+            ids.push(id);
+        }
+    });
+    if ids.is_empty() {
+        return Err(Fail::new("files.none", "No photo was selected."));
+    }
+    Ok(ids)
+}
+
+fn named(b: &Value, k: &str) -> Result<String, Fail> {
+    text(b, k)?
+        .and_then(whose::own_name)
+        .ok_or_else(|| Fail::new("request.json", format!("\"{k}\" is missing.")))
+}
+
+fn noted(r: std::io::Result<u64>, n: usize) -> Result<Response, Fail> {
+    let undo = r.map_err(|e| {
+        eprintln!("alpd: files: a change was not saved: {}", e.kind());
+        Fail::new("internal", "This was not saved. Please try again.")
+    })?;
+    Ok(Response::json(200, &json!({"files": n, "undo": undo})))
+}
+
+/// `POST files/place {picked, device, folder}`: these photos stand under
+/// that device, in that folder. The photos themselves are not touched.
+pub fn move_to(b: &Value) -> Result<Response, Fail> {
+    let device = text(b, "device")?
+        .filter(|d| !d.is_empty() && layout::clean_name(d, "") == **d && *d != whose::OTHER_FILES)
+        .ok_or_else(|| Fail::new("request.json", "\"device\" is not a phone."))?
+        .to_string();
+    let folder = named(b, "folder")?;
+    let ids = chosen(b)?;
+    noted(notes().put(&ids, &device, &folder), ids.len())
+}
+
+/// `POST files/tag {picked, tag}`.
+pub fn tag(b: &Value) -> Result<Response, Fail> {
+    let tag = named(b, "tag")?;
+    let ids = chosen(b)?;
+    noted(notes().tag(&ids, &tag), ids.len())
+}
+
+/// `POST files/undo {undo}`: takes the last of the two back.
+pub fn undo(b: &Value) -> Result<Response, Fail> {
+    let n = b["undo"].as_u64().unwrap_or(0);
+    match notes().undo(n) {
+        Ok(true) => Ok(Response::json(200, &json!({}))),
+        Ok(false) => Err(Fail::new(
+            "files.no_undo",
+            "This can no longer be undone. Nothing was changed.",
+        )),
+        Err(_) => Err(Fail::new(
+            "internal",
+            "This was not saved. Please try again.",
+        )),
+    }
 }
 
 fn no_view() -> Fail {

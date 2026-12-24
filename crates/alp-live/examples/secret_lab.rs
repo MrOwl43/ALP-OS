@@ -132,6 +132,8 @@ fn chosen(gallery: Vec<String>, say: &mut dyn FnMut(File)) {
             size: size.parse().unwrap_or(0),
             day: Day::parse("2024-01-05"),
             device: "Phone".into(),
+            from: String::new(),
+            tags: Vec::new(),
             store: Some(store.into()),
             live: None,
         });

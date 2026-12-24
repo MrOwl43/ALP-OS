@@ -259,6 +259,8 @@ mod tests {
             size: 1,
             day: None,
             device: String::new(),
+            from: String::new(),
+            tags: Vec::new(),
             store: None,
             live: None,
         };

@@ -34,32 +34,28 @@ async function shot(page, name) {
   for (let i = 0; i < s.length; i += 4000) console.log(`PIC ${name} ${s.slice(i, i + 4000)}`);
 }
 // What can be pressed, by what a person or a screen reader would call it.
-const seen = (page, root) => page.evaluate((root) => {
+// Only what a person sees: a closed menu's lines are in the page too.
+const WHAT = ["button", "a[href]", "[role=menuitem]", "[role=button]"];
+function pick([what, root, it]) {
   const out = [];
   const count = {};
-  for (const e of document.querySelectorAll(`${root} button, ${root} a[href], ${root} [role=menuitem], ${root} [role=button]`)) {
-    const b = e.getBoundingClientRect();
-    const st = getComputedStyle(e);
-    if (!b.width || !b.height || st.visibility === "hidden" || st.display === "none" || e.disabled) continue;
-    const name = (e.getAttribute("aria-label") || e.title || e.innerText || e.getAttribute("href") || "").trim().replace(/\s+/g, " ").slice(0, 60)
-      || "svg:" + (e.querySelector("path")?.getAttribute("d") || "").slice(0, 60);
+  for (const e of document.querySelectorAll(what.map((w) => `${root} ${w}`).join(","))) {
+    if (e.disabled || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) || e.closest("[inert]")) continue;
+    let b = e.getBoundingClientRect();
+    if (!b.width || !b.height) continue;
+    if (b.bottom < 0 || b.top > innerHeight) { e.scrollIntoView({ block: "center" }); b = e.getBoundingClientRect(); }
+    const at = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+    if (!at || !(e.contains(at) || at.contains(e))) continue;
+    const d = e.querySelector("path")?.getAttribute("d") || "";
+    const name = (e.getAttribute("aria-label") || e.title || e.innerText || e.getAttribute("href") || "").trim().replace(/\s+/g, " ").slice(0, 60) || "svg:" + d.slice(0, 60);
     count[name] = (count[name] || 0) + 1;
-    out.push({ name, n: count[name] - 1, tag: e.tagName, href: e.getAttribute("href") });
+    if (it && name === it.name && count[name] - 1 === it.n) return e;
+    out.push({ name, n: count[name] - 1, tag: e.tagName, href: e.getAttribute("href"), d: d.slice(0, 80) });
   }
-  return out;
-}, root);
-const press = (page, root, it) => page.evaluateHandle(([root, it]) => {
-  let n = it.n;
-  for (const e of document.querySelectorAll(`${root} button, ${root} a[href], ${root} [role=menuitem], ${root} [role=button]`)) {
-    const b = e.getBoundingClientRect();
-    const st = getComputedStyle(e);
-    if (!b.width || !b.height || st.visibility === "hidden" || st.display === "none" || e.disabled) continue;
-    const name = (e.getAttribute("aria-label") || e.title || e.innerText || e.getAttribute("href") || "").trim().replace(/\s+/g, " ").slice(0, 60)
-      || "svg:" + (e.querySelector("path")?.getAttribute("d") || "").slice(0, 60);
-    if (name === it.name && n-- === 0) return e;
-  }
-  return null;
-}, [root, it]);
+  return it ? null : out;
+}
+const seen = (page, root) => page.evaluate(pick, [WHAT, root, null]);
+const press = (page, root, it) => page.evaluateHandle(pick, [WHAT, root, it]);
 const alarms = (page) => page.evaluate(() => [...document.querySelectorAll("*")]
   .filter((e) => !e.children.length && /^(Error|.*(Failed to|Unable to|permission).*)$/i.test((e.textContent || "").trim()) && e.getBoundingClientRect().height)
   .map((e) => e.textContent.trim()));
@@ -110,8 +106,173 @@ const id = await (async () => {
   await page.close();
   return v;
 })();
+// Whole tasks, to their end, asked of the photo service afterwards.
+const api = (page, path, body, method) => page.evaluate(async ([path, body, method]) => {
+  const r = await fetch("/api" + path, body ? { method: method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  const s = await r.text();
+  try { return JSON.parse(s); } catch { return s; }
+}, [path, body, method]);
+const names = async (page, root = "body") => (await seen(page, root)).map((i) => i.name).join(" | ");
+async function hit(page, name, root = "body") {
+  for (let i = 0; i < 20; i++) {
+    const list = await seen(page, root);
+    const it = list.find((x) => (name instanceof RegExp ? name.test(x.name) : x.name === name));
+    const e = it && (await press(page, root, it)).asElement();
+    if (e) { await e.click({ timeout: 3000 }); await page.waitForTimeout(700); return it.name; }
+    await page.waitForTimeout(250);
+  }
+  throw new Error(`no "${name}" among: ${await names(page, root)}`);
+}
+async function task(what, path, f) {
+  const page = await open(path);
+  try {
+    const said = await f(page);
+    if (said === false) bad(`task ${what}: not done`);
+    else if (await after(page, `task ${what}`)) ok(`task ${what}${said ? ": " + said : ""}`);
+  } catch (x) {
+    bad(`task ${what}: ${String(x.message || x).split("\n")[0].slice(0, 700)} | ${page.errors.join(" | ")}`);
+    await shot(page, "bad-" + what.replaceAll(" ", "-"));
+  }
+  await page.close();
+}
+const byName = async (n) => {
+  const page = await open("/photos");
+  const v = (await api(page, "/search/metadata", { originalFileName: n })).assets.items[0].id;
+  await page.close();
+  return v;
+};
+const dog = await byName("dog-000.jpg");
+const sea = await byName("beach-000.jpg");
+await task("favorite", `/photos/${dog}`, async (page) => {
+  await hit(page, "Favorite");
+  return (await api(page, `/assets/${dog}`)).isFavorite;
+});
+await task("favorite is on its page", "/favorites", async (page) => {
+  const n = await page.evaluate(() => document.querySelectorAll('img[src*="thumbnail"]').length);
+  return n >= 1 && `${n}`;
+});
+await task("archive", `/photos/${sea}`, async (page) => {
+  await hit(page, "More");
+  await hit(page, "Archive", "[role=menu]");
+  return (await api(page, `/assets/${sea}`)).visibility === "archive";
+});
+await task("take out of the archive", `/photos/${sea}`, async (page) => {
+  await hit(page, "More");
+  await hit(page, /^Unarchive$/, "[role=menu]");
+  return (await api(page, `/assets/${sea}`)).visibility === "timeline";
+});
+await task("rotate and save", `/photos/${dog}`, async (page) => {
+  await hit(page, "Editor");
+  console.log("EDITOR " + (await names(page)));
+  await shot(page, "editor");
+  await hit(page, /rotate.*(right|90)|90/i);
+  await hit(page, /^save$/i);
+  await page.waitForTimeout(12000);
+  console.log("EDITOR after " + (await names(page)));
+  await shot(page, "editor-after");
+  const e = await api(page, `/assets/${dog}/edits`);
+  return JSON.stringify(e).includes("rotate") && JSON.stringify(e).slice(0, 200);
+});
+await task("description", `/photos/${dog}`, async (page) => {
+  await hit(page, "Info");
+  await page.waitForTimeout(800);
+  console.log("INFO " + (await names(page)));
+  await shot(page, "info");
+  const f = page.locator("textarea").first();
+  await f.fill("A good dog");
+  await f.blur();
+  await page.waitForTimeout(1500);
+  return (await api(page, `/assets/${dog}`)).exifInfo.description === "A good dog";
+});
+await task("new album", "/albums", async (page) => {
+  await hit(page, "Create album");
+  await page.waitForTimeout(1500);
+  console.log(`ALBUM ${page.url()} ` + (await names(page)));
+  await shot(page, "album");
+  await page.locator("textarea, input[type=text]").first().fill("Summer");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(1500);
+  return (await api(page, "/albums")).some((a) => a.albumName === "Summer");
+});
+await task("add to the album", `/photos/${dog}`, async (page) => {
+  await hit(page, "More");
+  await hit(page, "Add to album", "[role=menu]");
+  await page.waitForTimeout(1500);
+  console.log("ADD " + (await names(page)));
+  await shot(page, "add");
+  await hit(page, /Summer/);
+  await page.waitForTimeout(500);
+  if (/Add to album/.test(await names(page, "[role=dialog], dialog").catch(() => ""))) await hit(page, /^Add to album/, "[role=dialog], dialog").catch(() => {});
+  await page.waitForTimeout(1500);
+  const a = (await api(page, "/albums")).find((x) => x.albumName === "Summer");
+  return a?.assetCount === 1;
+});
+await task("tag", `/photos/${dog}`, async (page) => {
+  await hit(page, "Info");
+  await hit(page, /tag/i);
+  await page.waitForTimeout(800);
+  console.log("TAG " + (await names(page)));
+  await shot(page, "tag");
+  await page.keyboard.type("holiday");
+  await page.waitForTimeout(600);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  await hit(page, /^(tag|save|add).*/i, "[role=dialog]");
+  await page.waitForTimeout(1500);
+  return (await api(page, `/assets/${dog}`)).tags?.some((x) => x.name === "holiday");
+});
+await task("slide show", `/photos/${dog}`, async (page) => {
+  await hit(page, "More");
+  await hit(page, "Slideshow", "[role=menu]");
+  await page.waitForTimeout(7000);
+  await shot(page, "slideshow");
+  return page.url().includes(dog) ? false : "goes on by itself";
+});
+// Photos ticked on the page of all photos: every button of that bar.
+async function tick(page) {
+  const boxes = page.locator('[role="checkbox"]');
+  for (let i = 0; i < 2; i++) {
+    await page.locator('img[src*="thumbnail"]').nth(i).hover();
+    await page.waitForTimeout(300);
+    await boxes.nth(i).click({ timeout: 3000 });
+    await page.waitForTimeout(300);
+  }
+}
+{
+  const page = await open("/photos");
+  let bar = [];
+  await tick(page).catch((x) => bad(`photos cannot be ticked: ${String(x).split("\n")[0]}`));
+  bar = (await seen(page, "body")).filter((i) => i.tag !== "A");
+  console.log(`TICKED ${bar.map((i) => `${i.name} [${i.d}]`).join(" | ")}`);
+  await shot(page, "ticked");
+  await page.close();
+  for (const it of bar) {
+    if (it.n > 0 || /^svg:/.test(it.name)) continue;
+    const page = await open("/photos");
+    const what = `ticked "${it.name}"`;
+    await tick(page).catch(() => {});
+    page.errors.length = 0;
+    const e = (await press(page, "body", it)).asElement();
+    await e?.click({ timeout: 3000 }).catch((x) => page.errors.push(`cannot be pressed: ${String(x).split("\n")[0]}`));
+    if (await after(page, what)) ok(what);
+    const items = await seen(page, "[role=menu]");
+    if (items.length) console.log(`MENU-OF ${what}: ${items.map((i) => `${i.name} [${i.d}]`).join(", ")}`);
+    await page.close();
+    for (const i of items) {
+      const page = await open("/photos");
+      await tick(page).catch(() => {});
+      await (await press(page, "body", it)).asElement()?.click({ timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(500);
+      page.errors.length = 0;
+      const m = (await press(page, "[role=menu]", i)).asElement();
+      await m?.click({ timeout: 3000 }).catch((x) => page.errors.push(`cannot be pressed: ${String(x).split("\n")[0]}`));
+      if (await after(page, `${what} > "${i.name}"`)) ok(`${what} > "${i.name}"`);
+      await page.close();
+    }
+  }
+}
 const places = [["/photos", "body"], ["/favorites", "body"], ["/albums", "body"], ["/archive", "body"], ["/trash", "body"], [`/photos/${id}`, "body"],
-  ["/explore", "body"], ["/people", "body"], ["/places", "body"], ["/tags", "body"], ["/folders", "body"], ["/memory", "body"], ["/map", "body"], ["/utilities", "body"], ["/utilities/duplicates", "body"], ["/utilities/large-files", "body"]];
+  ["/explore", "body"], ["/places", "body"], ["/tags", "body"], ["/folders", "body"], ["/memory", "body"], ["/map", "body"], ["/utilities", "body"], ["/utilities/duplicates", "body"], ["/utilities/large-files", "body"]];
 const menus = [];
 for (const [path, root] of places) {
   const first = await open(path);
@@ -121,13 +282,15 @@ for (const [path, root] of places) {
   await first.close();
   console.log(`SEEN ${path} ${JSON.stringify(list.map((i) => i.name + (i.href ? ` -> ${i.href}` : "")))}`);
   for (const it of list) {
+    // Many photos in a row are the same button.
+    if (it.n > 1) continue;
     if (it.tag === "A" || /^alp-/.test(it.name) || ["Secret folder", "Upload"].includes(it.name)) continue;
     const page = await open(path);
     const e = (await press(page, root, it)).asElement();
     const what = `${path.replace(id, "<photo>")} "${it.name}"`;
     if (!e) { console.log(`GONE ${what}`); await page.close(); continue; }
     page.errors.length = 0;
-    await e.click({ timeout: 3000 }).catch((x) => console.log(`HIDDEN ${what}: ${String(x).split("\n")[0]}`));
+    await e.click({ timeout: 3000 }).catch((x) => page.errors.push(`cannot be pressed: ${String(x).split("\n")[0]}`));
     if (await after(page, what)) ok(what);
     const items = (await seen(page, "[role=menu]")).filter((i) => i.name);
     if (items.length) menus.push({ path, root, it, items });
@@ -136,7 +299,7 @@ for (const [path, root] of places) {
 }
 // Every line of every menu.
 for (const m of menus) {
-  console.log(`MENU-OF ${m.path} "${m.it.name}": ${m.items.map((i) => i.name).join(", ")}`);
+  console.log(`MENU-OF ${m.path} "${m.it.name}": ${m.items.map((i) => `${i.name} [${i.d}]`).join(", ")}`);
   for (const i of m.items) {
     const page = await open(m.path);
     const what = `${m.path.replace(id, "<photo>")} "${m.it.name}" > "${i.name}"`;
@@ -144,8 +307,8 @@ for (const m of menus) {
     await page.waitForTimeout(500);
     page.errors.length = 0;
     const e = (await press(page, "[role=menu]", i)).asElement();
-    if (!e) { console.log(`GONE ${what}`); await page.close(); continue; }
-    await e.click({ timeout: 3000 }).catch((x) => console.log(`HIDDEN ${what}: ${String(x).split("\n")[0]}`));
+    if (!e) { bad(`${what}: not there the second time`); await page.close(); continue; }
+    await e.click({ timeout: 3000 }).catch((x) => page.errors.push(`cannot be pressed: ${String(x).split("\n")[0]}`));
     if (await after(page, what)) ok(what);
     if (/similar/i.test(i.name)) { await page.waitForTimeout(4000); await shot(page, "similar"); }
     await page.close();

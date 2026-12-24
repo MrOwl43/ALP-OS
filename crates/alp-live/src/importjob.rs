@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::fail::{Fail, display_safe};
 use crate::import::{self, At, Facts, Folders, Found, Page, Places, Stop, Wish};
-use crate::layout::{Day, Source};
+use crate::layout::{self, Day, Source};
 use crate::pick::Picked;
 use crate::secret::{self, Hold};
 use crate::{archive, immich, index, media, secret_move};
@@ -576,7 +576,7 @@ pub fn zone_seconds() -> i64 {
 }
 
 /// The calendar day of a time (seconds since 1970, already in the zone).
-/// Outside the years a camera can have: the first day the layout knows.
+/// Outside the years a file can have: [`layout::NO_DAY`].
 pub(crate) fn day_of(secs: i64) -> Day {
     // Days to a date (Howard Hinnant's civil_from_days).
     let z = secs.div_euclid(86_400) + 719_468;
@@ -589,11 +589,10 @@ pub(crate) fn day_of(secs: i64) -> Day {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     match (u16::try_from(y), u8::try_from(m), u8::try_from(d)) {
-        (Ok(y), Ok(m), Ok(d)) => Day::new(y, m, d),
+        (Ok(y @ 1980..), Ok(m), Ok(d)) => Day::new(y, m, d),
         _ => None,
     }
-    .or_else(|| Day::new(1971, 1, 1))
-    .expect("1 January 1971 is a day")
+    .unwrap_or(layout::NO_DAY)
 }
 
 /// Dates and cameras from ExifTool, in a unit of its own: photos come from
@@ -856,6 +855,7 @@ mod tests {
         assert_eq!(d(1_704_067_199), (2023, 12, 31));
         assert_eq!(d(0), (1971, 1, 1));
         assert_eq!(d(i64::MAX / 2), (1971, 1, 1));
+        assert_eq!(d(300_000_000), (1971, 1, 1), "1979");
     }
 
     #[test]

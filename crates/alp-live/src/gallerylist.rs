@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::immich::unix_of_iso;
 use crate::import::{unword, word};
 use crate::layout::{self, Day};
+use crate::whose::Notes;
 
 const PAGE: usize = 1000;
 /// With more changes than this, the whole list is read again.
@@ -160,6 +162,14 @@ pub struct List {
     since: PathBuf,
 }
 
+/// Sees every photo that is read, and when the photo service made its entry
+/// (`whose`).
+pub type See<'a> = &'a mut dyn FnMut(&Asset, Option<u64>);
+
+fn created(v: &Value) -> Option<u64> {
+    v["createdAt"].as_str().and_then(unix_of_iso)
+}
+
 /// Asks the photo service (`POST /search/metadata`).
 pub type Ask<'a> = &'a mut dyn FnMut(Value) -> Result<Value, String>;
 
@@ -259,6 +269,9 @@ impl List {
                 gone.contains(id.split(' ').next().unwrap_or_default())
             })?;
         }
+        if let Some(folder) = self.all.parent() {
+            Notes::new(folder).without(gone)?;
+        }
         Ok(())
     }
 
@@ -281,6 +294,7 @@ impl List {
         &self,
         now: &str,
         ask: Ask,
+        see: See,
         go_on: &mut dyn FnMut(u64) -> bool,
     ) -> Result<(), String> {
         let _one = writes();
@@ -319,6 +333,7 @@ impl List {
                 if let Some((id, Some(a))) = Asset::read(v)
                     && !seen.contains(&id)
                 {
+                    see(&a, created(v));
                     writeln!(out, "{}", a.line()).map_err(io)?;
                     n += 1;
                 }
@@ -355,7 +370,7 @@ impl List {
 
     /// Read what changed since the last time. `false`: too much, or never
     /// read: the whole gallery has to be read.
-    pub fn read_changes(&self, now: &str, ask: Ask) -> Result<bool, String> {
+    pub fn read_changes(&self, now: &str, ask: Ask, see: See) -> Result<bool, String> {
         let _one = writes();
         let since = lines(&self.since).next();
         let (Some(since), true) = (since, self.complete()) else {
@@ -376,7 +391,10 @@ impl List {
             let items = r["assets"]["items"]
                 .as_array()
                 .ok_or("the photo service gave no list")?;
-            for (id, a) in items.iter().filter_map(Asset::read) {
+            for (v, (id, a)) in items.iter().filter_map(|v| Some((v, Asset::read(v)?))) {
+                if let Some(a) = &a {
+                    see(a, created(v));
+                }
                 if before.get(&id) == Some(&a) {
                     continue;
                 }
@@ -476,9 +494,12 @@ mod tests {
             let d = folder(&format!("pages{same}"));
             let l = List::new(&d);
             assert!(!l.complete());
-            l.read_all("2026-12-11T00:00:00Z", &mut |q| Ok(s.ask(&q)), &mut |_| {
-                true
-            })
+            l.read_all(
+                "2026-12-11T00:00:00Z",
+                &mut |q| Ok(s.ask(&q)),
+                &mut |_, _| {},
+                &mut |_| true,
+            )
             .unwrap();
             let mut ids = Vec::new();
             l.each(&mut |a| ids.push(a.id));
@@ -500,15 +521,21 @@ mod tests {
         let mut s = Service((0..5).map(|n| asset(n, n)).collect());
         let d = folder("changes");
         let l = List::new(&d);
-        assert_eq!(l.read_changes("t", &mut |q| Ok(s.ask(&q))), Ok(false));
-        l.read_all("t", &mut |q| Ok(s.ask(&q)), &mut |_| true)
+        assert_eq!(
+            l.read_changes("t", &mut |q| Ok(s.ask(&q)), &mut |_, _| {}),
+            Ok(false)
+        );
+        l.read_all("t", &mut |q| Ok(s.ask(&q)), &mut |_, _| {}, &mut |_| true)
             .unwrap();
         s.0[0]["isTrashed"] = json!(true);
         s.0[1]["originalFileName"] = json!("beach.jpg");
         s.0[2]["visibility"] = json!("hidden");
         s.0.push(asset(9, 9));
         for _ in 0..2 {
-            assert_eq!(l.read_changes("t2", &mut |q| Ok(s.ask(&q))), Ok(true));
+            assert_eq!(
+                l.read_changes("t2", &mut |q| Ok(s.ask(&q)), &mut |_, _| {}),
+                Ok(true)
+            );
             let mut names = Vec::new();
             l.each(&mut |a| names.push(a.name));
             names.sort();
@@ -517,13 +544,13 @@ mod tests {
         assert_eq!(l.count(), 4);
         // The service does not answer: the list stays as it is.
         assert!(
-            l.read_changes("t3", &mut |_| Err("starting".into()))
+            l.read_changes("t3", &mut |_| Err("starting".into()), &mut |_, _| {})
                 .is_err()
         );
         assert_eq!(l.count(), 4);
         // Stopped in the middle: the old list stays too.
         assert!(
-            l.read_all("t4", &mut |q| Ok(s.ask(&q)), &mut |_| false)
+            l.read_all("t4", &mut |q| Ok(s.ask(&q)), &mut |_, _| {}, &mut |_| false)
                 .is_err()
         );
         assert_eq!(l.count(), 4);

@@ -9,7 +9,8 @@
 # phones stay signed in; two paired phones get different passwords, each good
 # only with that phone's certificate, at home and at the tunnel door; without
 # pairing a password from the screen lets one phone in, once; removing a phone
-# ends its password and its sign-in and touches no other phone; a family
+# ends its password and its sign-in and touches no other phone; alpd learns
+# which phone sent each upload (ADR 0077); a family
 # password changed behind alpd's back is set again; what a phone typed never
 # reaches the photo service, and no password is in a log.
 #
@@ -119,6 +120,7 @@ class Photos:
     sessions = {}   # id: {token, user, model}
     typed = []      # every password sent to a sign-in
     n = 0
+    asked = 0
 P = Photos
 def new_session(user, model):
     P.n += 1
@@ -145,8 +147,9 @@ class H(http.server.BaseHTTPRequestHandler):
         return None, None
     def do(self):
         n = int(self.headers.get("Content-Length") or 0)
-        b = json.loads(self.rfile.read(n) or b"{}") if n else {}
         m, p = self.command, self.path.split("?")[0]
+        b = self.rfile.read(n) if n else b""
+        b = {} if p == "/api/assets" else json.loads(b or b"{}")
         with P.lock:
             if p == "/api/server/ping": return self.say(200, {"res": "pong"})
             if p == "/api/auth/login":
@@ -162,6 +165,11 @@ class H(http.server.BaseHTTPRequestHandler):
             if not me: return self.say(401, {"message": "Authentication required", "statusCode": 401})
             if p == "/api/auth/logout":
                 P.sessions.pop(sid, None); return self.say(200, {})
+            if p == "/api/assets" and m == "POST": return self.say(201, {"id": "x", "status": "created"})
+            if p == "/api/sessions" and m == "GET":
+                P.asked += 1
+                return self.say(200, [{"id": i, "deviceType": s["model"], "deviceOS": "Android", "appVersion": "3.3.3", "current": i == sid,
+                                       "updatedAt": "2026-12-24T00:00:00.000Z"} for i, s in P.sessions.items() if s["user"] == me])
             if p == "/api/users/me": return self.say(200, {"id": me, "email": P.users[me]["email"]})
             if p == "/api/api-keys":
                 if m == "GET": return self.say(200, [])
@@ -348,6 +356,34 @@ ts = [threading.Thread(target=lambda: got.append(sign_in(pb, "B")[0])) for _ in 
 for t in ts: t.start()
 for t in ts: t.join()
 check("four sign-ins at once after such a change", got == [201] * 4 and len(P.keys) == keys + 1, (got, len(P.keys) - keys))
+
+# --- which phone sent a photo (ADR 0077): with a certificate, away from home,
+# without pairing on both doors; not what was refused.
+SENT = "/var/lib/alp-index/alp/gallery.sent"
+def send(size, phone=None, token=None, base=HOME, headers=()):
+    open(f"{W}/photo", "wb").write(os.urandom(size))
+    a = ["curl", "-sk", "-m", "30", "-o", "/dev/null", "-w", "%{http_code} %{size_upload}", "-F", f"assetData=@{W}/photo"]
+    if phone: a += ["--cert", f"{W}/{phone}.crt", "--key", f"{W}/{phone}.key"]
+    if token: a += ["-H", f"Authorization: Bearer {token}"]
+    for h in headers: a += ["-H", h]
+    code, length = subprocess.run(a + [base + "/api/assets"], capture_output=True, text=True).stdout.split()
+    return int(code), int(length)
+def noted(): return [l.split() for l in open(SENT).read().split("\n") if l] if os.path.exists(SENT) else []
+start = time.time()
+sent = [send(300000, "A", ta), send(200000, "B", tb, DOOR), send(5000, None, t2), send(4000, None, t2, PLAIN)]
+check("four uploads arrive", [c for c, _ in sent] == [201] * 4, sent)
+check("a refused upload is refused", send(6000, None, "wrong")[0] == 401)
+check("a made-up serial changes nothing", send(7000, None, t2, headers=[f"X-Alp-Serial: {a}", "X-Alp-Request: " + "0" * 32])[0] == 201)
+got = wait("the uploads are noted", lambda: len(noted()) >= 5 and noted())
+app = "Immich%20app"
+want = [(str(l), who) for (_, l), who in zip(sent, ("A", "B", app, app))]
+check("each with its phone and its length", [(l, p) for _, l, p in got][:4] == want and got[4][2] == app and len(got) == 5, (got, want))
+check("and when", all(start - 2 <= int(t) <= time.time() + 2 for t, _, _ in got))
+check("the photo service is asked once whose a sign-in is", P.asked == 1, P.asked)
+os.rename("/run/alp/api/phone.sock", "/run/alp/api/away")
+check("an upload does not need alpd", send(3000, "B", tb)[0] == 201)
+os.rename("/run/alp/api/away", "/run/alp/api/phone.sock")
+check("no sign-in is written down", not any(t in open(f).read() for t in (ta, tb, t2) for f in (SENT, "/run/alp/uploads.log")))
 
 # --- A is removed.
 s, v = console("pair/revoke", {"serial": a})
