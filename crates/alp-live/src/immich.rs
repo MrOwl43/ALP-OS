@@ -925,14 +925,17 @@ pub fn set_family_password() -> Result<(), Fail> {
     let key = admin_key()?;
     // Before the password changes: after a power cut at any point below, an
     // older system must not believe that its own is still the right one.
-    match fs::remove_file(old_marker()) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(failed(format!(
-                "The old mark of the phones' password could not be removed: {e}."
-            )));
+    // Our own mark goes first: until the new keys are kept, this runs again.
+    for mark in [family_marker(), old_marker()] {
+        match fs::remove_file(&mark) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed(format!(
+                    "The old mark of the phones' password could not be removed: {e}."
+                )));
+            }
+            _ => crate::pool::sync_parent(&mark)
+                .map_err(|e| failed(format!("Could not store a secret: {e}")))?,
         }
-        _ => crate::pool::sync_parent(&old_marker())
-            .map_err(|e| failed(format!("Could not store a secret: {e}")))?,
     }
     let auth = api_key_header(&key);
     let id = family_id(&key)?;
@@ -959,7 +962,7 @@ pub fn set_family_password() -> Result<(), Fail> {
             r.status
         )));
     }
-    let (family_key, line_key) = signed_in(FAMILY_EMAIL, main, |bearer| {
+    signed_in(FAMILY_EMAIL, main, |bearer| {
         let old: Vec<String> = call("GET", "/api-keys", bearer, None)?
             .json()
             .and_then(|v| v.as_array().cloned())
@@ -968,9 +971,6 @@ pub fn set_family_password() -> Result<(), Fail> {
             .filter(|k| k["name"] == FAMILY_KEY_NAME || k["name"] == LIVE_LINE_KEY_NAME)
             .filter_map(|k| k["id"].as_str().map(str::to_string))
             .collect();
-        for id in old {
-            let _ = call("DELETE", &format!("/api-keys/{id}"), bearer, None);
-        }
         let new = |name: &str, rights: Value| {
             let r = call(
                 "POST",
@@ -983,13 +983,17 @@ pub fn set_family_password() -> Result<(), Fail> {
                 .map(Zeroizing::new)
                 .ok_or_else(|| failed(key_refused(r.status, r.json().as_ref())))
         };
-        Ok((
-            new(FAMILY_KEY_NAME, json!(FAMILY_PERMISSIONS))?,
-            new(LIVE_LINE_KEY_NAME, json!(["all"]))?,
-        ))
+        write_secret(
+            &family_key_path(),
+            &new(FAMILY_KEY_NAME, json!(FAMILY_PERMISSIONS))?,
+        )?;
+        write_secret(&live_line_path(), &new(LIVE_LINE_KEY_NAME, json!(["all"]))?)?;
+        // The old ones only now: at no moment is there no key that works.
+        for id in old {
+            let _ = call("DELETE", &format!("/api-keys/{id}"), bearer, None);
+        }
+        Ok(())
     })?;
-    write_secret(&family_key_path(), &family_key)?;
-    write_secret(&live_line_path(), &line_key)?;
     write_secret(&family_marker(), "1\n")?;
     for f in OLD_FAMILY_FILES {
         let _ = fs::remove_file(Path::new(SECRETS).join(f));

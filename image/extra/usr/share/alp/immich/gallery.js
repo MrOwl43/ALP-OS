@@ -62,9 +62,9 @@
   new MutationObserver(add).observe(document.documentElement, { childList: true, subtree: true });
   add();
 
-  // The gallery stays loaded while nobody looks at it, and the photo service
-  // tells this page of nothing new (that needs a full sign-in). So while the
-  // window is out of sight the page asks how many photos there are, and loads
+  // The gallery stays loaded while nobody looks at it, and new photos
+  // come over its live line (nginx.conf, /api/socket.io/). Should that be cut:
+  // while the window is out of sight the page asks how many photos there are, and loads
   // itself again when that changed. Never while someone looks at it.
   const EVERY = 30000;
   let known = null;

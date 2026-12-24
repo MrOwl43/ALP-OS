@@ -2016,42 +2016,80 @@ impl Work<'_> {
             .filter(|i| media(&i.path))
             .map(|i| family(&i.path))
             .collect();
-        for (i, pl) in items.iter().zip(placements) {
+        // The photos on the disk that each such file is for; every folder is
+        // looked through once.
+        let mut folders: HashMap<PathBuf, HashMap<_, Vec<PathBuf>>> = HashMap::new();
+        let mut late: Vec<(usize, PathBuf, String, u64)> = Vec::new();
+        for (n, i) in items.iter().enumerate() {
             let key = family(&i.path);
             if media(&i.path) || with.contains(&key) {
                 continue;
             }
             let dir = i.path.parent().unwrap_or(Path::new(""));
-            let Ok(there) = open_dir(&self.p.source, dir).and_then(fs::read_dir) else {
-                continue;
+            let there = folders.entry(dir.to_path_buf()).or_insert_with(|| {
+                let mut all: HashMap<_, Vec<PathBuf>> = HashMap::new();
+                let list = open_dir(&self.p.source, dir).and_then(fs::read_dir);
+                for e in list.into_iter().flatten().flatten() {
+                    let p = dir.join(e.file_name());
+                    if media(&p) {
+                        all.entry(family(&p)).or_default().push(p);
+                    }
+                }
+                all.values_mut().for_each(|v| v.sort());
+                all
+            });
+            for photo in there.get(&key).into_iter().flatten() {
+                let size = open_file(&self.p.source, photo).and_then(|f| Ok(f.metadata()?.len()));
+                if let (Ok(size), Some(name)) = (size, text(photo)) {
+                    late.push((n, photo.clone(), name, size));
+                }
+            }
+        }
+        if late.is_empty() {
+            return Ok(out);
+        }
+        // Where the archive has them: by name and size in one look through
+        // the list, then by their start and end. Reading them whole again
+        // took as long as the first import.
+        let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (n, l) in late.iter().enumerate() {
+            by_size.entry(l.3).or_default().push(n);
+        }
+        let mut has: HashMap<usize, Vec<(u32, PathBuf)>> = HashMap::new();
+        self.catalog
+            .list
+            .flush()
+            .map_err(|e| Stop::Archive(e.to_string()))?;
+        Catalog::each(&self.catalog.at, &mut |size, _, at| {
+            let Some(wanted) = by_size.get(&size) else {
+                return;
             };
-            let mut photos: Vec<PathBuf> = there
-                .flatten()
-                .map(|e| dir.join(e.file_name()))
-                .filter(|p| media(p) && family(p) == key)
-                .collect();
-            photos.sort();
-            for photo in photos {
-                let Ok(mut f) = open_file(&self.p.source, &photo) else {
-                    continue;
+            let name = text(&at).unwrap_or_default();
+            for l in wanted {
+                if let Some(n) = (1..1000).find(|n| numbered(&late[*l].2, *n) == name) {
+                    has.entry(*l).or_default().push((n, at.clone()));
+                }
+            }
+        });
+        for (l, (item, photo, _, size)) in late.iter().enumerate() {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(Stop::Asked);
+            }
+            if out.contains_key(&items[*item].path) {
+                continue;
+            }
+            let of = |root: &Path, at: &Path| {
+                let mut f = open_file(root, at).ok()?;
+                (f.metadata().ok()?.len() == *size).then_some(())?;
+                mark(&mut f, *size).ok()
+            };
+            for (n, at) in has.get(&l).into_iter().flatten() {
+                let Some(mine) = of(&self.p.source, photo) else {
+                    break;
                 };
-                let (sha, size) = match pass(&mut f, None, self.cancel, &mut |_| {}) {
-                    Ok(x) => x,
-                    Err(Copy::Unread) => continue,
-                    Err(Copy::Stop(s)) => return Err(s),
-                };
-                let at = self
-                    .catalog
-                    .find(&self.p.archive, &sha, size)
-                    .map_err(|e| Stop::Archive(e.to_string()))?;
-                let Some((at, name)) = at.zip(text(&photo)) else {
-                    continue;
-                };
-                let (has, folder) = (text(&at), at.parent().map(Path::to_path_buf));
-                let n = (1..1000).find(|n| has.as_ref() == Some(&numbered(&name, *n)));
-                if let (Some(n), Some(folder)) = (n, folder) {
-                    out.insert(i.path.clone(), n);
-                    pl.folder = folder;
+                if of(&self.p.archive, at) == Some(mine) {
+                    out.insert(items[*item].path.clone(), *n);
+                    placements[*item].folder = at.parent().unwrap_or(Path::new("")).to_path_buf();
                     break;
                 }
             }

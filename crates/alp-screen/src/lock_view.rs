@@ -154,7 +154,7 @@ mod tests {
         assert_eq!(d.lines[0].text(&t), "Good");
         assert_eq!(d.lines[1].text(&t), "620 GB free");
         let p = v.phones.unwrap();
-        assert_eq!(p.lines[0].text(&t), "1 connected");
+        assert_eq!(p.lines[0].text(&t), "1 paired");
         assert_eq!(p.lines[1].text(&t), "Last backup 2 hours ago");
         assert!(!v.hidden_note);
     }

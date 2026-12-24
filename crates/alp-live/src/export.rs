@@ -90,6 +90,9 @@ pub struct Item {
     pub name: String,
     /// Its folder on the disk, below [`FOLDER`].
     pub folder: PathBuf,
+    /// Where an export before 0.3.5 put it: "Other phones" is no more, and a
+    /// file without a date stood under a made-up one.
+    pub before: Option<PathBuf>,
     pub size: u64,
 }
 
@@ -109,11 +112,25 @@ impl Item {
         if let Some(d) = f.day {
             folder.extend(crate::filelist::dated(d));
         }
+        let old = |device: &str, d| {
+            let mut p = PathBuf::from(device);
+            p.extend(crate::filelist::dated(d));
+            p
+        };
+        let before = match (&f.key, f.day) {
+            (Key::Gallery(_), Some(d)) if f.placed() => Some(old("Other phones", d)),
+            (Key::Archive(_), None) => Some(old(
+                &clean_name(&f.device, "Unknown device"),
+                crate::layout::NO_DAY,
+            )),
+            _ => None,
+        };
         let one = |root: &str, at: PathBuf, name: &str, size| Item {
             root: root.into(),
             at,
             name: clean_file(name, "file"),
             folder: folder.clone(),
+            before: before.clone(),
             size,
         };
         let mut v = Vec::new();
@@ -441,6 +458,25 @@ impl Work<'_> {
             }
             if missing == HOLES {
                 break;
+            }
+        }
+        // In the folder of an export from before 0.3.5: left there.
+        if let Some(b) = &i.before {
+            let b = self.t.root.join(FOLDER).join(b);
+            let mut missing = 0;
+            for n in 1..10_000 {
+                let at = b.join(numbered(&i.name, n));
+                match fs::metadata(&at) {
+                    Ok(t) if t.is_file() && t.len() == size && self.equal(&mut src, &at)? => {
+                        self.at.bytes = before + size;
+                        return Ok(Copied::Same);
+                    }
+                    Ok(_) => {}
+                    Err(_) => missing += 1,
+                }
+                if missing == HOLES {
+                    break;
+                }
             }
         }
         if self.t.fat32 && size > FAT32_MAX {
@@ -927,6 +963,7 @@ mod tests {
                     .to_string_lossy()
                     .into_owned(),
                 folder: "Pixel/2026/12".into(),
+                before: None,
                 size: body.map_or(3, |b| b.len() as u64),
             }
         }
@@ -983,6 +1020,27 @@ mod tests {
     }
 
     const ROOM: u64 = KEEP_FREE + (1 << 20);
+
+    #[test]
+    fn a_copy_in_the_folder_of_an_older_export_counts() {
+        let t = Two::new("before");
+        let mut i = t.item("a.jpg", Some("photo"));
+        i.before = Some("Other phones/2026".into());
+        let disk = t.d.join("disk").join(FOLDER);
+        let old = disk.join("Other phones/2026");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("a.jpg"), "phot0").unwrap();
+        fs::write(old.join("a (2).jpg"), "photo").unwrap();
+        let one = std::slice::from_ref(&i);
+        let at = t.run(one, u64::MAX, &|| Ok(())).unwrap();
+        assert_eq!((at.files, at.same), (1, 1));
+        assert!(!disk.join(&i.folder).exists());
+        // Gone there: copied to its new folder.
+        fs::remove_file(old.join("a (2).jpg")).unwrap();
+        let at = t.run(one, u64::MAX, &|| Ok(())).unwrap();
+        assert_eq!((at.files, at.same), (1, 0));
+        assert!(disk.join(&i.folder).join("a.jpg").exists());
+    }
 
     #[test]
     fn two_photos_of_one_name_and_again() {

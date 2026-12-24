@@ -86,11 +86,13 @@ pub fn last_upload() -> Option<String> {
 /// ("iPhone15,2"), then its name.
 fn own_words(d: &pairing::Device) -> String {
     let model = d.model.trim();
-    if model.is_empty() || model.contains(',') {
-        d.name.trim().to_string()
+    let words = if model.is_empty() || model.contains(',') {
+        d.name.trim()
     } else {
-        model.to_string()
-    }
+        model
+    };
+    // It names a folder: "SM-G991B/DS" cannot.
+    layout::clean_name(words, "")
 }
 
 /// The phone that sends an upload.
@@ -111,7 +113,7 @@ fn sender(w: &Who) -> Option<String> {
                 return n.clone();
             }
             let lines: Vec<String> = h.lines().map(str::to_string).collect();
-            let n = immich::sender(&lines);
+            let n = immich::sender(&lines).map(|n| layout::clean_name(&n, ""));
             if seen.len() > 500 {
                 seen.clear();
             }
@@ -125,13 +127,23 @@ fn sender(w: &Who) -> Option<String> {
     n.filter(|n| !n.is_empty())
 }
 
-/// Every phone that was ever connected, each once.
+/// Every phone that was ever connected. Two of one name are two: nothing is
+/// guessed then. Only a phone's own sign-ins, in one name, are one.
 fn phones_ever() -> Option<Vec<String>> {
-    let mut all: Vec<String> = pairing::devices().iter().map(own_words).collect();
-    all.extend(immich::unpaired_phones()?);
-    let mut had = std::collections::BTreeSet::new();
-    all.retain(|n| !n.is_empty() && had.insert(n.to_lowercase()));
-    Some(all)
+    let all: Vec<String> = pairing::devices().iter().map(own_words).collect();
+    let open = (immich::unpaired_phones()?.iter())
+        .map(|n| layout::clean_name(n, ""))
+        .collect();
+    Some(phones_of(all, open))
+}
+
+fn phones_of(paired: Vec<String>, open: Vec<String>) -> Vec<String> {
+    let mut all = paired;
+    all.retain(|n| !n.is_empty());
+    let mut had: std::collections::BTreeSet<String> =
+        all.iter().map(|n| n.to_lowercase()).collect();
+    all.extend((open.into_iter()).filter(|n| !n.is_empty() && had.insert(n.to_lowercase())));
+    all
 }
 
 /// `GET phone/sent`: nginx tells of an upload that begins (never a phone;
@@ -955,6 +967,14 @@ pub fn show(root: &Path, at: &Path, small: bool) -> Result<Response, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_phones_of_one_name_are_two() {
+        let v = |n: &[&str]| n.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(phones_of(v(&["iPhone", "iPhone"]), v(&[])).len(), 2);
+        assert_eq!(phones_of(v(&["Pixel 8", ""]), v(&["pixel 8", ""])).len(), 1);
+        assert_eq!(phones_of(v(&[]), v(&["Pixel 8", "Pixel 8"])).len(), 1);
+    }
 
     #[test]
     fn what_a_page_may_ask() {

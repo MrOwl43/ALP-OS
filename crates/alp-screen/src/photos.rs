@@ -240,6 +240,8 @@ impl PhotosUi {
                 }
             },
         );
+        // Not once more at every new state, until it is opened.
+        self.fell.set(child.is_none());
         *self.child.borrow_mut() = child;
     }
 

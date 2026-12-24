@@ -28,7 +28,7 @@ owner: it must be a part of ALP-OS, not a program that is opened.
   photo service opens it only for a key with every right, so the family account has a second
   key for it. alpd keeps it like the first one and gives it to nginx alone; nginx adds it at
   that one address, whose way on is written out, and nowhere else. The page never has it. An
-  index from before gets it at the next sign-in. Without the line the photo editor said
+  index from before gets it by itself once the photo service runs. Without the line the photo editor said
   "Failed to apply edits" although the edit was saved.
 - Should the line be cut: while the window is hidden, the page asks every 30 seconds how many
   photos there are and loads itself again if that changed. Never while it is shown.

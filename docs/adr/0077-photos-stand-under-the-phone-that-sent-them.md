@@ -14,7 +14,8 @@ stood in "Other phones". The photo service does not keep who sent a photo.
   that phone's. If two phones fit, none is taken. Whatever alpd answers, the upload goes on.
 - The folder below the phone comes from the file name alone: Screenshots, WhatsApp, else Other. The phone's own folder
   names would need a new version of the app.
-- Photos from before: if only one phone was ever connected, they are that phone's. With several nothing is guessed.
+- Photos from before: if only one phone was ever connected, they are that phone's. With several nothing is guessed,
+  also when two have the same name.
 - What is not known stands in "Other files" until the person moves it to a phone or tags it. Nothing is moved, merged
   or deleted by itself, and the last change can be taken back.
 - Only the place on the Files page changes. The photo, its file and the gallery stay as they are.

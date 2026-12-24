@@ -235,6 +235,11 @@ impl File {
         (at.len() >= open.len() && at[..open.len()] == *open).then(|| at.split_off(open.len()))
     }
 
+    /// A photo of the gallery that names no phone itself.
+    pub fn placed(&self) -> bool {
+        self.device == OTHER_FILES || !self.from.is_empty()
+    }
+
     /// Every word is in its name, kind, device, folder, tags or day.
     fn matches(&self, words: &[String]) -> bool {
         if words.is_empty() {

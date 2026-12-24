@@ -726,7 +726,7 @@ mod tests {
         let [gallery, files, phones, archive] = &h.tiles;
         assert_eq!(gallery.go, Some(Go::Gallery));
         assert_eq!(files.go, Some(Go::Files));
-        assert_eq!(phones.lines[0].text(&t), "1 phone connected");
+        assert_eq!(phones.lines[0].text(&t), "1 paired phone");
         assert_eq!(phones.lines[1].text(&t), "Last backup 2 hours ago");
         assert_eq!(archive.lines[0].text(&t), "3,800 photos and videos kept");
         assert_eq!(

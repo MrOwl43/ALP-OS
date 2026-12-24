@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -32,8 +33,8 @@ use crate::layout;
 pub const OTHER_FILES: &str = "Other files";
 /// The folders for photos that name no phone, by their file name.
 pub const FOLDERS: [&str; 3] = ["Screenshots", "WhatsApp", "Other"];
-/// Written by nginx at the end of every upload the photo service took:
-/// `<request id> <length> <unix time.ms>`. No address, no name.
+/// Written by nginx at the end of every upload:
+/// `<request id> <length> <unix time.ms> <status>`. No address, no name.
 const LOG: &str = "/run/alp/uploads.log";
 /// Beyond this it is emptied, once all of it was read.
 const LOG_MOST: u64 = 1 << 20;
@@ -375,9 +376,10 @@ impl Notes {
         let _one = lock(&WRITES);
         append(&self.whose, &whose[0])?;
         append(&self.tags, &tags[0])?;
-        let mut b = lock(&BACK);
-        let number = b.as_ref().map_or(1, |b| b.number + 1);
-        *b = Some(Back {
+        // Never one that was given before: an old Undo takes nothing back.
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
+        *lock(&BACK) = Some(Back {
             number,
             whose: whose[1].clone(),
             tags: tags[1].clone(),
@@ -608,7 +610,10 @@ pub fn began(id: &str, who: Who, name: fn(&Who) -> Option<String>, notes: fn() -
     }
     let mut u = lock(&UPLOADS);
     if u.pending.len() >= MOST_PENDING {
-        return;
+        let oldest = (u.pending.iter())
+            .min_by_key(|(_, p)| p.began)
+            .map(|(id, _)| id.clone());
+        oldest.and_then(|id| u.pending.remove(&id));
     }
     let p = Pending {
         who: Arc::new(who),
@@ -659,10 +664,16 @@ fn ended(log: &Path, name: fn(&Who) -> Option<String>, notes: &Notes) {
         u.at += whole as u64;
         for l in text[..whole].lines() {
             let v: Vec<&str> = l.split(' ').collect();
-            let [id, len, time] = v[..] else { continue };
+            let [id, len, time, status] = v[..] else {
+                continue;
+            };
             let Some(p) = u.pending.remove(id) else {
                 continue;
             };
+            // Refused or broken off: only forgotten.
+            if !(status.len() == 3 && status.starts_with("20")) {
+                continue;
+            }
             let secs = time.split('.').next().unwrap_or_default();
             if let (Ok(len), true) = (len.parse::<u64>(), secs.parse::<u64>().is_ok()) {
                 over.push((secs.to_string(), len, p.who));
@@ -895,16 +906,28 @@ mod tests {
                 p(Who::Session("secret-token".to_string().into())),
             );
         }
-        fs::write(&log, format!("{a} 100 1798148400.123\nzz 5 5\n{b} 10")).unwrap();
+        fs::write(
+            &log,
+            format!("{a} 100 1798148400.123 201\nzz 5 5 201\n{b} 10"),
+        )
+        .unwrap();
         ended(&log, name, &n);
         assert_eq!(n.uploads(), [(1_798_148_400, 100, "Phone 7".to_string())]);
         fs::write(
             &log,
-            format!("{a} 100 1798148400.123\nzz 5 5\n{b} 100 1798148401.000\n"),
+            format!("{a} 100 1798148400.123 201\nzz 5 5 201\n{b} 100 1798148401.000 200\n"),
         )
         .unwrap();
         ended(&log, name, &n);
         assert_eq!(n.uploads().len(), 1, "a phone nobody can name");
+        assert!(lock(&UPLOADS).pending.is_empty());
+        // One that broke off is forgotten, never noted.
+        let mut u = lock(&UPLOADS);
+        u.pending.insert(a.clone(), p(Who::Serial("7".into())));
+        drop(u);
+        fs::write(&log, format!("{a} 100 1798148402.0 499\n")).unwrap();
+        ended(&log, name, &n);
+        assert_eq!(n.uploads().len(), 1);
         assert!(lock(&UPLOADS).pending.is_empty());
         assert!(!fs::read_to_string(&n.sent).unwrap().contains("secret"));
         let _ = fs::remove_dir_all(&d);

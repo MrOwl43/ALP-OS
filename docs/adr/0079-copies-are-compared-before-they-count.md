@@ -17,4 +17,7 @@ deleted or changed. Import knew a file by name, size and date, so an edited phot
 
 ## What this means
 
+A photo that the person moved to another phone on the Files page is copied to its new folder at the next export; the
+copy in the old folder stays, as export never deletes. Copies that an older version put under "Other phones" count.
+
 Exports take longer. The first export after the update compares everything on the disk once.
