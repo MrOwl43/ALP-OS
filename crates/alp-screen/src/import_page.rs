@@ -24,7 +24,7 @@ pub const PAGE: &str = "import3";
 
 thread_local! {
     /// The page, for the gallery window's Upload (demo 0.36).
-    static PAGE_UI: RefCell<std::rc::Weak<ImportUi>> = RefCell::new(std::rc::Weak::new());
+    static PAGE_UI: RefCell<std::rc::Weak<ImportUi>> = const { RefCell::new(std::rc::Weak::new()) };
 }
 
 /// The gallery window's Upload (demo 0.36): this page, for the archive
