@@ -219,7 +219,8 @@ for p in /api/api-keys /api/socket.io/../api-keys /api/socket.io/%2e%2e/api-keys
     [[ $code == 40[0-9] ]] || bad "the live line's key reaches $p: $code"
 done
 echo "ok: the live line's key opens nothing else"
-cp out/gallery-photos/dog/001.jpg "$w/late.jpg" 2>/dev/null || cp "$(ls out/gallery-photos/*/*.jpg | head -1)" "$w/late.jpg"
+photos=(out/gallery-photos/*/*.jpg)
+cp "${photos[0]}" "$w/late.jpg"
 printf 'late' >>"$w/late.jpg"
 # Which phone sent a photo (crates/alp-live/src/whose.rs) is told by nginx's line
 # about the upload and the photo service's own entry: they must fit as it reckons.

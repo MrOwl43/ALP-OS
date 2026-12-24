@@ -85,8 +85,9 @@ jobs:
       # The tests that need a (virtual) display.
       - run: xvfb-run -a cargo test -p alp-screen --features gui --locked --bin alp-screen -- --ignored
       # T-WIDTH-01: every page fits the screen at every text size.
+      # With the fonts of the image (a-kiosk.conf).
       - run: |
-          sudo apt-get install -y -q --no-install-recommends dbus
+          sudo apt-get install -y -q --no-install-recommends dbus fonts-noto-core fonts-dejavu-core
           sudo mkdir -p /usr/share/alp && sudo cp -r ui /usr/share/alp/
           cargo build -p alp-screen --features gui --locked
           tests/ui/screen-widths.sh

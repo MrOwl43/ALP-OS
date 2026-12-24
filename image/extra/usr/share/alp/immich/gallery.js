@@ -58,8 +58,16 @@
     }
   }
 
+  // An album's options offer to add another account: there is only the
+  // family's, so the button leads nowhere.
+  function hide() {
+    for (const b of document.querySelectorAll('[role="dialog"] button, dialog button')) {
+      if (b.textContent.trim() === "Add user") b.style.display = "none";
+    }
+  }
+
   // The page draws its menu again when it goes from one page to another.
-  new MutationObserver(add).observe(document.documentElement, { childList: true, subtree: true });
+  new MutationObserver(() => { add(); hide(); }).observe(document.documentElement, { childList: true, subtree: true });
   add();
 
   // The gallery stays loaded while nobody looks at it, and new photos
