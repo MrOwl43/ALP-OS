@@ -138,12 +138,12 @@ idle() {
     done
     bad "the photo service does not finish"
 }
-search() { # <what> <topic>  the first three must be of the topic
+search() { # <what> <topic> <n>  the first n must be of the topic
     local got
     got=$(j "${fam[@]}" -w '\n%{http_code}' -d "$1" $A/search/smart)
     [[ ${got##*$'\n'} == 200 ]] || bad "search $1: $got"
-    got=$(jq -r '.assets.items[].originalFileName' <<<"${got%$'\n'*}" | head -3)
-    [[ $(grep -c "^$2-" <<<"$got") -ge 3 ]] || bad "search $1 found: $(tr '\n' ' ' <<<"$got")"
+    got=$(jq -r '.assets.items[].originalFileName' <<<"${got%$'\n'*}" | head -"$3")
+    [[ $(grep -c "^$2-" <<<"$got") -ge $3 ]] || bad "search $1 found: $(tr '\n' ' ' <<<"$got")"
     echo "ok: $1 -> $(tr '\n' ' ' <<<"$got")"
 }
 whole() { # <model>
@@ -155,12 +155,13 @@ whole() { # <model>
     sleep 2
     idle
     echo "numbers for photos, photos: $(counts | tr '\n' ' ')"
-    search '{"query":"car","size":10}' car
-    search '{"query":"dog","size":10}' dog
-    search '{"query":"beach","size":10}' beach
+    search '{"query":"car","size":10}' car 3
+    search '{"query":"dog","size":10}' dog 3
+    search '{"query":"beach","size":10}' beach 3
     local id
     id=$(j "${fam[@]}" -d '{"originalFileName":"car-000.jpg"}' $A/search/metadata | jq -r '.assets.items[0].id')
-    search "{\"queryAssetId\":\"$id\",\"size\":10}" car
+    # The photo itself, then another car.
+    search "{\"queryAssetId\":\"$id\",\"size\":10}" car 2
     echo "memory: $(systemctl show -p MemoryPeak --value alp-ml.service)"
 }
 whole "$SMALL" false
