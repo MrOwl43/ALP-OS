@@ -367,7 +367,7 @@ impl DiskPage {
             ),
             Page::Restore => (
                 "Restore",
-                "Restore an ALP-Archive",
+                "Restore an existing or old ALP-Archive",
                 "Choose the hard disk with your old ALP-Archive.",
             ),
             // Demo 0.28: ALP-OS Live stays on the stick.
