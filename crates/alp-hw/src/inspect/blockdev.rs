@@ -174,7 +174,26 @@ pub struct Partition {
     pub boot_flag: bool,
     /// The partition or anything opened on top of it is mounted.
     pub mounted: bool,
+    /// What a read-only look inside found ([`discover_looked`]); `None`:
+    /// not looked at, or the look failed (then it counts as files).
+    pub look: Option<Look>,
 }
+
+/// What a read-only look inside one partition's file system found
+/// (field report 0.3.1: a disk formatted in Windows but holding no files
+/// was treated as a Windows disk with files).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// Nothing but what a freshly formatted file system holds.
+    Empty,
+    /// Files, but no operating system.
+    Files,
+    /// An installed operating system (`Windows\System32`, `os-release`).
+    System,
+}
+
+/// File systems the read-only look may open.
+pub const LOOKABLE: [&str; 4] = ["ntfs", "exfat", "vfat", "ext4"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Disk {
@@ -286,6 +305,17 @@ impl Disk {
 }
 
 impl Partition {
+    /// May be looked at read-only: a file system ALP-OS can open, not in
+    /// use and not part of a group.
+    pub fn may_look(&self) -> bool {
+        LOOKABLE.contains(&self.fstype.as_str()) && !self.mounted && !is_group_member(self)
+    }
+
+    /// Looked at, and holds no operating system.
+    fn looked_clean(&self) -> bool {
+        matches!(self.look, Some(Look::Empty | Look::Files))
+    }
+
     /// Takes the file system type and label from `blkid -p -o export`
     /// output when lsblk had none. Never overwrites what lsblk found.
     pub fn fill_from_blkid(&mut self, export: &str) {
@@ -394,6 +424,7 @@ fn partition(v: &Value) -> Partition {
         fs_label: text(v, "label"),
         boot_flag: text(v, "partflags").eq_ignore_ascii_case(MBR_BOOT_FLAG),
         mounted: mounted_tree(v),
+        look: None,
     }
 }
 
@@ -513,14 +544,22 @@ fn system_by_fstype(fstype: &str) -> Option<System> {
 }
 
 /// The systems one partition shows, given facts about its disk.
+/// `windows_disk`: the disk looks like Windows' own (see [`find_system`]).
 fn partition_systems(p: &Partition, windows_disk: bool, out: &mut Vec<System>) {
     let g = gpt(p);
     let m = mbr(p);
     if p.label == "alp-state" || (in_list(g, LINUX_SYSTEM) && p.label.starts_with("alp-os_")) {
         out.push(System::AlpOs);
     }
-    if in_list(g, &[MS_RESERVED, WIN_RECOVERY]) || m == Some(0x27) {
+    if in_list(g, &[WIN_RECOVERY]) || m == Some(0x27) || (windows_disk && g == Some(MS_RESERVED)) {
         out.push(System::Windows);
+    }
+    if p.look == Some(Look::System) {
+        out.push(if p.fstype == "ntfs" {
+            System::Windows
+        } else {
+            System::Linux
+        });
     }
     if p.fstype == "ntfs" && (windows_disk || p.boot_flag) {
         out.push(System::Windows);
@@ -624,10 +663,10 @@ pub fn reopenable_encrypted(d: &Disk) -> bool {
 
 /// The most specific operating system on the disk, if any (plan (b)).
 pub fn find_system(d: &Disk) -> Option<System> {
-    let windows_disk = d
-        .partitions
-        .iter()
-        .any(|p| in_list(gpt(p), &[ESP, MS_RESERVED, WIN_RECOVERY]));
+    let windows_disk = !windows_data_disk(d)
+        && d.partitions
+            .iter()
+            .any(|p| in_list(gpt(p), &[ESP, MS_RESERVED, WIN_RECOVERY]));
     let mut found = Vec::new();
     if let Some(s) = system_by_fstype(&d.fstype) {
         found.push(s);
@@ -636,6 +675,24 @@ pub fn find_system(d: &Disk) -> Option<System> {
         partition_systems(p, windows_disk, &mut found);
     }
     found.into_iter().min()
+}
+
+/// A disk Windows formatted for files only (field report 0.3.1): GPT
+/// with its "Microsoft reserved" partition (Windows makes one on every
+/// disk it formats) and no EFI system or recovery partition, every other
+/// partition looked at read-only and holding no operating system. Any
+/// partition that could not be looked at keeps it a Windows disk.
+pub fn windows_data_disk(d: &Disk) -> bool {
+    d.table == "gpt"
+        && d.partitions.iter().any(|p| gpt(p) == Some(MS_RESERVED))
+        && d.partitions.iter().all(|p| {
+            let g = gpt(p);
+            (g == Some(MS_RESERVED) && p.fstype.is_empty()) || (p.looked_clean() && g != Some(ESP))
+        })
+        && !d
+            .partitions
+            .iter()
+            .any(|p| in_list(gpt(p), &[ESP, WIN_RECOVERY]))
 }
 
 fn is_group_member(p: &Partition) -> bool {
@@ -880,11 +937,19 @@ fn contents(d: &Disk) -> Contents {
             format!("{what} \"{label}\" ({})", size_text(size))
         }
     };
+    // Left out: partitions looked at and found empty, and Windows'
+    // reserved partition of a disk it formatted for files only.
+    let data_only = windows_data_disk(d);
     let mut v: Vec<String> = d
         .partitions
         .iter()
+        .filter(|p| p.look != Some(Look::Empty))
+        .filter(|p| !(data_only && gpt(p) == Some(MS_RESERVED)))
         .map(|p| describe(&p.fstype, &p.fs_label, p.size_bytes))
         .collect();
+    if v.is_empty() && !d.partitions.is_empty() {
+        return Contents::Empty;
+    }
     if v.is_empty() && !d.fstype.is_empty() {
         v.push(describe(&d.fstype, &d.fs_label, d.size_bytes));
     }
@@ -1055,10 +1120,30 @@ pub fn discover_probed(
     ctx: &Context,
     probe: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Result<Vec<Assessed>> {
+    discover_looked(lsblk_json, ctx, probe, &mut |_| None)
+}
+
+/// [`discover_probed`], and every partition that [`Partition::may_look`]
+/// is looked at read-only by `look` (`None`: could not look). Only disks
+/// that are not in use, and never the start stick.
+pub fn discover_looked(
+    lsblk_json: &str,
+    ctx: &Context,
+    probe: &mut dyn FnMut(&str) -> Option<String>,
+    look: &mut dyn FnMut(&Partition) -> Option<Look>,
+) -> Result<Vec<Assessed>> {
     let mut disks = parse_lsblk(lsblk_json)?;
     for d in disks.iter_mut().filter(|d| d.looks_empty()) {
         if !probe(&d.name).is_some_and(|j| d.fill_from_wipefs(&j)) {
             d.fstype = UNREAD.into();
+        }
+    }
+    for d in disks
+        .iter_mut()
+        .filter(|d| !d.mounted && ctx.boot_disk != Some(d.name.as_str()))
+    {
+        for p in d.partitions.iter_mut().filter(|p| p.may_look()) {
+            p.look = look(p);
         }
     }
     Ok(assess(disks, ctx))
@@ -1228,6 +1313,90 @@ mod tests {
         assert_eq!(reason_of(&l, "sdc"), Reason::HoldsSystem(System::Windows));
         assert_eq!(reason_of(&l, "sda").key(), "holds_windows");
         assert!(reason_of(&l, "sda").text().contains("Windows"));
+    }
+
+    /// An internal SSD that Windows formatted for files: Microsoft
+    /// reserved + NTFS, no EFI system partition (field report 0.3.1).
+    fn windows_data_ssd() -> String {
+        let part = |n: u32, size: u64, ty: &str, fs: Option<&str>| {
+            serde_json::json!({"name": format!("nvme1n1p{n}"), "type": "part", "size": size,
+                "tran": "nvme", "rm": false, "hotplug": false, "rota": false, "ro": false,
+                "pttype": "gpt", "parttype": ty, "partlabel": null, "partflags": null,
+                "fstype": fs, "label": null, "mountpoints": [null]})
+        };
+        serde_json::json!({"blockdevices": [{"name": "nvme1n1", "type": "disk",
+        "size": 1_000_204_886_016u64, "model": "SSD", "tran": "nvme", "rm": false,
+        "hotplug": false, "rota": false, "ro": false, "pttype": "gpt", "parttype": null,
+        "partlabel": null, "partflags": null, "fstype": null, "label": null,
+        "mountpoints": [null], "children": [
+            part(1, 16_777_216, "e3c9e316-0b5c-4db8-817d-f92df00215ae", None),
+            part(2, 1_000_186_000_000, "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7", Some("ntfs")),
+        ]}]})
+        .to_string()
+    }
+
+    fn looked(look: Option<Look>) -> Vec<Assessed> {
+        discover_looked(
+            &windows_data_ssd(),
+            &ctx(Some("sdz")),
+            &mut |_| None,
+            &mut |p| {
+                assert_eq!(p.name, "nvme1n1p2", "only the NTFS partition is looked at");
+                look
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_windows_formatted_disk_without_files_is_empty() {
+        let (_, contents) = usable(&looked(Some(Look::Empty)), "nvme1n1");
+        assert_eq!(contents, Contents::Empty);
+        assert!(!contents.will_erase_files());
+    }
+
+    #[test]
+    fn a_windows_formatted_disk_with_files_warns_but_is_no_system() {
+        let (_, contents) = usable(&looked(Some(Look::Files)), "nvme1n1");
+        let Contents::Files(v) = contents else {
+            panic!("files must warn")
+        };
+        assert!(v.iter().all(|l| !l.contains("operating system")), "{v:?}");
+        assert!(v.iter().any(|l| l.starts_with("ntfs")), "{v:?}");
+    }
+
+    #[test]
+    fn a_reserved_partition_stays_windows_unless_looked_at() {
+        // Could not look (or not looked at): Windows' disk, as before.
+        assert_eq!(
+            reason_of(&looked(None), "nvme1n1"),
+            Reason::HoldsSystem(System::Windows)
+        );
+        // Windows itself found inside.
+        assert_eq!(
+            reason_of(&looked(Some(Look::System)), "nvme1n1"),
+            Reason::HoldsSystem(System::Windows)
+        );
+        // With an EFI system partition it is Windows' own disk whatever
+        // the look says.
+        let mut v: serde_json::Value = serde_json::from_str(&windows_data_ssd()).unwrap();
+        let kids = v["blockdevices"][0]["children"].as_array_mut().unwrap();
+        let mut esp = kids[0].clone();
+        esp["name"] = "nvme1n1p3".into();
+        esp["parttype"] = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b".into();
+        esp["fstype"] = "vfat".into();
+        kids.push(esp);
+        let l = discover_looked(
+            &v.to_string(),
+            &ctx(Some("sdz")),
+            &mut |_| None,
+            &mut |_| Some(Look::Empty),
+        )
+        .unwrap();
+        assert_eq!(
+            reason_of(&l, "nvme1n1"),
+            Reason::HoldsSystem(System::Windows)
+        );
     }
 
     #[test]

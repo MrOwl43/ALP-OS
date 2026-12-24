@@ -28,7 +28,7 @@
 
 use std::process::ExitCode;
 
-use alp_hw::inspect::blockdev::{Context, Limits, Reason, Verdict, discover_probed};
+use alp_hw::inspect::blockdev::{Context, Limits, Reason, Verdict, discover_looked};
 use alp_installer::exec::{
     ContractDigest, ExecConfig, LSBLK_ID_ARGS, LSBLK_LIST_ARGS, execute, parse_identities,
 };
@@ -175,9 +175,13 @@ fn main() -> ExitCode {
     let mut runner = SystemRunner;
     let disks = match lsblk(&mut runner, LSBLK_LIST_ARGS).and_then(|j| {
         let mut probe = SystemRunner;
-        discover_probed(&j, &ctx, &mut |d| {
-            alp_installer::run::probe_signatures(&mut probe, d)
-        })
+        let mut looker = SystemRunner;
+        discover_looked(
+            &j,
+            &ctx,
+            &mut |d| alp_installer::run::probe_signatures(&mut probe, d),
+            &mut |p| alp_installer::look::look(&mut looker, p),
+        )
         .map_err(|e| e.to_string())
     }) {
         Ok(d) => d,

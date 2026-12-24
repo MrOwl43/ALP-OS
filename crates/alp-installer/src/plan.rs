@@ -653,6 +653,7 @@ mod tests {
             fs_label: "alp-pool".into(),
             boot_flag: false,
             mounted: false,
+            look: None,
         }];
         a.verdict = Verdict::NotUsable(Reason::AlpArchive);
         l
@@ -733,6 +734,7 @@ mod tests {
             fs_label: String::new(),
             boot_flag: false,
             mounted: false,
+            look: None,
         });
         l
     }

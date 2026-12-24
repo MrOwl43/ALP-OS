@@ -25,7 +25,7 @@
 use std::collections::BTreeSet;
 
 use alp_core::firstboot::{FirstbootSeed, SEED_FORMAT_VERSION, SeedMember};
-use alp_hw::inspect::blockdev::{Context, Limits, PartType, discover_probed};
+use alp_hw::inspect::blockdev::{Context, Limits, PartType, discover_looked};
 use alp_hw::{DiskId, PoolMember, PoolPlan};
 use serde_json::Value;
 
@@ -390,8 +390,18 @@ pub fn execute(
         boot_disk: cfg.boot_disk.as_deref(),
         limits: cfg.limits,
     };
-    let fresh = discover_probed(&list, &ctx, &mut |d| probe_signatures(&mut *x.runner, d))
-        .map_err(|e| x.fail(e.code, e.detail))?;
+    // The same looks as the list the person confirmed (`main`), or the
+    // contents would differ.
+    let fresh = {
+        let runner = std::cell::RefCell::new(&mut *x.runner);
+        discover_looked(
+            &list,
+            &ctx,
+            &mut |d| probe_signatures(&mut **runner.borrow_mut(), d),
+            &mut |p| crate::look::look(&mut **runner.borrow_mut(), p),
+        )
+    }
+    .map_err(|e| x.fail(e.code, e.detail))?;
     plan.recheck(&fresh).map_err(|e| x.fail(e.code, e.detail))?;
     let ids_json = x.run(CODE_DISK_LIST, "lsblk", &owned(LSBLK_ID_ARGS), None)?;
     let ids = parse_identities(&ids_json).map_err(|e| x.fail(CODE_DISK_LIST, e))?;
@@ -1021,6 +1031,9 @@ mod tests {
         /// The read-only signature probes (`wipefs --no-act`), kept apart from
         /// `calls` so the command lists stay those that change disks.
         probed: Vec<String>,
+        /// The read-only looks inside partitions (`mount -o ro`, `umount`),
+        /// kept apart the same way.
+        looked: Vec<String>,
     }
 
     impl Runner for Mock {
@@ -1030,6 +1043,19 @@ mod tests {
             args: &[String],
             stdin: Option<&[u8]>,
         ) -> std::io::Result<Output> {
+            if (program == "mount" || program == "umount")
+                && args.iter().any(|a| a.starts_with(crate::look::LOOK_DIR))
+            {
+                assert!(
+                    program == "umount" || args.iter().any(|a| a.starts_with("ro,")),
+                    "a look mounts read-only: {args:?}"
+                );
+                self.looked.push(format!("{program} {}", args.join(" ")));
+                return Ok(Output {
+                    status: Some(0),
+                    ..Output::default()
+                });
+            }
             if program == "wipefs" {
                 self.probed.push(args.join(" "));
                 if self.fail == Some("wipefs") {
