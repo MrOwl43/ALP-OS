@@ -144,7 +144,6 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .home-scroll { background-color: @a_home; }
 .lock-page { background-color: @a_lock; }
 .home-scroll.photo { background-color: transparent; }
-.home-scroll.photo .glass, .home-scroll.photo .home-state { background-color: alpha(@a_tile, 0.86); }
 .home-scroll.photo .glass .dim-label, .home-scroll.photo .glass .caption-up { color: @a_txt; }
 .home-scroll.photo .sect { color: @a_txt; font-weight: 700; }
 
@@ -396,7 +395,7 @@ label.pick-hint { font-size: 11pt; color: @a_sub; }
 .glass button.suggested-action label, .disk-page button.suggested-action label { color: @a_acc_fg; }
 .disk-page button.destructive-action label { color: #ffffff; }
 .disk-page button.restore-action label, .disk-page button.restore-action image { color: #111111; }
-.disk-page .disk-card-archive button.help-btn label { color: #333333; }
+.disk-page .disk-card-archive button.help-btn > label { color: #333333; }
 .alp .disk-page .disk-card-archive button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #e4e4e1; }
 .disk-chip { padding: 4px 9px; min-height: 18px; border-radius: 999px; font-weight: 600; font-size: 9.6pt; }
 .disk-card-big .disk-chip { font-size: 10.6pt; }
@@ -429,11 +428,6 @@ label.pick-hint { font-size: 11pt; color: @a_sub; }
 .glass.edge-network { border-color: #33d1c9; }
 .glass.edge-warn { border-color: #f5c211; }
 /* "System information": small capitals over a thin line */
-/* What runs now, under Home (ADR 0061): a low tile */
-.glass.work-panel { padding: 8px 8px 8px 16px; }
-.glass.work-panel .caption { font-size: 10.5pt; }
-.alp .work-panel button.work-btn { min-height: 28px; padding: 0 12px; color: @a_txt; }
-.alp .work-panel levelbar block.filled { background-color: #3584e4; }
 .sect { font-size: 9.6pt; letter-spacing: 1px; text-transform: uppercase; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
 /* The same line over a group of rows in Settings */
 .settings-pane preferencespage > scrolledwindow > viewport > clamp > box { margin: 0 4px 12px 0; border-spacing: 16px; }
@@ -481,7 +475,13 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .alp button.tile-btn:disabled { opacity: 1; filter: none; }
 .alp button.tile-btn:disabled .glass { background-color: @a_tile; }
 /* The status card of Home */
-.home-state { background-color: @a_tile; border-radius: 20px; padding: 9px 22px 9px 12px; }
+.home-state { padding: 9px 22px 9px 12px; }
+/* Every window of Home looks like the status window (owner 2026-12-24).
+   What needs a look keeps its yellow edge. */
+.home-scroll .glass, .home-scroll .home-state { border-radius: 16px; background-color: alpha(@a_surf, 0.58);
+  border: 1px solid alpha(@a_txt, 0.16); box-shadow: 0 6px 22px rgba(0,0,0,0.33); }
+.home-scroll .glass.edge-warn { border-color: #f5c211; }
+.home-scroll button.tile-btn:hover .glass, .home-scroll button.tile-btn:active .glass { background-color: alpha(@a_surf2, 0.8); }
 
 /* Notes: a soft colour with a stripe in front */
 .note { border-radius: 10px; padding: 9px 12px; background-color: @a_hb; color: @a_txt;
@@ -1073,6 +1073,10 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
 .alp button.status-item:hover { background-color: alpha(@a_txt, 0.1); }
 .status-item .status-sub { font-size: 0.9em; opacity: 0.85; color: @a_sub; font-weight: 400; }
 .status-item .status-bell { color: #f5c211; }
+.status-running { padding-bottom: 8px; border-bottom: 1px solid alpha(@a_txt, 0.14); }
+.status-running .status-key { color: @a_sub; }
+.status-work .status-sub { font-size: 0.9em; color: @a_sub; }
+.alp .status-work levelbar block.filled { background-color: #3584e4; }
 .status-info { border-top: 1px solid alpha(@a_txt, 0.14); padding-top: 4px; }
 .status-info .status-key { color: @a_sub; }
 .status-info .status-val { font-weight: 600; font-size: 1.1em; }
@@ -1191,19 +1195,14 @@ pub fn scale_css(css: &str, scale: f64) -> String {
     out
 }
 
-/// Light only: the tiles of Home have a black border, as in the demo.
-const LIGHT_HOME: &str = "
-.home-scroll:not(.photo) .glass { border-color: #000000; }
-";
-
 /// The whole style sheet of one look at one scale.
 fn sheet(look: Look, colours: Colours, scale: f64) -> String {
-    let (names, more) = match look {
-        Look::Dark => (DARK, ""),
-        Look::Light => (LIGHT, LIGHT_HOME),
+    let names = match look {
+        Look::Dark => DARK,
+        Look::Light => LIGHT,
     };
     let own = colours.css(look == Look::Dark);
-    scale_css(&format!("{names}{own}{CSS}{more}"), scale)
+    scale_css(&format!("{names}{own}{CSS}"), scale)
 }
 
 /// The colours chosen now.
@@ -2001,10 +2000,15 @@ pub fn set_button_icon_text(b: &gtk4::Button, icon_name: &str, text: &str) {
     }
 }
 
+/// `s` with "ALP-Archive" and "ALP-OS" never parted at the end of a line.
+pub fn whole(s: &str) -> String {
+    s.replace("ALP-", "ALP-\u{2060}")
+}
+
 /// A text label; `center` for headings, left for reading text.
 pub fn text(s: &str, classes: &[&str], center: bool) -> gtk4::Label {
     gtk4::Label::builder()
-        .label(s)
+        .label(whole(s))
         .css_classes(classes.to_vec())
         .wrap(true)
         .wrap_mode(gtk4::pango::WrapMode::WordChar)
@@ -2552,6 +2556,32 @@ pub fn show_password(e: &gtk4::PasswordEntry, on: bool) {
     }
 }
 
+/// Measures `page` again each time it comes on the screen. GTK keeps the
+/// sizes it took while a page was hidden, also when its text size or its
+/// lines have changed since; then words lie on top of each other, or a gap
+/// stays (seen on Home at 125%).
+pub fn settle(page: &impl IsA<gtk4::Widget>) {
+    fn again(w: &gtk4::Widget) {
+        let mut c = w.first_child();
+        while let Some(x) = c {
+            again(&x);
+            c = x.next_sibling();
+        }
+        w.queue_resize();
+    }
+    page.connect_map(|p| {
+        // Once it has its place: before that GTK does not listen.
+        let first = std::cell::Cell::new(true);
+        p.add_tick_callback(move |p, _| {
+            if first.replace(false) {
+                return glib::ControlFlow::Continue;
+            }
+            again(p.upcast_ref());
+            glib::ControlFlow::Break
+        });
+    });
+}
+
 /// Shows the top of a page again: another question on the same page must
 /// not open half way down.
 pub fn scroll_top(page: &gtk4::Widget) {
@@ -2693,7 +2723,7 @@ mod tests {
     /// or page it stands on out of it.
     #[test]
     fn a_coloured_button_never_has_dark_words() {
-        let css = without(&format!("{}{}", super::CSS, super::LIGHT_HOME), "/*", "*/");
+        let css = without(super::CSS, "/*", "*/");
         let mut seen = 0;
         for rule in css.split('}') {
             let Some((names, body)) = rule.rsplit_once('{') else {

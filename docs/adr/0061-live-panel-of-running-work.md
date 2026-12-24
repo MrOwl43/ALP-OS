@@ -21,9 +21,9 @@ damage check, the photo service's queues, the backup of the gallery's database).
    name, path or number of files can reach the panel, whatever a part reports. `state.work` is `null` on a locked screen.
    The Secret folder has no kind of its own: its work shows as
    "Moving files", "Deleting files" and the like (ADR 0057).
-3. **A panel under Home, not over it.** Home gets shorter and scrolls, so no button is covered. Three lines at the most
+3. *(Replaced 2026-12-24, see "Update".)* **A panel under Home, not over it.** Home gets shorter and scrolls, so no button is covered. Three lines at the most
    ("Show n more"), and only one when Home would have to scroll otherwise. It is not there when nothing runs.
-4. **Hide** hides the panel, never the work, and says so for 10 seconds with "Show again". What was on the panel then does
+4. *(Replaced 2026-12-24.)* **Hide** hides the panel, never the work, and says so for 10 seconds with "Show again". What was on the panel then does
    not bring it back; another kind of work does. The switch in Settings > Display brings it back at once, or turns it off
    for good.
 5. **The default is one constant**, `prefs::WORK_PANEL_DEFAULT` (on in 0.3). Only a real choice is kept, so a later change of
@@ -37,3 +37,10 @@ damage check, the photo service's queues, the backup of the gallery's database).
 - The photo service tells no total for its queues, so those lines have a turning wheel and no percentage.
 - A service of its own (face recognition) shows while its unit runs, without how it ended.
 - The list is only in memory: after a restart of alpd each part reports again when it goes on.
+
+## Update 2026-12-24 (owner, 0.3.3 on a real laptop)
+
+- There is no panel under Home any more. The same lines are at the top of the status window on the left, above the
+  messages, and that window scrolls by itself when they do not fit. "Hide" and "Show n more" are gone with the panel.
+- The switch in Settings > Display stays: it takes the lines off the status window.
+- Home scrolls as a whole page, with its bar at the edge of the screen.

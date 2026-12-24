@@ -119,7 +119,7 @@ impl Page {
     pub fn show(&self, t: &Texts, s: &Scenario, all: &[Disk]) -> String {
         let find = |n: &str| all.iter().find(|d| d.name == n);
         let [title, d] = s.keys().map(|k| t.t(k));
-        self.words.set_label(&d);
+        self.words.set_label(&style::whole(&d));
         // A laptop shows the map of the disk pages, a desktop the way of
         // the photos (demo 0.28); from the stick both show how it starts.
         let laptop = motion::computer() == Computer::Laptop;

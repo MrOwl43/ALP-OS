@@ -39,6 +39,7 @@ pub struct DisplayUi {
     lock_rows: Vec<(&'static str, adw::SwitchRow)>,
     saver: adw::SwitchRow,
     activity: adw::SwitchRow,
+    work: Rc<crate::work_panel::Switch>,
     idle: adw::ComboRow,
     /// The seconds behind each entry of the "Lock after" list (the usual
     /// choices, plus the current value when it is none of them).
@@ -135,7 +136,8 @@ impl DisplayUi {
             20,
         ));
         g.add(&activity);
-        g.add(&crate::work_panel::settings_row(ctx));
+        let work = crate::work_panel::Switch::new(ctx);
+        g.add(&work.row);
 
         let mins = gtk4::StringList::new(&[]);
         for v in set::IDLE_CHOICES {
@@ -165,6 +167,7 @@ impl DisplayUi {
             lock_rows,
             saver,
             activity,
+            work,
             idle,
             idle_values: RefCell::new(set::IDLE_CHOICES.to_vec()),
             idle_plain,
@@ -266,6 +269,7 @@ impl DisplayUi {
         self.screen.update(w);
         self.own.update(w);
         self.status.update(w);
+        self.work.show(w);
         let p = DisplayPrefs::from_state(w);
         if self.last.borrow().as_ref() == Some(&(p.clone(), local)) {
             return;

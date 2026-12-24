@@ -521,7 +521,7 @@ fn build(app: &adw::Application) {
     let lock_alert = lockalert::LockAlert::new(&ctx);
     lock.alert_slot.append(lock_alert.widget());
     let home_alert = lockalert::LockAlert::new(&ctx);
-    let home_page = home_layout(&home, home_alert.widget(), &reminders.root, &tiles);
+    let (home_scroll, home_room) = home_layout(&home, home_alert.widget(), &reminders.root, &tiles);
     let setup_ui = setup::SetupUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
     let (settings_page, set) = settings_page(&ctx, &setup_ui);
     let inst = install::InstallUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
@@ -557,19 +557,16 @@ fn build(app: &adw::Application) {
     stack.add_named(&lock_page, Some("lock"));
     // Scrolls when the screen is small for the text size (1366 x 768 at
     // 125%: the bottom buttons must stay reachable, UX gate 0.2.89).
-    let home_scroll = style::scroll(&home_page);
     home_scroll.add_css_class("home-scroll");
-    // The panel of running work stands under it (ADR 0061).
-    // The person's own photo goes behind both.
-    let home_all = work_panel::under(&home_scroll, &texts);
     let home_bars = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    let behind = display::wallpaper::behind(&ctx, &home_all);
+    let behind = display::wallpaper::behind(&ctx, &home_scroll);
     behind.set_vexpand(true);
-    let status = status_window::StatusWin::new(&texts, &behind, &home_scroll);
+    let status = status_window::StatusWin::new(&texts, &behind, &home_room);
     home_bars.append(&behind);
     home_bars.append(&style::foot_bar(lock_btn.upcast_ref()));
+    style::settle(&home_bars);
     stack.add_named(&home_bars, Some("home"));
     stack.add_named(&settings_page, Some("settings"));
     let gallery = photos::PhotosUi::new(&texts);
@@ -743,9 +740,13 @@ fn build(app: &adw::Application) {
             // 0.3 stick cards: the delete (if any) was confirmed in the
             // wizard; the plan is checked again before anything starts.
             Some(where_page::Pick::Card(c)) if c.reopen => i.reopen_picked(&c),
-            Some(where_page::Pick::Card(c)) => {
-                i.erase_card(&c.disks(), c.delete_os, Some(c.internal), c.all_space)
-            }
+            Some(where_page::Pick::Card(c)) => i.erase_card(
+                &c.disks(),
+                c.delete_os,
+                c.destroy,
+                Some(c.internal),
+                c.all_space,
+            ),
             Some(where_page::Pick::Later) => w.skip_picked(),
             // Installed (ADR 0032): the disks confirmed before the password.
             Some(where_page::Pick::Disks(d)) => i.start_first(&d),
@@ -1558,7 +1559,6 @@ fn handle(ui: &Ui, m: Msg) {
                     view.banner.attention || tone != Tone::Ok,
                 );
                 ui.status.show_msgs(&ui.errs.borrow().list, dialogs::now());
-                work_panel::update(&w);
                 let url = model::gallery::url(&w);
                 // Photos is always there; without a gallery yet it opens a
                 // page that says why and opens the gallery once it is ready.
@@ -2166,13 +2166,14 @@ impl Tile {
 
 /// The home page, right on the wallpaper as in the 0.2.6 console: the
 /// status disc, headline and buttons centred on top, the glass tiles below,
-/// using the whole screen.
+/// using the whole screen. With what scrolls in it, so that room can be
+/// kept free at its sides.
 fn home_layout(
     home: &HomeUi,
     alert: &gtk4::Box,
     reminders: &gtk4::Box,
     tiles: &home3::Home3,
-) -> gtk4::ScrolledWindow {
+) -> (gtk4::ScrolledWindow, adw::Clamp) {
     // Demo 0.28: the status disc with the words beside it, four tiles, the
     // system row (Lock stands in the bottom bar).
     let words = gtk4::Box::builder()
@@ -2204,12 +2205,11 @@ fn home_layout(
     page.append(reminders);
     page.append(&tiles.tiles);
     page.append(&tiles.info);
-    style::scroll(
-        // sp: follows the screen scale by itself (see the lock page).
-        &adw::Clamp::builder()
-            .maximum_size(1000)
-            .tightening_threshold(1000)
-            .child(&page)
-            .build(),
-    )
+    // sp: follows the screen scale by itself (see the lock page).
+    let room = adw::Clamp::builder()
+        .maximum_size(1000)
+        .tightening_threshold(1000)
+        .child(&page)
+        .build();
+    (style::scroll(&room), room)
 }

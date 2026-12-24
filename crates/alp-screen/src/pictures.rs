@@ -165,6 +165,14 @@ pub enum Stop {
     },
 }
 
+impl Stop {
+    fn name(&self) -> &str {
+        match self {
+            Stop::Phone(n) | Stop::Computer { name: n, .. } | Stop::Disk { name: n, .. } => n,
+        }
+    }
+}
+
 fn smooth(x: f64) -> f64 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
@@ -354,7 +362,7 @@ impl Picture {
             Picture::Best { .. } => (340.0, 150.0),
             Picture::Flow { stops, .. } => {
                 let n = stops.len() as f64;
-                (n * PLACE + (n - 1.0) * WAY, 150.0)
+                (n * PLACE + (n - 1.0) * WAY, flow_height(stops))
             }
         }
     }
@@ -399,15 +407,9 @@ impl Picture {
             Picture::Bin { .. } => String::new(),
             Picture::Start { words, .. } => words.join(". "),
             Picture::Best { lines, .. } => lines.join(". "),
-            Picture::Flow { stops, .. } => stops
-                .iter()
-                .map(|s| match s {
-                    Stop::Phone(n)
-                    | Stop::Computer { name: n, .. }
-                    | Stop::Disk { name: n, .. } => n.as_str(),
-                })
-                .collect::<Vec<_>>()
-                .join(", "),
+            Picture::Flow { stops, .. } => {
+                stops.iter().map(Stop::name).collect::<Vec<_>>().join(", ")
+            }
         }
     }
 
@@ -810,8 +812,34 @@ fn place_x(i: usize) -> f64 {
     i as f64 * (PLACE + WAY) + PLACE / 2.0
 }
 
+/// The name under a place, in two lines when one would be cut at the
+/// place's edge (0.3.3: "Starts from the USB stick").
+fn name_lines(name: &str) -> Vec<&str> {
+    /// So many letters of 12.5 pixels surely fit in [`PLACE`].
+    const FIT: usize = 18;
+    if name.chars().count() <= FIT {
+        return vec![name];
+    }
+    let half = name.len() / 2;
+    match name
+        .match_indices(' ')
+        .map(|(i, _)| i)
+        .min_by_key(|i| i.abs_diff(half))
+    {
+        Some(i) => vec![&name[..i], &name[i + 1..]],
+        None => vec![name],
+    }
+}
+
+/// As high as its longest name needs.
+fn flow_height(stops: &[Stop]) -> f64 {
+    let lines = stops.iter().map(|s| name_lines(s.name()).len()).max();
+    150.0 + 16.0 * (lines.unwrap_or(1) - 1) as f64
+}
+
 fn flow_parts(stops: &[Stop], back: bool, ink: &Ink) -> Vec<Part> {
     let mut v = Vec::new();
+    let high = flow_height(stops);
     for i in 1..stops.len() {
         let x = place_x(i) - PLACE / 2.0 - WAY;
         // The way, with an arrow to where it goes.
@@ -902,8 +930,13 @@ fn flow_parts(stops: &[Stop], back: bool, ink: &Ink) -> Vec<Part> {
             x - PLACE / 2.0,
             0.0,
             PLACE,
-            150.0,
-            &(body + &words(x, 141.0, 12.5, ink.text, name)),
+            high,
+            &name_lines(name)
+                .iter()
+                .enumerate()
+                .fold(body, |body, (i, line)| {
+                    body + &words(x, 141.0 + 16.0 * i as f64, 12.5, ink.text, line)
+                }),
         ));
     }
     // It has arrived.
@@ -1017,6 +1050,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_long_name_takes_two_lines() {
+        assert_eq!(name_lines("Your phone"), ["Your phone"]);
+        assert_eq!(
+            name_lines("Starts from the USB stick"),
+            ["Starts from", "the USB stick"]
+        );
+        // Every name the pages use: no line wider than its place.
+        let t: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        for k in ["phone", "this", "both", "old", "fromstick"] {
+            let name = t[format!("scene.{k}")].as_str().unwrap();
+            assert!(
+                name_lines(name).iter().all(|l| l.chars().count() <= 18),
+                "{k}"
+            );
+        }
+        let flow = |n: &str| Picture::Flow {
+            stops: vec![Stop::Phone(n.into())],
+            back: false,
+        };
+        assert_eq!(flow("Your phone").size().1, 150.0);
+        assert_eq!(flow("Starts from the USB stick").size().1, 166.0);
     }
 
     /// A round ends where it begins, or what differs is not seen: no jump.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The status window on the left of Home (demo 0.36 `bubbleHtml`, owner
-//! approved): half-transparent, the state with its dot ("All good"), the
-//! latest messages, and at the bottom the information items chosen in
+//! approved): half-transparent, the state with its dot ("All good"), what
+//! runs now (ADR 0061), the latest messages, and at the bottom the information items chosen in
 //! Settings > Display, whose numbers change in place every second. The −
 //! button makes it a small round button, with a green dot when something
 //! new arrives. What it shows is [`alp_screen::status_view`].
@@ -20,6 +20,7 @@ use gtk4::prelude::*;
 
 use crate::activity::live::{self, What};
 use crate::style::{self, Tone};
+use crate::work_panel::WorkLines;
 
 /// The window's width (demo: 168 px), and the room Home keeps free for it.
 const WIDTH: i32 = 168;
@@ -34,6 +35,7 @@ pub struct StatusWin {
     pill_dot: gtk4::Box,
     dot: gtk4::Box,
     title: gtk4::Label,
+    work: WorkLines,
     list: gtk4::Box,
     info: gtk4::Box,
     /// One line per item of [`status_view::ITEMS`].
@@ -48,13 +50,14 @@ pub struct StatusWin {
     drawn: RefCell<Vec<(String, String, String)>>,
     /// The newest line has the green dot.
     drawn_fresh: Cell<bool>,
-    /// Home's page: it keeps the room of the window free.
+    /// What scrolls on Home: it keeps the room of the window free.
     pad: gtk4::Widget,
     on_notes: Hook,
 }
 
 impl StatusWin {
-    /// `over`: Home's overlay; `pad`: Home's scrolling page.
+    /// `over`: Home's overlay; `pad`: what scrolls on Home (not the
+    /// scrolling page itself: its bar stays at the edge of the screen).
     pub fn new(texts: &Rc<Texts>, over: &gtk4::Overlay, pad: &impl IsA<gtk4::Widget>) -> Rc<Self> {
         let win = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -95,9 +98,19 @@ impl StatusWin {
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(2))
-            .vexpand(true)
             .build();
-        win.append(&list);
+        let work = WorkLines::new(texts);
+        // Much running and many messages scroll inside the window.
+        let news = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(8))
+            .build();
+        news.append(&work.root);
+        news.append(&list);
+        let scroll = style::scroll(&news);
+        // The bar lies over the words: the window is narrow.
+        scroll.set_overlay_scrolling(true);
+        win.append(&scroll);
         let info = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .css_classes(["status-info"])
@@ -179,6 +192,7 @@ impl StatusWin {
             pill_dot,
             dot,
             title,
+            work,
             list,
             info,
             lines,
@@ -237,8 +251,8 @@ impl StatusWin {
         self.pad.set_margin_end(room);
     }
 
-    /// alpd's state: what Settings chose, the banner's words and the
-    /// numbers. `warn`: the banner asks for attention.
+    /// alpd's state: what Settings chose, the banner's words, the
+    /// running work and the numbers. `warn`: the banner asks for attention.
     pub fn show_state(&self, w: &serde_json::Value, v: &HomeView, title: &str, warn: bool) {
         let p = Placement::from_state(w);
         if *self.placement.borrow() != p {
@@ -257,6 +271,7 @@ impl StatusWin {
         } else {
             self.dot.remove_css_class("warn");
         }
+        self.work.show(&alp_screen::work_view::rows(w, &self.texts));
         self.temp.set(v.system.temperature_c);
         let disks = &v.info[2];
         let words = match disks.bar {
