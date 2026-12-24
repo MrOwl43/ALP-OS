@@ -132,7 +132,7 @@ echo "ok: $n photos"
 
 idle() {
     for _ in $(seq 400); do
-        busy=$(curl -s -m 10 "${au[@]}" $A/jobs | jq '[.[].jobCounts | .active + .waiting + .delayed] | add')
+        busy=$(curl -s -m 10 "${au[@]}" $A/jobs | jq '[.[].jobCounts | .active + .waiting + .delayed + .paused] | add')
         if [[ $busy == 0 ]]; then sleep 2; return 0; fi
         sleep 2
     done

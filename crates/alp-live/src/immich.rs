@@ -2452,7 +2452,9 @@ pub fn smart_search_busy() -> Option<bool> {
 pub fn queue_busy(jobs: &Value, queue: &str) -> Option<bool> {
     let c = &jobs[queue]["jobCounts"];
     let n = |k: &str| c[k].as_u64();
-    Some(n("active")? + n("waiting")? + n("delayed").unwrap_or(0) > 0)
+    // While it starts, the photo service keeps its queues paused.
+    let later = n("delayed").unwrap_or(0) + n("paused").unwrap_or(0);
+    Some(n("active")? + n("waiting")? + later > 0)
 }
 
 /// After `user@50000.service` stopped: undo the binds, forget the
