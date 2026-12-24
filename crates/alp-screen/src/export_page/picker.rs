@@ -138,9 +138,21 @@ impl Pictures {
     }
 }
 
-/// Reads a small picture and makes it as small as its cell. On a worker.
-fn read_small(c: &Client, from: Option<&str>, key: &Value, px: i32) -> Option<gdk::Texture> {
+/// Reads a small picture and makes it as small as its cell: it fits a box
+/// of `px` by `px`. On a worker.
+pub(crate) fn read_small(
+    c: &Client,
+    from: Option<&str>,
+    key: &Value,
+    px: i32,
+) -> Option<gdk::Texture> {
+    /// Unpacked one at a time: a screenful of whole previews at once would
+    /// take the screen's memory.
+    static UNPACK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let (kind, bytes) = c.view_small(from, key, SMALL_MAX).ok()?;
+    let _one = UNPACK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let s = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
     let p =
         gdk_pixbuf::Pixbuf::from_stream_at_scale(&s, px, px, true, gio::Cancellable::NONE).ok()?;

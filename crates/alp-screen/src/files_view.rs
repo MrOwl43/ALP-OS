@@ -750,6 +750,7 @@ pub const KEYS: &[&str] = &[
     "files3.bin.none.sub",
     "files3.bin.status",
     "files3.bin.status.one",
+    "files3.bin.status.of",
     "files3.bin.left",
     "files3.bin.left.one",
     "files3.bin.restore",

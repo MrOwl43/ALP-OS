@@ -181,6 +181,7 @@ mod tests {
         crate::termwin::closing_ends_the_pty(&ctx);
 
         crate::keytests::run(&ctx, win);
+        crate::files3::checks::run(&ctx, win);
         win.set_content(Some(&stack));
 
         open.set(false);

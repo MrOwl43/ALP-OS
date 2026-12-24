@@ -27,6 +27,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use alp_screen::api::{ApiError, Client};
 use alp_screen::restartplan;
 use alp_screen::secret_view::{Phase, secret_view};
 use alp_screen::set::{self, Account, ArchiveDisk};
@@ -128,7 +129,6 @@ pub struct AdvancedUi {
     secret_row: adw::ActionRow,
     /// Demo 0.31: Phones and gallery > Recycle bin.
     trash_row: adw::ActionRow,
-    trash_count: Cell<Option<u64>>,
     /// Demo 0.32: "Delete everything" (Destroy archive), only while
     /// there is an archive to erase.
     destroy_row: adw::ActionRow,
@@ -470,7 +470,6 @@ impl AdvancedUi {
             term_row,
             secret_row,
             trash_row,
-            trash_count: Cell::new(None),
             destroy_row,
             immich_app: immich_app.clone(),
             drivers,
@@ -690,19 +689,15 @@ impl AdvancedUi {
     /// "In the recycle bin now: 12 items." under the Recycle bin row.
     fn load_trash_count(self: &Rc<Self>) {
         let m = self.clone();
-        self.ctx.run(
-            |c| c.get("live/gallery/trash/count"),
-            move |r| {
-                let n = r.ok().and_then(|v| v["count"].as_u64());
-                m.trash_count.set(n);
-                let mut d = m.ctx.t("trash.d");
-                if let Some(n) = n {
-                    d.push(' ');
-                    d.push_str(&m.ctx.fill("trash.now", &[("n", &n.to_string())]));
-                }
-                m.trash_row.set_subtitle(&esc(&d));
-            },
-        );
+        self.ctx.run(trash_count, move |r| {
+            let n = r.ok();
+            let mut d = m.ctx.t("trash.d");
+            if let Some(n) = n {
+                d.push(' ');
+                d.push_str(&m.ctx.fill("trash.now", &[("n", &n.to_string())]));
+            }
+            m.trash_row.set_subtitle(&esc(&d));
+        });
     }
 
     /// Demo 0.31: popup, STOP!, LAST CHANCE!, then the ALP-OS Password;
@@ -711,7 +706,6 @@ impl AdvancedUi {
         let (me, back) = (self.clone(), self.ctx.clone());
         empty_bin(
             &self.ctx,
-            self.trash_count.get(),
             self.page.clone().upcast(),
             move || back.back_to("advanced"),
             move |r| match r {
@@ -1575,30 +1569,45 @@ fn widen_buttons(w: &gtk4::Widget) {
 /// alpd's answer.
 pub(crate) fn empty_bin(
     ctx: &Ctx,
-    count: Option<u64>,
     parent: gtk4::Widget,
     back: impl Fn() + 'static,
     done: impl Fn(Result<(), alp_screen::api::ApiError>) + 'static,
 ) {
-    let w = alp_screen::delete_wizard::Wizard::photo_trash(count);
-    let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
     let (c, done) = (ctx.clone(), Rc::new(done));
-    let page = crate::delete_page::DeletePage::new(w, ctx.texts.clone(), move |ok| {
-        back();
-        if !ok {
-            return;
-        }
-        let (c2, done) = (c.clone(), done.clone());
-        dialogs::ask_password(&c, &parent, "trash.pw.title", move |pw| {
-            let done = done.clone();
-            c2.post(
-                "live/gallery/trash/empty",
-                json!({"password": pw.as_str()}),
-                move |r| done(r.map(|_| ())),
-            );
+    // The count of this moment: the warning names how many are erased, and
+    // without it nothing is offered.
+    ctx.run(trash_count, move |n| {
+        let n = match n {
+            Ok(n) => n,
+            Err(e) => return done(Err(e)),
+        };
+        let w = alp_screen::delete_wizard::Wizard::photo_trash(Some(n));
+        let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
+        let c2 = c.clone();
+        let page = crate::delete_page::DeletePage::new(w, c.texts.clone(), move |ok| {
+            back();
+            if !ok {
+                return;
+            }
+            let (c3, done) = (c2.clone(), done.clone());
+            dialogs::ask_password(&c2, &parent, "trash.pw.title", move |pw| {
+                let done = done.clone();
+                c3.post(
+                    "live/gallery/trash/empty",
+                    json!({"password": pw.as_str()}),
+                    move |r| done(r.map(|_| ())),
+                );
+            });
         });
+        page.root.set_hexpand(true);
+        shade.append(&page.root);
+        c.show_page("trash", &shade);
     });
-    page.root.set_hexpand(true);
-    shade.append(&page.root);
-    ctx.show_page("trash", &shade);
+}
+
+/// How many files are in the recycle bin.
+pub(crate) fn trash_count(c: &Client) -> Result<u64, ApiError> {
+    c.get("live/gallery/trash/count")?["count"]
+        .as_u64()
+        .ok_or_else(ApiError::unreachable)
 }
