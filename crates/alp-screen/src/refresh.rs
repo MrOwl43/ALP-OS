@@ -124,13 +124,15 @@ impl Refresh {
     }
 
     fn close_veil(&self) {
-        if let Some(v) = self.veil.borrow_mut().take() {
+        let veil = self.veil.borrow_mut().take();
+        if let Some(v) = veil {
             self.over.remove_overlay(&v);
         }
     }
 
     fn close_toast(&self) {
-        if let Some(t) = self.toast.borrow_mut().take() {
+        let toast = self.toast.borrow_mut().take();
+        if let Some(t) = toast {
             self.over.remove_overlay(&t);
         }
     }

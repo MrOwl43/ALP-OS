@@ -468,8 +468,9 @@ impl TopBar {
         // pages after it (demo).
         let after = setup.then(|| self.battery_btn.upcast_ref::<gtk4::Widget>());
         self.right.reorder_child_after(&self.theme, after);
-        if let Some(w) = self.extra.borrow().as_ref() {
-            self.right.reorder_child_after(w, None::<&gtk4::Widget>);
+        let extra = self.extra.borrow().clone();
+        if let Some(w) = extra {
+            self.right.reorder_child_after(&w, None::<&gtk4::Widget>);
         }
 
         // Notifications: only on app pages; they lead into Settings, so
