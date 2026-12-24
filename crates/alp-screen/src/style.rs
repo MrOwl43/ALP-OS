@@ -926,6 +926,21 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp button.files-tool.on { background-color: @a_acc; color: @a_acc_fg; }
 .alp button.files-edit { font-size: 9.6pt; padding: 5px 12px; }
 .alp button.files-off { opacity: 0.5; }
+/* Files 0.40: Icons, List, Columns in one box */
+.files-seg { background-color: alpha(black, 0.25); border-radius: 9px; padding: 2px; }
+.alp .files-seg button.files-tool { min-height: 22px; padding: 3px 12px; border-radius: 7px; background-color: transparent; }
+.alp .files-seg button.files-tool:checked { background-color: #3584e4; color: #ffffff; }
+/* Files 0.38: the recycle bin */
+.files-bin-head { background-color: @a_surf; border-radius: 10px; padding: 12px 14px; }
+.alp .files-bin-title { font-weight: 700; font-size: 11pt; }
+.alp .files-bin-sub { font-size: 9.6pt; }
+.files-bin-row { background-color: @a_surf; border-radius: 8px; padding: 8px 12px; }
+.files-bin-thumb { background-color: @a_surf2; border-radius: 5px; }
+.alp .files-bin-meta { font-size: 9.6pt; min-width: 150px; }
+.alp .files-bin-left { font-size: 9.6pt; min-width: 90px; }
+.alp .files-bin-left.files-bin-low { color: #ffb454; opacity: 1; }
+.alp .files-bin-n { font-size: 9pt; }
+.alp button.files-bin-empty { background-color: #c01c28; color: #ffffff; font-size: 9.6pt; padding: 5px 12px; }
 .alp button.files-side checkbutton { min-height: 0; padding: 0; }
 .alp .ql button.ql-info-btn.on:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #3584e4; }
 .alp .ql button.ql-side-close:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-width: 26px; min-height: 26px; padding: 0; border-radius: 999px; background-color: alpha(white, 0.12); color: #ffffff; font-size: 13pt; font-weight: 400; }

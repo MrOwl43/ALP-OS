@@ -451,7 +451,8 @@ pub fn show(
         // the video stops and its relay with it.
         let keep = RefCell::new(Some(me.clone()));
         dialog.connect_closed(move |_| {
-            if let Some(m) = keep.borrow_mut().take() {
+            let m = keep.borrow_mut().take();
+            if let Some(m) = m {
                 m.stop_video();
             }
         });
@@ -514,9 +515,10 @@ impl QuickLook {
 
     /// Enter on a video: play or pause. `false`: no video is shown.
     fn toggle_video(&self) -> bool {
-        match self.playing.borrow().as_ref() {
-            Some(p) => {
-                p.media.set_playing(!p.media.is_playing());
+        let media = self.playing.borrow().as_ref().map(|p| p.media.clone());
+        match media {
+            Some(m) => {
+                m.set_playing(!m.is_playing());
                 true
             }
             None => false,
@@ -524,7 +526,8 @@ impl QuickLook {
     }
 
     fn stop_video(&self) {
-        if let Some(p) = self.playing.borrow_mut().take() {
+        let p = self.playing.borrow_mut().take();
+        if let Some(p) = p {
             p.media.set_playing(false);
             p.media.clear();
         }

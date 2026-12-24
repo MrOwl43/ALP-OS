@@ -323,6 +323,45 @@ impl Shown {
     }
 }
 
+/// One file in the recycle bin (`gallery/trash/list`, demo 0.38).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinItem {
+    pub id: String,
+    pub name: String,
+    pub kind: FileType,
+    pub size_bytes: u64,
+    /// Empty: the file names none.
+    pub device: String,
+    pub days_left: u64,
+}
+
+impl BinItem {
+    /// alpd's list; lines without an id are left out.
+    pub fn read(v: &Value) -> Vec<Self> {
+        let text = |x: &Value, k: &str| x[k].as_str().unwrap_or_default().to_string();
+        v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| {
+                let id = text(x, "id");
+                (!id.is_empty()).then(|| Self {
+                    id,
+                    name: text(x, "name"),
+                    kind: if x["kind"] == "video" {
+                        FileType::Video
+                    } else {
+                        FileType::Photo
+                    },
+                    size_bytes: x["size_bytes"].as_u64().unwrap_or(0),
+                    device: text(x, "device"),
+                    days_left: x["days_left"].as_u64().unwrap_or(0),
+                })
+            })
+            .collect()
+    }
+}
+
 /// What the photo service read of a file (`files/info`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Facts {
@@ -677,6 +716,7 @@ pub const KEYS: &[&str] = &[
     "files3.noview",
     "files3.done",
     "files3.columns",
+    "files3.view",
     "files3.pane",
     "files3.text.hide",
     "files3.text.show",
@@ -703,6 +743,18 @@ pub const KEYS: &[&str] = &[
     "files3.edit.done",
     "files3.edit.tip",
     "files3.edit.note",
+    "files3.bin",
+    "files3.bin.sub",
+    "files3.bin.empty",
+    "files3.bin.none",
+    "files3.bin.none.sub",
+    "files3.bin.status",
+    "files3.bin.status.one",
+    "files3.bin.left",
+    "files3.bin.left.one",
+    "files3.bin.restore",
+    "files3.bin.restored",
+    "files3.bin.phone",
 ];
 
 #[cfg(test)]
@@ -834,6 +886,24 @@ mod tests {
             folder: names(&["Photos", "Bill's Pixel", "2026", "12"]),
             key: json!({"gallery": "x"}),
         }
+    }
+
+    #[test]
+    fn the_recycle_bin_list_is_read() {
+        let v = json!({"items": [
+            {"id": "a", "name": "VID.mp4", "kind": "video", "size_bytes": 9,
+             "device": "Pixel 9", "days_left": 151},
+            {"name": "no id"},
+            {"id": "b", "name": "IMG.jpg", "kind": "photo", "device": ""}
+        ]});
+        let l = BinItem::read(&v);
+        assert_eq!(l.len(), 2);
+        assert_eq!(
+            (l[0].kind, l[0].days_left, l[0].size_bytes),
+            (FileType::Video, 151, 9)
+        );
+        assert_eq!((l[1].kind, l[1].device.as_str()), (FileType::Photo, ""));
+        assert!(BinItem::read(&json!({})).is_empty());
     }
 
     #[test]

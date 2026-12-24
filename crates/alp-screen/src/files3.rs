@@ -100,6 +100,8 @@ pub struct FilesUi {
     /// "Hide text": the drop-down boxes show signs (demo 0.35).
     text_btn: gtk4::Button,
     text_off: Cell<bool>,
+    /// The words of Icons, List and Columns (hidden with the text).
+    seg_words: Vec<gtk4::Label>,
     /// The preview pane, in its scroller: beside the files, or at the end
     /// of the columns.
     pane: gtk4::Box,
@@ -127,6 +129,12 @@ pub struct FilesUi {
     more: gtk4::Button,
     note: style::Note,
     view: gtk4::Box,
+    /// The recycle bin (demo 0.38): shown instead of the files, what is in
+    /// it, how many, and what it hides of the page meanwhile.
+    in_bin: Cell<bool>,
+    bin: gtk4::Box,
+    bin_count: Cell<Option<u64>>,
+    bin_hides: Vec<gtk4::Widget>,
 }
 
 thread_local! {
@@ -134,6 +142,8 @@ thread_local! {
     static SMALL: RefCell<HashMap<String, Option<gdk::Texture>>> = RefCell::default();
     /// Off inside the Secret folder: its photos are never asked for here.
     static SMALL_ON: Cell<bool> = const { Cell::new(true) };
+    /// "Hide text": no names under the pictures in Icons (demo 0.40).
+    static NAMES_OFF: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The tile's picture for a photo or video (demo 0.28: Files shows the
@@ -239,6 +249,11 @@ fn place_icon(p: &Place) -> (&'static str, Tone) {
         Some(k) => icon_of(*k),
         None => ("folder", Tone::Warn),
     }
+}
+
+/// The row of words inside a side button.
+fn b_row(b: &gtk4::Button) -> Option<gtk4::Box> {
+    b.child().and_downcast::<gtk4::Box>()
 }
 
 fn clear(b: &gtk4::Box) {
@@ -348,6 +363,10 @@ fn menu(t: &Ctx, name: &str, words: &[String]) -> gtk4::DropDown {
 }
 
 /// The demo's signs for the drop-down boxes when their words are hidden.
+// The demo 0.40 signs of Icons, List and Columns.
+const ICONS_SIGN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.2"/></svg>"#;
+const LIST_SIGN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><rect x="1.5" y="2.5" width="2" height="2" rx=".6"/><rect x="5.5" y="2.7" width="9" height="1.6" rx=".8"/><rect x="1.5" y="7" width="2" height="2" rx=".6"/><rect x="5.5" y="7.2" width="9" height="1.6" rx=".8"/><rect x="1.5" y="11.5" width="2" height="2" rx=".6"/><rect x="5.5" y="11.7" width="9" height="1.6" rx=".8"/></svg>"#;
+const COLS_SIGN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor"><rect x="1.5" y="1.5" width="3.8" height="13" rx="1"/><rect x="6.1" y="1.5" width="3.8" height="13" rx="1"/><rect x="10.7" y="1.5" width="3.8" height="13" rx="1"/></svg>"#;
 const SORT_SIGN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/></svg>"#;
 const TYPE_SIGN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg>"#;
 const FORMAT_SIGN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg>"#;
@@ -470,18 +489,50 @@ impl FilesUi {
 
             // The control panel (demo 0.35 `fpanel`): the title and the
             // tools in one card.
-            let toggle = |key: &str| {
-                let b = gtk4::ToggleButton::builder().label(ctx.t(key)).build();
-                b.add_css_class("flat");
-                b.add_css_class("files-tool");
+            // Icons, List, Columns: one box of three, each with its sign
+            // (demo 0.40, as in a Mac's Finder).
+            let seg_words = Vec::new();
+            let seg_words = RefCell::new(seg_words);
+            let toggle = |key: &str, svg: &'static str| {
+                let img = gtk4::Image::builder()
+                    .accessible_role(gtk4::AccessibleRole::Presentation)
+                    .build();
+                let words = line(&ctx.t(key), &[], 0);
+                let inner = gtk4::Box::builder().spacing(style::px(6)).build();
+                inner.append(&img);
+                inner.append(&words);
+                let b = gtk4::ToggleButton::builder()
+                    .child(&inner)
+                    .tooltip_text(ctx.t(key))
+                    .css_classes(["flat", "files-tool"])
+                    .build();
+                let paint = move |b: &gtk4::ToggleButton| {
+                    let ink = if b.is_active() || style::dark() {
+                        "#ffffff"
+                    } else {
+                        "#2a2b2f"
+                    };
+                    style::paint_drawing(&img, svg, 16, ink);
+                };
+                paint(&b);
+                b.connect_toggled(paint);
+                seg_words.borrow_mut().push(words);
                 b
             };
-            let icons_btn = toggle("files3.icons");
-            let list_btn = toggle("files3.list");
-            let cols_btn = toggle("files3.columns");
+            let icons_btn = toggle("files3.icons", ICONS_SIGN);
+            let list_btn = toggle("files3.list", LIST_SIGN);
+            let cols_btn = toggle("files3.columns", COLS_SIGN);
             list_btn.set_group(Some(&icons_btn));
             cols_btn.set_group(Some(&icons_btn));
             icons_btn.set_active(true);
+            let seg = gtk4::Box::builder()
+                .spacing(style::px(2))
+                .css_classes(["files-seg"])
+                .build();
+            seg.update_property(&[gtk4::accessible::Property::Label(&ctx.t("files3.view"))]);
+            for b in [&icons_btn, &list_btn, &cols_btn] {
+                seg.append(b);
+            }
             // "Show info" / "Hide info" (demo 0.37), always there.
             let pane_btn = gtk4::Button::builder()
                 .label(ctx.t("files3.info.show"))
@@ -523,16 +574,26 @@ impl FilesUi {
                 .build();
             style::wrap(&tools, 6);
             // One row (demo 0.37), going on in a second when narrow.
-            search.set_width_request(style::px(220));
+            search.set_width_request(style::px(170));
+            // Its natural width is the least: the line breaks before the
+            // tools, not because of its long hint.
+            search.set_hexpand(true);
+            // Held so that the line breaks by its least width, not by its
+            // long hint (demo 0.40: one line when it fits).
+            let search_box = gtk4::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk4::PolicyType::Never)
+                .vscrollbar_policy(gtk4::PolicyType::Never)
+                .propagate_natural_height(true)
+                .hexpand(true)
+                .child(&search)
+                .build();
             for w in [
-                icons_btn.upcast_ref::<gtk4::Widget>(),
-                list_btn.upcast_ref(),
-                cols_btn.upcast_ref(),
+                seg.upcast_ref::<gtk4::Widget>(),
                 pane_btn.upcast_ref(),
                 sort.upcast_ref(),
                 kind.upcast_ref(),
                 format.upcast_ref(),
-                search.upcast_ref(),
+                search_box.upcast_ref(),
                 get.upcast_ref(),
                 put.upcast_ref(),
             ] {
@@ -586,6 +647,7 @@ impl FilesUi {
                         .justify(gtk4::Justification::Center)
                         .width_chars(12)
                         .max_width_chars(14)
+                        .visible(!NAMES_OFF.get())
                         .build();
                     b.append(&l);
                     set_child(i, Some(b.upcast_ref()), &spoken(&t, &r));
@@ -755,7 +817,6 @@ impl FilesUi {
             // "Hide text" stands in the status line (demo 0.37).
             let status_row = gtk4::Box::builder().spacing(style::px(10)).build();
             status_row.append(&status);
-            status_row.append(&text_btn);
             status_row.append(&preview);
             let nothing = style::text("", &["dim-label"], true);
             nothing.set_vexpand(true);
@@ -767,6 +828,9 @@ impl FilesUi {
             main.add_named(&split, Some("files"));
             main.add_named(&nothing, Some("nothing"));
             main.add_named(&style::scroll(&view), Some("view"));
+            let bin = col(8);
+            bin.set_vexpand(true);
+            main.add_named(&bin, Some("bin"));
             main.set_vexpand(true);
 
             let note = style::Note::new("bad", "");
@@ -822,7 +886,12 @@ impl FilesUi {
             crumb_row.append(&move_folder);
             let panel = col(6);
             panel.add_css_class("files-panel");
-            panel.append(&title);
+            // "Hide text" in the title row (demo 0.40).
+            let head = gtk4::Box::builder().spacing(style::px(12)).build();
+            title.set_hexpand(true);
+            head.append(&title);
+            head.append(&text_btn);
+            panel.append(&head);
             panel.append(&tools);
             let about = gtk4::Box::builder()
                 .spacing(style::px(6))
@@ -837,6 +906,7 @@ impl FilesUi {
             smart.set_markup(&ctx.t("files3.smart.help"));
             smart.button.set_valign(gtk4::Align::End);
             about.append(&smart.button);
+            let about_w: gtk4::Widget = about.clone().upcast();
             let right = col(8);
             right.set_hexpand(true);
             for w in [
@@ -992,6 +1062,7 @@ impl FilesUi {
                 pane_btn,
                 text_btn,
                 text_off: Cell::new(false),
+                seg_words: seg_words.into_inner(),
                 pane_pref: Cell::new(None),
                 hidden: RefCell::new(files_view::Hidden::load(&files_view::Hidden::path(
                     &alp_screen::set::prefs_path(),
@@ -1016,6 +1087,15 @@ impl FilesUi {
                 more,
                 note,
                 view,
+                in_bin: Cell::new(false),
+                bin,
+                bin_count: Cell::new(None),
+                bin_hides: vec![
+                    tools.upcast(),
+                    crumb_row.upcast(),
+                    status_row.upcast(),
+                    about_w,
+                ],
             }
         })
     }
@@ -1025,6 +1105,7 @@ impl FilesUi {
         self.leave_secret();
         self.ctx.stack.set_visible_child_name(PAGE);
         self.load(true);
+        self.load_bin_count();
     }
 
     /// The Secret folder, from Files.
@@ -1344,7 +1425,10 @@ impl FilesUi {
     /// The rows are what shows, not one file and not another page.
     fn looking_at_files(&self) -> bool {
         self.ctx.stack.visible_child_name().as_deref() == Some(PAGE)
-            && self.main.visible_child_name().as_deref() != Some("view")
+            && !matches!(
+                self.main.visible_child_name().as_deref(),
+                Some("view" | "bin")
+            )
     }
 
     fn set_layout(self: &Rc<Self>, l: Layout) {
@@ -1361,6 +1445,8 @@ impl FilesUi {
         // The top column also lists Files from devices.
         if (was == Layout::Columns) != (l == Layout::Columns) {
             self.cols_path.replace(vec!["\0".into()]);
+            // Drawn again even when the folders are the same.
+            self.rows.remove_all();
             self.load(true);
         }
     }
@@ -1433,6 +1519,20 @@ impl FilesUi {
             }));
             d.set_tooltip_text(off.then(|| self.ctx.t(name)).as_deref());
         }
+        for w in &self.seg_words {
+            w.set_visible(!off);
+        }
+        // The grid's names: its tiles drawn again, the chosen file kept.
+        NAMES_OFF.set(off);
+        let (n, at) = (self.rows.n_items(), self.picked.selected());
+        let again: Vec<glib::BoxedAnyObject> = (0..n)
+            .filter_map(|i| self.row(i))
+            .map(glib::BoxedAnyObject::new)
+            .collect();
+        self.filling.set(true);
+        self.rows.splice(0, n, &again);
+        self.picked.set_selected(at);
+        self.filling.set(false);
     }
 
     /// The preview pane (demo 0.35 `paneHtml`): the chosen file's picture
@@ -1826,6 +1926,7 @@ impl FilesUi {
 
     /// Ask alpd: the open folder from its start, or its next rows.
     fn load(self: &Rc<Self>, from_start: bool) {
+        self.leave_bin();
         let my = self.seq.get() + 1;
         self.seq.set(my);
         let offset = if from_start {
@@ -2121,13 +2222,25 @@ impl FilesUi {
         // The side list is the archive's; inside the Secret folder it names
         // no devices, and nothing is marked but the folder itself.
         let inside = self.inside.get();
-        let v = if inside {
-            let mut v = files_view::side(&[], &[], &Query::default());
-            v.favorites.iter_mut().for_each(|p| p.on = false);
-            v
+        let in_bin = self.in_bin.get();
+        let mut v = if inside {
+            files_view::side(&[], &[], &Query::default())
         } else {
             files_view::side(&s.devices, &s.device_kinds, q)
         };
+        if inside || in_bin {
+            v.favorites.iter_mut().for_each(|p| p.on = false);
+            v.devices.iter_mut().for_each(|p| p.on = false);
+        }
+        // Drawn again where it was scrolled to (the recycle bin is at its end).
+        if let Some(sw) = self
+            .side
+            .ancestor(gtk4::ScrolledWindow::static_type())
+            .and_downcast::<gtk4::ScrolledWindow>()
+        {
+            let at = sw.vadjustment().value();
+            glib::idle_add_local_once(move || sw.vadjustment().set_value(at));
+        }
         clear(&self.side);
         let heading = |key: &str| {
             let l = style::text(&t.t(key).to_uppercase(), &["files-side-head"], false);
@@ -2166,7 +2279,8 @@ impl FilesUi {
                 b.connect_clicked(move |_| {
                     me.hidden.borrow_mut().flip(&p);
                     let path = files_view::Hidden::path(&alp_screen::set::prefs_path());
-                    if let Err(e) = me.hidden.borrow().save(&path) {
+                    let saved = me.hidden.borrow().save(&path);
+                    if let Err(e) = saved {
                         eprintln!("alp-screen: files menu not saved: {}", e.kind());
                     }
                     let (q, s) = (me.query.borrow().clone(), me.shown.borrow().clone());
@@ -2183,10 +2297,10 @@ impl FilesUi {
                 b.set_tooltip_text(Some(&t.t("files3.device.tip")));
                 // Demo 0.30: the device's row stays marked, with a blue
                 // "All files" pill while its files show in one list.
-                let flat = p
-                    .path
-                    .get(1)
-                    .is_some_and(|n| q.device.as_deref() == Some(n.as_str()));
+                let flat = !in_bin
+                    && p.path
+                        .get(1)
+                        .is_some_and(|n| q.device.as_deref() == Some(n.as_str()));
                 if flat {
                     b.add_css_class("on");
                     if let Some(row) = b.child().and_downcast::<gtk4::Box>() {
@@ -2259,6 +2373,243 @@ impl FilesUi {
         }
         secret.connect_clicked(move |_| me.open_secret());
         self.side.append(&secret);
+        // The recycle bin, under the Secret folder (demo 0.38).
+        let bin = self.side_button("trashw", Tone::Bad, &t.t("files3.bin"));
+        if let (Some(row), Some(n)) = (b_row(&bin), self.bin_count.get()) {
+            let l = style::text(&n.to_string(), &["dim-label", "files-bin-n"], false);
+            l.set_hexpand(true);
+            l.set_halign(gtk4::Align::End);
+            // Clear of the side list's scroll bar.
+            l.set_margin_end(style::px(12));
+            row.append(&l);
+        }
+        if in_bin {
+            bin.add_css_class("on");
+        }
+        let me = self.clone();
+        bin.connect_clicked(move |_| me.open_bin());
+        self.side.append(&bin);
+    }
+
+    /// How many files are in the recycle bin, for the side list.
+    fn load_bin_count(self: &Rc<Self>) {
+        let me = self.clone();
+        self.ctx.run(
+            |c| c.get("live/gallery/trash/count"),
+            move |r| {
+                me.bin_count.set(r.ok().and_then(|v| v["count"].as_u64()));
+                let (q, s) = (me.query.borrow().clone(), me.shown.borrow().clone());
+                me.draw_side(&q, &s);
+            },
+        );
+    }
+
+    /// The recycle bin instead of the files (demo 0.38): the tools, the
+    /// path and the line under the files are hidden meanwhile.
+    fn open_bin(self: &Rc<Self>) {
+        self.leave_secret();
+        self.seq.set(self.seq.get() + 1);
+        self.in_bin.set(true);
+        self.editing.set(false);
+        self.ctx.stack.set_visible_child_name(PAGE);
+        for w in &self.bin_hides {
+            w.set_visible(false);
+        }
+        self.reading.set_visible(false);
+        self.more.set_visible(false);
+        self.move_folder.set_visible(false);
+        self.note.set("");
+        clear(&self.bin);
+        self.main.set_visible_child_name("bin");
+        let (q, s) = (self.query.borrow().clone(), self.shown.borrow().clone());
+        self.draw_side(&q, &s);
+        let me = self.clone();
+        let my = self.seq.get();
+        self.ctx.run(
+            |c| c.get("live/gallery/trash/list"),
+            move |r| {
+                if me.seq.get() != my || !me.in_bin.get() {
+                    return;
+                }
+                match r {
+                    Ok(v) => {
+                        let items = files_view::BinItem::read(&v);
+                        me.bin_count.set(Some(items.len() as u64));
+                        me.draw_bin(&items);
+                        let (q, s) = (me.query.borrow().clone(), me.shown.borrow().clone());
+                        me.draw_side(&q, &s);
+                    }
+                    Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+                }
+            },
+        );
+    }
+
+    /// Back to the files: what the recycle bin hid shows again.
+    fn leave_bin(&self) {
+        if self.in_bin.replace(false) {
+            for w in &self.bin_hides {
+                w.set_visible(true);
+            }
+            clear(&self.bin);
+        }
+    }
+
+    fn draw_bin(self: &Rc<Self>, items: &[files_view::BinItem]) {
+        let t = &self.ctx.texts;
+        clear(&self.bin);
+        let n = items.len() as u64;
+        let head = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["files-bin-head"])
+            .build();
+        let sign = drawn("trashw", 28, Tone::Bad);
+        sign.set_valign(gtk4::Align::Center);
+        head.append(&sign);
+        let words = col(2);
+        words.set_hexpand(true);
+        words.set_valign(gtk4::Align::Center);
+        words.append(&line(&t.t("files3.bin"), &["files-bin-title"], 0));
+        let sub = style::text(
+            &t.t("files3.bin.sub"),
+            &["dim-label", "files-bin-sub"],
+            false,
+        );
+        sub.set_xalign(0.0);
+        words.append(&sub);
+        head.append(&words);
+        if n > 0 {
+            let empty = gtk4::Button::builder()
+                .label(t.t("files3.bin.empty"))
+                .css_classes(["destructive-action", "files-bin-empty"])
+                .valign(gtk4::Align::Center)
+                .build();
+            let me = self.clone();
+            empty.connect_clicked(move |_| me.empty_bin());
+            head.append(&empty);
+        }
+        self.bin.append(&head);
+        if n == 0 {
+            let none = col(8);
+            none.set_vexpand(true);
+            none.set_valign(gtk4::Align::Center);
+            none.add_css_class("files-bin-none");
+            let sign = drawn("trashw", 54, Tone::Grey);
+            sign.set_opacity(0.6);
+            none.append(&sign);
+            let b = style::text(&t.t("files3.bin.none"), &["files-bin-title"], false);
+            b.set_halign(gtk4::Align::Center);
+            none.append(&b);
+            let l = style::text(&t.t("files3.bin.none.sub"), &["dim-label"], false);
+            l.set_halign(gtk4::Align::Center);
+            none.append(&l);
+            self.bin.append(&none);
+            return;
+        }
+        let list = col(6);
+        for it in items {
+            list.append(&self.bin_row(it));
+        }
+        let scroll = style::scroll(&list);
+        scroll.set_vexpand(true);
+        self.bin.append(&scroll);
+        let status = line(
+            &count(t, "files3.bin.status", n),
+            &["dim-label", "files-status"],
+            0,
+        );
+        self.bin.append(&status);
+    }
+
+    fn bin_row(self: &Rc<Self>, it: &files_view::BinItem) -> gtk4::Box {
+        let t = &self.ctx.texts;
+        let row = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .css_classes(["files-bin-row"])
+            .build();
+        let thumb = gtk4::Box::builder()
+            .width_request(style::px(44))
+            .height_request(style::px(30))
+            .css_classes(["files-bin-thumb"])
+            .build();
+        let (id, tone) = icon_of(it.kind);
+        let sign = drawn(id, 22, tone);
+        thumb.set_halign(gtk4::Align::Start);
+        thumb.set_valign(gtk4::Align::Center);
+        sign.set_size_request(style::px(44), style::px(30));
+        thumb.append(&sign);
+        row.append(&thumb);
+        let name = line(&it.name, &[], 0);
+        name.set_hexpand(true);
+        row.append(&name);
+        let device = if it.device.is_empty() {
+            t.t("files3.bin.phone")
+        } else {
+            it.device.clone()
+        };
+        let kind = t.t(match it.kind {
+            FileType::Video => "files3.kind.video",
+            _ => "files3.kind.photo",
+        });
+        let meta = format!("{device} · {kind} · {}", size(it.size_bytes));
+        row.append(&line(&meta, &["dim-label", "files-bin-meta"], 0));
+        let left = line(
+            &count(t, "files3.bin.left", it.days_left),
+            &["dim-label", "files-bin-left"],
+            0,
+        );
+        left.set_xalign(1.0);
+        if it.days_left <= 14 {
+            left.add_css_class("files-bin-low");
+        }
+        row.append(&left);
+        let restore = gtk4::Button::builder()
+            .label(t.t("files3.bin.restore"))
+            .css_classes(["flat", "files-tool"])
+            .build();
+        let (me, id) = (self.clone(), it.id.clone());
+        restore.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            let me2 = me.clone();
+            me.ctx.post(
+                "live/gallery/trash/restore",
+                json!({"ids": [id]}),
+                move |r| match r {
+                    Ok(_) => {
+                        me2.ctx.note.say("ok", &me2.ctx.t("files3.bin.restored"));
+                        me2.open_bin();
+                    }
+                    Err(e) => {
+                        me2.note.say("bad", &me2.ctx.err_text(&e));
+                        me2.open_bin();
+                    }
+                },
+            );
+        });
+        row.append(&restore);
+        row
+    }
+
+    /// "Empty the recycle bin…": the same three warning screens and the
+    /// ALP-OS Password as in Settings > Advanced, then back here.
+    fn empty_bin(self: &Rc<Self>) {
+        let (back, done) = (self.clone(), self.clone());
+        crate::advanced::empty_bin(
+            &self.ctx,
+            self.bin_count.get(),
+            self.bin.clone().upcast(),
+            move || {
+                back.ctx.stack.set_visible_child_name(PAGE);
+                back.open_bin();
+            },
+            move |r| match r {
+                Ok(()) => {
+                    done.ctx.note.say("ok", &done.ctx.t("trash.emptied"));
+                    done.open_bin();
+                }
+                Err(e) => done.ctx.fail(&e),
+            },
+        );
     }
 
     fn side_button(&self, icon: &str, tone: Tone, words: &str) -> gtk4::Button {

@@ -1457,7 +1457,10 @@ fn trashed(a: &Value, today: i64) -> Option<Value> {
     }
     let id = safe_id(&a["id"])?;
     let e = &a["exifInfo"];
-    let since = a["updatedAt"].as_str().and_then(day_number).unwrap_or(today);
+    let since = a["updatedAt"]
+        .as_str()
+        .and_then(day_number)
+        .unwrap_or(today);
     Some(json!({
         "id": id,
         "name": a["originalFileName"].as_str().unwrap_or("?"),
@@ -1498,7 +1501,12 @@ fn days_now() -> i64 {
 /// file).
 pub fn restore_assets(ids: &[String]) -> Result<(), Fail> {
     as_family(|auth| {
-        let r = call("POST", "/trash/restore/assets", auth, Some(&json!({"ids": ids})))?;
+        let r = call(
+            "POST",
+            "/trash/restore/assets",
+            auth,
+            Some(&json!({"ids": ids})),
+        )?;
         if (200..300).contains(&r.status) {
             Ok(())
         } else {
