@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The person's own photo behind Home, or the photos of a folder one after
+//! The person's own photo behind Home and the lock screen, or the photos of a folder one after
 //! the other (demo 0.28, Display: `wall24`).
 //!
 //! Nothing is copied: only *which* photo or folder is kept, inside the
@@ -40,8 +40,8 @@ fn read(b: &Value) -> Option<Choice> {
     (!names.is_empty()).then_some(Choice::Folder(names))
 }
 
-/// `state.home_photos`, only with the archive's index open and for a
-/// signed-in console.
+/// `state.home_photos`, only with the archive's index open. The lock
+/// screen shows the photo too (ADR 0078).
 pub fn state() -> Value {
     shown(homephotos::here().kept(), secret_move::working())
 }

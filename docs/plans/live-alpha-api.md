@@ -1109,10 +1109,10 @@ the archive's disk; allowed file systems only).
   not known. Never a name, a path or a number of files. The jobs' own answers are unchanged.
 - **Colours (feature `colors`).** `prefs` has `accent` (`blue`, `green`, `violet`, `pink`, `teal`, `grey`), `home_color` and
   `lock_color` (`sky`, `lavender`, `mint`, `rose`, `slate`). Names only.
-- **The person's own photo behind Home (feature `home_photos`).** `POST home/background {photo: <key of files/list>}`,
+- **The person's own photo behind Home and the lock screen (feature `home_photos`, ADR 0078).** `POST home/background {photo: <key of files/list>}`,
   `{folder: [names]}` or `{}` (a colour again) → 200. `422 home.no_photos`. `GET home/background/photo?n=<number>` → the
-  photo, or the `n`th of the folder (at most 500 take part; it starts again at the end). `state.home_photos` (signed-in console
-  only): `{kind: "photo" | "folder", photos, change}` or `null`; `change` is another number after every choice.
+  photo, or the `n`th of the folder (at most 500 take part; it starts again at the end). `state.home_photos`, while the
+  archive is open, also on the lock screen (as is the photo; choosing one needs the sign-in): `{kind: "photo" | "folder", photos, change}` or `null`; `change` is another number after every choice.
   Never a file of the Secret folder: a photo that moves there later is no choice any more before its original is deleted,
   and a folder gives no photos while files are moving (`null`; `409 secret.move_busy` for a new choice).
 - **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the monthly damage check of the

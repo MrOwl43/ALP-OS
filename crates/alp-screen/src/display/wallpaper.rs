@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The person's own photo behind Home, or the photos of a folder, another
+//! The person's own photo behind Home and the lock screen, or the photos of a folder, another
 //! one every 15 seconds (demo 0.28 `paint24`).
 //!
-//! alpd gives one photo at a time and only while signed in: with the lock
-//! the photo goes from here too. Photos are read and made as small as the
-//! window on a worker, and only while Home is on the screen.
+//! alpd gives one photo at a time, on the lock screen too as long as the
+//! archive is open (ADR 0078); an archive that is closed shows the colour.
+//! Photos are read and made as small as the window on a worker, and only
+//! while one of the two pages is on the screen.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -25,11 +26,18 @@ const FADE_MS: u32 = 900;
 /// A photo is read up to this many bytes.
 const MOST: usize = 32 << 20;
 
-struct Wallpaper {
-    ctx: Ctx,
-    home: gtk4::Widget,
+/// One page with the photo behind it.
+struct Page {
+    page: gtk4::Widget,
     photos: gtk4::Stack,
     veil: gtk4::Box,
+}
+
+pub struct Wallpaper {
+    ctx: Ctx,
+    pages: RefCell<Vec<Page>>,
+    /// The photo shown now.
+    now: RefCell<Option<gdk::Texture>>,
     behind: Cell<Behind>,
     /// The photo of the folder shown now.
     n: Cell<u64>,
@@ -40,46 +48,6 @@ struct Wallpaper {
 
 thread_local! {
     static HERE: RefCell<Option<Rc<Wallpaper>>> = const { RefCell::new(None) };
-}
-
-/// Home with the photo behind it. Once, at the start.
-pub fn behind(ctx: &Ctx, home: &impl IsA<gtk4::Widget>) -> gtk4::Overlay {
-    let photos = gtk4::Stack::builder()
-        .transition_type(gtk4::StackTransitionType::Crossfade)
-        .transition_duration(FADE_MS)
-        .can_target(false)
-        .build();
-    let veil = gtk4::Box::builder()
-        .css_classes(["wall-veil"])
-        .can_target(false)
-        .visible(false)
-        .build();
-    let root = gtk4::Overlay::builder().child(&photos).build();
-    root.add_overlay(&veil);
-    root.add_overlay(home);
-    // Home gives the size, not the photo.
-    root.set_measure_overlay(home, true);
-    let me = Rc::new(Wallpaper {
-        ctx: ctx.clone(),
-        home: home.clone().upcast(),
-        photos,
-        veil,
-        behind: Cell::default(),
-        n: Cell::new(0),
-        seq: Cell::new(0),
-    });
-    let w = Rc::downgrade(&me);
-    // Back on Home: a photo that could not be read before, once more.
-    root.connect_map(move |_| {
-        if let Some(me) = w.upgrade()
-            && me.behind.get() != Behind::Colour
-            && me.photos.first_child().is_none()
-        {
-            me.read(me.n.get());
-        }
-    });
-    HERE.set(Some(me));
-    root
 }
 
 /// alpd's state (every few seconds).
@@ -97,7 +65,94 @@ fn picture(bytes: Vec<u8>, px: i32) -> Option<gdk::Texture> {
     Some(gdk::Texture::for_pixbuf(&p.apply_embedded_orientation()?))
 }
 
+impl Page {
+    fn colour(&self) {
+        self.page.remove_css_class("photo");
+        self.veil.set_visible(false);
+        while let Some(c) = self.photos.first_child() {
+            self.photos.remove(&c);
+        }
+    }
+
+    fn show(&self, t: &gdk::Texture) {
+        let p = gtk4::Picture::builder()
+            .paintable(t)
+            .content_fit(gtk4::ContentFit::Cover)
+            .can_shrink(true)
+            .accessible_role(gtk4::AccessibleRole::Presentation)
+            .build();
+        self.photos.add_child(&p);
+        self.photos.set_visible_child(&p);
+        self.page.add_css_class("photo");
+        self.veil.set_visible(true);
+        // The one before is needed until it has faded.
+        let photos = self.photos.clone();
+        glib::timeout_add_local_once(Duration::from_millis(u64::from(FADE_MS) + 200), move || {
+            while let Some(c) = photos.first_child() {
+                if photos.visible_child().as_ref() == Some(&c) {
+                    break;
+                }
+                photos.remove(&c);
+            }
+        });
+    }
+}
+
 impl Wallpaper {
+    /// Once, at the start.
+    pub fn new(ctx: &Ctx) -> Rc<Self> {
+        let me = Rc::new(Wallpaper {
+            ctx: ctx.clone(),
+            pages: RefCell::default(),
+            now: RefCell::default(),
+            behind: Cell::default(),
+            n: Cell::new(0),
+            seq: Cell::new(0),
+        });
+        HERE.set(Some(me.clone()));
+        me
+    }
+
+    /// `page` with the photo behind it.
+    pub fn behind(self: &Rc<Self>, page: &impl IsA<gtk4::Widget>) -> gtk4::Overlay {
+        let photos = gtk4::Stack::builder()
+            .transition_type(gtk4::StackTransitionType::Crossfade)
+            .transition_duration(FADE_MS)
+            .can_target(false)
+            .build();
+        let veil = gtk4::Box::builder()
+            .css_classes(["wall-veil"])
+            .can_target(false)
+            .visible(false)
+            .build();
+        let root = gtk4::Overlay::builder().child(&photos).build();
+        root.add_overlay(&veil);
+        root.add_overlay(page);
+        // The page gives the size, not the photo.
+        root.set_measure_overlay(page, true);
+        let w = Rc::downgrade(self);
+        // Back on the page: a photo that could not be read before, once more.
+        root.connect_map(move |_| {
+            if let Some(me) = w.upgrade()
+                && me.behind.get() != Behind::Colour
+                && me.now.borrow().is_none()
+            {
+                me.read(me.n.get());
+            }
+        });
+        self.pages.borrow_mut().push(Page {
+            page: page.clone().upcast(),
+            photos,
+            veil,
+        });
+        root
+    }
+
+    /// One of the pages is on the screen.
+    fn seen(&self) -> bool {
+        self.pages.borrow().iter().any(|p| p.page.is_mapped())
+    }
+
     fn set(self: &Rc<Self>, b: Behind) {
         if self.behind.replace(b) == b {
             return;
@@ -114,7 +169,7 @@ impl Wallpaper {
             let w = Rc::downgrade(self);
             glib::timeout_add_local(EVERY, move || match w.upgrade() {
                 Some(me) if me.seq.get() == my => {
-                    if me.home.is_mapped() {
+                    if me.seen() {
                         let n = (me.n.get() + 1) % me.behind.get().photos().max(1);
                         me.n.set(n);
                         me.read(n);
@@ -127,17 +182,18 @@ impl Wallpaper {
     }
 
     fn colour(&self) {
-        self.home.remove_css_class("photo");
-        self.veil.set_visible(false);
-        while let Some(c) = self.photos.first_child() {
-            self.photos.remove(&c);
+        *self.now.borrow_mut() = None;
+        for p in self.pages.borrow().iter() {
+            p.colour();
         }
     }
 
     fn read(self: &Rc<Self>, n: u64) {
         let my = self.seq.get();
-        let side = self.home.width().max(self.home.height()).max(1280);
-        let px = side * self.home.scale_factor();
+        let px = (self.pages.borrow().iter())
+            .map(|p| p.page.width().max(p.page.height()).max(1280) * p.page.scale_factor())
+            .max()
+            .unwrap_or(1280);
         let me = self.clone();
         self.ctx.run(
             move |c| {
@@ -159,25 +215,9 @@ impl Wallpaper {
     }
 
     fn show(&self, t: &gdk::Texture) {
-        let p = gtk4::Picture::builder()
-            .paintable(t)
-            .content_fit(gtk4::ContentFit::Cover)
-            .can_shrink(true)
-            .accessible_role(gtk4::AccessibleRole::Presentation)
-            .build();
-        self.photos.add_child(&p);
-        self.photos.set_visible_child(&p);
-        self.home.add_css_class("photo");
-        self.veil.set_visible(true);
-        // The one before is needed until it has faded.
-        let photos = self.photos.clone();
-        glib::timeout_add_local_once(Duration::from_millis(u64::from(FADE_MS) + 200), move || {
-            while let Some(c) = photos.first_child() {
-                if photos.visible_child().as_ref() == Some(&c) {
-                    break;
-                }
-                photos.remove(&c);
-            }
-        });
+        *self.now.borrow_mut() = Some(t.clone());
+        for p in self.pages.borrow().iter() {
+            p.show(t);
+        }
     }
 }

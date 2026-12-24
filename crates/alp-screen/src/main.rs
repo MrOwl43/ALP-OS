@@ -204,9 +204,6 @@ impl LockTiles {
 
 /// The home page's changing parts.
 struct HomeUi {
-    badge: gtk4::Image,
-    title: gtk4::Label,
-    line: gtk4::Label,
     photos_btn: gtk4::Button,
 }
 
@@ -477,9 +474,6 @@ fn build(app: &adw::Application) {
 
     // Home page.
     let home = HomeUi {
-        badge: style::hero_ring("object-select-symbolic", Tone::Ok),
-        title: style::text("", &["title-2"], false),
-        line: style::text("", &["dim-label"], false),
         photos_btn: style::button(
             "image-x-generic-symbolic",
             &texts.t("home.gallery"),
@@ -528,7 +522,7 @@ fn build(app: &adw::Application) {
     let lock_alert = lockalert::LockAlert::new(&ctx);
     lock.alert_slot.append(lock_alert.widget());
     let home_alert = lockalert::LockAlert::new(&ctx);
-    let (home_scroll, home_room) = home_layout(&home, home_alert.widget(), &reminders.root, &tiles);
+    let (home_scroll, home_room) = home_layout(home_alert.widget(), &reminders.root, &tiles);
     let setup_ui = setup::SetupUi::new(
         texts.clone(),
         client.clone(),
@@ -567,6 +561,9 @@ fn build(app: &adw::Application) {
         .build();
     wait_page.append(&wait_label);
     stack.add_named(&wait_page, Some(alp_screen::bootpage::WAIT));
+    // Home's photo is the lock screen's too (owner 2026-12-24).
+    let wall = display::wallpaper::Wallpaper::new(&ctx);
+    let lock_page = wall.behind(&lock_page);
     stack.add_named(&lock_page, Some("lock"));
     // Scrolls when the screen is small for the text size (1366 x 768 at
     // 125%: the bottom buttons must stay reachable, UX gate 0.2.89).
@@ -574,7 +571,7 @@ fn build(app: &adw::Application) {
     let home_bars = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    let behind = display::wallpaper::behind(&ctx, &home_scroll);
+    let behind = wall.behind(&home_scroll);
     behind.set_vexpand(true);
     let status = status_window::StatusWin::new(&texts, &behind, &home_room);
     home_bars.append(&behind);
@@ -1610,31 +1607,23 @@ fn handle(ui: &Ui, m: Msg) {
                 return;
             }
             if s.open {
-                // The 0.3 Home (demo 0.28): banner and tiles from
-                // `home_view`; "Opening" keeps its own words while the
+                // The 0.3 Home (demo 0.28): how things are (in the status
+                // window) and the tiles from `home_view`; "Opening" keeps its own words while the
                 // archive opens.
                 let view = alp_screen::home_view::home_view(
                     &w,
                     dialogs::now(),
                     alp_screen::home_view::Local::default(),
                 );
-                let (icon, tone) = if view.banner.attention {
-                    (view.banner.icon, Tone::Warn)
-                } else {
-                    level_look(s.level)
-                };
-                if s.opening && !view.banner.attention {
+                let warn = view.banner.attention || level_look(s.level).1 != Tone::Ok;
+                let (title, line) = if s.opening && !view.banner.attention {
                     let (title, line) = s.home_keys();
-                    ui.home.title.set_label(&ui.texts.t(title));
-                    ui.home
-                        .line
-                        .set_label(&line.map(|k| ui.texts.t(k)).unwrap_or_default());
+                    (ui.texts.t(title), line.map(|k| ui.texts.t(k)))
                 } else {
-                    ui.home.title.set_label(&view.banner.title.text(&ui.texts));
-                    ui.home.line.set_label(&view.banner.sub.text(&ui.texts));
-                }
-                style::set_icon(&ui.home.badge, icon);
-                tone.apply(&ui.home.badge);
+                    // "All good" says it all; what needs a look says what.
+                    let sub = view.banner.sub.text(&ui.texts);
+                    (view.banner.title.text(&ui.texts), warn.then_some(sub))
+                };
                 let t = model::home::Tiles::from_state(&w);
                 // Keyed on "files not encrypted", not on "no password" (UX
                 // gate 0.2.89 pass 6).
@@ -1645,12 +1634,8 @@ fn handle(ui: &Ui, m: Msg) {
                     .filter(|i| place.in_window(i))
                     .collect();
                 ui.tiles.show(&view, t.show, &elsewhere);
-                ui.status.show_state(
-                    &w,
-                    &view,
-                    &ui.home.title.label(),
-                    view.banner.attention || tone != Tone::Ok,
-                );
+                let line = line.unwrap_or_default();
+                ui.status.show_state(&w, &view, (&title, &line), warn);
                 ui.status.show_msgs(&ui.errs.borrow().list, dialogs::now());
                 let url = model::gallery::url(&w);
                 // Photos is always there; without a gallery yet it opens a
@@ -2290,34 +2275,15 @@ impl Tile {
     }
 }
 
-/// The home page, right on the wallpaper as in the 0.2.6 console: the
-/// status disc, headline and buttons centred on top, the glass tiles below,
-/// using the whole screen. With what scrolls in it, so that room can be
-/// kept free at its sides.
+/// The home page, right on the wallpaper: the tiles, and above them only
+/// what the person can close. How things are stands in the status window
+/// alone: a panel for it here moved the tiles (owner 2026-12-24). With what
+/// scrolls in it, so that room can be kept free at its sides.
 fn home_layout(
-    home: &HomeUi,
     alert: &gtk4::Box,
     reminders: &gtk4::Box,
     tiles: &home3::Home3,
 ) -> (gtk4::ScrolledWindow, adw::Clamp) {
-    // Demo 0.28: the status disc with the words beside it, four tiles, the
-    // system row (Lock stands in the bottom bar).
-    let words = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .valign(gtk4::Align::Center)
-        .build();
-    // Short words: on one line each while there is room, and the card
-    // only as wide as they are.
-    home.line.set_max_width_chars(-1);
-    words.append(&home.title);
-    words.append(&home.line);
-    let head = gtk4::Box::builder()
-        .spacing(style::px(14))
-        .halign(gtk4::Align::Center)
-        .css_classes(["home-state"])
-        .build();
-    head.append(&home.badge);
-    head.append(&words);
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(style::px(12))
@@ -2326,7 +2292,6 @@ fn home_layout(
         .margin_start(style::px(20))
         .margin_end(style::px(20))
         .build();
-    page.append(&head);
     page.append(alert);
     page.append(reminders);
     page.append(&tiles.tiles);

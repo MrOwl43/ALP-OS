@@ -2,8 +2,8 @@
 //! The 0.3 Home tiles (plan 0.3 S13, demo 0.28 "home"), drawn from the
 //! pure model [`alp_screen::home_view`]: four tiles (Gallery or Backup
 //! Disk, Files, Phones, the ALP-Archive) and the "System information" row
-//! (System, Network, Disks). The banner at the top uses the page's own
-//! status disc, headline and line (`main.rs`).
+//! (System, Network, Disks). How things are stands in the status window
+//! (`status_window`).
 //!
 //! The tiles are built again only when the model changes, so a state
 //! answer every few seconds does not move the keyboard focus.
@@ -77,7 +77,7 @@ impl Home3 {
         *self.on_go.borrow_mut() = Some(Rc::new(f));
     }
 
-    /// `shown`: the archive is open (else only the banner is on Home).
+    /// `shown`: the archive is open (else Home has no tiles).
     /// `elsewhere`: the information items that stand in the status window
     /// instead (Settings > Display, demo 0.36); with none left, "System
     /// information" goes too.

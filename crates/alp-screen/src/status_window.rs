@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The status window on the left of Home (demo 0.36 `bubbleHtml`, owner
-//! approved): half-transparent, the state with its dot ("All good"), what
+//! approved): half-transparent, the state with its dot ("All good", or what
+//! needs a look: Home says it nowhere else, owner 2026-12-24), what
 //! runs now (ADR 0061), the latest messages, and at the bottom the information items chosen in
 //! Settings > Display, whose numbers change in place every second. The −
 //! button makes it a small round button, with a green dot when something
-//! new arrives. What it shows is [`alp_screen::status_view`].
+//! new arrives. Switched off in Settings, it is not there, but what needs a
+//! look still shows the round button. What it shows is [`alp_screen::status_view`].
 //!
 //! Lines are built again only when what they say changes, so a state
 //! answer every few seconds does not move the keyboard focus.
@@ -35,6 +37,12 @@ pub struct StatusWin {
     pill_dot: gtk4::Box,
     dot: gtk4::Box,
     title: gtk4::Label,
+    /// Why it needs a look, or what "Opening" waits for.
+    line: gtk4::Label,
+    /// Something needs a look.
+    warn: Cell<bool>,
+    /// Switched off in Settings, but opened with the round button.
+    peek: Cell<bool>,
     work: WorkLines,
     list: gtk4::Box,
     info: gtk4::Box,
@@ -95,6 +103,11 @@ impl StatusWin {
         head.append(&title);
         head.append(&min);
         win.append(&head);
+        let line = style::text("", &["status-why"], false);
+        line.set_xalign(0.0);
+        line.set_max_width_chars(14);
+        line.set_visible(false);
+        win.append(&line);
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(2))
@@ -119,7 +132,7 @@ impl StatusWin {
         win.append(&info);
 
         let temp = Rc::new(Cell::new(None::<i64>));
-        let line = |icon: &str, key: &str, value: &gtk4::Label| {
+        let item = |icon: &str, key: &str, value: &gtk4::Label| {
             let g = gtk4::Grid::builder()
                 .column_spacing(style::px(6))
                 .margin_top(style::px(6))
@@ -147,9 +160,9 @@ impl StatusWin {
         let net = live::words(What::Network, str::to_string);
         let disk_value = style::text("", &[], false);
         let lines = vec![
-            ("system", line("alp:chip", "status.cpu", &cpu)),
-            ("network", line("alp:wifi", "status.net", &net)),
-            ("disks", line("alp:disk", "status.disk", &disk_value)),
+            ("system", item("alp:chip", "status.cpu", &cpu)),
+            ("network", item("alp:wifi", "status.net", &net)),
+            ("disks", item("alp:disk", "status.disk", &disk_value)),
         ];
 
         // Minimised: the round button at the bottom left.
@@ -192,6 +205,9 @@ impl StatusWin {
             pill_dot,
             dot,
             title,
+            line,
+            warn: Cell::new(false),
+            peek: Cell::new(false),
             work,
             list,
             info,
@@ -231,6 +247,11 @@ impl StatusWin {
     }
 
     fn toggle(&self) {
+        if !self.placement.borrow().on {
+            self.peek.set(!self.peek.get());
+            self.place();
+            return;
+        }
         let top = self.top();
         self.news.borrow_mut().toggle(top.as_deref());
         self.redraw_list(true);
@@ -244,16 +265,35 @@ impl StatusWin {
     fn place(&self) {
         let on = self.placement.borrow().on;
         let min = self.news.borrow().minimised;
-        self.win.set_visible(on && !min);
-        self.pill.set_visible(on && min);
+        // Switched off, a warning still has its button.
+        let (warn, peek) = (self.warn.get(), self.peek.get());
+        let win = if on { !min } else { warn && peek };
+        let pill = if on { min } else { warn && !peek };
+        self.win.set_visible(win);
+        self.pill.set_visible(pill);
+        if warn {
+            self.pill_dot.add_css_class("warn");
+        } else {
+            self.pill_dot.remove_css_class("warn");
+        }
+        let top = self.top();
+        let fresh = on && self.news.borrow().fresh(top.as_deref());
+        self.pill_dot.set_visible(pill && (warn || fresh));
         let room = if on { style::px(WIDTH + EDGE) } else { 0 };
         self.pad.set_margin_start(room);
         self.pad.set_margin_end(room);
     }
 
-    /// alpd's state: what Settings chose, the banner's words, the
-    /// running work and the numbers. `warn`: the banner asks for attention.
-    pub fn show_state(&self, w: &serde_json::Value, v: &HomeView, title: &str, warn: bool) {
+    /// alpd's state: what Settings chose, how things are (`says`: the words
+    /// and, when there is more to say, a line), the running work and the
+    /// numbers. `warn`: something needs a look.
+    pub fn show_state(
+        &self,
+        w: &serde_json::Value,
+        v: &HomeView,
+        says: (&str, &str),
+        warn: bool,
+    ) {
         let p = Placement::from_state(w);
         if *self.placement.borrow() != p {
             for (item, g) in &self.lines {
@@ -263,13 +303,20 @@ impl StatusWin {
             *self.placement.borrow_mut() = p;
             self.place();
         }
-        if self.title.label() != title {
-            self.title.set_label(title);
+        for (label, words) in [(&self.title, says.0), (&self.line, says.1)] {
+            if label.label() != words {
+                label.set_label(words);
+            }
         }
-        if warn {
-            self.dot.add_css_class("warn");
-        } else {
-            self.dot.remove_css_class("warn");
+        self.say_why();
+        if self.warn.replace(warn) != warn {
+            if warn {
+                self.dot.add_css_class("warn");
+            } else {
+                self.dot.remove_css_class("warn");
+                self.peek.set(false);
+            }
+            self.place();
         }
         self.work.show(&alp_screen::work_view::rows(w, &self.texts));
         self.temp.set(v.system.temperature_c);
@@ -306,15 +353,20 @@ impl StatusWin {
             *self.drawn.borrow_mut() = rows;
         }
         self.redraw_list(changed);
+        self.say_why();
+    }
+
+    /// The line under the head, unless one of the messages says the same.
+    fn say_why(&self) {
+        let line = self.line.label();
+        let said = self.drawn.borrow().iter().any(|(_, t, _)| *t == line);
+        self.line.set_visible(!line.is_empty() && !said);
     }
 
     fn redraw_list(&self, changed: bool) {
         let top = self.top();
-        let (fresh, min) = {
-            let n = self.news.borrow();
-            (n.fresh(top.as_deref()), n.minimised)
-        };
-        self.pill_dot.set_visible(min && fresh);
+        let fresh = self.news.borrow().fresh(top.as_deref());
+        self.place();
         if !changed && self.drawn_fresh.get() == fresh {
             return;
         }

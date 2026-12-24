@@ -143,7 +143,7 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
    behind Home with a veil over them, so that every word can be read. */
 .home-scroll { background-color: @a_home; }
 .lock-page { background-color: @a_lock; }
-.home-scroll.photo { background-color: transparent; }
+.home-scroll.photo, .lock-page.photo { background-color: transparent; }
 .home-scroll.photo .glass .dim-label, .home-scroll.photo .glass .caption-up { color: @a_txt; }
 .home-scroll.photo .sect { color: @a_txt; font-weight: 700; }
 
@@ -244,7 +244,6 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .hero-badge.ring.tone-ok { background-color: #ffffff; color: #1c7c3c; }
 .hero-badge.ring.tone-warn { background-color: #ffffff; color: #b36b00; }
 .hero-badge.ring.tone-bad { background-color: #ffffff; color: #c4000f; }
-.home-state .hero-badge.ring { background: none; }
 
 /* Pages stand on the background itself: no floating window */
 .alp .card, .panel, .window-card { background-color: transparent; color: @a_txt; border: none; box-shadow: none; }
@@ -475,10 +474,9 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .alp button.tile-btn:disabled { opacity: 1; filter: none; }
 .alp button.tile-btn:disabled .glass { background-color: @a_tile; }
 /* The status card of Home */
-.home-state { padding: 9px 22px 9px 12px; }
 /* Every window of Home looks like the status window (owner 2026-12-24).
    What needs a look keeps its yellow edge. */
-.home-scroll .glass, .home-scroll .home-state { border-radius: 16px; background-color: alpha(@a_surf, 0.58);
+.home-scroll .glass { border-radius: 16px; background-color: alpha(@a_surf, 0.58);
   border: 1px solid alpha(@a_txt, 0.16); box-shadow: 0 6px 22px rgba(0,0,0,0.33); }
 .home-scroll .glass.edge-warn { border-color: #f5c211; }
 .home-scroll button.tile-btn:hover .glass, .home-scroll button.tile-btn:active .glass { background-color: alpha(@a_surf2, 0.8); }
@@ -1074,6 +1072,7 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
   box-shadow: 0 6px 22px rgba(0,0,0,0.33); color: @a_txt; }
 .status-win label { color: @a_txt; }
 .status-win .status-head { font-weight: 700; font-size: 1.08em; }
+.status-win .status-why { margin: 0 2px 6px 2px; }
 .status-dot { min-width: 10px; min-height: 10px; border-radius: 999px; background-color: #57e389;
   box-shadow: 0 0 0 3px alpha(#57e389, 0.22); }
 .status-dot.warn { background-color: #ffa348; box-shadow: 0 0 0 3px alpha(#ffa348, 0.22); }
@@ -1097,6 +1096,7 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
   background-color: alpha(@a_surf, 0.58); border: 1px solid alpha(@a_txt, 0.16);
   box-shadow: 0 6px 22px rgba(0,0,0,0.33); color: @a_txt; }
 .status-pill .green-dot { margin: 7px; }
+.green-dot.warn { background-color: #ffa348; box-shadow: 0 0 0 3px alpha(#ffa348, 0.25); }
 
 /* Settings > Display, where an information item stands (demo .locg) */
 .alp button.place-btn { padding: 7px 12px; min-height: 0; }

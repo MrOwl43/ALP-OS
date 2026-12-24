@@ -7953,6 +7953,10 @@ fn free_route(route: &str) -> bool {
             // The layout switch, where the password is typed (ADR 0059).
             | "keyboard/next"
             | "power/off"
+            // The photo the person put behind Home and the lock screen
+            // (ADR 0078), while the archive is open. Asked for by the clock,
+            // so it must not count as use of the console either.
+            | "home/background/photo"
             // A phone that is pairing (ADR 0017): its token is the credential.
             | "pair/v1/request"
             | "pair/v1/status"
@@ -8828,7 +8832,6 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
             }
         }
     }
-    v["home_photos"] = Value::Null;
     v["archive"]["devices"] = json!([]);
     mask_disks(&mut v["archive"]);
     if let Some(ports) = v["network"]["ports"].as_array_mut() {
@@ -12174,7 +12177,6 @@ mod tests {
     fn files_photos_and_the_log_wait_for_the_password() {
         for route in [
             "home/background",
-            "home/background/photo",
             "archive/check",
             "archive/check/stop",
             "log/save",
@@ -12191,6 +12193,9 @@ mod tests {
             assert!(!free_route(route), "{route}");
         }
         assert!(free_route("console/signin"));
+        // Only the photo itself: choosing one needs the sign-in.
+        assert!(free_route("home/background/photo"));
+        assert!(!free_route("home/background"));
     }
 
     /// ADR 0057: every route needs the signed-in console, and the folder
