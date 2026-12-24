@@ -169,7 +169,7 @@ listed here, newest first, before the code changes.
   4. `GET https://<address>/.well-known/alparchive/identity` (nginx):
      `{v, alg: "ed25519", id, ca, endorsement, ca_cert}`.
 - 2026-12-23 (pairing waits for the gallery, ADR 0017 addendum; additive):
-  1. `POST pair/open` also refuses with `pair.gallery_starting`,
+  1. `POST pair/open` also refuses with `pair.gallery_ask` (2026-12-24), `pair.gallery_starting`,
      `pair.gallery_stopped`, `pair.password_late` or `space.full` (409) until the photo service
      answers and the phone password is made. State `pairing.wait`: `null`
      or `{key, message}` of that refusal; clients ask again by themselves.
@@ -1722,7 +1722,7 @@ the computer usually helps.").
 ## 0.2.7 (2026-11-15): the gallery on a new stick (ADR 0025)
 
 - **`state.immich.restoring`** (bool): the gallery's database is being put back from the backup disk after the disk was opened with a new stick. `state.immich.state` is `starting` meanwhile, and `detail` says "Bringing your gallery back from the backup disk. This can take some minutes." No new call: it starts by itself.
-- **`state.immich.restore_ask`** (bool, feature `restore_ask`, 2026-11-16): the archive is not encrypted and holds a gallery backup; nothing is restored until the person answers. `POST gallery/restore {"restore": true|false}` (console sign-in) gives the answer: `200 {}`; `409 restore.not_asked` when nothing is waiting. `false` starts an empty gallery. Meanwhile `state.immich.state` is `starting` and `restoring` is true.
+- **`state.immich.restore_ask`** (bool, feature `restore_ask`, 2026-11-16): the archive is not encrypted (a folder on a disk or, since 2026-12-24, a pool) and holds a gallery backup; nothing is restored until the person answers. `POST gallery/restore {"restore": true|false}` (console sign-in) gives the answer: `200 {}`; `409 restore.not_asked` when nothing is waiting. `false` starts an empty gallery. Meanwhile `state.immich.state` is `starting` and `restoring` is true.
 - While it runs, calls that need the photo service's owner answer `immich.starting` as during a normal start.
 - Turning off: the `immich` step of the `power.off` job may take up to 30 s longer (one more backup of the gallery's database when photos came in since the last one).
 

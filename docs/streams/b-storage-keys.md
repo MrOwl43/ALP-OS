@@ -1,5 +1,12 @@
 # Stream B notes: storage and keys
 
+## Audit I1 and P5: the gallery's first start (branch M/fix14-restore, 2026-12-24)
+
+- **I1** (ADR 0025): `archive::open_is_plain` counts pools too; Home's gallery tile asks yes or no; pairing says
+  `pair.gallery_ask`; `immich_restore::working` leaves out a question nobody answered yet.
+- **P5** (ADR 0071): `postgres.first` stands beside the database folder until that database worked once.
+- Open: no VM test cuts the power in a first start without a restore, or answers the question on a real pool.
+
 ## Go on with one hard disk for now (branch M/one-disk-for-now, 2026-12-23)
 
 ADR 0068, addendum of the same name. No new error code, unit or dependency. Plan and order:

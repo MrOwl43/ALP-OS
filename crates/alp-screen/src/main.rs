@@ -969,6 +969,44 @@ fn build(app: &adw::Application) {
                         let _ = tx.send(Msg::State(client.get("live/state")));
                     });
                 }
+                Go::AskGallery => {
+                    let t = u.texts.clone();
+                    let d = adw::AlertDialog::new(
+                        Some(&t.t("restore.ask.title")),
+                        Some(&t.t("restore.ask.text")),
+                    );
+                    d.add_responses(&[
+                        ("later", &t.t("common.notnow")),
+                        ("no", &t.t("restore.ask.no")),
+                        ("yes", &t.t("restore.ask.yes")),
+                    ]);
+                    d.set_default_response(Some("later"));
+                    d.set_close_response("later");
+                    let (c, anchor) = (c.clone(), u.stack.clone());
+                    let (client, tx) = (u.client.clone(), u.tx.clone());
+                    d.connect_response(None, move |_, r| {
+                        if r == "later" {
+                            return;
+                        }
+                        let (c2, t, anchor) = (c.clone(), t.clone(), anchor.clone());
+                        let (client, tx) = (client.clone(), tx.clone());
+                        c.post(
+                            "live/gallery/restore",
+                            json!({"restore": r == "yes"}),
+                            move |r| {
+                                if let Err(e) = r {
+                                    let d = adw::AlertDialog::new(Some(&c2.err_text(&e)), None);
+                                    d.add_responses(&[("ok", &t.t("common.close"))]);
+                                    d.present(Some(&anchor));
+                                }
+                                std::thread::spawn(move || {
+                                    let _ = tx.send(Msg::State(client.get("live/state")));
+                                });
+                            },
+                        );
+                    });
+                    d.present(Some(&u.stack));
+                }
                 Go::SaveLog => {
                     let (anchor, t) = (u.stack.clone(), u.texts.clone());
                     let c2 = c.clone();

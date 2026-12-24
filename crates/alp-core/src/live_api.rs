@@ -255,6 +255,13 @@ fn gallery_wait(
             "There is no room left, so phones cannot save photos now. Make room or use a bigger disk.",
         ));
     }
+    // Waits for the person, not for the gallery (ADR 0025).
+    if gallery["restore_ask"] == true {
+        return Some(Fail::new(
+            "pair.gallery_ask",
+            "Your old gallery was found on the disk. Choose on Home (after setup) whether to bring it back. The code for your phone shows after that.",
+        ));
+    }
     match gallery["state"].as_str() {
         Some("ready") if phone_pw_ready => None,
         // Up, but the family account was refused (tried again by itself):
@@ -876,6 +883,7 @@ fn status_for(key: &str) -> u16 {
         "terminal.running"
         | "terminal.no_password"
         | "pair.no_archive"
+        | "pair.gallery_ask"
         | "pair.gallery_starting"
         | "pair.gallery_stopped"
         | "pair.password_late"
@@ -9369,7 +9377,15 @@ mod tests {
         );
         assert!(gallery_wait(false, &ready, true, true).is_none());
         assert_eq!(key(true, ready, true), Some("space.full"));
-        for k in ["space.full", "pair.gallery_stopped", "pair.password_late"] {
+        // The old gallery waits for an answer: not "still starting" for good.
+        let ask = json!({"state": "starting", "restoring": true, "restore_ask": true});
+        assert_eq!(key(false, ask, false), Some("pair.gallery_ask"));
+        for k in [
+            "space.full",
+            "pair.gallery_ask",
+            "pair.gallery_stopped",
+            "pair.password_late",
+        ] {
             assert_eq!(status_for(k), 409);
         }
         for bad in [

@@ -1141,7 +1141,7 @@ pub mod setup {
             let (key, message) = wait(&w).unwrap();
             assert_eq!(message, "Still starting.");
             assert!(waits(&key) && waits("pair.gallery_stopped"));
-            assert!(waits("pair.password_late"));
+            assert!(waits("pair.password_late") && waits("pair.gallery_ask"));
             assert!(!waits("pair.no_archive"));
             assert_eq!(wait(&serde_json::json!({"pairing": {"wait": null}})), None);
         }
@@ -1949,7 +1949,10 @@ pub mod pairing {
     pub fn waits(key: &str) -> bool {
         matches!(
             key,
-            "pair.gallery_starting" | "pair.gallery_stopped" | "pair.password_late"
+            "pair.gallery_ask"
+                | "pair.gallery_starting"
+                | "pair.gallery_stopped"
+                | "pair.password_late"
         )
     }
 

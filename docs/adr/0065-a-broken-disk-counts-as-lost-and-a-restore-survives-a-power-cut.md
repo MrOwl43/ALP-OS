@@ -98,6 +98,8 @@ ADR 0025 noted the restore *after* it made the database folder, and took that fo
 | restored, but alpd has no key yet, or the note is still there | restored once more |
 | after the note is gone | nothing: the gallery is back |
 
+A first start with no restore waiting: ADR 0071.
+
 If only alpd ends in the middle, its next try finds Immich in the restore mode and restarts the photo service, which
 is the same as above.
 

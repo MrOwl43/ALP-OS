@@ -3143,7 +3143,17 @@ pub fn is_open() -> bool {
 /// Is the open archive one that is not encrypted (ADR 0016)? Anyone who
 /// held that disk could have written to it.
 pub fn open_is_plain() -> bool {
-    is_open() && kind_at(Path::new(HOST_MNT)) == Some(Format::Plain)
+    is_open()
+        && is_plain(
+            crate::pool::record().map(|r| r.encrypted),
+            kind_at(Path::new(HOST_MNT)),
+        )
+}
+
+/// `pool`: the archive is a pool, encrypted or not; `folder`: the kind of
+/// archive in a folder of a disk.
+fn is_plain(pool: Option<bool>, folder: Option<Format>) -> bool {
+    pool.map_or(folder == Some(Format::Plain), |encrypted| !encrypted)
 }
 
 pub fn record() -> Option<Record> {
@@ -4214,6 +4224,15 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
 
 #[cfg(test)]
 mod tests {
+    /// Audit I1: only an encrypted archive brings its gallery back unasked.
+    #[test]
+    fn a_pool_that_is_not_encrypted_is_plain() {
+        assert!(super::is_plain(Some(false), None));
+        assert!(!super::is_plain(Some(true), None));
+        assert!(super::is_plain(None, Some(super::Format::Plain)));
+        assert!(!super::is_plain(None, None));
+    }
+
     #[test]
     fn a_reset_forgets_every_file_of_the_first_setup() {
         // The real paths of what a reset must not leave behind (0.2.89

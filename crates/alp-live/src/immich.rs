@@ -716,6 +716,8 @@ pub fn admin_key() -> Result<Zeroizing<String>, Fail> {
             return Ok(k);
         }
     }
+    // Before anyone can own the gallery, so before the first photo.
+    database_works()?;
     let password = admin_password()?;
     let r = call(
         "POST",
@@ -1837,6 +1839,31 @@ struct Before {
     /// A gallery waits to be brought back, and whether the backup it was
     /// noted for is on this archive.
     noted: Option<bool>,
+    /// alpd has a key of this gallery: its database worked, whatever
+    /// [`first_mark`] says (an older version does not know the mark).
+    owned: bool,
+}
+
+/// There from before Postgres makes the database folder `pg` until that
+/// database worked once (ADR 0071). Beside the folder, so it goes where the
+/// database goes.
+fn first_mark(pg: &Path) -> PathBuf {
+    pg.with_extension("first")
+}
+
+/// The database answered: from now on no start sets it aside. Synced before
+/// it returns; an error means nobody may own the gallery yet.
+pub(crate) fn database_works() -> Result<(), Fail> {
+    unmark_first(&Path::new(DATA).join("postgres"))
+        .map_err(|e| failed(format!("The gallery's first start could not be noted: {e}")))
+}
+
+fn unmark_first(pg: &Path) -> Result<(), String> {
+    let mark = first_mark(pg);
+    match fs::remove_file(&mark) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => crate::pool::sync_parent(&mark),
+    }
 }
 
 /// The database folder `pg` and the note of a restore, before Postgres can
@@ -1845,6 +1872,10 @@ struct Before {
 /// nothing of its own and may not even start: it is removed. A new database
 /// on an archive that already holds a gallery (`note` looks): its backup is
 /// put back once the photo service runs (ADR 0025).
+///
+/// A database that never worked since it was made (turned off in its first
+/// start) may never start: it is moved aside and a new one is made (ADR
+/// 0071). One without [`first_mark`] is never touched.
 fn settle_database(
     pg: &Path,
     now: &Before,
@@ -1859,14 +1890,40 @@ fn settle_database(
         fs::remove_dir_all(pg).map_err(io)?;
     }
     // Empty: the computer was turned off before Postgres first started.
-    let new = match fs::read_dir(pg) {
-        Ok(mut d) => d.next().is_none(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-        Err(e) => return Err(io(e)),
+    let empty = || match fs::read_dir(pg) {
+        Ok(mut d) => Ok(d.next().is_none()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(io(e)),
     };
+    let mut new = empty()?;
+    if !new && !now.running && !now.owned && first_mark(pg).exists() {
+        eprintln!(
+            "ALP-OS Live: gallery: its first start was cut off; starting with a new database"
+        );
+        // One is kept, not one for each cut.
+        let aside = pg.with_extension("unfinished");
+        match fs::remove_dir_all(&aside) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+            _ => fs::rename(pg, &aside).map_err(io)?,
+        }
+        new = true;
+    }
     // Another archive than the one the note was made for: its own newest.
     if now.noted.map_or(new, |here| !here) {
         note()?;
+    }
+    if new {
+        // Never through a link: this folder is the photo service's user's.
+        let mark = first_mark(pg);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&mark)
+            .and_then(|f| f.sync_all())
+        {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(io(e)),
+            _ => crate::pool::sync_parent(&mark)?,
+        }
     }
     Ok(new)
 }
@@ -2167,11 +2224,18 @@ pub fn prepare() -> Result<(), String> {
         degraded: crate::pool::is_degraded(),
         running,
         noted: crate::immich_restore::noted(),
+        owned: key_path().exists(),
     };
     let pg_new = settle_database(&pg, &now, || {
         crate::immich_restore::mark_if_backup().map_err(|e| e.message)
     })?;
     ensure_dir(&pg, 0o700, UID, UID, false)?;
+    if pg_new && key_path().exists() {
+        // Of a database that is gone; it would count as this one's.
+        fs::remove_file(key_path())
+            .map_err(|e| e.to_string())
+            .and_then(|()| crate::pool::sync_parent(&key_path()))?;
+    }
     if pg_new && !two_disks {
         // No copy-on-write for the database on btrfs (fewer writes on the
         // stick; Postgres has its own checksums). Best effort.
@@ -2718,6 +2782,7 @@ mod tests {
             degraded: false,
             running: false,
             noted,
+            owned: false,
         };
         assert_eq!(settle(None, now(None)), (true, true, false));
         // Turned off after the folder was made, before Postgres started.
@@ -2732,12 +2797,66 @@ mod tests {
         assert!(super::settle_database(&gone, &now(None), || Err("full".into())).is_err());
     }
 
+    /// Audit P5: the power went while Postgres made its first database, and
+    /// the photo service never started again.
+    #[test]
+    fn a_database_that_never_worked_is_moved_aside_and_no_other() {
+        let now = |running, owned| super::Before {
+            degraded: false,
+            running,
+            noted: None,
+            owned,
+        };
+        let d = std::env::temp_dir().join(format!("alp-pg-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir(&d).unwrap();
+        let (pg, aside) = (d.join("postgres"), d.join("postgres.unfinished"));
+        let start = |now| super::settle_database(&pg, &now, || Ok(())).unwrap();
+        // What Postgres leaves in the folder.
+        let write = |what: &str| {
+            std::fs::create_dir_all(&pg).unwrap();
+            std::fs::write(pg.join("PG_VERSION"), what).unwrap();
+        };
+        let has = |dir: &std::path::Path| std::fs::read_to_string(dir.join("PG_VERSION")).ok();
+
+        // Made before there was a mark: never touched.
+        write("old");
+        assert!(!start(now(false, false)));
+        assert_eq!(has(&pg).as_deref(), Some("old"));
+        std::fs::remove_dir_all(&pg).unwrap();
+
+        // Cut off in its first start, twice: a new one each time.
+        assert!(start(now(false, false)));
+        for half in ["half 1", "half 2"] {
+            write(half);
+            // Not under a Postgres that runs.
+            assert!(!start(now(true, false)));
+            assert_eq!(has(&pg).as_deref(), Some(half));
+            assert!(start(now(false, false)));
+            assert_eq!((has(&pg), has(&aside).as_deref()), (None, Some(half)));
+        }
+
+        // It has an owner (set up by a version without the mark): kept.
+        write("mine");
+        assert!(!start(now(false, true)));
+        // It answered once: kept for good.
+        super::unmark_first(&pg).unwrap();
+        super::unmark_first(&pg).unwrap();
+        assert!(!start(now(false, false)));
+        assert_eq!(has(&pg).as_deref(), Some("mine"));
+
+        // The mark cannot be made: Postgres must not start.
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(super::settle_database(&pg, &now(false, false), || Ok(())).is_err());
+    }
+
     #[test]
     fn a_running_database_or_one_on_a_mirror_without_a_disk_is_left_alone() {
         let now = |degraded, noted| super::Before {
             degraded,
             running: !degraded,
             noted,
+            owned: false,
         };
         assert_eq!(
             settle(Some(true), now(false, Some(true))),
@@ -2776,6 +2895,7 @@ mod tests {
             degraded: false,
             running: false,
             noted: Some(false),
+            owned: false,
         };
         assert_eq!(settle(Some(true), now), (true, true, false));
     }
