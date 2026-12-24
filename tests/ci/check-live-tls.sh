@@ -67,6 +67,27 @@ touch "$w/synced"
 out=$(run 192.168.1.5) && [[ $out == changed && $(sha ca.crt) != "$ca" ]] && ok "a future CA is replaced once the clock is set" || bad "future CA not replaced: $out $(cat "$w/err")"
 openssl verify -CAfile ca.crt server.crt >/dev/null && ok "and the server certificate verifies" || bad "verify after CA replace"
 
+# The network time is too early (not authenticated): with a phone paired the
+# CA "not valid yet" stays, and the server certificate with it.
+mkca "$(date -u -d '2 days' +%Y%m%d%H%M%SZ)" "$(date -u -d '10 years' +%Y%m%d%H%M%SZ)"
+ca=$(sha ca.crt) srv=$(sha server.crt)
+line() { printf '{"entry":{"name":"A \\"revoked\\":true","revoked":%s,"serial":"%s"},"sig":"c2ln"}\n' "$1" "$2"; }
+kept() { # <what>: with this register the CA and server certificate stay
+    run 192.168.1.5 >/dev/null && [[ $(sha ca.crt) == "$ca" && $(sha server.crt) == "$srv" ]] &&
+        ok "$1: the CA is kept" || bad "$1: CA or server certificate replaced: $(cat "$w/err")"
+}
+line false AB >devices.jsonl; kept "a phone is paired"
+{ line false AB; line true AB; line false CD; } >devices.jsonl; kept "one phone of two is removed"
+{ line false AB; line true AB; printf '{"entry":{"revoked":false,"ser'; } >devices.jsonl; kept "a half-written list"
+rm devices.jsonl; mkdir devices.jsonl; kept "an unreadable list"
+rmdir devices.jsonl; line false AB >devices.jsonl
+rm server.crt server.key
+run 192.168.1.5 >/dev/null && [[ $(sha ca.crt) == "$ca" && -s server.crt && -s server.key ]] &&
+    ok "a missing server certificate is made under the kept CA" || bad "no server certificate: $(cat "$w/err")"
+{ line false AB; line true AB; } >devices.jsonl
+run 192.168.1.5 >/dev/null && [[ $(sha ca.crt) != "$ca" ]] && ok "every phone removed: the CA is replaced" || bad "CA kept with no phone paired"
+rm devices.jsonl
+
 # Remote access (ADR 0033 §7, §13): the tunnel key and its K_id-signed block.
 tun() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['tunnel'][sys.argv[2]])" "$ALP_TLS_PUB/identity.json" "$1"; }
 tunsig() { # <relay>: does the published block verify under K_id?

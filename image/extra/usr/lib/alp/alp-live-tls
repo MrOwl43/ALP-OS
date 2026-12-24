@@ -117,7 +117,10 @@ CNF
 #     future, so once the clock is right again `openssl verify` refuses it and
 #     it is made again: phones keep trusting the CA throughout.
 #   - A CA "not valid yet" (made while the clock was ahead) is replaced only
-#     once the network has set the clock.
+#     once the network has set the clock, and never while a phone is paired:
+#     the network time is not authenticated, and a time that is too early
+#     would lock out every phone for good. Such a CA stays until it is valid
+#     on the clock, or until the phones are removed.
 now=$(date -u +%s)
 floor=$(stat -c %Y "${ALP_TLS_FLOOR:-/usr/lib/os-release}" 2>/dev/null || echo 0)
 clock_ok=
@@ -132,6 +135,26 @@ starts_later() { # <crt>: its start lies in the future
     nb=$(openssl x509 -in "$1" -noout -startdate 2>/dev/null | cut -d= -f2)
     [ -n "$nb" ] && [ "$(date -u -d "$nb" +%s)" -gt "$now" ]
 }
+# A phone not revoked is in alpd's register (devices.jsonl). In doubt (not
+# readable, a line cut off by a power failure) a phone is paired.
+paired() {
+    [ -e devices.jsonl ] || return 1
+    [ -f devices.jsonl ] || return 0
+    rc=0
+    awk '
+        NF == 0 { next }
+        !/^[{].*"sig":"[^"]*"[}]$/ { doubt = 1; next }
+        !match($0, /"serial":"[0-9A-Fa-f]+"/) { doubt = 1; next }
+        { s = substr($0, RSTART, RLENGTH) }
+        /"revoked":true/ { gone[s] = 1; next }
+        { seen[s] = 1 }
+        END {
+            for (s in seen) if (!(s in gone)) doubt = 1
+            exit doubt ? 0 : 10
+        }
+    ' devices.jsonl 2>/dev/null || rc=$?
+    [ "$rc" -ne 10 ]
+}
 ca_ok() {
     [ -s ca.key ] && [ -s ca.crt ] && same_key ca.crt ca.key
 }
@@ -140,7 +163,7 @@ ca_current() {
     openssl x509 -in ca.crt -noout -checkend 0 >/dev/null && ! starts_later ca.crt
 }
 
-if ! ca_ok || { starts_later ca.crt && [ -n "$synced" ]; }; then
+if ! ca_ok || { starts_later ca.crt && [ -n "$synced" ] && ! paired; }; then
     [ -n "$clock_ok" ] || clock_wrong
     cat >ca.cnf <<CNF
 [req]
@@ -185,9 +208,11 @@ if server_ok; then
 elif [ -z "$clock_ok" ]; then
     [ -s server.crt ] || clock_wrong
     echo "alp-live-tls: the clock is wrong; the server certificate is kept as it is" >&2
-elif ! ca_current; then
+elif ! ca_current && [ -s server.crt ]; then
     # Expired, or not valid yet on this clock: a new server certificate
     # would not verify either (and would be made again on every call).
+    # Without any, one is made: nginx does not start without it, and each
+    # phone judges it by its own clock.
     echo "alp-live-tls: the CA is not valid on this clock; the server certificate is kept as it is" >&2
 else
     san=DNS:alparchive.local

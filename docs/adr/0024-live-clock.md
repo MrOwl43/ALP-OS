@@ -79,6 +79,10 @@ The certificate maker (`alp-live-tls`, Live and installed) now:
    years) becomes a visible step later.
 3. Replaces a CA that is "not valid yet" (made while the clock was ahead)
    only once systemd-timesyncd has set the clock.
+   Amended 2026-12-24 (audit R1): never while a phone that is not removed is paired, or while the phone list
+   cannot be read in full. The network time is not authenticated; a time that is too early locked out every
+   phone. The CA then waits until it is valid, or until the phones are removed. A server certificate that is
+   missing is still made.
 4. Leaves the server certificate alone while the CA is not valid on the
    current clock. A server certificate renewed on a clock pushed ahead
    starts in the future; once the clock is right, `openssl verify` refuses
