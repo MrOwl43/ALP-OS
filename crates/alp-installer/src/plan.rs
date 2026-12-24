@@ -150,7 +150,8 @@ impl Layout {
     pub fn labels(self) -> &'static [&'static str] {
         match self {
             Layout::System => &[
-                "esp",
+                // Renamed `esp` when the install is finished.
+                alp_hw::inspect::blockdev::UNFINISHED_LABEL,
                 "alp-os_@v",
                 "alp-os_@v_verity",
                 "_empty",

@@ -17,7 +17,7 @@ machine once installed.
 
 | # | Role | GPT type | Label at install | Size |
 |---|---|---|---|---|
-| 1 | ESP (systemd-boot + up to two UKIs) | `esp` | `esp` | 1 GiB |
+| 1 | ESP (systemd-boot + up to two UKIs) | `esp` | `esp` (`alp-installing` until the install is finished) | 1 GiB |
 | 2 | root, slot 1 | `root` (x86-64) | `alp-os_<version>` | 8 GiB |
 | 3 | verity, slot 1 | `root-verity` | `alp-os_<version>_verity` | 128 MiB |
 | 4 | root, slot 2 | `root` | `_empty` | 8 GiB |
@@ -26,6 +26,11 @@ machine once installed.
 | 7 | index (encrypted secrets and settings, ADR 0011; LUKS2 made at the first start) | ALP-OS index `a3e1c6b2-5b7e-4f0a-9c1d-6b2f0e8a4d11` | `alp-index` | 1 GiB |
 | 8 | report drive: hardware reports, boot and shutdown logs, diagnoses (FAT; 0.2.89) | `linux-generic` | `ALP-REPORT` | 64 MiB |
 | 9 | data, single-disk machines only (dedicated data disks: `image/install-layout/data-disk/`) | `linux-generic` | `alp-data` | rest of disk |
+
+Changed 2026-12-24 (audit I2): the definitions create the ESP with the label
+`alp-installing` ("install not finished", ADR 0064), so it is there from the
+first write of the table; the installer's last step renames it `esp`. A
+finished disk is as before.
 
 Rules
 

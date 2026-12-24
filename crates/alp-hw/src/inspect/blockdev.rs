@@ -19,8 +19,9 @@ use crate::{HwError, Result};
 
 /// The disk list could not be read (stream D range, `errors/catalog.toml`).
 pub const CODE_DISK_LIST: &str = "ALP-INST-400";
-/// ESP label of a system disk while the installer writes it; the last
-/// install step sets it back to `esp` (crates/alp-installer exec.rs).
+/// ESP label of a system disk while the installer writes it: partitioning
+/// creates it (image/install-layout/system/10-esp.conf), the last install
+/// step renames it `esp` (crates/alp-installer exec.rs).
 pub const UNFINISHED_LABEL: &str = "alp-installing";
 
 // ------------------------------------------------------------ GPT types
