@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Plymouth Theme]
+Name=ALP-OS
+Description=The ALP-OS loading screen (ADR 0075)
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/alp
+ScriptFile=/usr/share/plymouth/themes/alp/alp.script

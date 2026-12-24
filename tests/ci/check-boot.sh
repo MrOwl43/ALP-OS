@@ -88,6 +88,24 @@ else
     bad "a later console font setter: ${vconsole} ${packages}"
 fi
 
+# The loading screen (ADR 0075): the installed profile asks for it and keeps
+# the serial console's lines; the two entries for finding faults switch it
+# off and show the kernel's messages again.
+inst=$(sed -n 's/^KernelCommandLine=//p' "$img/mkosi.profiles/installed/mkosi.conf" | tr -s '[:space:]' '\n')
+gone=
+for w in quiet loglevel=1 splash systemd.show_status=1 plymouth.ignore-serial-consoles; do
+    grep -qx "$w" <<<"$inst" || gone+=" $w"
+done
+for f in safe-graphics errors-only; do
+    line=$(grep '^Cmdline=' "$img/mkosi.uki-profiles/$f.conf")
+    [[ $line == *plymouth.enable=0* && $line == *loglevel=* ]] || gone+=" $f.conf"
+done
+if [[ -z $gone ]] && grep -q '^After=plymouth-quit.service$' "$img/mkosi.profiles/installed/extra/usr/lib/systemd/system/alp-screen.service"; then
+    ok "the loading screen: on in the normal entries, off in the two for finding faults, gone before the screen"
+else
+    bad "the loading screen's settings are not complete (ADR 0075):$gone"
+fi
+
 if grep -qx 'FileSystemSectorSize=512' "$img/repart.d/30-live-report.conf"; then
     ok "ALP-REPORT FAT sector size is 512"
 else

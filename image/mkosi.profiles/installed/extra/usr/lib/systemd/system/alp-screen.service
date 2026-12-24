@@ -12,6 +12,8 @@ After=alpd.service systemd-user-sessions.service systemd-logind.service
 Wants=alpd.service alp-screen-limits.service
 Conflicts=getty@tty1.service alp-kiosk.service alp-live-screen.service
 After=getty@tty1.service
+# The loading screen gives the display back first (ADR 0075).
+After=plymouth-quit.service
 OnFailure=alp-live-screen.service
 StartLimitIntervalSec=300
 StartLimitBurst=4

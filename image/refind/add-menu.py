@@ -147,13 +147,17 @@ def check_art(text):
         fail(f"pictures missing in refind/art: {', '.join(gone)}")
 
 
-def entry(title, icon, loader, options=None):
+def entry(title, icon, loader, options=None, quiet=False):
     lines = [f'menuentry "{title}" {{', f"    icon \\EFI\\BOOT\\icons\\{icon}",
              f"    loader {loader}"]
     if options is not None:
         if '"' in options:
             fail("a command line holds a quote")
         lines.append(f'    options "{options}"')
+    if quiet:
+        # The menu's white stays until the loading screen (ADR 0075);
+        # otherwise rEFInd shows a black page with text.
+        lines.append("    graphics on")
     lines.append("}")
     return "\n".join(lines) + "\n"
 
@@ -193,10 +197,12 @@ def conf(cmd_default, extra):
         "",
     ]
     out = "\n".join(text) + "\n"
-    out += entry("ALP-OS", "os_alp.png", "\\EFI\\systemd\\systemd-bootx64.efi")
+    out += entry("ALP-OS", "os_alp.png", "\\EFI\\systemd\\systemd-bootx64.efi",
+                 quiet="splash" in cmd_default.split())
     files = {}
     files["mac.conf"] = entry("ALP-OS (older Macs)", "os_alpmac.png", kernel,
-                 f"{cmd_default} initrd={initrd}")
+                 f"{cmd_default} initrd={initrd}",
+                 quiet="splash" in cmd_default.split())
     files["safe.conf"] = entry("ALP-OS (safe graphics)", "os_safe.png", kernel,
                  f"{extra['safe-graphics']} initrd={initrd}")
     files["errors.conf"] = entry("ALP-OS (show start errors only)", "os_errors.png", kernel,

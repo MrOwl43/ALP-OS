@@ -628,7 +628,8 @@ pub(crate) fn full_screen_goes_when_it_locks(ctx: &Ctx, win: &adw::ApplicationWi
         }
         wait(pause);
         assert_eq!(q.full.get(), presses == 1);
-        assert_eq!(q.body.parent().is_some_and(|p| p == layer), presses == 1);
+        let on_top = q.body.parent().is_some_and(|p| p == layer);
+        assert_eq!(on_top, presses == 1);
         let (weak, body) = (Rc::downgrade(&q), q.body.clone());
         drop(q);
         crate::lockdown::forget_session(win);

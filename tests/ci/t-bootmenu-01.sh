@@ -23,7 +23,7 @@ uki() {
 import struct, sys
 to, *profiles = sys.argv[1:]
 secs = [(b".linux", b"KERNEL"), (b".initrd", b"INITRD"),
-        (b".cmdline", b"console=tty0 roothash=abc"), (b".profile", b"ID=main\n")]
+        (b".cmdline", b"console=tty0 roothash=abc splash"), (b".profile", b"ID=main\n")]
 for p in profiles:
     pid, cmd = p.split(":")
     secs += [(b".profile", f"ID={pid}\n".encode()), (b".cmdline", f"console=tty0 roothash=abc {cmd}".encode())]
@@ -80,22 +80,25 @@ for line in open(there(r"\EFI\BOOT\refind.conf")).read().splitlines(True):
     conf += line
 for n in os.listdir(os.path.join(root, "EFI/BOOT")):
     assert not n.endswith(".conf") or os.path.getsize(os.path.join(root, "EFI/BOOT", n)) <= 1024, n
-entries = re.findall(r'menuentry "([^"]+)" \{\n    icon (\S+)\n    loader (\S+)\n(?:    options "([^"]*)"\n)?\}', conf)
+entries = re.findall(r'menuentry "([^"]+)" \{\n    icon (\S+)\n    loader (\S+)\n(?:    options "([^"]*)"\n)?(?:    (graphics on)\n)?\}', conf)
 assert [e[0] for e in entries] == ["ALP-OS", "ALP-OS (older Macs)", "ALP-OS (safe graphics)",
                                    "ALP-OS (show start errors only)"], entries
 big = int(re.search(r"^big_icon_size (\d+)$", conf, re.M)[1])
 small = int(re.search(r"^small_icon_size (\d+)$", conf, re.M)[1])
-for title, icon, loader, options in entries:
+for title, icon, loader, options, _ in entries:
     assert size(there(icon)) == (big, big), icon
     there(loader)
     if loader.endswith("linux.efi"):
         there(options.split("initrd=")[1])
         assert options.count("roothash=abc") == 1
-want = {"ALP-OS": "", "ALP-OS (older Macs)": "console=tty0 roothash=abc initrd",
+want = {"ALP-OS": "", "ALP-OS (older Macs)": "console=tty0 roothash=abc splash initrd",
         "ALP-OS (safe graphics)": "console=tty0 roothash=abc nomodeset initrd",
         "ALP-OS (show start errors only)": "console=tty0 roothash=abc loglevel=3 initrd"}
-for title, _, _, options in entries:
+for title, _, _, options, _ in entries:
     assert options.split("=\\")[0] == want[title], (title, options)
+# The menu's white stays up to the loading screen (ADR 0075); the two
+# entries for finding faults show text.
+assert [bool(e[4]) for e in entries] == [True, True, False, False], entries
 icons = "\\EFI\\BOOT\\icons\\"
 for n in ("os_win", "os_win8", "os_mac", "os_linux", "os_unknown"):
     assert size(there(f"{icons}{n}.png")) == (big, big), n

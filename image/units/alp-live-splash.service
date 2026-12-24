@@ -4,6 +4,9 @@ Description=ALP-OS Live: "ALPArchive is starting" on the screen
 DefaultDependencies=no
 After=systemd-vconsole-setup.service
 Before=sysinit.target
+# Text on the screen only where the loading screen is not (ADR 0075).
+ConditionKernelCommandLine=|!splash
+ConditionKernelCommandLine=|plymouth.enable=0
 
 [Service]
 Type=oneshot

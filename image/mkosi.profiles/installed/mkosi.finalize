@@ -37,3 +37,10 @@ for c in libinput_get_event libinput_event_get_device libinput_device_config_scr
     grep -qs "$c" "$lib"/libinput.so.10* ||
         { echo "FAIL: libinput has no $c (scroll direction)" >&2; exit 1; }
 done
+
+# The loading screen (ADR 0075): without one of these the start would be a
+# black screen or lines of text again.
+for f in "$BUILDROOT"/usr/sbin/plymouthd "$BUILDROOT"/usr/bin/plymouth "$lib"/plymouth/{script.so,renderers/drm.so,renderers/frame-buffer.so} \
+    "$BUILDROOT"/usr/share/plymouth/themes/alp/alp.{plymouth,script}; do
+    [[ -s $f ]] || { echo "FAIL: ${f#"$BUILDROOT"} is missing (loading screen)" >&2; exit 1; }
+done

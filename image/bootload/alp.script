@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The ALP-OS loading screen (ADR 0075), as in the approved demo: white, the
+# logo, "Starting ALP-OS…", a bar, and details that the D key opens and
+# closes. Plymouth itself keeps Esc for its own full page of text.
+#
+# The steps are real: systemd tells Plymouth the name of every service and
+# mount that is ready. Nothing here is on a timer except how smoothly the
+# bar moves; it never reaches the end before the screen starts.
+
+CHARS = " .0123456789[]()-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+WIDE = 34;   # characters of a step's text and its dots
+
+# What systemd calls it, and what the details say (put in by stage.py).
+#@STEPS@
+
+# Everything the functions share has to have a place here first.
+art.x = 0; sheet[0] = 0; look.x = 0; order[0] = 0;
+glyph = NULL; page = NULL;
+zoom = 1; folder = "1/"; left = 0; top = 0; drawn = -1;
+ink = 0;
+open = 0;
+shown = 0;
+now = 0;
+moved = 0;
+w = 0;
+h = 0;
+rows = 0;
+
+fun px (n) { return Math.Int (n * zoom + 0.5); }
+
+fun picture (name) { return Image (folder + name); }
+
+fun put (sprite, x, y, z)
+{
+  sprite.SetPosition (left + px (x), top + px (y), z);
+}
+
+# All pictures in the size for this screen.
+fun load ()
+{
+  zoom = 1; folder = "1/";
+  if (h >= 960 && w >= 1200) { zoom = 1.5; folder = "1.5/"; }
+  if (h >= 1300 && w >= 1700) { zoom = 2; folder = "2/"; }
+  if (h >= 1900 && w >= 2600) { zoom = 3; folder = "3/"; }
+  art.logo[0] = picture ("logo150.png");
+  art.logo[1] = picture ("logo110.png");
+  art.title = picture ("title.png");
+  art.track = picture ("track.png");
+  art.fill = picture ("fill.png");
+  art.panel[0] = picture ("closed.png");
+  art.panel[1] = picture ("open.png");
+  sheet[0] = picture ("glyphs.png");
+  sheet[1] = picture ("glyphs-ok.png");
+  glyph = NULL;
+}
+
+fun letter (green, c)
+{
+  if (!glyph[green][c])
+    {
+      for (i = 0; i < 80; i++)
+        {
+          if (CHARS.CharAt (i) == c)
+            {
+              glyph[green][c] = sheet[green].Crop (px (8 * i), 0, px (8), px (20));
+              i = 80;
+            }
+        }
+    }
+  return glyph[green][c];
+}
+
+fun write (row, column, green, text)
+{
+  for (n = 0; n < 60; n++)
+    {
+      c = text.CharAt (n);
+      if (c == "") return;
+      if (c != " ")
+        {
+          s = Sprite (letter (green, c));
+          put (s, 382 + 8 * (column + n), 375 + 20 * row, 5);
+          ink++;
+          page[ink] = s;
+        }
+    }
+}
+
+fun pad (text, width)
+{
+  while (width > 0 && text.CharAt (width - 1) == "") text = " " + text;
+  return text;
+}
+
+# Seconds with one digit, always seven wide: "[   4.2]".
+fun clock (t)
+{
+  t = Math.Int (t * 10);
+  whole = Math.Int (t / 10);
+  return "[" + pad (whole + "." + (t - whole * 10), 6) + "]";
+}
+
+fun line (row, k)
+{
+  text = step[k].text + " ";
+  for (n = 0; n < WIDE; n++)
+    if (text.CharAt (n) == "") text = text + ".";
+  if (step[k].done)
+    {
+      write (row, 0, 0, clock (step[k].at) + " " + text);
+      write (row, 10 + WIDE, 1, "OK");
+    }
+  else
+    write (row, 0, 0, clock (now) + " " + text);
+}
+
+# The details: what is ready, in the order it came, then what is next.
+fun details ()
+{
+  page = NULL;
+  ink = 0;
+  if (!open) return;
+  write (0, 0, 0, clock (0) + " ALP-OS alpha " + VERSION);
+  for (r = 1; r <= rows; r++) line (r, order[r]);
+  for (k = 1; k <= STEPS; k++)
+    {
+      if (!step[k].done)
+        {
+          line (rows + 1, k);
+          return;
+        }
+    }
+}
+
+fun bar ()
+{
+  length = Math.Int (px (420) * shown);
+  if (length < px (8)) length = px (8);
+  if (length == drawn) return;
+  drawn = length;
+  cap = px (4);
+  look.fill.SetImage (art.fill.Crop (0, 0, length - cap, px (8)));
+  look.cap.SetImage (art.fill.Crop (px (420) - cap, 0, cap, px (8)));
+  y = 446;
+  if (open) y = 276;
+  put (look.fill, 473, y, 3);
+  look.cap.SetPosition (left + px (473) + length - cap, top + px (y), 3);
+}
+
+# Places everything; the demo's page is 1366 x 768, in the middle.
+fun layout ()
+{
+  left = Window.GetX () + Math.Int ((w - px (1366)) / 2);
+  top = Window.GetY () + Math.Int ((h - px (768)) / 2);
+  look.logo.SetImage (art.logo[open]);
+  look.panel.SetImage (art.panel[open]);
+  if (open)
+    {
+      put (look.logo, 628, 90, 1);
+      put (look.title, 523, 223, 1);
+      put (look.track, 473, 276, 2);
+      put (look.panel, 363, 320, 1);
+    }
+  else
+    {
+      put (look.logo, 608, 210, 1);
+      put (look.title, 523, 388, 1);
+      put (look.track, 473, 446, 2);
+      put (look.panel, 363, 500, 1);
+    }
+  drawn = -1;
+  bar ();
+  details ();
+}
+
+fun refresh ()
+{
+  # The screen can change size while a graphics driver starts.
+  if (Window.GetWidth () != w || Window.GetHeight () != h)
+    {
+      w = Window.GetWidth ();
+      h = Window.GetHeight ();
+      load ();
+      look.title.SetImage (art.title);
+      look.track.SetImage (art.track);
+      layout ();
+    }
+  # Up to the last ready step quickly, then slowly towards the next one.
+  goal = rows / (STEPS + 1);
+  next = (rows + 0.9) / (STEPS + 1);
+  if (shown < goal) shown += (goal - shown) * 0.08 + 0.0005;
+  else shown += (next - shown) * 0.002;
+  bar ();
+}
+
+fun progress (seconds, part) { now = seconds; }
+
+fun ready (name)
+{
+  for (k = 1; k <= STEPS; k++)
+    {
+      if (step[k].unit == name && !step[k].done)
+        {
+          rows++;
+          order[rows] = k;
+          step[k].done = 1;
+          step[k].at = now;
+          details ();
+          return;
+        }
+    }
+}
+
+fun key (text)
+{
+  if (text == "d" || text == "D")
+    {
+      open = 1 - open;
+      layout ();
+    }
+}
+
+Window.SetBackgroundTopColor (1, 1, 1);
+Window.SetBackgroundBottomColor (1, 1, 1);
+look.logo = Sprite ();
+look.title = Sprite ();
+look.track = Sprite ();
+look.fill = Sprite ();
+look.cap = Sprite ();
+look.panel = Sprite ();
+refresh ();
+Plymouth.SetRefreshFunction (refresh);
+Plymouth.SetBootProgressFunction (progress);
+Plymouth.SetUpdateStatusFunction (ready);
+Plymouth.SetKeyboardInputFunction (key);

@@ -4,7 +4,7 @@
 # admin login (docs/security/admin-account.md).
 [Unit]
 Description=ALP-OS Live: text screen on tty1 (graphics fallback)
-After=alp-live-report.service alp-kiosk.service
+After=alp-live-report.service alp-kiosk.service plymouth-quit.service
 Conflicts=getty@tty1.service alp-kiosk.service
 
 [Service]
