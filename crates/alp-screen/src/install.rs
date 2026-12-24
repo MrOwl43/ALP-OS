@@ -76,6 +76,8 @@ struct Choice {
     /// The disk whose Windows or macOS the person confirmed deleting in
     /// the delete wizard (0.3; alp-installer refuses any other disk).
     delete_os: Option<String>,
+    /// The disk whose old ALP-Archive was confirmed for destroying there.
+    destroy: Option<String>,
     /// Two archive disks as one big space instead of a second copy
     /// (owner 2026-12-21: the second copy is the default).
     all_space: bool,
@@ -110,6 +112,10 @@ impl Choice {
         }
         if let Some(d) = &self.delete_os {
             v["delete_os"] = json!(d);
+        }
+        // Only with the disk it was confirmed for.
+        if let Some(d) = self.destroy.as_ref().filter(|d| self.data.contains(d)) {
+            v["destroy_archive"] = json!(d);
         }
         if self.all_space && self.data.len() == 2 {
             v["space"] = json!("all");
@@ -1178,7 +1184,9 @@ impl InstallUi {
             return;
         };
         // `disk_page` reports a delete only after LAST CHANCE!.
-        if action["do"] == "delete" && !self.agreed.borrow().iter().any(|d| d == disk) {
+        if matches!(action["do"].as_str(), Some("delete" | "destroy"))
+            && !self.agreed.borrow().iter().any(|d| d == disk)
+        {
             self.agreed.borrow_mut().push(disk.to_string());
         }
         if let Some(sys) = p.system {
@@ -1192,6 +1200,7 @@ impl InstallUi {
             let mut ch = self.choice.borrow_mut();
             ch.data = p.data.into_iter().collect();
             ch.reopen = p.reopen.into_iter().collect();
+            ch.destroy = p.destroy;
             ch.all_space = false;
             let kept = self.system_delete.borrow().clone();
             ch.delete_os = p
@@ -1867,10 +1876,11 @@ impl InstallUi {
         self: &Rc<Self>,
         disks: &[Erasable],
         delete_os: bool,
+        destroy: bool,
         internal: Option<bool>,
         all_space: bool,
     ) {
-        self.erase_disks(disks, delete_os, internal, all_space);
+        self.erase_disks(disks, delete_os, destroy, internal, all_space);
         self.card_erase.set(true);
     }
 
@@ -1885,13 +1895,14 @@ impl InstallUi {
         delete_os: bool,
         internal: Option<bool>,
     ) {
-        self.erase_disks(disks, delete_os, internal, false);
+        self.erase_disks(disks, delete_os, false, internal, false);
     }
 
     fn erase_disks(
         self: &Rc<Self>,
         disks: &[Erasable],
         delete_os: bool,
+        destroy: bool,
         internal: Option<bool>,
         all_space: bool,
     ) {
@@ -1899,15 +1910,15 @@ impl InstallUi {
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
-        let delete_os = match disks {
-            // Always the first: a second one is empty.
-            [one, ..] if delete_os => Some(one.disk.clone()),
-            _ => None,
-        };
+        // Always the first: a second one is empty.
+        let first = || disks.first().map(|d| d.disk.clone());
+        let delete_os = delete_os.then(first).flatten();
+        let destroy = destroy.then(first).flatten();
         self.stick_kind.set(Some(false));
         *self.choice.borrow_mut() = Choice {
             data: disks.iter().map(|e| e.disk.clone()).collect(),
             delete_os,
+            destroy,
             internal,
             all_space,
             ..Choice::default()
@@ -1929,6 +1940,7 @@ impl InstallUi {
         *self.choice.borrow_mut() = Choice {
             data: vec![p.disk.disk.clone()],
             delete_os: p.delete_os.then(|| p.disk.disk.clone()),
+            destroy: p.destroy.then(|| p.disk.disk.clone()),
             internal: Some(p.internal),
             ..Choice::default()
         };
@@ -2370,6 +2382,7 @@ impl InstallUi {
         {
             ch.data.clear();
             ch.reopen.clear();
+            ch.destroy = None;
             ch.all_space = false;
             let kept = self.system_delete.borrow().clone();
             ch.delete_os = kept.filter(|k| ch.system.as_deref() == Some(k.as_str()));
@@ -2808,6 +2821,7 @@ impl InstallUi {
                     let mut ch = self.choice.borrow_mut();
                     ch.data = vec![first];
                     ch.delete_os = prev.delete_os;
+                    ch.destroy = prev.destroy;
                 }
                 None => self.view.set(View::Photos),
             }

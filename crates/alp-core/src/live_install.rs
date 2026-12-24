@@ -8,7 +8,7 @@
 //!   (`alp-installer disks`).
 //! - `POST install/plan` `{"system": "sda" | null, "keep_running": bool,
 //!   "internal": bool, "data": ["sdb", ...], "space": "copy" | "all",
-//!   "delete_os": "nvme0n1"}` (`internal`: keeping the stick with new
+//!   "delete_os": "nvme0n1", "destroy_archive": "sdb"}` (`internal`: keeping the stick with new
 //!   disks, scenario C `true` or Live `false`):
 //!   what would be erased, with what is on it now
 //!   (`alp-installer plan ...`). Writes nothing.
@@ -202,6 +202,12 @@ fn choice_args(cmd: &str, b: &Value) -> Result<Vec<String>, Fail> {
     if !b["delete_os"].is_null() {
         args.push("--delete-os".into());
         args.push(disk_name(&b["delete_os"])?);
+    }
+    // The disk whose old ALP-Archive was confirmed for destroying there
+    // (the installer checks that the new archive is made on it).
+    if !b["destroy_archive"].is_null() {
+        args.push("--destroy-archive".into());
+        args.push(disk_name(&b["destroy_archive"])?);
     }
     // Two disks: a second copy of everything is the standard; "space":
     // "all" uses both disks' whole space instead (owner 2026-12-21).
@@ -565,6 +571,24 @@ mod tests {
         .unwrap();
         assert_eq!(a, ["plan", "--system", "nvme0n1", "--delete-os", "nvme0n1"]);
         assert!(choice_args("plan", &json!({"system": "sda", "delete_os": "../x"})).is_err());
+        let a = choice_args(
+            "plan",
+            &json!({"system": "sda", "data": ["sdb"], "destroy_archive": "sdb"}),
+        )
+        .unwrap();
+        assert_eq!(
+            a,
+            [
+                "plan",
+                "--system",
+                "sda",
+                "--data",
+                "sdb",
+                "--destroy-archive",
+                "sdb"
+            ]
+        );
+        assert!(choice_args("plan", &json!({"system": "sda", "destroy_archive": "-x"})).is_err());
 
         let a = choice_args(
             "plan",

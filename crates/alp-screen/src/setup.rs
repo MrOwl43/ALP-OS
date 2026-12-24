@@ -3062,7 +3062,7 @@ impl SetupUi {
             Some(Pick::Card(c)) if c.reopen => Some((c.titles(), Some(restored()))),
             Some(Pick::Card(c)) => Some((
                 c.titles(),
-                Some(if c.disk.holds_files() || c.delete_os {
+                Some(if c.disk.holds_files() || c.delete_os || c.destroy {
                     will()
                 } else {
                     blank()

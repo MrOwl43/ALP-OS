@@ -15,6 +15,9 @@
 //!   the slide). Nothing is confirmed again after "Ready to set up".
 //! - A full install may delete Windows or macOS on the disk chosen for
 //!   ALP-OS.
+//! - Windows or macOS on a disk plugged in from outside may be deleted for
+//!   the archive, in a full install and in Live, after the same wizard
+//!   (owner 2026-12-24).
 //! - Live may delete the computer's own disk to keep the ALP-Archive there
 //!   (scenario C), with one more screen first: the computer then starts only
 //!   with the ALP-OS USB stick.
@@ -355,29 +358,33 @@ fn archive_disk(mode: Mode, d: Facts) -> Offer {
                     caution,
                 )
             }
-            (_, Found::Os(os)) => Offer::Locked(Locked::HoldsOs(os)),
-            (_, found) => pick(
-                vec![Action::Delete {
-                    loss: loss(found),
-                    confirm: wizard(false),
-                }],
-                None,
-            ),
+            (Place::External | Place::StartStick, found) => outside(found),
         },
-        Mode::Full => match d.found {
-            Found::Empty => pick(vec![Action::Use], None),
-            // In a full install Windows or macOS is deleted only in step 1,
-            // for ALP-OS itself.
-            Found::Os(os) => Offer::Locked(Locked::HoldsOs(os)),
-            found => pick(
-                vec![Action::Delete {
-                    loss: loss(found),
-                    confirm: wizard(false),
-                }],
-                None,
-            ),
+        Mode::Full => match (d.place, d.found) {
+            (_, Found::Empty) => pick(vec![Action::Use], None),
+            // In a full install Windows or macOS on the computer's own
+            // disk is deleted only in step 1, for ALP-OS itself.
+            (Place::Internal, Found::Os(os)) => Offer::Locked(Locked::HoldsOs(os)),
+            (_, found) => outside(found),
         },
     }
+}
+
+/// A disk with something on it, deleted for the archive after the wizard.
+/// Windows or macOS on a disk plugged in from outside too (owner
+/// 2026-12-24: never greyed without asking); the red bubble names it.
+fn outside(found: Found) -> Offer {
+    let caution = match found {
+        Found::Os(os) => Some(os),
+        _ => None,
+    };
+    pick(
+        vec![Action::Delete {
+            loss: loss(found),
+            confirm: wizard(false),
+        }],
+        caution,
+    )
 }
 
 #[cfg(test)]
@@ -583,7 +590,7 @@ mod tests {
                 Full,
                 ArchiveDisk,
                 f(External, Os(MacOs)),
-                Offer::Locked(Locked::HoldsOs(MacOs)),
+                pick(vec![del(Loss::Os(MacOs), false)], Some(MacOs)),
             ),
             (
                 "full arch: second internal empty (D2)",
@@ -606,6 +613,20 @@ mod tests {
                 ArchiveDisk,
                 f(Internal, Empty),
                 pick(vec![Action::Use], None),
+            ),
+            (
+                "live: Windows on external (field report 0.3.3)",
+                LiveArchive,
+                ArchiveDisk,
+                f(External, Os(Windows)),
+                pick(vec![del(Loss::Os(Windows), false)], Some(Windows)),
+            ),
+            (
+                "full arch: Windows on a second internal disk",
+                Full,
+                ArchiveDisk,
+                f(Internal, Os(Windows)),
+                Offer::Locked(Locked::HoldsOs(Windows)),
             ),
             (
                 "live: files on external",

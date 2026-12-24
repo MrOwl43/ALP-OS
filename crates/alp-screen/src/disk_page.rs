@@ -26,6 +26,8 @@ pub struct DiskPage {
     /// Where the delete wizard is drawn: the whole install page when
     /// embedded ([`DiskPage::set_host`]), else this page.
     host: std::cell::RefCell<Option<gtk4::Overlay>>,
+    /// What the disks are shown for.
+    page: std::cell::Cell<Page>,
     list: gtk4::Box,
     texts: Rc<Texts>,
     on_pick: OnPick,
@@ -341,6 +343,7 @@ impl DiskPage {
         Rc::new(DiskPage {
             root,
             host: std::cell::RefCell::new(None),
+            page: std::cell::Cell::new(Page::FullSystem),
             list,
             texts,
             on_pick,
@@ -387,6 +390,7 @@ impl DiskPage {
     /// Draws `cards` (from [`alp_screen::disk_cards::cards`] or
     /// [`alp_screen::disk_cards::cards_for`]) for `page`.
     pub fn show_cards(self: &Rc<Self>, cards: Cards, page: Page) {
+        self.page.set(page);
         while let Some(c) = self.list.first_child() {
             self.list.remove(&c);
         }
@@ -793,6 +797,8 @@ impl DiskPage {
             return;
         };
         w.icon = icon;
+        // ALP-OS goes only on the disk of the first step.
+        w.whole_disk = self.page.get() != Page::FullSystem;
         let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
         let me = self.clone();
         let disk = disk.to_string();

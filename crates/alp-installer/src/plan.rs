@@ -605,6 +605,7 @@ mod tests {
             json,
             &Context {
                 delete_os: None,
+                destroy_archive: None,
                 boot_disk: boot,
                 limits: limits(),
             },
@@ -871,6 +872,7 @@ mod tests {
             HOME,
             &Context {
                 delete_os: Some("nvme0n1"),
+                destroy_archive: None,
                 boot_disk: Some("sdc"),
                 limits: limits(),
             },
@@ -888,6 +890,7 @@ mod tests {
             HOME,
             &Context {
                 delete_os: Some("sdb"),
+                destroy_archive: None,
                 boot_disk: Some("sdc"),
                 limits: limits(),
             },

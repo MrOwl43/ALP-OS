@@ -30,6 +30,15 @@ something is found on it, and none if it holds no files.
 5. The Microsoft reserved partition alone no longer means Windows when the disk has no EFI
    system or recovery partition and every other partition was looked at and holds no system.
    Then the reserved partition is not listed as contents.
+   **A disk plugged in from outside (field report 0.3.3):** an EFI system or recovery partition
+   alone is no Windows either (they stay behind when Windows is erased, and a Mac makes an EFI
+   partition on every disk). If every partition was looked at and none holds a system, the disk
+   has none; exFAT that could not be looked at counts as files, never as a system. Files left in
+   the small partitions still get the file warnings. A disk inside the computer keeps the
+   stricter rule: its EFI partition may start the Windows on another disk.
+   And a disk plugged in from outside that does hold (or may hold) Windows or macOS is no longer
+   greyed on the archive page: it is offered with "Delete Windows and use" and the whole delete
+   wizard (popup, STOP, LAST CHANCE), in a full install and in Live (owner 2026-12-24).
 6. Every doubt goes the safe way: a look that fails or times out counts as files, and keeps a
    disk with the reserved partition a Windows disk. alpd refuses `install/disks` while an
    install runs.
@@ -40,3 +49,10 @@ something is found on it, and none if it holds no files.
 - A copy of `C:\` on a data disk (with `Windows\System32`) is treated as Windows and blocked.
 - Open, on real hardware: ntfs3 read-only mount of a hibernated or dirty volume; that ntfs3
   hides `$MFT` and the other system files at the top (`showmeta` off).
+
+## Update 2026-12-24: destroying an old archive in setup
+
+Owner report 0.3.3: a disk with an old ALP-Archive could only be restored in setup, never used again. The archive step of
+Full install and of Live now offers "Destroy ALP-Archive" beside "Restore", with the same three warnings as deleting
+Windows. The installer refuses such a disk unless its own name comes with `--destroy-archive`, so a plan that picks it by
+mistake stops. Portable and Restore do not offer it.

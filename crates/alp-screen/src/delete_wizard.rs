@@ -93,10 +93,11 @@ pub struct Wizard {
     /// The disk's name as the list shows it ("WD Elements", "Internal
     /// disk (512 GB)").
     pub disk: String,
-    /// Settings > Disks (owner 2026-12-21, demo 0.28): the popup says the
-    /// operating system is deleted "from this hard disk", not "to install
-    /// ALP-OS here".
-    pub from_settings: bool,
+    /// The disk is not deleted to install ALP-OS on it (Settings > Disks,
+    /// owner 2026-12-21, demo 0.28; a disk for the archive): the popup says
+    /// the operating system is deleted "from this hard disk", not "to
+    /// install ALP-OS here", and STOP says "everything on" the disk.
+    pub whole_disk: bool,
     /// The disk's picture (`alp:<id>`), by its kind.
     pub icon: &'static str,
 }
@@ -122,7 +123,7 @@ impl Wizard {
             not_my_backup: false,
             loss: Loss::from_offer(action),
             disk: disk.to_string(),
-            from_settings: false,
+            whole_disk: false,
             icon: "alp:hdd",
         })
     }
@@ -151,7 +152,7 @@ impl Wizard {
         let action = serde_json::json!({"do": "delete", "loss": loss,
             "confirm": ["popup", "stop", "last_chance"]});
         let mut w = Wizard::from_offer(&action, disk)?;
-        w.from_settings = true;
+        w.whole_disk = true;
         Some(w)
     }
 
@@ -162,7 +163,7 @@ impl Wizard {
             "confirm": ["popup", "stop", "last_chance"]});
         let mut w = Wizard::from_offer(&action, "").unwrap_or_else(|| unreachable!());
         w.loss = Loss::PhotoTrash(count);
-        w.from_settings = true;
+        w.whole_disk = true;
         w.icon = "alp:trash";
         w
     }
@@ -235,7 +236,7 @@ impl Wizard {
     /// page makes the disk name bold).
     pub fn what(&self) -> String {
         match &self.loss {
-            Loss::Os(_) if self.from_settings => format!("everything on {}", self.disk),
+            Loss::Os(_) if self.whole_disk => format!("everything on {}", self.disk),
             Loss::Os(os) => format!("{os} from {}", self.disk),
             Loss::Files => format!("all files on {}", self.disk),
             Loss::OldArchive => format!("the old ALP-Archive on {}", self.disk),
@@ -249,7 +250,7 @@ impl Wizard {
     pub fn what_marked(&self) -> String {
         let disk = self.disk.replace('*', " ");
         match &self.loss {
-            Loss::Os(_) if self.from_settings => format!("*everything* on *{disk}*"),
+            Loss::Os(_) if self.whole_disk => format!("*everything* on *{disk}*"),
             Loss::Os(os) => format!("*{os}* from *{disk}*"),
             Loss::Files => format!("*all files* on *{disk}*"),
             Loss::OldArchive => format!("*the old ALP-Archive* on *{disk}*"),
@@ -265,7 +266,7 @@ impl Wizard {
         match &self.loss {
             Loss::Os(os) => (
                 format!("{} found on this hard disk", os.to_uppercase()),
-                if self.from_settings {
+                if self.whole_disk {
                     format!(
                         "You are about to delete the *{os}* operating system from this hard disk. This cannot be undone."
                     )

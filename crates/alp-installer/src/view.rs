@@ -123,6 +123,16 @@ fn offer_json(o: &disk_rules::Offer) -> Value {
 fn offers(a: &Assessed, ctx: &Context) -> Option<Value> {
     use disk_rules::{Mode, Step, offer};
     let f = disk_rules::facts(a, ctx)?;
+    // Destroying an old archive is offered only when the installer would
+    // then take the disk (as for Windows in `facts`).
+    let destroys = alp_hw::inspect::blockdev::usable_if_archive_destroyed(&a.disk, ctx);
+    let offer = |m, s, f| {
+        let mut o = offer(m, s, f);
+        if let disk_rules::Offer::Pick { actions, .. } = &mut o {
+            actions.retain(|a| destroys || !matches!(a, disk_rules::Action::DestroyArchive { .. }));
+        }
+        o
+    };
     Some(json!({
         "full_system": offer_json(&offer(Mode::Full, Step::SystemDisk, f)),
         "full_archive": offer_json(&offer(Mode::Full, Step::ArchiveDisk, f)),
@@ -286,6 +296,7 @@ mod tests {
     fn ctx() -> Context<'static> {
         Context {
             delete_os: None,
+            destroy_archive: None,
             boot_disk: Some("sdc"),
             limits: Limits {
                 system_and_data_bytes: 64 * GB,

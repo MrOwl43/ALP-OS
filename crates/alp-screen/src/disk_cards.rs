@@ -285,14 +285,10 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
     out
 }
 
-/// Actions the installer cannot carry out yet: left out of the real setup
-/// (alp-installer has no way to wipe an old archive; it only opens one).
-const NOT_YET: &[&str] = &["destroy"];
-
 /// The cards of an archive page in the real setup: the disk chosen for
 /// ALP-OS in step 1 is greyed ("already chosen for ALP-OS"; alp-installer
 /// lists the disks before step 1, so it cannot say so itself), and
-/// actions the installer cannot do yet ([`NOT_YET`]) are left out.
+/// actions the installer would refuse are left out.
 pub fn cards_for(disks: &[Disk], page: Page, system: Option<&str>) -> Cards {
     let mut list = disks.to_vec();
     if page != Page::FullSystem {
@@ -307,10 +303,8 @@ pub fn cards_for(disks: &[Disk], page: Page, system: Option<&str>) -> Cards {
     let by_name = |n: &str| list.iter().find(|d| d.name == n);
     for c in out.old_archives.iter_mut().chain(out.disks.iter_mut()) {
         let d = by_name(&c.disk);
-        c.buttons.retain(|b| {
-            !NOT_YET.iter().any(|n| b.action["do"] == *n)
-                && d.is_some_and(|d| installer_takes(d, page, &b.action))
-        });
+        c.buttons
+            .retain(|b| d.is_some_and(|d| installer_takes(d, page, &b.action)));
     }
     // A card left without a button is greyed with the scan's reason.
     let (keep, gone): (Vec<Card>, Vec<Card>) =
@@ -338,7 +332,7 @@ fn installer_takes(d: &Disk, page: Page, action: &Value) -> bool {
         action["do"] == "delete" && matches!(action["loss"].as_str(), Some("windows" | "macos"));
     match (page, action["do"].as_str()) {
         (Page::FullSystem, Some("use" | "delete")) => d.can_be_system || os_delete,
-        (_, Some("restore")) => d.reopenable,
+        (_, Some("restore" | "destroy")) => d.reopenable,
         (_, Some("use" | "delete")) => d.can_be_data || os_delete,
         _ => true,
     }
@@ -410,6 +404,9 @@ pub struct Picked {
     /// the wizard (`delete_os`; alp-installer refuses it for any other
     /// disk or page).
     pub delete_os: Option<String>,
+    /// The disk whose old ALP-Archive the person confirmed destroying in
+    /// the wizard; the new archive is made on it.
+    pub destroy: Option<String>,
 }
 
 /// The pick of `action` on `disk` (after the delete wizard, for a red
@@ -417,7 +414,11 @@ pub struct Picked {
 pub fn picked(page: Page, disk: &str, action: &Value) -> Option<Picked> {
     let d = Some(disk.to_string());
     let os = matches!(action["loss"].as_str(), Some("windows" | "macos"));
-    let delete_os = (action["do"] == "delete" && os).then(|| disk.to_string());
+    // A full install's archive disk with a system on it is always one plugged
+    // in from outside; alp-installer takes it like any disk with files and
+    // keeps `--delete-os` for the disk ALP-OS goes on.
+    let delete_os =
+        (action["do"] == "delete" && os && page != Page::FullArchive).then(|| disk.to_string());
     Some(match (page, action["do"].as_str()?) {
         (Page::FullSystem, "use" | "delete") => Picked {
             system: d,
@@ -427,6 +428,11 @@ pub fn picked(page: Page, disk: &str, action: &Value) -> Option<Picked> {
         (Page::FullArchive | Page::LiveArchive, "use" | "delete") => Picked {
             data: d,
             delete_os,
+            ..Picked::default()
+        },
+        (Page::FullArchive | Page::LiveArchive, "destroy") => Picked {
+            data: d.clone(),
+            destroy: d,
             ..Picked::default()
         },
         (Page::FullArchive | Page::LiveArchive | Page::Restore, "restore") => Picked {
@@ -508,10 +514,7 @@ pub fn stick_cards(disks: &[Disk], way: StickWay) -> Cards {
         if d.offers.is_null() || d.hidden(key) || d.locked_why(key).is_some() {
             continue;
         }
-        // An archive on two disks: either of its cards opens both.
-        let why = if d.reopenable {
-            None
-        } else {
+        let why = {
             match way {
                 StickWay::Live if d.internal != Some(false) => Some(LIVE_INTERNAL),
                 StickWay::Internal if !inside(d) => Some(C_EXTERNAL),
@@ -521,7 +524,15 @@ pub fn stick_cards(disks: &[Disk], way: StickWay) -> Cards {
                 _ => None,
             }
         };
-        if let Some(why) = why {
+        if d.reopenable {
+            // An archive on two disks: either of its cards opens both. But
+            // it is destroyed only where this way may make the new one.
+            if why.is_some()
+                && let Some(a) = d.offers[key]["actions"].as_array_mut()
+            {
+                a.retain(|a| a["do"] != "destroy");
+            }
+        } else if let Some(why) = why {
             d.offers[key] = serde_json::json!({"show": "locked", "why": why});
         }
     }
@@ -582,6 +593,9 @@ pub struct StickPick {
     /// Windows or macOS on it, deleting confirmed in the wizard
     /// (alp-installer's `--delete-os`).
     pub delete_os: bool,
+    /// An old ALP-Archive on it, destroying confirmed in the wizard
+    /// (`--destroy-archive`).
+    pub destroy: bool,
     /// A disk inside the computer (scenario C).
     pub internal: bool,
     /// A restore of an encrypted old archive (ADR 0041): the stick's index
@@ -709,6 +723,7 @@ pub fn stick_pick(disks: &[Disk], way: StickWay, disk: &str, action: &Value) -> 
         title: card.title.clone(),
         reopen,
         delete_os: p.delete_os.is_some(),
+        destroy: p.destroy.is_some(),
         internal: d.internal == Some(true),
         encrypted: reopen && d.old_encrypted,
         second: None,
@@ -742,6 +757,9 @@ pub fn stick_plan_body(p: &StickPick) -> Value {
         if p.delete_os {
             v["delete_os"] = serde_json::json!(disk);
         }
+        if p.destroy {
+            v["destroy_archive"] = serde_json::json!(disk);
+        }
     }
     v
 }
@@ -757,10 +775,26 @@ pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Op
         return crate::model::install::reopen_starts_unasked(plan, &p.old_names())
             .then(|| p.clone());
     }
+    // The archive that was confirmed, not another disk in its place.
+    if p.destroy
+        && !plan
+            .erases
+            .iter()
+            .any(|(n, _, _, c)| *n == p.disk.disk && crate::model::install::is_old_archive(c))
+    {
+        return None;
+    }
     if p.second.is_some() {
         // Both exactly as the cards showed them; the second one is empty.
-        return crate::model::install::plan_starts_unasked(plan, &p.disks(), p.all_space)
-            .then(|| p.clone());
+        // What a confirmed delete takes is named only by the plan (below).
+        let mut out = p.clone();
+        if (p.delete_os || p.destroy)
+            && let Some((.., c)) = plan.erases.iter().find(|(n, ..)| *n == p.disk.disk)
+        {
+            out.disk.contents = c.clone();
+        }
+        return crate::model::install::plan_starts_unasked(plan, &out.disks(), p.all_space)
+            .then_some(out);
     }
     let d = &p.disk;
     let [(name, _, _, contents)] = plan.erases.as_slice() else {
@@ -777,7 +811,7 @@ pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Op
         && plan.reopen.is_empty();
     // Without a confirmed delete the disk list's contents must already be
     // the plan's (nothing new appeared on the disk since).
-    if !same || (!p.delete_os && *contents != d.contents) {
+    if !same || (!p.delete_os && !p.destroy && *contents != d.contents) {
         return None;
     }
     let mut out = p.clone();
@@ -971,12 +1005,15 @@ mod tests {
     }
 
     #[test]
-    fn real_setup_greys_the_system_disk_and_leaves_out_destroy() {
+    fn real_setup_greys_the_system_disk_and_offers_restore_and_destroy() {
         let c = cards_for(&home(), Page::FullArchive, Some("sda"));
         let sda = c.locked.iter().find(|c| c.disk == "sda").unwrap();
         assert_eq!(sda.locked.as_deref(), Some("chosen_for_system"));
         assert!(c.disks.iter().all(|c| c.disk != "sda"));
-        assert_eq!(labels(&c.old_archives[0]), ["Restore ALP-Archive"]);
+        assert_eq!(
+            labels(&c.old_archives[0]),
+            ["Restore ALP-Archive", "Destroy ALP-Archive"]
+        );
         // Step 1 itself is unchanged.
         assert_eq!(
             cards_for(&home(), Page::FullSystem, Some("sda")),
@@ -1015,11 +1052,19 @@ mod tests {
         let files = json!({"do": "delete", "loss": "files", "confirm": wiz});
         let p = picked(Page::FullArchive, "sdb", &files).unwrap();
         assert_eq!((p.data.as_deref(), p.delete_os), (Some("sdb"), None));
+        let p = picked(Page::FullArchive, "sdb", &win).unwrap();
+        assert_eq!((p.data.as_deref(), p.delete_os), (Some("sdb"), None));
         let p = picked(Page::LiveArchive, "nvme0n1", &win).unwrap();
         assert_eq!(p.delete_os.as_deref(), Some("nvme0n1"));
         let p = picked(Page::FullArchive, "sdd", &json!({"do": "restore"})).unwrap();
         assert_eq!((p.reopen.as_deref(), p.data), (Some("sdd"), None));
-        assert!(picked(Page::FullArchive, "sdd", &json!({"do": "destroy"})).is_none());
+        // Destroying: the new archive is made on that very disk.
+        let p = picked(Page::FullArchive, "sdd", &json!({"do": "destroy"})).unwrap();
+        assert_eq!((p.data.as_deref(), p.reopen), (Some("sdd"), None));
+        assert_eq!(p.destroy.as_deref(), Some("sdd"));
+        for page in [Page::FullSystem, Page::Restore, Page::Portable] {
+            assert!(picked(page, "sdd", &json!({"do": "destroy"})).is_none());
+        }
         assert!(picked(Page::Portable, "sdb", &json!({"do": "folder"})).is_none());
         assert!(picked(Page::FullSystem, "sdd", &json!({"do": "restore"})).is_none());
     }
@@ -1040,7 +1085,8 @@ mod tests {
                 "confirm": ["popup", "stop", "last_chance"]}]});
         d[2].can_be_data = true;
         d[4].offers["live_archive"] = json!({"show": "pick", "group": "old_archives",
-            "actions": [{"do": "restore"}]});
+            "actions": [{"do": "restore"}, {"do": "destroy",
+                "confirm": ["popup", "stop", "last_chance"]}]});
         d[4].old_encrypted = old_encrypted;
         d
     }
@@ -1305,6 +1351,18 @@ mod tests {
         let (m, b) = (e.disk.model.clone(), e.disk.size_bytes);
         assert!(stick_plan_check(&e, &erase("sda", &m, b)).is_none());
         assert!(stick_plan_body(&e).get("delete_os").is_none());
+        // Destroying: only while the plan still finds an old archive there.
+        let destroy = json!({"do": "destroy", "confirm": ["popup", "stop", "last_chance"]});
+        let x = stick_pick(&d, StickWay::Live, "sdd", &destroy).unwrap();
+        assert_eq!(stick_plan_body(&x)["destroy_archive"], "sdd");
+        let found = |what: &str| {
+            plan(
+                &json!({"erases": [{"name": "sdd", "model": x.disk.model, "size": "1 TB",
+                "size_bytes": x.disk.size_bytes, "contents": [what]}], "confirm_token": "ab"}),
+            )
+        };
+        assert!(stick_plan_check(&x, &found("an old ALP-Archive")).is_some());
+        assert!(stick_plan_check(&x, &found("exfat \"Photos\" (1 TB)")).is_none());
         // A restore: nothing erased, that disk reopened.
         let r = stick_pick(&d, StickWay::Restore, "sdd", &json!({"do": "restore"})).unwrap();
         assert_eq!(stick_plan_body(&r)["reopen"], json!(["sdd"]));

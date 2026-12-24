@@ -547,13 +547,18 @@ fn system_by_fstype(fstype: &str) -> Option<System> {
 
 /// The systems one partition shows, given facts about its disk.
 /// `windows_disk`: the disk looks like Windows' own (see [`find_system`]).
-fn partition_systems(p: &Partition, windows_disk: bool, out: &mut Vec<System>) {
+/// `leftovers`: only boot leftovers and files are on the disk
+/// ([`no_system_inside`]).
+fn partition_systems(p: &Partition, windows_disk: bool, leftovers: bool, out: &mut Vec<System>) {
     let g = gpt(p);
     let m = mbr(p);
     if p.label == "alp-state" || (in_list(g, LINUX_SYSTEM) && p.label.starts_with("alp-os_")) {
         out.push(System::AlpOs);
     }
-    if in_list(g, &[WIN_RECOVERY]) || m == Some(0x27) || (windows_disk && g == Some(MS_RESERVED)) {
+    if (in_list(g, &[WIN_RECOVERY]) && !leftovers)
+        || m == Some(0x27)
+        || (windows_disk && g == Some(MS_RESERVED))
+    {
         out.push(System::Windows);
     }
     match p.look {
@@ -588,10 +593,10 @@ fn partition_systems(p: &Partition, windows_disk: bool, out: &mut Vec<System>) {
         p.fs_label.to_ascii_lowercase().as_str(),
         "boot" | "bootfs" | "system-boot" | "efi"
     );
-    if g == Some(ESP)
+    if (g == Some(ESP) && !leftovers)
         || matches!(m, Some(0xef | 0xde | 0x12))
         || p.boot_flag
-        || (p.fstype == "vfat" && boot_name)
+        || (p.fstype == "vfat" && boot_name && !(g == Some(ESP) && leftovers))
     {
         out.push(System::Unknown);
     }
@@ -663,7 +668,9 @@ pub fn reopenable_encrypted(d: &Disk) -> bool {
 
 /// The most specific operating system on the disk, if any (plan (b)).
 pub fn find_system(d: &Disk) -> Option<System> {
-    let windows_disk = !windows_data_disk(d)
+    let leftovers = no_system_inside(d);
+    let windows_disk = !leftovers
+        && !windows_data_disk(d)
         && d.partitions
             .iter()
             .any(|p| in_list(gpt(p), &[ESP, MS_RESERVED, WIN_RECOVERY]));
@@ -672,7 +679,7 @@ pub fn find_system(d: &Disk) -> Option<System> {
         found.push(s);
     }
     for p in &d.partitions {
-        partition_systems(p, windows_disk, &mut found);
+        partition_systems(p, windows_disk, leftovers, &mut found);
     }
     found.into_iter().min()
 }
@@ -693,6 +700,26 @@ pub fn windows_data_disk(d: &Disk) -> bool {
             .partitions
             .iter()
             .any(|p| in_list(gpt(p), &[ESP, WIN_RECOVERY]))
+}
+
+/// A disk plugged in from outside that was looked at whole and holds no
+/// operating system (field report 0.3.3): GPT, and every partition was
+/// looked at read-only without finding one, or is Windows' reserved
+/// partition (which has no file system), or is exFAT that could not be
+/// looked at (no system starts from exFAT; it counts as files). An EFI system or recovery
+/// partition left from an erased Windows, or made by a Mac on every disk
+/// it formats, is then no system by itself; the files in it still count
+/// as files. A disk inside the computer keeps the stricter rule: its EFI
+/// system partition may start the Windows on another disk.
+pub fn no_system_inside(d: &Disk) -> bool {
+    d.table == "gpt"
+        && !d.is_internal()
+        && !d.partitions.is_empty()
+        && d.partitions.iter().all(|p| {
+            gpt(p) == Some(MS_RESERVED)
+                || p.looked_clean()
+                || (p.fstype == "exfat" && p.look.is_none())
+        })
 }
 
 fn is_group_member(p: &Partition) -> bool {
@@ -743,6 +770,11 @@ pub struct Context<'a> {
     /// after the same warnings as any other system; every other such disk
     /// stays refused.
     pub delete_os: Option<&'a str>,
+    /// The one disk with an old ALP-Archive that the person confirmed
+    /// destroying in the same wizard (`alp-installer --destroy-archive`).
+    /// Only a disk that is nothing but an old archive ([`reopenable`])
+    /// becomes usable; every other archive disk stays refused.
+    pub destroy_archive: Option<&'a str>,
 }
 
 /// What a usable disk can be used for.
@@ -939,7 +971,7 @@ fn contents(d: &Disk) -> Contents {
     };
     // Left out: partitions looked at and found empty, and Windows'
     // reserved partition of a disk it formatted for files only.
-    let data_only = windows_data_disk(d);
+    let data_only = windows_data_disk(d) || no_system_inside(d);
     let mut v: Vec<String> = d
         .partitions
         .iter()
@@ -985,6 +1017,7 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
         return no(Reason::ReadOnly);
     }
     let unfinished = unfinished_install(d) || unfinished_archive(d);
+    let destroy = ctx.destroy_archive == Some(d.name.as_str()) && reopenable(d);
     // Owner 2026-12-12 (tests on real computers): a disk with some other
     // operating system may be erased after the warning screens; Windows or
     // macOS on the computer's own disk is not touched by first setup, and
@@ -1011,10 +1044,12 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     if is_group_fstype(&d.fstype) || d.partitions.iter().any(is_group_member) {
         return no(Reason::DiskGroup);
     }
-    if !unfinished && d.partitions.iter().any(|p| p.label == "alp-data") {
+    if !unfinished && !destroy && d.partitions.iter().any(|p| p.label == "alp-data") {
         return no(Reason::AlpArchive);
     }
-    if d.fstype == "crypto_LUKS" || d.partitions.iter().any(|p| p.fstype == "crypto_LUKS") {
+    if !destroy
+        && (d.fstype == "crypto_LUKS" || d.partitions.iter().any(|p| p.fstype == "crypto_LUKS"))
+    {
         return no(Reason::Encrypted);
     }
     let lim = ctx.limits;
@@ -1046,7 +1081,9 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     }
     Verdict::Usable {
         roles,
-        contents: if unfinished_archive(d) {
+        contents: if destroy {
+            Contents::Files(vec!["an old ALP-Archive".into()])
+        } else if unfinished_archive(d) {
             Contents::Files(vec!["an unfinished ALP-OS photos disk".into()])
         } else if unfinished {
             Contents::Files(vec!["an unfinished ALP-OS install".into()])
@@ -1075,6 +1112,17 @@ pub fn usable_if_os_deleted(d: &Disk, ctx: &Context) -> bool {
         ..*ctx
     };
     matches!(verdict(d, &ctx, true), Verdict::Usable { .. })
+}
+
+/// Would this old archive disk be usable once the person confirms
+/// destroying the archive in the wizard? (As [`usable_if_os_deleted`].)
+pub fn usable_if_archive_destroyed(d: &Disk, ctx: &Context) -> bool {
+    let c = Context {
+        destroy_archive: Some(d.name.as_str()),
+        ..*ctx
+    };
+    matches!(verdict(d, &c, ctx.boot_disk.is_some()),
+        Verdict::Usable { roles, .. } if roles.contains(&Role::Data))
 }
 
 /// A verdict for every disk (plan (a)), in the order given.
@@ -1174,6 +1222,7 @@ mod tests {
     fn ctx(boot: Option<&str>) -> Context<'_> {
         Context {
             delete_os: None,
+            destroy_archive: None,
             boot_disk: boot,
             limits: Limits {
                 system_and_data_bytes: 64 * GB,
@@ -1397,6 +1446,142 @@ mod tests {
             reason_of(&l, "nvme1n1"),
             Reason::HoldsSystem(System::Windows)
         );
+    }
+
+    /// Field report 0.3.3: a USB disk whose Windows was erased. Its EFI
+    /// system, reserved and recovery partitions are still there; `looks`
+    /// is what the EFI, data and recovery partitions hold.
+    fn old_windows_usb(tran: &str, looks: [Option<Look>; 3]) -> Vec<Assessed> {
+        let part = |n: u32, size: u64, ty: &str, fs: Option<&str>| {
+            serde_json::json!({"name": format!("sdb{n}"), "type": "part", "size": size,
+                "tran": null, "rm": false, "hotplug": true, "rota": false, "ro": false,
+                "pttype": "gpt", "parttype": ty, "partlabel": null, "partflags": null,
+                "fstype": fs, "label": null, "mountpoints": [null]})
+        };
+        let mut j = serde_json::json!({"blockdevices": [{"name": "sdb", "type": "disk",
+        "size": 512_110_190_592u64, "model": "SSD", "tran": tran, "rm": false,
+        "hotplug": true, "rota": false, "ro": false, "pttype": "gpt", "parttype": null,
+        "partlabel": null, "partflags": null, "fstype": null, "label": null,
+        "mountpoints": [null], "children": [
+            part(1, 104_857_600, "c12a7328-f81f-11d2-ba4b-00a0c93ec93b", Some("vfat")),
+            // A stale signature in the reserved partition changes nothing.
+            part(2, 16_777_216, "e3c9e316-0b5c-4db8-817d-f92df00215ae", Some("ntfs")),
+            part(3, 511_000_000_000, "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7", Some("ntfs")),
+            part(4, 600_000_000, "de94bba4-06d1-4d40-a16a-bfd50179d6ac", Some("ntfs")),
+        ]}, {"name": "sdz", "type": "disk", "size": 32_000_000_000u64, "model": "Stick",
+            "tran": "usb", "rm": true, "hotplug": true, "rota": false, "ro": false}]});
+        // macOS and many tools name the start partition so.
+        j["blockdevices"][0]["children"][0]["label"] = "EFI".into();
+        discover_looked(
+            &j.to_string(),
+            &ctx(Some("sdz")),
+            &mut |_| None,
+            &mut |p| match p.name.as_str() {
+                "sdb1" => looks[0],
+                "sdb3" => looks[1],
+                "sdb4" => looks[2],
+                _ => None,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_erased_windows_on_a_usb_disk_is_no_system() {
+        use Look::*;
+        // Nothing on it at all: used without warnings.
+        let l = old_windows_usb("usb", [Some(Empty); 3]);
+        assert_eq!(find_system(&l[0].disk), None);
+        assert_eq!(usable(&l, "sdb").1, Contents::Empty);
+        // Start-up and recovery files left: files, no operating system.
+        let l = old_windows_usb("usb", [Some(Files), Some(Empty), Some(Files)]);
+        assert_eq!(find_system(&l[0].disk), None);
+        let Contents::Files(v) = usable(&l, "sdb").1 else {
+            panic!("files must warn")
+        };
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v.iter().all(|x| !x.contains("operating system")), "{v:?}");
+    }
+
+    /// A USB disk with an old archive (`fs`: `btrfs`, or `crypto_LUKS`).
+    fn old_archive_usb(fs: &str, destroy: Option<&str>, label: &str) -> Vec<Assessed> {
+        let j = serde_json::json!({"blockdevices": [{"name": "sdb", "type": "disk",
+        "size": 62 * GB, "model": "Old", "tran": "usb", "rm": true, "hotplug": true,
+        "pttype": "gpt", "children": [{"name": "sdb1", "type": "part", "size": 61 * GB,
+            "pttype": "gpt", "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+            "partlabel": "alp-data", "fstype": fs, "label": label, "mountpoints": [null]}]},
+        {"name": "sdz", "type": "disk", "size": 32 * GB, "model": "Stick", "tran": "usb"}]});
+        let c = Context {
+            destroy_archive: destroy,
+            ..ctx(Some("sdz"))
+        };
+        discover_looked(&j.to_string(), &c, &mut |_| None, &mut |_| None).unwrap()
+    }
+
+    #[test]
+    fn an_old_archive_is_usable_only_when_its_own_destroy_was_confirmed() {
+        for fs in ["btrfs", "crypto_LUKS"] {
+            for no in [None, Some("sdz"), Some("sda")] {
+                let l = old_archive_usb(fs, no, "alp-pool");
+                assert_eq!(reason_of(&l, "sdb"), Reason::AlpArchive, "{fs} {no:?}");
+                assert!(usable_if_archive_destroyed(&l[0].disk, &ctx(Some("sdz"))));
+            }
+            let l = old_archive_usb(fs, Some("sdb"), "alp-pool");
+            let (roles, contents) = usable(&l, "sdb");
+            assert!(roles.contains(&Role::Data));
+            assert_eq!(
+                contents,
+                Contents::Files(vec!["an old ALP-Archive".into()]),
+                "always named and warned about"
+            );
+            // Not a whole old archive: stays refused.
+            let l = old_archive_usb(fs, Some("sdb"), "other");
+            assert_eq!(reason_of(&l, "sdb"), Reason::AlpArchive);
+        }
+    }
+
+    #[test]
+    fn an_exfat_partition_never_makes_a_usb_disk_windows() {
+        let part = |n: u32, ty: &str, fs: Option<&str>| {
+            serde_json::json!({"name": format!("sdb{n}"), "type": "part", "size": 500 * GB,
+                "pttype": "gpt", "parttype": ty, "fstype": fs, "mountpoints": [null]})
+        };
+        let j = serde_json::json!({"blockdevices": [{"name": "sdb", "type": "disk",
+        "size": 512 * GB, "model": "SSD", "tran": "usb", "hotplug": true, "pttype": "gpt",
+        "children": [
+            part(1, "e3c9e316-0b5c-4db8-817d-f92df00215ae", None),
+            part(2, "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7", Some("exfat")),
+        ]}, {"name": "sdz", "type": "disk", "size": 32 * GB, "model": "Stick", "tran": "usb"}]});
+        for (look, files) in [(Some(Look::Empty), false), (None, true)] {
+            let l = discover_looked(
+                &j.to_string(),
+                &ctx(Some("sdz")),
+                &mut |_| None,
+                &mut |_| look,
+            )
+            .unwrap();
+            assert_eq!(find_system(&l[0].disk), None, "{look:?}");
+            assert_eq!(usable(&l, "sdb").1.will_erase_files(), files, "{look:?}");
+        }
+    }
+
+    #[test]
+    fn a_usb_disk_stays_windows_when_it_is_or_may_be() {
+        use Look::*;
+        for looks in [
+            [Some(Files), Some(Windows), Some(Files)],
+            // Could not look inside one of them.
+            [Some(Files), None, Some(Files)],
+            [None, Some(Empty), Some(Empty)],
+            [Some(Files), Some(Empty), None],
+        ] {
+            let l = old_windows_usb("usb", looks);
+            assert_eq!(find_system(&l[0].disk), Some(System::Windows), "{looks:?}");
+            assert!(usable(&l, "sdb").1.will_erase_files(), "{looks:?}");
+        }
+        // Inside the computer the stricter rule stays.
+        let l = old_windows_usb("sata", [Some(Files), Some(Empty), Some(Files)]);
+        assert_eq!(reason_of(&l, "sdb"), Reason::HoldsSystem(System::Windows));
     }
 
     #[test]

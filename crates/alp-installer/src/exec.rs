@@ -102,6 +102,8 @@ pub struct ExecConfig {
     /// (`--delete-os`); the fresh discovery before writing must see it the
     /// same way the plan did.
     pub delete_os: Option<String>,
+    /// The old archive disk confirmed for destroying (`--destroy-archive`).
+    pub destroy_archive: Option<String>,
 }
 
 impl ExecConfig {
@@ -121,6 +123,7 @@ impl ExecConfig {
             profile: "generic-x86_64".into(),
             confirmed_at: String::new(),
             delete_os: None,
+            destroy_archive: None,
         }
     }
 }
@@ -387,6 +390,7 @@ pub fn execute(
     let list = x.run(CODE_DISK_LIST, "lsblk", &owned(LSBLK_LIST_ARGS), None)?;
     let ctx = Context {
         delete_os: cfg.delete_os.as_deref(),
+        destroy_archive: cfg.destroy_archive.as_deref(),
         boot_disk: cfg.boot_disk.as_deref(),
         limits: cfg.limits,
     };
@@ -990,6 +994,7 @@ mod tests {
             HOME,
             &Context {
                 delete_os: None,
+                destroy_archive: None,
                 boot_disk: Some("sdc"),
                 limits: limits(),
             },
@@ -1448,6 +1453,7 @@ mod tests {
             &list,
             &Context {
                 delete_os: None,
+                destroy_archive: None,
                 boot_disk: Some("sdc"),
                 limits: limits(),
             },
@@ -1595,6 +1601,7 @@ mod tests {
     fn windows_disk_is_written_only_with_the_same_confirmation() {
         let ctx = Context {
             delete_os: Some("nvme0n1"),
+            destroy_archive: None,
             boot_disk: Some("sdc"),
             limits: limits(),
         };

@@ -474,6 +474,12 @@ pub mod install {
                 .all(|(name, ..)| disks.iter().any(|e| e.disk == *name))
     }
 
+    /// The plan's words for a disk that holds an old ALP-Archive and
+    /// nothing else (alp-hw `verdict`): what the person confirmed destroying.
+    pub fn is_old_archive(contents: &[String]) -> bool {
+        contents == ["an old ALP-Archive"]
+    }
+
     /// Demo 0.28 has no list of disks between the disk cards and the next
     /// question: "Ready to set up" names them, and only that page sends
     /// them. The list is left out only when the person has already said yes
@@ -492,7 +498,10 @@ pub mod install {
                     d.name == *name
                         && d.size_bytes > 0
                         && (d.contents == *contents
-                            || (!d.usable && d.contents.is_empty() && confirmed.contains(name)))
+                            || (!d.usable
+                                && d.contents.is_empty()
+                                && confirmed.contains(name)
+                                && (!d.reopenable || is_old_archive(contents))))
                         && p.erase_ids.iter().any(|(n, model, bytes)| {
                             n == name && *model == d.model && *bytes == d.size_bytes
                         })

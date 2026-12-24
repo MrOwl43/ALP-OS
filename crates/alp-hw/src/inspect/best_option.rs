@@ -327,6 +327,7 @@ mod tests {
                 data_bytes: 2_000_000_000,
             },
             delete_os: None,
+            destroy_archive: None,
         };
         let list = discover(
             include_str!("../../tests/fixtures/lsblk/windows.json"),
