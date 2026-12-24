@@ -652,8 +652,7 @@ pub fn scan(
                 }
                 continue;
             }
-            let kind = Kind::of(&text);
-            if kind == Kind::Other || !really_video(&p.source, &path) {
+            if Kind::of(&text) == Kind::Other {
                 found.left += 1;
                 continue;
             }
@@ -673,6 +672,12 @@ pub fn scan(
         }
         here.sort_by(|a, b| a.path.cmp(&b.path));
         for i in here {
+            // Only now: it opens the file, which lets go of the folder, and
+            // the image's C library (musl) then finds no other file in it.
+            if !really_video(&p.source, &i.path) {
+                found.left += 1;
+                continue;
+            }
             if known.has(&p.source, &i) {
                 found.known += 1;
                 continue;
