@@ -2671,6 +2671,27 @@ impl Live {
         }
     }
 
+    /// `POST gallery/trash/restore` `{"ids": [...]}`: the recycle bin's
+    /// Restore in Files (demo 0.38). Puts photos back from the photo
+    /// service's trash; no password, as nothing is lost by it. Every id
+    /// must look like one of the service's ids.
+    fn restore(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let list = field(&b, "ids")?
+            .as_array()
+            .ok_or_else(|| Fail::new("request.json", "\"ids\" must be a list."))?;
+        let ids: Vec<String> = list.iter().filter_map(immich::safe_id).collect();
+        if ids.len() != list.len() || ids.is_empty() || ids.len() > 1000 {
+            return Err(Fail::new("request.json", "Give 1 to 1000 ids."));
+        }
+        if !archive::is_open() {
+            return Err(not_open());
+        }
+        lock(&self.immich).at = None;
+        immich::restore_assets(&ids)?;
+        Ok(Response::json(200, &json!({"restored": ids.len()})))
+    }
+
     /// Background: the hardware check, the Wi-Fi network every 3 s and the
     /// battery every 30 s. Before
     /// alpha 0.2.2 the check ran before alpd listened, so anything slow in
@@ -3735,6 +3756,15 @@ impl Live {
                 .need_open()
                 .and_then(|()| self.not_critical())
                 .and_then(|()| self.gallery(req, true)),
+            // The recycle bin in Files (demo 0.38): what is in it, and Restore.
+            "gallery/trash/list" if get => self.need_open().and_then(|()| {
+                let items = immich::trash_list()?;
+                Ok(Response::json(200, &json!({"items": items, "days": immich::TRASH_DAYS})))
+            }),
+            "gallery/trash/restore" if post => self
+                .need_open()
+                .and_then(|()| self.not_critical())
+                .and_then(|()| self.restore(req)),
             "wifi/networks" if get => self.networks(),
             "wifi/connect" if post => self.wifi_connect(req),
             "network/settings" if get => self.net_settings(),
@@ -4278,7 +4308,9 @@ impl Live {
             | "archive/recover"
             | "gallery/delete"
             | "gallery/restart"
-            | "gallery/trash/empty" => {
+            | "gallery/trash/empty"
+            | "gallery/trash/list"
+            | "gallery/trash/restore" => {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
             "terminal/start" | "terminal/stop" if live_terminal::available() => {
@@ -9052,6 +9084,26 @@ mod tests {
         assert_eq!(r.status, 502);
     }
 
+    /// The recycle bin in Files (demo 0.38): Restore takes only the photo
+    /// service's ids, 1 to 1000, and only POST; the list only GET.
+    #[test]
+    fn the_recycle_bin_restores_only_real_ids() {
+        let l = live("bin-restore");
+        let id = "00000000-0000-4000-8000-000000000001";
+        assert_eq!(call(&l, "GET", "gallery/trash/restore", "").0, 405);
+        assert_eq!(call(&l, "POST", "gallery/trash/list", "{}").0, 405);
+        for bad in [
+            json!({}),
+            json!({"ids": []}),
+            json!({"ids": ["../../etc"]}),
+            json!({"ids": [id, 1]}),
+            json!({"ids": vec![id; 1001]}),
+        ] {
+            let (s, _) = call(&l, "POST", "gallery/trash/restore", &bad.to_string());
+            assert_eq!(s, 400, "{bad}");
+        }
+    }
+
     /// ADR 0058: nothing happens to a disk without a sign-in, the password
     /// and a confirmation of this very disk.
     #[test]
@@ -11241,6 +11293,8 @@ mod tests {
             "files/view",
             "files/play",
             "files/info",
+            "gallery/trash/list",
+            "gallery/trash/restore",
             "files/export/find",
             "files/export/start",
             "media/import/list",

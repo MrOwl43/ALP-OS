@@ -708,33 +708,20 @@ impl AdvancedUi {
     /// Demo 0.31: popup, STOP!, LAST CHANCE!, then the ALP-OS Password;
     /// the trash is emptied for good.
     fn trash_wizard(self: &Rc<Self>) {
-        let w = alp_screen::delete_wizard::Wizard::photo_trash(self.trash_count.get());
-        let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
-        let me = self.clone();
-        let page = crate::delete_page::DeletePage::new(w, self.ctx.texts.clone(), move |ok| {
-            me.ctx.back_to("advanced");
-            if !ok {
-                return;
-            }
-            let m2 = me.clone();
-            dialogs::ask_password(&me.ctx, &me.page, "trash.pw.title", move |pw| {
-                let m3 = m2.clone();
-                m2.ctx.post(
-                    "live/gallery/trash/empty",
-                    json!({"password": pw.as_str()}),
-                    move |r| match r {
-                        Ok(_) => {
-                            m3.ctx.note.say("ok", &m3.ctx.t("trash.emptied"));
-                            m3.load_trash_count();
-                        }
-                        Err(e) => m3.ctx.fail(&e),
-                    },
-                );
-            });
-        });
-        page.root.set_hexpand(true);
-        shade.append(&page.root);
-        self.ctx.show_page("trash", &shade);
+        let (me, back) = (self.clone(), self.ctx.clone());
+        empty_bin(
+            &self.ctx,
+            self.trash_count.get(),
+            self.page.clone().upcast(),
+            move || back.back_to("advanced"),
+            move |r| match r {
+                Ok(()) => {
+                    me.ctx.note.say("ok", &me.ctx.t("trash.emptied"));
+                    me.load_trash_count();
+                }
+                Err(e) => me.ctx.fail(&e),
+            },
+        );
     }
 
     /// Deleting the Secret folder: the ALP-OS Password, not the folder's
@@ -1575,4 +1562,38 @@ fn widen_buttons(w: &gtk4::Widget) {
         widen_buttons(&x);
         c = x.next_sibling();
     }
+}
+
+/// Emptying the recycle bin for good (demo 0.31; from Files too, demo
+/// 0.38): popup, STOP!, LAST CHANCE!, then the ALP-OS Password over
+/// `parent`. `back` shows the page it was asked from again; `done` gets
+/// alpd's answer.
+pub(crate) fn empty_bin(
+    ctx: &Ctx,
+    count: Option<u64>,
+    parent: gtk4::Widget,
+    back: impl Fn() + 'static,
+    done: impl Fn(Result<(), alp_screen::api::ApiError>) + 'static,
+) {
+    let w = alp_screen::delete_wizard::Wizard::photo_trash(count);
+    let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
+    let (c, done) = (ctx.clone(), Rc::new(done));
+    let page = crate::delete_page::DeletePage::new(w, ctx.texts.clone(), move |ok| {
+        back();
+        if !ok {
+            return;
+        }
+        let (c2, done) = (c.clone(), done.clone());
+        dialogs::ask_password(&c, &parent, "trash.pw.title", move |pw| {
+            let done = done.clone();
+            c2.post(
+                "live/gallery/trash/empty",
+                json!({"password": pw.as_str()}),
+                move |r| done(r.map(|_| ())),
+            );
+        });
+    });
+    page.root.set_hexpand(true);
+    shade.append(&page.root);
+    ctx.show_page("trash", &shade);
 }

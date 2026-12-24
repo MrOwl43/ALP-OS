@@ -1397,6 +1397,21 @@ Body `{ "password": "…" }`. Deletes the trash for good. Same errors.
 The gallery itself (view, scroll, search in the kiosk) is not in this
 change.
 
+### `GET /api/v1/live/gallery/trash/list` → 200 `{ "items": [...], "days": 160 }`
+
+The recycle bin in Files (demo 0.38): what is in the photo service's trash,
+newest first, at most 2000. Each item `{ id, name, kind ("photo"|"video"),
+size_bytes, device, days_left }`; `days_left` counts from the service's
+`updatedAt`. Names and devices are plain text. Errors: `423` closed index,
+`502` photo service.
+
+### `POST /api/v1/live/gallery/trash/restore` → 200 `{ "restored": 2 }`
+
+Body `{ "ids": ["<immich asset id>", …] }` (1–1000 ids, each 36 hex digits
+and dashes). Puts these back from the trash where they were; no password
+(nothing is lost). Errors: `400 request.json`, `409 archive.not_open`,
+`409 archive.critical`, `502` photo service.
+
 ### `POST /api/v1/live/archive/forget` → 200 `{}`
 
 Body `{}`. Only when `archive.state` is `missing`: this stick forgets that

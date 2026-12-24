@@ -1403,6 +1403,113 @@ pub fn empty_trash() -> Result<(), Fail> {
     })
 }
 
+/// How long the photo service keeps what is in its trash
+/// (`trash.days` in immich.json).
+pub const TRASH_DAYS: i64 = 160;
+
+/// The most the recycle bin lists at once (Files, demo 0.38).
+pub const TRASH_LIST_MAX: usize = 2000;
+
+/// What is in the family's trash, newest first, for the recycle bin in
+/// Files (demo 0.38): `{id, name, kind, size_bytes, device, days_left}`
+/// each, at most [`TRASH_LIST_MAX`]. Names and devices are text anyone
+/// could have written: the screen shows them as plain text only.
+///
+/// The search filter `trashedAt` and its `ne` test are in the v3.3.3
+/// OpenAPI file (`SearchFilter`, `DateFilterNullable`). The answer has no
+/// time of deletion, so `days_left` counts from `updatedAt`, which moving
+/// to the trash sets. VERIFY on a real server that the search lists
+/// trashed photos with this filter and that `updatedAt` is the time of
+/// deletion.
+pub fn trash_list() -> Result<Vec<Value>, Fail> {
+    let today = days_now();
+    as_family(|auth| {
+        let mut out = Vec::new();
+        let mut cursor = Value::Null;
+        while out.len() < TRASH_LIST_MAX {
+            let mut q = json!({"filter": {"trashedAt": {"ne": null}}, "size": 250,
+                "withExif": true, "orderBy": {"field": "fileCreatedAt", "direction": "desc"}});
+            if !cursor.is_null() {
+                q["cursor"] = cursor.take();
+            }
+            let r = call("POST", "/search/metadata", auth, Some(&q))?;
+            let v = r
+                .json()
+                .filter(|_| r.status == 200)
+                .ok_or_else(|| failed(format!("no trash list (answer {})", r.status)))?;
+            let items = v["assets"]["items"].as_array().cloned().unwrap_or_default();
+            out.extend(items.iter().filter_map(|a| trashed(a, today)));
+            cursor = v["assets"]["nextCursor"].clone();
+            if cursor.is_null() || items.is_empty() {
+                break;
+            }
+        }
+        out.truncate(TRASH_LIST_MAX);
+        Ok(out)
+    })
+}
+
+/// One line of [`trash_list`]; `None` for what is not in the trash or is
+/// the moving half of a live photo (restored with its photo).
+fn trashed(a: &Value, today: i64) -> Option<Value> {
+    if a["isTrashed"] != true || a["visibility"] == "hidden" {
+        return None;
+    }
+    let id = safe_id(&a["id"])?;
+    let e = &a["exifInfo"];
+    let since = a["updatedAt"].as_str().and_then(day_number).unwrap_or(today);
+    Some(json!({
+        "id": id,
+        "name": a["originalFileName"].as_str().unwrap_or("?"),
+        "kind": if a["type"] == "VIDEO" { "video" } else { "photo" },
+        "size_bytes": e["fileSizeInByte"].as_u64().unwrap_or(0),
+        "device": crate::layout::camera_name(e["make"].as_str(), e["model"].as_str())
+            .unwrap_or_default(),
+        "days_left": (TRASH_DAYS - (today - since)).clamp(0, TRASH_DAYS),
+    }))
+}
+
+/// Days since 1970-01-01 of an RFC 3339 time (`YYYY-MM-DD…`), the inverse
+/// of `live::utc` (days-from-civil, Howard Hinnant's public-domain
+/// algorithm).
+fn day_number(t: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+fn days_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| (d.as_secs() / 86_400) as i64)
+}
+
+/// Put the family's photos `ids` back from the trash where they were
+/// (`POST /trash/restore/assets`, `BulkIdsDto`, in the v3.3.3 OpenAPI
+/// file).
+pub fn restore_assets(ids: &[String]) -> Result<(), Fail> {
+    as_family(|auth| {
+        let r = call("POST", "/trash/restore/assets", auth, Some(&json!({"ids": ids})))?;
+        if (200..300).contains(&r.status) {
+            Ok(())
+        } else {
+            Err(failed(format!(
+                "The photo service did not restore them (answer {}).",
+                r.status
+            )))
+        }
+    })
+}
+
 /// Phones logged in and photos kept, for the status screen. `None` until
 /// the family account exists.
 pub fn family() -> Option<Family> {
@@ -2173,8 +2280,8 @@ fn imports_library(list: &Value, owner: &str) -> Option<String> {
         .and_then(|l| safe_id(&l["id"]))
 }
 
-/// An id of the photo service that may go into a path.
-fn safe_id(v: &Value) -> Option<String> {
+/// An id as the photo service writes them (36 hex digits and dashes), or `None`.
+pub fn safe_id(v: &Value) -> Option<String> {
     v.as_str()
         .filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
         .map(str::to_string)
@@ -2228,6 +2335,33 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_recycle_bin_list() {
+        use super::{TRASH_DAYS, day_number, trashed};
+        use serde_json::json;
+        assert_eq!(day_number("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(day_number("2026-12-24T10:00:00.000Z"), Some(20811));
+        assert_eq!(day_number("2024-03-01"), Some(19783));
+        assert_eq!(day_number("nonsense"), None);
+        let a = json!({"id": "00000000-0000-4000-8000-000000000001", "isTrashed": true,
+            "visibility": "timeline", "type": "VIDEO", "originalFileName": "clip.mp4",
+            "updatedAt": "2026-12-14T08:00:00.000Z",
+            "exifInfo": {"make": "Google", "model": "Pixel 9", "fileSizeInByte": 7}});
+        let v = trashed(&a, 20811).unwrap();
+        assert_eq!(v["kind"], "video");
+        assert_eq!(v["days_left"], TRASH_DAYS - 10);
+        assert_eq!(v["size_bytes"], 7);
+        let mut kept = a.clone();
+        kept["isTrashed"] = json!(false);
+        assert!(trashed(&kept, 20811).is_none());
+        let mut bad = a.clone();
+        bad["id"] = json!("../x");
+        assert!(trashed(&bad, 20811).is_none());
+        let mut old = a;
+        old["updatedAt"] = json!("2020-01-01T00:00:00Z");
+        assert_eq!(trashed(&old, 20811).unwrap()["days_left"], 0);
+    }
+
     #[test]
     fn facts_for_the_information_panel() {
         use super::facts_of;
