@@ -11,3 +11,16 @@ for m in "${with[@]}"; do
     [[ -d $kernel/kernel ]] || { echo "FAIL: NVIDIA's modules are for ${kernel##*/}, which is not this image's kernel" >&2; exit 1; }
 done
 (( ${#with[@]} == 1 )) || { echo "FAIL: NVIDIA's modules are missing or there more than once" >&2; exit 1; }
+
+# Field bug 0.3.3: the Wi-Fi driver could not be downloaded because nothing
+# had put the certificate authorities into the image. The file and every
+# program that install (crates/alp-live/src/wifidriver.rs) starts must exist.
+[[ -s $BUILDROOT/etc/ssl/certs/ca-certificates.crt ]] ||
+    { echo "FAIL: no certificate authorities in the image (ca-certificates): no download can work" >&2; exit 1; }
+for c in curl tar bzip2 sha256sum b43-fwcutter modprobe; do
+    found=
+    for d in usr/bin usr/sbin; do
+        if [[ -e $BUILDROOT/$d/$c || -L $BUILDROOT/$d/$c ]]; then found=1; fi
+    done
+    [[ -n $found ]] || { echo "FAIL: $c is missing in the image (Wi-Fi driver install)" >&2; exit 1; }
+done

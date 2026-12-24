@@ -62,6 +62,11 @@ packages=$(awk '
     on { for (i = 1; i <= NF; i++) print $i }' "$gconf")
 check "avahi-daemon is in the image" "avahi-daemon missing from Packages= in $gconf" \
     grep -qx avahi-daemon <<<"$packages"
+# Field bug 0.3.3: only "recommended" by curl and tar, so not installed by
+# themselves; every download (Wi-Fi driver, updates) stopped without them.
+for pkg in ca-certificates bzip2 b43-fwcutter; do
+    check "$pkg is in the image" "$pkg missing from Packages= in $gconf" grep -qx "$pkg" <<<"$packages"
+done
 want=$root/image/units/multi-user.target.wants/avahi-daemon.service
 check "avahi-daemon starts at boot" "avahi-daemon is not enabled ($want)" \
     is "$(readlink "$want" || true)" /usr/lib/systemd/system/avahi-daemon.service
