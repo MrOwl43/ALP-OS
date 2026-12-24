@@ -1426,7 +1426,12 @@ pub fn trash_list() -> Result<Vec<Value>, Fail> {
     as_family(|auth| {
         let mut out = Vec::new();
         let mut cursor = Value::Null;
-        while out.len() < TRASH_LIST_MAX {
+        // At most 10 pages (review 2026-12-24): if the filter were ignored,
+        // the loop would otherwise walk the whole library in one request.
+        for _ in 0..10 {
+            if out.len() >= TRASH_LIST_MAX {
+                break;
+            }
             let mut q = json!({"filter": {"trashedAt": {"ne": null}}, "size": 250,
                 "withExif": true, "orderBy": {"field": "fileCreatedAt", "direction": "desc"}});
             if !cursor.is_null() {

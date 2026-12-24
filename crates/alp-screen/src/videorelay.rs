@@ -18,7 +18,7 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::api::Client;
@@ -27,6 +27,10 @@ use crate::api::Client;
 pub const PART: usize = 4 << 20;
 /// A request's head is never longer.
 const HEAD_MAX: usize = 8 * 1024;
+/// Answers at the same time (GStreamer uses one or two).
+const OPEN_MAX: usize = 8;
+/// The whole head must arrive within this time.
+const HEAD_WAIT: Duration = Duration::from_secs(10);
 
 /// The relay of one video; dropped, it stops.
 pub struct Relay {
@@ -53,15 +57,35 @@ impl Relay {
         std::thread::Builder::new()
             .name("video-relay".into())
             .spawn(move || {
+                // At most OPEN_MAX answers at a time (review 2026-12-24): a
+                // flood of slow connections must not use up the screen.
+                let open = Arc::new(AtomicUsize::new(0));
                 for conn in listener.incoming() {
                     if s.load(Ordering::SeqCst) {
                         break;
                     }
                     let Ok(conn) = conn else { continue };
-                    let (c, q, w, s) = (client.clone(), query.clone(), w.clone(), s.clone());
-                    let _ = std::thread::Builder::new()
+                    if open.fetch_add(1, Ordering::SeqCst) >= OPEN_MAX {
+                        open.fetch_sub(1, Ordering::SeqCst);
+                        drop(conn);
+                        continue;
+                    }
+                    let (c, q, w, s, o) = (
+                        client.clone(),
+                        query.clone(),
+                        w.clone(),
+                        s.clone(),
+                        open.clone(),
+                    );
+                    let spawned = std::thread::Builder::new()
                         .name("video-relay-conn".into())
-                        .spawn(move || answer(conn, &c, &q, &w, &s));
+                        .spawn(move || {
+                            answer(conn, &c, &q, &w, &s);
+                            o.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    if spawned.is_err() {
+                        open.fetch_sub(1, Ordering::SeqCst);
+                    }
                 }
             })?;
         Ok(Relay { addr, word, stop })
@@ -97,7 +121,12 @@ fn read_wish(head: &str, word: &str) -> Option<Wish> {
         "HEAD" => true,
         _ => return None,
     };
-    if first.next()? != format!("/{word}") {
+    // The same time whatever the guess (review 2026-12-24).
+    let path = first.next()?.as_bytes();
+    let want = format!("/{word}");
+    let want = want.as_bytes();
+    if path.len() != want.len() || path.iter().zip(want).fold(0u8, |acc, (a, b)| acc | (a ^ b)) != 0
+    {
         return None;
     }
     let range = lines
@@ -117,7 +146,11 @@ fn answer(mut s: TcpStream, c: &Client, q: &str, word: &str, stop: &AtomicBool) 
     let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
     let mut raw = Vec::new();
     let mut buf = [0u8; 1024];
+    let started = std::time::Instant::now();
     while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+        if started.elapsed() > HEAD_WAIT {
+            return;
+        }
         match s.read(&mut buf) {
             Ok(0) | Err(_) => return,
             Ok(n) => raw.extend_from_slice(&buf[..n]),
