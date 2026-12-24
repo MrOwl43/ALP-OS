@@ -110,6 +110,8 @@ pub const KEYS: &[&str] = &[
     "export3.search",
     "export3.search.sub",
     "export3.finding",
+    "export3.reading",
+    "export3.reading.found",
     "export3.found",
     "export3.found.one",
     "export3.found.none",

@@ -350,7 +350,11 @@ impl ImportUi {
                 }
                 add(boxed(&[work(&t.t("import3.looking")).upcast_ref()]).upcast_ref());
             }
-            Stage::Found { folders, known } => {
+            Stage::Found {
+                folders,
+                known,
+                left,
+            } => {
                 if let Some(m) = using {
                     let mut disks = vec![self.disk_row(m, v.sum)];
                     if let Some(r) = disks.first()
@@ -381,6 +385,12 @@ impl ImportUi {
                 if *known > 0 {
                     add(
                         style::text(&count(&t, "import3.known", *known), &["dim-label"], false)
+                            .upcast_ref(),
+                    );
+                }
+                if *left > 0 {
+                    add(
+                        style::text(&count(&t, "import3.left_out", *left), &["dim-label"], false)
                             .upcast_ref(),
                     );
                 }
@@ -425,6 +435,7 @@ impl ImportUi {
                 failed,
                 folder,
                 folders,
+                left,
             } => {
                 let title = if *files == 0 {
                     t.t("import3.done.none")
@@ -449,6 +460,9 @@ impl ImportUi {
                 }
                 if *failed > 0 {
                     sub.push(count(&t, "import3.failed", *failed));
+                }
+                if *left > 0 {
+                    sub.push(count(&t, "import3.left_out", *left));
                 }
                 let tone = if *failed > 0 { Tone::Warn } else { Tone::Ok };
                 let r = row("object-select-symbolic", tone, &title, &sub.join(" "));

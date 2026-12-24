@@ -82,6 +82,8 @@ pub struct Picker {
     sum_seq: Cell<u32>,
     /// Files chosen; `None` while alpd counts.
     count: Cell<Option<u64>>,
+    /// The count is only so far (the list of photos is still read).
+    partial: Cell<bool>,
     filling: Cell<bool>,
     going: Cell<bool>,
     rows: gio::ListStore,
@@ -509,6 +511,7 @@ impl Picker {
                 seq: Cell::new(0),
                 sum_seq: Cell::new(0),
                 count: Cell::new(Some(0)),
+                partial: Cell::new(false),
                 filling: Cell::new(false),
                 going: Cell::new(false),
                 rows,
@@ -1045,6 +1048,7 @@ impl Picker {
         let my = self.sum_seq.get() + 1;
         self.sum_seq.set(my);
         self.count.set(sum.map(|(n, _)| n));
+        self.partial.set(false);
         self.say_go();
         if sum.is_none() {
             // Groups can overlap: alpd counts, a moment after the last press.
@@ -1068,7 +1072,14 @@ impl Picker {
                     Ok(v) => {
                         let n = v["chosen"].as_u64().or(v["files"].as_u64());
                         me.count.set(n);
+                        me.partial.set(v["reading"] == true);
                         me.say_go();
+                        // Again until the list of phone photos is whole.
+                        if me.partial.get() {
+                            glib::timeout_add_local_once(Duration::from_secs(3), move || {
+                                me.ask_sum(my);
+                            });
+                        }
                     }
                     Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
                 }
@@ -1082,13 +1093,21 @@ impl Picker {
         self.selected
             .set_label(&t.fill("picker.selected", &[("n", &words)]));
         let mode = self.mode();
+        // The list of phone photos is still read: the number is not final,
+        // and the copy waits for the whole list.
+        let partial = self.partial.get() && n.is_some();
+        if partial {
+            self.selected
+                .set_label(&t.fill("export3.reading.found", &[("n", &words)]));
+        }
         self.go.set_label(&match n {
+            _ if partial => t.t("export3.go"),
             Some(n) => go_words(t, mode, n),
             None => t.t("export3.finding"),
         });
         let to = matches!(mode, Mode::Import | Mode::Photo) || self.disk().is_some();
         self.go
-            .set_sensitive(to && !self.going.get() && n.is_some_and(|n| n > 0));
+            .set_sensitive(to && !self.going.get() && n.is_some_and(|n| n > 0 || partial));
     }
 
     fn start_copy(self: &Rc<Self>) {

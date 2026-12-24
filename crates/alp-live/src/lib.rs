@@ -5,6 +5,7 @@
 pub mod admin;
 pub mod archive;
 pub mod backlight;
+pub mod bin_files;
 pub mod chain;
 pub mod clock;
 pub mod diskadd;

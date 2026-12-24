@@ -195,12 +195,21 @@ impl Kind {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
+        // What the gallery shows (its list of endings) and what cameras
+        // write besides: those are kept and seen on the Files page. Left
+        // out, and counted by an import: endings that mostly mean something
+        // else (.cap, .cin, .svg) and preview copies (.lrv).
+        // .ts, .mod and .dv are videos only by name here: an import looks
+        // inside before it takes one.
         match ext.as_str() {
-            "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif" | "avif" | "tif"
-            | "tiff" | "dng" | "cr2" | "cr3" | "crw" | "nef" | "nrw" | "arw" | "srf" | "sr2"
-            | "orf" | "raf" | "rw2" | "pef" | "srw" | "x3f" | "3fr" | "iiq" => Kind::Photo,
-            "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "mts" | "m2ts" | "3gp" | "mpg"
-            | "mpeg" | "wmv" => Kind::Video,
+            "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif"
+            | "hif" | "avif" | "jxl" | "jp2" | "insp" | "mpo" | "psd" | "tif" | "tiff" | "dng"
+            | "cr2" | "cr3" | "crw" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "orf" | "ori"
+            | "raf" | "raw" | "rw2" | "rwl" | "pef" | "srw" | "x3f" | "3fr" | "fff" | "iiq"
+            | "ari" | "dcr" | "erf" | "k25" | "kdc" | "mrw" | "mef" | "mos" | "gpr" => Kind::Photo,
+            "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "mts" | "m2ts" | "m2t" | "3gp"
+            | "3gpp" | "3g2" | "mpg" | "mpeg" | "mpe" | "vob" | "wmv" | "asf" | "flv" | "mxf"
+            | "insv" | "360" | "braw" | "r3d" | "crm" | "tod" | "ts" | "mod" | "dv" => Kind::Video,
             "xmp" | "aae" | "thm" => Kind::Sidecar,
             _ => Kind::Other,
         }
@@ -646,6 +655,12 @@ mod tests {
         assert_eq!(Kind::of("a.CR2.xmp"), Kind::Sidecar);
         assert_eq!(Kind::of("a.pdf"), Kind::Other);
         assert_eq!(Kind::of("README"), Kind::Other);
+        for n in ["a.HIF", "a.jxl", "a.raw", "a.psd", "a.gpr"] {
+            assert_eq!(Kind::of(n), Kind::Photo, "{n}");
+        }
+        for n in ["a.insv", "a.3g2", "a.mxf", "a.tod", "a.ts"] {
+            assert_eq!(Kind::of(n), Kind::Video, "{n}");
+        }
     }
 
     #[test]

@@ -221,9 +221,9 @@ impl FileItem {
             .map(|(_, x)| x.to_ascii_lowercase())
             .unwrap_or_default();
         match (self.kind, ext.as_str()) {
-            (_, "jpg" | "jpeg") => "files3.kind.jpeg",
+            (_, "jpg" | "jpeg" | "jpe" | "jfif") => "files3.kind.jpeg",
             (_, "png") => "files3.kind.png",
-            (_, "heic" | "heif") => "files3.kind.heic",
+            (_, "heic" | "heif" | "hif") => "files3.kind.heic",
             (_, "pdf") => "files3.kind.pdf",
             (_, "xlsx" | "xls" | "ods" | "csv" | "numbers") => "files3.kind.sheet",
             (_, "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac") => "files3.kind.audio",

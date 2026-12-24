@@ -12,9 +12,9 @@ use alp_live::fail::Fail;
 use alp_live::importjob::Choice;
 use alp_live::repair::Repair;
 use alp_live::{
-    admin, archive, chain, clock, diskadd, disks, display, events, export, format, immich,
-    immich_restore, importjob, index, job, live, name, pairing, phonekeys, pool, poolcheck, prefs,
-    qr, reboot_schedule, recovery, repair, secret, secret_move, sysbackup, update, wifi,
+    admin, archive, bin_files, chain, clock, diskadd, disks, display, events, export, format,
+    immich, immich_restore, importjob, index, job, live, name, pairing, phonekeys, pool, poolcheck,
+    prefs, qr, reboot_schedule, recovery, repair, secret, secret_move, sysbackup, update, wifi,
     wifidriver,
 };
 use serde_json::{Value, json};
@@ -2810,6 +2810,8 @@ impl Live {
         }
         lock(&self.immich).at = None;
         if empty_trash {
+            // Imported files: noted now, erased once the service is done.
+            bin_files::look();
             immich::empty_trash()?;
             Ok(Response::json(200, &json!({})))
         } else {
@@ -2955,11 +2957,17 @@ impl Live {
         });
         // Its own thread: these wait for the photo service, the state
         // above must not (ADR 0025).
-        std::thread::spawn(|| {
+        let slow = Arc::clone(self);
+        std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 immich_restore::tick();
                 immich_restore::backup_tick();
+                // While the backup is at risk nothing is deleted.
+                if !slow.critical() {
+                    bin_files::tick();
+                }
+                immich::imports_tick();
             }
         });
         let me = Arc::clone(self);

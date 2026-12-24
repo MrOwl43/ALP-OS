@@ -45,6 +45,8 @@ pub struct ExportUi {
     go: RefCell<Option<gtk4::Button>>,
     /// Files the last search found; `None` while it looks.
     files: Cell<Option<u64>>,
+    /// Those are only so far: the list of phone photos is still being read.
+    reading: Cell<bool>,
     /// Bumped on every new search: a late answer is dropped.
     seq: Cell<u32>,
     /// Out of the open Secret folder.
@@ -139,6 +141,7 @@ impl ExportUi {
             moving: RefCell::new(None),
             go: RefCell::new(None),
             files: Cell::new(None),
+            reading: Cell::new(false),
             seq: Cell::new(0),
             secret: Cell::new(false),
             again: Cell::new(false),
@@ -253,6 +256,10 @@ impl ExportUi {
             return String::new();
         };
         let t = &self.ctx.texts;
+        // Nothing to count yet: alpd reads the list of phone photos first.
+        if *all == 0 {
+            return t.t("export3.reading");
+        }
         let of = t.fill(
             "import3.of",
             &[("n", &files.to_string()), ("all", &all.to_string())],
@@ -507,13 +514,18 @@ impl ExportUi {
         if let Some(r) = r {
             r.set_title(&match n {
                 None => t.t("export3.finding"),
+                Some(n) if self.reading.get() => {
+                    t.fill("export3.reading.found", &[("n", &n.to_string())])
+                }
                 Some(0) => t.t("export3.found.none"),
                 Some(n) => count(t, "export3.found", n),
             });
         }
         let b = self.go.borrow().clone();
         if let Some(b) = b {
-            b.set_sensitive(n.is_some_and(|n| n > 0) && self.choice.borrow().media.is_some());
+            // While the list is read the copy waits for it.
+            let some = n.is_some_and(|n| n > 0 || self.reading.get());
+            b.set_sensitive(some && self.choice.borrow().media.is_some());
         }
     }
 
@@ -522,37 +534,49 @@ impl ExportUi {
         let my = self.seq.get() + 1;
         self.seq.set(my);
         self.files.set(None);
+        self.reading.set(false);
         let r = self.found.borrow().clone();
         if let Some(r) = r {
             r.set_subtitle("");
         }
         self.say_found();
         let me = self.clone();
-        glib::timeout_add_local_once(wait, move || {
+        glib::timeout_add_local_once(wait, move || me.ask_found(my));
+    }
+
+    fn ask_found(self: &Rc<Self>, my: u32) {
+        if self.seq.get() != my {
+            return;
+        }
+        let ask = self.choice.borrow().ask();
+        let me = self.clone();
+        let path = if self.secret.get() {
+            "live/secret/find"
+        } else {
+            "live/files/export/find"
+        };
+        self.ctx.post(path, ask, move |r| {
             if me.seq.get() != my {
                 return;
             }
-            let ask = me.choice.borrow().ask();
-            let me2 = me.clone();
-            let path = if me.secret.get() {
-                "live/secret/find"
-            } else {
-                "live/files/export/find"
-            };
-            me.ctx.post(path, ask, move |r| {
-                if me2.seq.get() != my {
-                    return;
+            match r {
+                Ok(v) => {
+                    me.found_now(&v);
+                    // Again, quietly, until the numbers are the whole ones.
+                    if me.reading.get() {
+                        glib::timeout_add_local_once(Duration::from_secs(3), move || {
+                            me.ask_found(my);
+                        });
+                    }
                 }
-                match r {
-                    Ok(v) => me2.found_now(&v),
-                    Err(e) => me2.note.say("bad", &me2.ctx.err_text(&e)),
-                }
-            });
+                Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+            }
         });
     }
 
     fn found_now(self: &Rc<Self>, v: &Value) {
         self.files.set(Some(v["files"].as_u64().unwrap_or(0)));
+        self.reading.set(v["reading"] == true);
         let devices: Vec<String> = v["devices"]
             .as_array()
             .into_iter()

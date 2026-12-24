@@ -47,12 +47,12 @@ const LIST_TTL: Duration = Duration::from_secs(5);
 pub fn content_type(name: &str) -> Option<&'static str> {
     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
+        "jpg" | "jpeg" | "jpe" | "jfif" => "image/jpeg",
         "png" => "image/png",
         "gif" => "image/gif",
         "webp" => "image/webp",
         "bmp" => "image/bmp",
-        "mp4" | "m4v" => "video/mp4",
+        "mp4" | "m4v" | "insv" => "video/mp4",
         "mov" => "video/quicktime",
         "webm" => "video/webm",
         // Text the screen previews as text (review N1): always plain text,

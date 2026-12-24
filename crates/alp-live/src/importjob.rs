@@ -483,6 +483,10 @@ pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
             from: label,
             by_cable_camera: false,
         };
+        // The gallery never hears of what is in the Secret folder.
+        if secret.is_none() {
+            immich::note_imports();
+        }
         let zone = zone_seconds();
         let mut meta = Exif {
             root: m.root.clone(),
@@ -513,12 +517,11 @@ pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
             if res.is_ok() { "done" } else { "stopped" }
         );
         let into = import::added(&p.catalog, before);
-        // The gallery never hears of what is in the Secret folder.
         if secret.is_none()
             && at.photos + at.videos > 0
-            && let Err(e) = immich::show_imports()
+            && let Err(e) = immich::show_noted()
         {
-            // The files are safe; the gallery finds them in its nightly look.
+            // The files are safe; `immich::imports_tick` tries again.
             eprintln!("alpd: import: the gallery was not told: {}", e.message);
         }
         update(|j| {
@@ -782,7 +785,7 @@ pub fn json() -> Value {
         "media": j.media,
         "label": j.label,
         "found": {"photos": j.found.photos, "videos": j.found.videos, "beside": j.found.beside, "bytes": j.found.bytes,
-                  "known": j.found.known, "unread": j.found.unread},
+                  "known": j.found.known, "unread": j.found.unread, "left": j.found.left},
         "files": j.at.files, "all_files": j.at.all_files,
         "bytes": j.at.bytes, "all_bytes": j.at.all_bytes,
         "photos": j.at.photos, "videos": j.at.videos,

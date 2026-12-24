@@ -1288,6 +1288,69 @@ pub fn asset(id: &str) -> Result<Option<Asset>, Fail> {
     })
 }
 
+/// What the photo service has of one item of an imported or uploaded file.
+#[derive(Debug, Clone)]
+pub struct Item {
+    /// Its file in the archive's folders, when it is one of those.
+    pub at: Option<PathBuf>,
+    /// In the recycle bin because someone deleted it: not because the
+    /// service lost sight of its file.
+    pub trashed: bool,
+    pub live: Option<String>,
+}
+
+/// `Ok(None)`: it does not have it (any more). See [`asset`].
+pub fn item(id: &str) -> Result<Option<Item>, Fail> {
+    let id = safe_id(&json!(id)).ok_or_else(|| failed("not an id"))?;
+    as_family(|auth| {
+        let r = call("GET", &format!("/assets/{id}"), auth, None)?;
+        if not_there(&r) {
+            return Ok(None);
+        }
+        let v = r
+            .json()
+            .filter(|_| r.status == 200)
+            .ok_or_else(|| failed(format!("The photo service did not answer ({}).", r.status)))?;
+        Ok(Some(Item {
+            at: crate::gallerylist::imported(&v["originalPath"]),
+            trashed: v["isTrashed"] == true && v["isOffline"] != true,
+            live: safe_id(&v["livePhotoVideoId"]),
+        }))
+    })
+}
+
+/// Every id in the family's recycle bin. VERIFY as at [`trash_list`].
+pub fn binned() -> Result<Vec<String>, Fail> {
+    as_family(|auth| {
+        let mut out = Vec::new();
+        let mut cursor = Value::Null;
+        // shortcut: at most 100000; a fuller bin is noted as it gets emptier.
+        for _ in 0..400 {
+            let mut q = json!({"filter": {"trashedAt": {"ne": null}}, "size": 250});
+            if !cursor.is_null() {
+                q["cursor"] = cursor.take();
+            }
+            let r = call("POST", "/search/metadata", auth, Some(&q))?;
+            let v = r
+                .json()
+                .filter(|_| r.status == 200)
+                .ok_or_else(|| failed(format!("no trash list (answer {})", r.status)))?;
+            let items = v["assets"]["items"].as_array().cloned().unwrap_or_default();
+            out.extend(
+                items
+                    .iter()
+                    .filter(|a| a["isTrashed"] == true && a["isOffline"] != true)
+                    .filter_map(|a| safe_id(&a["id"])),
+            );
+            cursor = v["assets"]["nextCursor"].clone();
+            if cursor.is_null() || items.is_empty() {
+                break;
+            }
+        }
+        Ok(out)
+    })
+}
+
 /// The hex of a checksum in Base64.
 fn hex_of(b: &str) -> Option<String> {
     let (mut out, mut bits, mut n) = (String::new(), 0u32, 0);
@@ -2323,6 +2386,97 @@ pub fn let_go() -> Result<(), String> {
     last
 }
 
+/// Held while the gallery is told and the note goes, and while it is made:
+/// so no telling takes away the note of an import that began meanwhile.
+static UNSEEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The gallery is not asked again sooner than this.
+const TELL_AGAIN: Duration = Duration::from_secs(300);
+
+fn unseen() -> std::sync::MutexGuard<'static, ()> {
+    UNSEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// On the index while imported files may not be in the gallery yet.
+fn unseen_note() -> PathBuf {
+    crate::index::path("alp/imports-unseen")
+}
+
+/// Made before files are copied, and lasting: after a power cut or a
+/// photo service that does not answer, alpd tells it later.
+fn leave_note(at: &Path) -> std::io::Result<()> {
+    let dir = at.parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(dir)?;
+    fs::File::create(at)?.sync_all()?;
+    fs::File::open(dir)?.sync_all()
+}
+
+pub fn note_imports() {
+    let _one = unseen();
+    if let Err(e) = leave_note(&unseen_note()) {
+        eprintln!("alpd: import: no note for the gallery: {e}");
+    }
+}
+
+fn tell(at: &Path, show: impl FnOnce() -> Result<(), Fail>) -> Result<(), Fail> {
+    show()?;
+    let _ = fs::remove_file(at);
+    Ok(())
+}
+
+/// [`show_imports`] by an import that just ended; the note goes with it.
+pub fn show_noted() -> Result<(), Fail> {
+    let _one = unseen();
+    tell(&unseen_note(), show_imports)
+}
+
+/// alpd's tick: tell the gallery of imports it has not heard of.
+pub fn imports_tick() {
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    let at = unseen_note();
+    if !crate::index::is_open()
+        || !crate::archive::is_open()
+        || crate::immich_restore::pending()
+        || !at.exists()
+    {
+        return;
+    }
+    {
+        let mut last = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|t| t.elapsed() < TELL_AGAIN) || !ping() {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let _one = unseen();
+    // An import that is still copying tells the gallery itself.
+    if crate::importjob::working() {
+        return;
+    }
+    if let Err(e) = tell(&at, show_imports) {
+        eprintln!("alpd: import: the gallery was not told: {}", e.message);
+    }
+}
+
+/// The id of the library of imports; `None`: there is none yet.
+pub fn imports_library_id() -> Result<Option<String>, Fail> {
+    let Some(k) = kept_admin_key() else {
+        return Ok(None);
+    };
+    let Some(owner) = family_id(&k)? else {
+        return Ok(None);
+    };
+    let list = call("GET", "/libraries", &api_key_header(&k), None)?;
+    let v = list
+        .json()
+        .filter(|_| list.status == 200)
+        .ok_or_else(|| failed(format!("no library list (answer {})", list.status)))?;
+    Ok(imports_library(&v, &owner))
+}
+
 /// Show what was imported in the gallery: the family's external library over
 /// the imported folders (made once), and a look through it now. It reads
 /// new files only.
@@ -2457,6 +2611,18 @@ mod tests {
         assert!(listed(vec![], || Err(failed("no count"))).is_err());
         let one = vec![serde_json::json!({})];
         assert_eq!(listed(one, || panic!("not asked")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_note_stays_until_the_gallery_was_told() {
+        use super::{failed, fs, leave_note, tell};
+        let at = std::env::temp_dir().join(format!("alp-unseen-{}/note", std::process::id()));
+        leave_note(&at).unwrap();
+        assert!(tell(&at, || Err(failed("starting"))).is_err());
+        assert!(at.exists());
+        tell(&at, || Ok(())).unwrap();
+        assert!(!at.exists());
+        let _ = fs::remove_dir_all(at.parent().unwrap());
     }
 
     #[test]
