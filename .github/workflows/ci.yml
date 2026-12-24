@@ -10,6 +10,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      only:
+        # One job by itself, to save usage while a part is being fixed.
+        description: 'Run only this job (gallery), empty for all'
+        required: false
+        default: ''
       vm_groups:
         # Rerun only some VM groups to save usage, e.g. ["immich"].
         description: 'VM test groups as a JSON list'
@@ -50,6 +55,7 @@ env:
 
 jobs:
   rust:
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,8 +98,12 @@ jobs:
       - run: tests/ci/t-bootmenu-01.sh
       # T-SCROLL-01: the scroll direction, with a stand-in for libinput.
       - run: tests/ci/t-scroll-01.sh
+      # T-BOOTLOAD-01: the loading screen in the real Plymouth, in a window.
+      - run: sudo apt-get install -y -q --no-install-recommends cpio plymouth plymouth-x11 xvfb xdotool imagemagick
+      - run: sudo tests/ci/t-bootload-01.sh
 
   supply-chain:
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,6 +115,7 @@ jobs:
 
   # Remote access (ADR 0033): the tunnel's own workspace and lockfile.
   tunnel:
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -132,6 +143,7 @@ jobs:
       - run: TUNNEL_BIN="$PWD/target/debug" IROH_RELAY="$RUNNER_TEMP/relay/bin/iroh-relay" ../tests/ci/t-remote-01.sh
 
   shell:
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -172,6 +184,7 @@ jobs:
   # flows over the mock API in headless Chromium. Playwright pinned: the same
   # version as the cloud dev container's, which the smoke test was written on.
   ui:
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -189,8 +202,38 @@ jobs:
           name: ui-screens
           path: out/qa/ui/
 
+  # T-GALLERY-01: smart search and every button of the gallery with the real
+  # photo service, the real model server in its own unit and the real models.
+  gallery:
+    if: ${{ !inputs.only || inputs.only == 'gallery' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends podman passt uidmap slirp4netns nginx-light jq openssl nftables python3-venv python3-pip
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            out/ml-models
+            out/gallery-photos
+          key: gallery-${{ hashFiles('image/ml/models.lock', 'tests/ci/t-gallery-01.sh') }}
+          restore-keys: gallery-
+      - run: cargo build --release --locked -p alp-ml --features onnx
+      # The runtime's version is the image's (Debian's libonnxruntime1.21).
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/pip"
+          "$RUNNER_TEMP/pip/bin/pip" download -q onnxruntime==1.21.1 --no-deps --only-binary=:all: --python-version 3.13 -d "$RUNNER_TEMP/ort"
+          (cd "$RUNNER_TEMP/ort" && python3 -m zipfile -e ./*.whl .)
+          echo "ALP_ORT=$(ls "$RUNNER_TEMP"/ort/onnxruntime/capi/libonnxruntime.so.1.21*)" >>"$GITHUB_ENV"
+      - run: npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.63.0 && "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" tests/ci/t-gallery-01.sh
+
   image:
-    if: ${{ !inputs.release_version }}
+    if: ${{ !inputs.release_version && !inputs.only }}
     # Same Ubuntu release as the dev VM, so build tools (mkosi, systemd-repart,
     # ukify) match and image hashes are comparable.
     runs-on: ubuntu-26.04

@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# T-GALLERY-01: the gallery as the console shows it, with nothing standing in
+# for the parts that failed in the field (0.3.4: "Failed to search smart"):
+#   - the real photo service, database and cache (image/immich/images.lock) in
+#     a rootless pod with the image's own network setting (immich.pod);
+#   - the real model server under its own unit with its real models, started
+#     with what alpd writes (image/ml/alp-ml.service, models.lock);
+#   - the image's nginx.conf in front, and the family key's own rights.
+# Only alpd is a stand-in: it hands nginx the key.
+#
+# Checks, for the small and the medium model: photos get their numbers, "car"
+# finds the cars, "View similar photos" finds more of the same. Then every
+# button of the gallery's pages (t-gallery-01.mjs).
+#
+# For a throwaway machine only (GitHub's runner): it installs units and an
+# nginx configuration. Needs podman, passt, nginx, jq, playwright
+# (NODE_PATH), alp-ml in target/release, ONNX Runtime 1.21 (ALP_ORT).
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true ]] || { echo "SKIP: only on a throwaway CI machine"; exit 0; }
+cd "$(dirname "$(realpath "$0")")/../.."
+w=$(mktemp -d)
+chmod 755 "$w"
+say() { echo "== $(date -u +%T) $*"; }
+bad() {
+    echo "FAIL: $1" >&2
+    sudo systemctl status --no-pager -n 40 alp-ml.service >&2 || true
+    podman logs --tail 40 immich-server >&2 || true
+    exit 1
+}
+
+say "models"
+image/ml/fetch.sh out/ml-models all
+sudo mkdir -p /usr/lib/alp /run/alp
+sudo cp -r out/ml-models /usr/lib/alp/ml
+sudo chmod -R a+rX /usr/lib/alp
+sudo install -m 0755 target/release/alp-ml /usr/bin/alp-ml
+sudo install -m 0644 "${ALP_ORT:?}" /usr/lib/x86_64-linux-gnu/libonnxruntime.so.1.21
+sudo ldconfig
+sudo install -m 0644 image/ml/alp-ml.sysusers.conf /usr/lib/sysusers.d/alp-ml.conf
+sudo systemd-sysusers alp-ml.conf
+sudo install -m 0644 image/ml/alp-ml.service /etc/systemd/system/alp-ml.service
+sudo systemctl daemon-reload
+# The firewall's two lines for the model server, with this machine's user in
+# the place of the photo service's.
+{
+    echo 'table inet alp_ml_test { chain output { type filter hook output priority filter; policy accept;'
+    grep 'dport 3003' image/extra/etc/nftables.conf | sed "s/\$IMMICH_UID/$(id -u)/"
+    echo '} }'
+} >"$w/nft"
+[[ $(grep -c 3003 "$w/nft") == 2 ]] || bad "the firewall's lines for 3003 are not there"
+sudo nft -f "$w/nft"
+
+server() { # <Immich model name>
+    printf 'ALP_ML_RATING=8\nALP_ML_MODEL=%s\n' "$1" | sudo tee /run/alp/ml.env >/dev/null
+    sudo systemctl restart alp-ml.service
+    for _ in $(seq 30); do
+        if [[ $(sudo curl -s -m 2 http://127.0.0.1:3003/ping) == pong ]]; then return 0; fi
+        sleep 1
+    done
+    bad "the model server does not answer with $1"
+}
+SMALL=ViT-B-16-SigLIP2__webli
+MEDIUM=ViT-L-16-SigLIP2-256__webli
+say "model server"
+server "$SMALL"
+if curl -s -m 2 http://127.0.0.1:3003/ping >/dev/null && sudo -u nobody curl -s -m 2 http://127.0.0.1:3003/ping >/dev/null; then
+    bad "another user reaches the model server"
+fi
+
+say "photos"
+printf '%s\n' "dog dog - Quality_images_of_dogs" "car car - Quality_images_of_automobiles" \
+    "beach beach - Quality_images_of_beaches" "flower flowers - Quality_images_of_flowers" >"$w/topics"
+python3 tools/ml/fetch-public-photos.py out/gallery-photos --per-topic 4 --topics "$w/topics"
+
+say "photo service"
+net=$(sed -n 's/^Network=//p' image/extra/etc/containers/systemd/users/50000/immich.pod)
+[[ $net == *3003* ]] || bad "the pod has no way to the model server"
+lock() { grep -v '^#' image/immich/images.lock | awk -v n="$1" '$1 == n {print $2 "@" $4}'; }
+mkdir -p "$w"/{data,pg,vk}
+settings() { target/release/alp-ml immich-config --model "$1" <image/extra/usr/share/alp/immich/immich.json >"$w/immich.json"; }
+settings "$SMALL"
+podman pod create --name immich --network "$net" -p 127.0.0.1:2283:2283 --shm-size 128m >/dev/null
+podman run -d --pod immich --name immich-postgres -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=immich \
+    -e POSTGRES_INITDB_ARGS=--data-checksums -v "$w/pg:/var/lib/postgresql/data" "$(lock immich-postgres)" >/dev/null
+podman run -d --pod immich --name immich-valkey -v "$w/vk:/data" "$(lock immich-valkey)" >/dev/null
+for _ in $(seq 60); do podman exec immich-postgres pg_isready -h 127.0.0.1 -d immich -U postgres >/dev/null 2>&1 && break; sleep 1; done
+podman run -d --pod immich --name immich-server --restart on-failure -e DB_HOSTNAME=127.0.0.1 -e DB_USERNAME=postgres -e DB_PASSWORD=test \
+    -e DB_DATABASE_NAME=immich -e REDIS_HOSTNAME=127.0.0.1 -e IMMICH_CONFIG_FILE=/config/immich.json -e NO_COLOR=true \
+    -e IMMICH_TRUSTED_PROXIES=127.0.0.1 -v "$w/immich.json:/config/immich.json:ro" -v "$w/data:/data" "$(lock immich-server)" >/dev/null
+A=http://127.0.0.1:2283/api
+ready() {
+    for _ in $(seq 180); do
+        if [[ $(curl -s -m 3 $A/server/ping | jq -r .res 2>/dev/null) == pong ]]; then return 0; fi
+        sleep 1
+    done
+    bad "the photo service does not answer"
+}
+ready
+[[ $(podman exec immich-server curl -s -m 5 http://127.0.0.1:3003/ping) == pong ]] ||
+    bad "the photo service's pod does not reach the model server"
+echo "ok: the photo service reaches the model server"
+
+j() { curl -s -m 120 -H 'Content-Type: application/json' "$@"; }
+j -d '{"email":"a@test.local","password":"test-only-1","name":"a"}' $A/auth/admin-sign-up >/dev/null
+T=$(j -d '{"email":"a@test.local","password":"test-only-1"}' $A/auth/login | jq -r .accessToken)
+au=(-H "Authorization: Bearer $T")
+rights=$(python3 -I - <<'PY'
+import json, re
+s = open("crates/alp-live/src/immich.rs").read()
+print(json.dumps(re.findall(r'"([\w.]+)"', re.search(r"FAMILY_PERMISSIONS: &\[&str\] = &\[(.*?)\];", s, re.S)[1])))
+PY
+)
+K=$(j "${au[@]}" -d "{\"name\":\"family\",\"permissions\":$rights}" $A/api-keys | jq -r .secret)
+[[ ${#K} -gt 20 ]] || bad "no key with the family's rights"
+fam=(-H "x-api-key: $K")
+n=0
+for f in out/gallery-photos/*/*.jpg; do
+    name=$(basename "$(dirname "$f")")-$(basename "$f")
+    when=$(printf '2026-%02d-10T10:00:00.000Z' $((n % 12 + 1)))
+    code=$(curl -s -m 120 -o "$w/up" -w '%{http_code}' "${fam[@]}" -F deviceAssetId="$name" -F deviceId=test -F filename="$name" \
+        -F fileCreatedAt="$when" -F fileModifiedAt="$when" -F "assetData=@$f;filename=$name" $A/assets)
+    [[ $code == 20[01] ]] || bad "upload of $name: $code $(cat "$w/up")"
+    n=$((n + 1))
+done
+echo "ok: $n photos"
+
+idle() {
+    for _ in $(seq 400); do
+        busy=$(curl -s -m 10 "${au[@]}" $A/jobs | jq '[.[].jobCounts | .active + .waiting + .delayed] | add')
+        if [[ $busy == 0 ]]; then sleep 2; return 0; fi
+        sleep 2
+    done
+    bad "the photo service does not finish"
+}
+search() { # <what> <topic>  the first three must be of the topic
+    local got
+    got=$(j "${fam[@]}" -w '\n%{http_code}' -d "$1" $A/search/smart)
+    [[ ${got##*$'\n'} == 200 ]] || bad "search $1: $got"
+    got=$(jq -r '.assets.items[].originalFileName' <<<"${got%$'\n'*}" | head -3)
+    [[ $(grep -c "^$2-" <<<"$got") -ge 3 ]] || bad "search $1 found: $(tr '\n' ' ' <<<"$got")"
+    echo "ok: $1 -> $(tr '\n' ' ' <<<"$got")"
+}
+whole() { # <model>
+    say "$1"
+    idle
+    # As alpd does it (immich.rs, start_smart_search).
+    code=$(j "${au[@]}" -X PUT -o /dev/null -w '%{http_code}' -d "{\"command\":\"start\",\"force\":$2}" $A/jobs/smartSearch)
+    [[ $code == 20* ]] || bad "the job did not start: $code"
+    sleep 2
+    idle
+    search '{"query":"car","size":10}' car
+    search '{"query":"dog","size":10}' dog
+    search '{"query":"beach","size":10}' beach
+    local id
+    id=$(j "${fam[@]}" -d '{"originalFileName":"car-000.jpg"}' $A/search/metadata | jq -r '.assets.items[0].id')
+    search "{\"queryAssetId\":\"$id\",\"size\":10}" car
+    echo "memory: $(systemctl show -p MemoryPeak --value alp-ml.service)"
+}
+whole "$SMALL" false
+settings "$MEDIUM"
+server "$MEDIUM"
+podman restart immich-server >/dev/null
+sleep 5
+ready
+whole "$MEDIUM" true
+
+say "the console's gallery"
+sudo mkdir -p /var/lib/alp-index/alp/tls /run/alp/api /usr/share/alp/immich
+sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=test \
+    -keyout /var/lib/alp-index/alp/tls/server.key -out /var/lib/alp-index/alp/tls/server.crt 2>/dev/null
+sudo cp /var/lib/alp-index/alp/tls/server.crt /var/lib/alp-index/alp/tls/ca.crt
+sudo cp image/extra/usr/share/alp/immich/* /usr/share/alp/immich/
+sudo cp image/extra/etc/nginx/* /etc/nginx/
+# alpd's stand-in: the key for the gate, and yes to "move to the trash".
+# shellcheck disable=SC2024  # the log is ours
+sudo python3 -I - "$K" >"$w/alpd.log" 2>&1 <<'PY' &
+import http.server, os, socketserver, sys, threading
+class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def address_string(self): return "nginx"
+    def do(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_response(204)
+        self.send_header("X-Alp-Gallery-Key", sys.argv[1])
+        self.end_headers()
+    do_GET = do_DELETE = do_POST = do
+p = "/run/alp/api/phone.sock"
+s = S(p, H)
+os.chmod(p, 0o666)
+s.serve_forever()
+PY
+sudo systemctl stop nginx 2>/dev/null || true
+sudo nginx || bad "nginx did not start"
+code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8412/api/users/me)
+[[ $code == 200 ]] || bad "the console's gallery answers $code"
+node tests/ci/t-gallery-01.mjs || bad "the gallery's pages"
+echo "PASS: T-GALLERY-01"
