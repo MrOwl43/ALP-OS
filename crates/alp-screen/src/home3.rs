@@ -23,43 +23,52 @@ type GoHook = Rc<RefCell<Option<Rc<dyn Fn(Go)>>>>;
 pub struct Home3 {
     texts: Rc<Texts>,
     /// The four tiles.
-    pub tiles: gtk4::FlowBox,
+    pub tiles: gtk4::Box,
     /// "System information" and its three tiles.
     pub info: gtk4::Box,
-    info_row: gtk4::FlowBox,
-    last: RefCell<Option<(HomeView, Vec<&'static str>)>>,
+    info_row: gtk4::Box,
+    last: RefCell<Option<Drawn>>,
     on_go: GoHook,
+}
+
+/// What the tiles were built from.
+type Drawn = (HomeView, Vec<&'static str>, Place);
+/// The screen's width, the text size in percent, and the width left for the
+/// tiles in pixels at 100%.
+type Place = (i32, i32, i32);
+
+fn room() -> Place {
+    let (screen, scale) = (style::screen_size().0, style::scale());
+    let side = alp_screen::status_view::room(screen, scale);
+    // The page's own edges, and its most.
+    let left = (f64::from(screen - side.start - side.end) / scale).min(1000.0) - 40.0;
+    (screen, (scale * 100.0).round() as i32, left as i32)
 }
 
 impl Home3 {
     pub fn new(texts: &Rc<Texts>) -> Rc<Self> {
-        let flow = |least: u32, most: u32| {
-            gtk4::FlowBox::builder()
-                .homogeneous(true)
-                .selection_mode(gtk4::SelectionMode::None)
-                .min_children_per_line(least)
-                .max_children_per_line(most)
-                .column_spacing(style::px(14) as u32)
-                .row_spacing(style::px(14) as u32)
+        // As high as its tiles, however high the screen is.
+        let rows = || {
+            gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(14))
                 .valign(gtk4::Align::Start)
-                .css_classes(["home-tiles"])
+                .vexpand(false)
                 .build()
         };
         let info = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
+            .vexpand(false)
             .build();
         // Small capitals over a thin line, as in the demo.
         let heading = style::text(&texts.t("home3.info").to_uppercase(), &["sect"], false);
         heading.set_max_width_chars(-1);
         heading.set_hexpand(true);
-        let info_row = flow(2, 3);
+        let info_row = rows();
         info.append(&heading);
         info.append(&info_row);
-        // The four tiles go in two pairs: one row of four where there is
-        // room, else two rows of two, never three and one left alone below
-        // (QA 0.3 layout #1, 150% text and more).
-        let tiles = flow(1, 2);
+        let tiles = rows();
         style::motion::comes_in(&tiles);
         style::motion::comes_in(&info_row);
         Rc::new(Home3 {
@@ -93,34 +102,42 @@ impl Home3 {
             .collect();
         self.tiles.set_visible(shown);
         self.info.set_visible(shown && !info.is_empty());
-        let now = (v.clone(), elsewhere.to_vec());
+        // Built again too when the text size or the screen changes.
+        let place = room();
+        let now = (v.clone(), elsewhere.to_vec(), place);
         if self.last.borrow().as_ref() == Some(&now) {
             return;
         }
         *self.last.borrow_mut() = Some(now);
-        // As many in a row as there are (demo: `repeat(n,1fr)`).
-        let n = info.len().max(1) as u32;
-        self.info_row.set_min_children_per_line(n.min(2));
-        self.info_row.set_max_children_per_line(n.min(3));
-        for (flow, tiles) in [(&self.tiles, &v.tiles[..]), (&self.info_row, &info[..])] {
-            while let Some(c) = flow.first_child() {
-                flow.remove(&c);
+        // The four tiles stand in one row where there is room, else in two
+        // rows of two, never three and one left alone below (QA 0.3 layout
+        // #1). Counted, not left to a flow box: that kept the height of two
+        // rows free under the one.
+        let room = place.2;
+        let four = if room >= 900 { 4 } else { 2 };
+        let three = if room >= 600 { 3 } else { 2 };
+        for (rows, tiles, most) in [
+            (&self.tiles, &v.tiles[..], four),
+            (&self.info_row, &info[..], three),
+        ] {
+            while let Some(c) = rows.first_child() {
+                rows.remove(&c);
             }
-            if flow == &self.tiles {
-                for two in tiles.chunks(2) {
-                    let pair = gtk4::Box::builder()
-                        .homogeneous(true)
-                        .spacing(style::px(14))
-                        .build();
-                    for t in two {
-                        pair.append(&self.tile(t));
-                    }
-                    flow.append(&pair);
+            let most = most.min(tiles.len().max(1));
+            let n = most as i32;
+            let inside = (room - 14 * (n - 1)) / n - 32;
+            for some in tiles.chunks(most) {
+                let row = gtk4::Box::builder()
+                    .homogeneous(true)
+                    .spacing(style::px(14))
+                    .build();
+                for t in some {
+                    row.append(&self.tile(t, inside));
                 }
-            } else {
-                for t in tiles {
-                    flow.append(&self.tile(t));
+                for _ in some.len()..most {
+                    row.append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));
                 }
+                rows.append(&row);
             }
         }
     }
@@ -135,7 +152,8 @@ impl Home3 {
         }
     }
 
-    fn tile(&self, t: &Tile) -> gtk4::Widget {
+    /// `inside`: the width for its words, in pixels at 100%.
+    fn tile(&self, t: &Tile, inside: i32) -> gtk4::Widget {
         let tx = &self.texts;
         let frame = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -227,16 +245,15 @@ impl Home3 {
             inner.append(&bar);
         }
         if !t.chips.is_empty() {
-            // One below the other where the tile is narrow.
-            let row = gtk4::FlowBox::builder()
-                .selection_mode(gtk4::SelectionMode::None)
-                .max_children_per_line(t.chips.len() as u32)
-                .column_spacing(style::px(6) as u32)
-                .row_spacing(style::px(4) as u32)
-                .halign(gtk4::Align::Start)
-                .css_classes(["home-tiles"])
-                .can_focus(false)
-                .can_target(false)
+            // One below the other where they are too long for one line.
+            let letters: usize = t.chips.iter().map(|c| tx.t(c.key()).chars().count()).sum();
+            let row = gtk4::Box::builder()
+                .orientation(if letters as i32 * 7 + 60 > inside {
+                    gtk4::Orientation::Vertical
+                } else {
+                    gtk4::Orientation::Horizontal
+                })
+                .spacing(style::px(6))
                 .build();
             for c in &t.chips {
                 let words = tx.t(c.key());
@@ -245,7 +262,9 @@ impl Home3 {
                     Chip::NotEncrypted => "alp:lockO",
                     _ => "",
                 };
-                row.append(&style::pill(lock, &words, chip_tone(*c)).root);
+                let chip = style::pill(lock, &words, chip_tone(*c)).root;
+                chip.set_halign(gtk4::Align::Start);
+                row.append(&chip);
                 spoken.push(words);
             }
             inner.append(&row);

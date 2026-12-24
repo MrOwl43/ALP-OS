@@ -1167,6 +1167,8 @@ thread_local! {
     static DRAWN: RefCell<Vec<Drawn>> = const { RefCell::new(Vec::new()) };
     /// Widgets whose pixel size follows the scale, with their size at 1.0.
     static ICONS: RefCell<Vec<(glib::WeakRef<gtk4::Image>, i32)>> = const { RefCell::new(Vec::new()) };
+    /// Widgets whose width follows the scale; the width at 1.0.
+    static WIDTHS: RefCell<Vec<(glib::WeakRef<gtk4::Widget>, i32)>> = const { RefCell::new(Vec::new()) };
     static CLAMPS: RefCell<Vec<(glib::WeakRef<adw::Clamp>, i32)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -1176,6 +1178,21 @@ thread_local! {
 /// and windows keep their proportions to the text.
 pub fn scale() -> f64 {
     SCALE.with(Cell::get)
+}
+
+/// A side list `base` wide, a little narrower where the text is large for
+/// the screen.
+fn tighter(base: i32) -> i32 {
+    let room = f64::from(screen_size().0) / scale();
+    if room < 760.0 { base - 16 } else { base }
+}
+
+/// Makes `w` at least `base` wide (at scale 1.0), now and after every change
+/// of the text size.
+pub fn wide(w: &impl IsA<gtk4::Widget>, base: i32) {
+    let w: &gtk4::Widget = w.upcast_ref();
+    w.set_width_request(px(tighter(base)));
+    WIDTHS.with(|v| v.borrow_mut().push((w.downgrade(), base)));
 }
 
 /// The screen's width and height in pixels.
@@ -1303,6 +1320,15 @@ pub fn set_scale(s: f64) -> bool {
         v.borrow_mut().retain(|(w, base)| match w.upgrade() {
             Some(i) => {
                 i.set_pixel_size(px(*base));
+                true
+            }
+            None => false,
+        });
+    });
+    WIDTHS.with(|v| {
+        v.borrow_mut().retain(|(w, base)| match w.upgrade() {
+            Some(w) => {
+                w.set_width_request(px(tighter(*base)));
                 true
             }
             None => false,
@@ -2561,8 +2587,8 @@ pub fn foot_row(pins: &[&gtk4::Widget]) -> gtk4::Box {
             // Never one letter wide: GTK may ask how high the line is at its
             // least width, and the page then grew far below the screen.
             if l.width_chars() < 0 {
-                let n = l.label().chars().count().min(36);
-                l.set_width_chars(i32::try_from(n).unwrap_or(36));
+                let n = l.label().chars().count().min(24);
+                l.set_width_chars(i32::try_from(n).unwrap_or(24));
             }
             why.append(*p);
         } else {
@@ -2638,6 +2664,19 @@ fn words_may_wrap(w: &gtk4::Widget) {
     let mut c = w.first_child();
     while let Some(x) = c {
         words_may_wrap(&x);
+        c = x.next_sibling();
+    }
+}
+
+/// The same for the buttons at the end of every row of a page of Settings.
+pub fn rows_may_wrap(page: &gtk4::Widget) {
+    let mut c = page.first_child();
+    while let Some(x) = c {
+        if x.has_css_class("suffixes") {
+            words_may_wrap(&x);
+        } else {
+            rows_may_wrap(&x);
+        }
         c = x.next_sibling();
     }
 }

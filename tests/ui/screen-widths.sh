@@ -35,13 +35,14 @@ one() { # <width>x<height> <text size> <case> <page>
         grep -a -A40 '^MIN-WIDTH live' "$w/out" >&2 || tail -5 "$w/out" >&2
         fail=1
     fi
+    if grep -a '^MIN-WIDTH page' "$w/out" | awk -v most="${1%x*}" '$4 > most { print "FAIL: page " $3 " needs " $4 " of " most; bad = 1 } END { exit !bad }' >&2; then fail=1; fi
 }
 for at in "1024x768 1.5" "1280x800 2" "1366x768 2"; do
     read -r size scale <<<"$at"
     one "$size" "$scale" phone home
     one "$size" "$scale" disk home
     one "$size" "$scale" disk lock
-    for page in settings files3 notes setup-recovery setup-phone setup-words setup-summary install; do
+    for page in settings files3 notes install; do
         one "$size" "$scale" phone "$page"
     done
 done

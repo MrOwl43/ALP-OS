@@ -690,6 +690,22 @@ pub fn family_key() -> Option<Zeroizing<String>> {
     header_safe(&k).then_some(k)
 }
 
+/// The key of the gallery's live line alone (`/api/socket.io`), over which
+/// the photo service tells the page what changed: without it the photo
+/// editor says that it failed, and new photos do not show by themselves. The
+/// photo service opens that line only for a key with every right, so this
+/// one has them, and nginx adds it at that one address and nowhere else
+/// (ADR 0076).
+pub fn live_line_key() -> Option<Zeroizing<String>> {
+    let k = Zeroizing::new(
+        fs::read_to_string(live_line_path())
+            .ok()?
+            .trim()
+            .to_string(),
+    );
+    header_safe(&k).then_some(k)
+}
+
 /// A key that can go into a request header as it is.
 fn header_safe(k: &str) -> bool {
     !k.is_empty()
@@ -797,6 +813,10 @@ fn family_key_path() -> PathBuf {
     Path::new(SECRETS).join("family-api-key")
 }
 
+fn live_line_path() -> PathBuf {
+    Path::new(SECRETS).join("family-live-line-key")
+}
+
 /// The family account's own password in the photo service: long, random,
 /// made by alpd and shown to nobody. Phones have their own passwords, which
 /// alpd checks before it signs them in with this one (ADR 0073). The ALP-OS
@@ -828,7 +848,11 @@ fn old_marker() -> PathBuf {
 pub fn family_ready() -> bool {
     // An older system's marker: it ran here after a rollback and made one
     // password for all phones again.
-    family_marker().exists() && family_key_path().exists() && !old_marker().exists()
+    // Without the live line's key: made before 0.3.5.
+    family_marker().exists()
+        && family_key_path().exists()
+        && live_line_path().exists()
+        && !old_marker().exists()
 }
 
 /// The photo service refused the family account's password (its database
@@ -935,30 +959,37 @@ pub fn set_family_password() -> Result<(), Fail> {
             r.status
         )));
     }
-    let family_key = signed_in(FAMILY_EMAIL, main, |bearer| {
+    let (family_key, line_key) = signed_in(FAMILY_EMAIL, main, |bearer| {
         let old: Vec<String> = call("GET", "/api-keys", bearer, None)?
             .json()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
             .iter()
-            .filter(|k| k["name"] == FAMILY_KEY_NAME)
+            .filter(|k| k["name"] == FAMILY_KEY_NAME || k["name"] == LIVE_LINE_KEY_NAME)
             .filter_map(|k| k["id"].as_str().map(str::to_string))
             .collect();
         for id in old {
             let _ = call("DELETE", &format!("/api-keys/{id}"), bearer, None);
         }
-        let r = call(
-            "POST",
-            "/api-keys",
-            bearer,
-            Some(&json!({"name": FAMILY_KEY_NAME, "permissions": FAMILY_PERMISSIONS})),
-        )?;
-        r.json()
-            .and_then(|v| v["secret"].as_str().map(str::to_string))
-            .map(Zeroizing::new)
-            .ok_or_else(|| failed(key_refused(r.status, r.json().as_ref())))
+        let new = |name: &str, rights: Value| {
+            let r = call(
+                "POST",
+                "/api-keys",
+                bearer,
+                Some(&json!({"name": name, "permissions": rights})),
+            )?;
+            r.json()
+                .and_then(|v| v["secret"].as_str().map(str::to_string))
+                .map(Zeroizing::new)
+                .ok_or_else(|| failed(key_refused(r.status, r.json().as_ref())))
+        };
+        Ok((
+            new(FAMILY_KEY_NAME, json!(FAMILY_PERMISSIONS))?,
+            new(LIVE_LINE_KEY_NAME, json!(["all"]))?,
+        ))
     })?;
     write_secret(&family_key_path(), &family_key)?;
+    write_secret(&live_line_path(), &line_key)?;
     write_secret(&family_marker(), "1\n")?;
     for f in OLD_FAMILY_FILES {
         let _ = fs::remove_file(Path::new(SECRETS).join(f));
@@ -967,6 +998,7 @@ pub fn set_family_password() -> Result<(), Fail> {
 }
 
 const FAMILY_KEY_NAME: &str = "alpd-family";
+const LIVE_LINE_KEY_NAME: &str = "alpd-gallery-live";
 
 /// Why the photo service gave no key, for alpd's log: its status and its
 /// own error words (an error answer holds no secret; the key itself only

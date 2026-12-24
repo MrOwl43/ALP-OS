@@ -118,6 +118,9 @@ PY
 )
 K=$(j "${au[@]}" -d "{\"name\":\"family\",\"permissions\":$rights}" $A/api-keys | jq -r .secret)
 [[ ${#K} -gt 20 ]] || bad "no key with the family's rights"
+# The live line's own key (immich.rs, live_line_key).
+L=$(j "${au[@]}" -d '{"name":"line","permissions":["all"]}' $A/api-keys | jq -r .secret)
+[[ ${#L} -gt 20 ]] || bad "no key for the live line"
 fam=(-H "x-api-key: $K")
 n=0
 for f in out/gallery-photos/*/*.jpg; do
@@ -186,7 +189,7 @@ sudo cp -r image/extra/usr/share/alp/immich/. /usr/share/alp/immich/
 sudo cp image/extra/etc/nginx/* /etc/nginx/
 # alpd's stand-in: the key for the gate, and yes to "move to the trash".
 # shellcheck disable=SC2024  # the log is ours
-sudo python3 -I - "$K" >"$w/alpd.log" 2>&1 <<'PY' &
+sudo python3 -I - "$K" "$L" >"$w/alpd.log" 2>&1 <<'PY' &
 import http.server, os, socketserver, sys, threading
 class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
@@ -197,6 +200,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.send_response(204)
         self.send_header("X-Alp-Gallery-Key", sys.argv[1])
+        self.send_header("X-Alp-Live-Line-Key", sys.argv[2])
         self.end_headers()
     do_GET = do_DELETE = do_POST = do
 p = "/run/alp/api/phone.sock"
@@ -209,5 +213,13 @@ sudo systemctl stop nginx 2>/dev/null || true
 sudo nginx || bad "nginx did not start"
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8412/api/users/me)
 [[ $code == 200 ]] || bad "the console's gallery answers $code"
-node tests/ci/t-gallery-01.mjs || bad "the gallery's pages"
+# Only at that address, however it is written.
+for p in /api/api-keys /api/socket.io/../api-keys /api/socket.io/%2e%2e/api-keys /api/socket.io/x; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --path-as-is "http://127.0.0.1:8412$p")
+    [[ $code == 40[0-9] ]] || bad "the live line's key reaches $p: $code"
+done
+echo "ok: the live line's key opens nothing else"
+cp out/gallery-photos/dog/001.jpg "$w/late.jpg" 2>/dev/null || cp "$(ls out/gallery-photos/*/*.jpg | head -1)" "$w/late.jpg"
+printf 'late' >>"$w/late.jpg"
+LATE="$w/late.jpg" KEY="$K" node tests/ci/t-gallery-01.mjs || bad "the gallery's pages"
 echo "PASS: T-GALLERY-01"

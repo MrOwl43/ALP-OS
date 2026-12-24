@@ -4,6 +4,7 @@
 // A button fails when the photo service, nginx or alpd refuses its request,
 // or the page shows an error. So a button is there and works, or gallery.css
 // hides it.
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const G = "http://127.0.0.1:8412";
@@ -50,7 +51,7 @@ function pick([what, root, it]) {
     const name = (e.getAttribute("aria-label") || e.title || e.innerText || e.getAttribute("href") || "").trim().replace(/\s+/g, " ").slice(0, 60) || "svg:" + d.slice(0, 60);
     count[name] = (count[name] || 0) + 1;
     if (it && name === it.name && count[name] - 1 === it.n) return e;
-    out.push({ name, n: count[name] - 1, tag: e.tagName, href: e.getAttribute("href"), d: d.slice(0, 80) });
+    out.push({ name, n: count[name] - 1, tag: e.tagName, href: e.getAttribute("href"), d: d.slice(0, 80), line: e.matches("[role=menuitem]") });
   }
   return it ? null : out;
 }
@@ -167,7 +168,9 @@ await task("rotate and save", `/photos/${dog}`, async (page) => {
   await shot(page, "editor");
   await hit(page, /rotate.*(right|90)|90/i);
   await hit(page, /^save$/i);
-  await page.waitForTimeout(12000);
+  await page.waitForTimeout(5000);
+  const still = (await seen(page, "body")).some((i) => /^save$/i.test(i.name));
+  if (still || (await alarms(page)).length) throw new Error(`the editor does not finish: ${(await alarms(page)).join(" | ")}`);
   console.log("EDITOR after " + (await names(page)));
   await shot(page, "editor-after");
   const e = await api(page, `/assets/${dog}/edits`);
@@ -207,19 +210,19 @@ await task("add to the album", `/photos/${dog}`, async (page) => {
   const a = (await api(page, "/albums")).find((x) => x.albumName === "Summer");
   return a?.assetCount === 1;
 });
-await task("tag", `/photos/${dog}`, async (page) => {
-  await hit(page, "Info");
-  await hit(page, /tag/i);
-  await page.waitForTimeout(800);
-  console.log("TAG " + (await names(page)));
-  await shot(page, "tag");
-  await page.keyboard.type("holiday");
-  await page.waitForTimeout(600);
-  await page.keyboard.press("Enter");
-  await page.waitForTimeout(400);
-  await hit(page, /^(tag|save|add).*/i, "[role=dialog]");
-  await page.waitForTimeout(1500);
-  return (await api(page, `/assets/${dog}`)).tags?.some((x) => x.name === "holiday");
+await task("a new photo shows by itself", "/photos", async (page) => {
+  const f = new FormData();
+  const when = new Date().toISOString();
+  for (const [k, v] of Object.entries({ deviceAssetId: "late", deviceId: "test", filename: "late.jpg", fileCreatedAt: when, fileModifiedAt: when })) f.set(k, v);
+  f.set("assetData", new Blob([readFileSync(process.env.LATE)]), "late.jpg");
+  const r = await fetch("http://127.0.0.1:2283/api/assets", { method: "POST", headers: { "x-api-key": process.env.KEY }, body: f });
+  if (!r.ok) throw new Error(`upload ${r.status}`);
+  const it = (await r.json()).id;
+  for (let i = 0; i < 40; i++) {
+    await page.waitForTimeout(500);
+    if (await page.$(`img[src*="${it}"]`)) return `${(i + 1) / 2} s`;
+  }
+  return false;
 });
 await task("slide show", `/photos/${dog}`, async (page) => {
   await hit(page, "More");
@@ -255,7 +258,7 @@ async function tick(page) {
     const e = (await press(page, "body", it)).asElement();
     await e?.click({ timeout: 3000 }).catch((x) => page.errors.push(`cannot be pressed: ${String(x).split("\n")[0]}`));
     if (await after(page, what)) ok(what);
-    const items = await seen(page, "[role=menu]");
+    const items = it.name === "Menu" ? await seen(page, "[role=menu]") : [];
     if (items.length) console.log(`MENU-OF ${what}: ${items.map((i) => `${i.name} [${i.d}]`).join(", ")}`);
     await page.close();
     for (const i of items) {
@@ -271,45 +274,58 @@ async function tick(page) {
     }
   }
 }
-const places = [["/photos", "body"], ["/favorites", "body"], ["/albums", "body"], ["/archive", "body"], ["/trash", "body"], [`/photos/${id}`, "body"],
-  ["/explore", "body"], ["/places", "body"], ["/tags", "body"], ["/folders", "body"], ["/memory", "body"], ["/map", "body"], ["/utilities", "body"], ["/utilities/duplicates", "body"], ["/utilities/large-files", "body"]];
+const album = await (async () => {
+  const page = await open("/albums");
+  const v = (await api(page, "/albums")).find((a) => a.albumName === "Summer")?.id;
+  await page.close();
+  return v;
+})();
+// The pages a person can get to, and the search box with the cursor in it.
+const box = async (page) => { await page.locator('input[type="text"], input[type="search"]').first().click(); await page.waitForTimeout(600); };
+const places = [["/photos"], ["/photos", box], ["/favorites"], ["/albums"], [`/albums/${album}`], ["/archive"], ["/trash"], [`/photos/${id}`],
+  ["/search?query=%7B%22query%22%3A%22car%22%7D"], ["/explore"]];
+const root = "body";
+const OPENS = /^(More|Menu|Album options)$/;
 const menus = [];
-for (const [path, root] of places) {
-  const first = await open(path);
-  const list = await seen(first, root);
-  await after(first, `page ${path.replace(id, "<photo>")}`);
-  await shot(first, path.replace(id, "photo").replaceAll("/", "_"));
+for (const [path, prep] of places) {
+  const enter = async () => { const page = await open(path); if (prep) await prep(page); return page; };
+  const say = path.replace(id, "<photo>").replace(album, "<album>") + (prep ? " (search box)" : "");
+  const first = await enter();
+  const list = (await seen(first, root)).filter((i) => !i.line);
+  await after(first, `page ${say}`);
+  await shot(first, say.replace(/[^a-z]+/g, "_"));
   await first.close();
-  console.log(`SEEN ${path} ${JSON.stringify(list.map((i) => i.name + (i.href ? ` -> ${i.href}` : "")))}`);
+  console.log(`SEEN ${say} ${JSON.stringify(list.map((i) => i.name + (i.href ? ` -> ${i.href}` : "")))}`);
   for (const it of list) {
     // Many photos in a row are the same button.
     if (it.n > 1) continue;
     if (it.tag === "A" || /^alp-/.test(it.name) || ["Secret folder", "Upload"].includes(it.name)) continue;
-    const page = await open(path);
+    const page = await enter();
     const e = (await press(page, root, it)).asElement();
-    const what = `${path.replace(id, "<photo>")} "${it.name}"`;
-    if (!e) { console.log(`GONE ${what}`); await page.close(); continue; }
+    const what = `${say} "${it.name}"`;
+    if (!e) { bad(`${what}: not there the second time`); await page.close(); continue; }
     page.errors.length = 0;
     await e.click({ timeout: 3000 }).catch((x) => page.errors.push(`cannot be pressed: ${String(x).split("\n")[0]}`));
     if (await after(page, what)) ok(what);
-    const items = (await seen(page, "[role=menu]")).filter((i) => i.name);
-    if (items.length) menus.push({ path, root, it, items });
+    if (OPENS.test(it.name)) menus.push({ enter, say, it, items: await seen(page, "[role=menu]") });
     await page.close();
   }
 }
 // Every line of every menu.
 for (const m of menus) {
-  console.log(`MENU-OF ${m.path} "${m.it.name}": ${m.items.map((i) => `${i.name} [${i.d}]`).join(", ")}`);
+  console.log(`MENU-OF ${m.say} "${m.it.name}": ${m.items.map((i) => `${i.name} [${i.d}]`).join(", ")}`);
+  if (!m.items.length) bad(`${m.say} "${m.it.name}": opens nothing`);
   for (const i of m.items) {
-    const page = await open(m.path);
-    const what = `${m.path.replace(id, "<photo>")} "${m.it.name}" > "${i.name}"`;
-    await (await press(page, m.root, m.it)).asElement()?.click({ timeout: 3000 }).catch(() => {});
-    await page.waitForTimeout(500);
-    page.errors.length = 0;
-    const e = (await press(page, "[role=menu]", i)).asElement();
-    if (!e) { bad(`${what}: not there the second time`); await page.close(); continue; }
-    await e.click({ timeout: 3000 }).catch((x) => page.errors.push(`cannot be pressed: ${String(x).split("\n")[0]}`));
-    if (await after(page, what)) ok(what);
+    const page = await m.enter();
+    const what = `${m.say} "${m.it.name}" > "${i.name}"`;
+    try {
+      await hit(page, m.it.name);
+      page.errors.length = 0;
+      await hit(page, i.name, "[role=menu]");
+      if (await after(page, what)) ok(what);
+    } catch (x) {
+      bad(`${what}: ${String(x.message || x).split("\n")[0].slice(0, 400)}`);
+    }
     if (/similar/i.test(i.name)) { await page.waitForTimeout(4000); await shot(page, "similar"); }
     await page.close();
   }

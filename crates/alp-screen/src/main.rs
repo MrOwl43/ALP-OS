@@ -1372,6 +1372,16 @@ fn build(app: &adw::Application) {
             let (min, ..) = shell.measure(gtk4::Orientation::Horizontal, -1);
             let page = stack.visible_child_name().unwrap_or_default();
             println!("MIN-WIDTH live {page} {min} of {}", style::screen_size().0);
+            // Every page as it is now, the ones not filled in yet too.
+            let mut c = stack.first_child();
+            while let Some(p) = c {
+                let (m, ..) = p.measure(gtk4::Orientation::Horizontal, -1);
+                println!(
+                    "MIN-WIDTH page {} {m}",
+                    stack.page(&p).name().unwrap_or_default()
+                );
+                c = p.next_sibling();
+            }
             fn walk(w: &gtk4::Widget, room: i32, depth: usize) {
                 let (m, ..) = w.measure(gtk4::Orientation::Horizontal, -1);
                 if m <= room {
@@ -2044,6 +2054,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     };
     // Family Chain stays out of Settings until the feature is ready (owner
     // 2026-12-12): its page is kept, with no row.
+    style::rows_may_wrap(chain_page.upcast_ref());
     pages.add_named(&chain_page, Some("chain"));
     // The tabs in four groups (S15), a heading row per group.
     let mut cat_rows: Vec<(String, gtk4::ListBoxRow)> = Vec::new();
@@ -2063,6 +2074,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         for tab in group.tabs {
             let Some(p) = page_of(tab.id) else { continue };
             let name = texts.t(tab.label_key);
+            style::rows_may_wrap(p.upcast_ref());
             pages.add_named(p, Some(tab.id));
             let line = gtk4::Box::builder().spacing(style::px(10)).build();
             line.append(&pages::shell::tab_icon(tab.id));

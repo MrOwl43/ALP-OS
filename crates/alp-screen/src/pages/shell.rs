@@ -77,7 +77,7 @@ pub fn frame(
     pages: &gtk4::Stack,
     done: impl Fn() + 'static,
 ) -> gtk4::Box {
-    side.set_width_request(style::px(SIDE));
+    style::wide(side, SIDE);
     side.set_margin_start(0);
     style::no_bar(side);
     let pane = gtk4::Box::builder()

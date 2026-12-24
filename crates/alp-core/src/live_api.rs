@@ -1548,6 +1548,10 @@ impl Live {
         let mut r = Response::json(200, &json!({}));
         r.headers
             .push(("X-Alp-Gallery-Key", key.as_str().to_string()));
+        if let Some(line) = immich::live_line_key() {
+            r.headers
+                .push(("X-Alp-Live-Line-Key", line.as_str().to_string()));
+        }
         r
     }
 
@@ -9640,7 +9644,7 @@ mod tests {
             ),
         ] {
             assert_eq!(r.status, 401);
-            assert!(r.headers.iter().all(|(k, _)| *k != "X-Alp-Gallery-Key"));
+            assert!(r.headers.iter().all(|(k, _)| !k.starts_with("X-Alp-")));
         }
         let f = l.state(true)["features"].clone();
         assert!(f.as_array().unwrap().contains(&json!("gallery_session")));
