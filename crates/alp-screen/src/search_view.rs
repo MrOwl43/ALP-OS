@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What Advanced > Phones and gallery > Smart search shows (ADR 0056),
+//! What Settings > Gallery > Smart search shows (ADR 0056),
 //! from alpd's `ml/status`. Pure, so it is tested without a screen.
 //!
 //! `ml/status` answers `{"available": bool, "model": "small"|"medium",

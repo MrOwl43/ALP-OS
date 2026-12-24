@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Advanced > Phones and gallery > Smart search (ADR 0056), built from the
+//! Settings > Gallery > Smart search (ADR 0056), built from the
 //! 0.28 demo's Settings patterns: a switch row with an icon square, a
 //! title, one line and the (?) bubble (as "Allow the Immich app").
 //!
@@ -55,7 +55,7 @@ impl SmartSearchRow {
             polling: Cell::new(false),
         });
         // The row's own handlers hold the page, so it lives as long as the
-        // row (the Advanced page, for the whole session): the caller need
+        // row (Settings > Gallery, for the whole session): the caller need
         // not keep it.
         let m = me.clone();
         me.row.connect_active_notify(move |row| {
@@ -69,7 +69,7 @@ impl SmartSearchRow {
         me
     }
 
-    /// The row for Advanced > Phones and gallery.
+    /// The row for Settings > Gallery.
     pub fn row(&self) -> &adw::SwitchRow {
         &self.row
     }

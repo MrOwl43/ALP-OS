@@ -55,7 +55,7 @@ works in the gallery only".
    1 GB and the medium about 2 GB. VERIFY with the test's memory figures.
 3. **Both models ship in 0.3** (owner, 2026-12-22): the image is about 1.3 GB larger
    (412 MB small + 888 MB medium). Each box loads only the model for its rating.
-4. The switch (Settings, Advanced, "Smart search") is **on by default** for ratings 4 and
+4. The switch (Settings, Gallery, "Smart search") is **on by default** for ratings 4 and
    up, and absent below 4 (owner, 2026-12-22). Turning it off stops the server and the photo
    service's smart search; the numbers already stored stay in the encrypted index until the
    person chooses to remove them. *(2026-12-24)* On is not the same as running: `alp-ml` starts
@@ -102,3 +102,17 @@ works in the gallery only".
   reaches the text model (`alp-ml serve --photo-prompt`, off by default): one right-to-left word
   can mean two things (one word for "mountains" also means "lifted"). It is turned on only if a
   measurement shows it helps.
+
+## Addendum, 2026-12-24: it never answered (field report 0.3.4)
+
+"Failed to search smart" on every search, and the same for "View similar photos". The unit
+hides `/proc/meminfo` (`ProcSubset=pid`), and the server read it to choose its model from the
+rating, so it ended at once on every computer. alpd only looked at whether the start command
+worked, and switched the photo service's search on.
+
+- alpd now also writes the model's name into `/run/alp/ml.env`, and the unit passes it on
+  (`--model`). The server measures nothing any more.
+- After a start alpd waits until the server answers `/ping`. No answer is a failure, and the
+  photo service's search stays off.
+- `/ping` is answered while a photo is being worked on.
+- `tests/ci/t-gallery-01.sh` runs the real unit, models and photo service, and searches.

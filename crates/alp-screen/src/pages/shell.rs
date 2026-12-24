@@ -55,6 +55,7 @@ pub fn tab_icon(id: &str) -> gtk4::Image {
         "power" => ("alp:power", Tone::Blue),
         "mouse" => ("alp:pc", Tone::Blue),
         "phones" => ("alp:phone", Tone::Blue),
+        "gallery" => ("alp:pics", Tone::Blue),
         "password" => ("alp:pwd", Tone::Warn),
         "notes" => ("alp:bell", Tone::Blue),
         "disk" | "disks" => ("alp:disk", Tone::Blue),

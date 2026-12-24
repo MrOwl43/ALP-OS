@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Advanced > People in photos (ADR 0052, decision 8), built only from the
-//! 0.28 demo's Settings patterns: a row with Open in Advanced (as Disks),
+//! Settings > Gallery > People in photos (ADR 0052, decision 8), built only from the
+//! 0.28 demo's Settings patterns: a row with Open,
 //! a sub page with Back (as the demo's Disks manager), rows with an icon
 //! square, a title, one line and small buttons, a switch row (as Easy mode),
 //! and the password and the slide before anything is erased (as Easy mode
@@ -52,12 +52,12 @@ pub struct PeoplePage {
     quiet: Cell<bool>,
     /// Faces already cut, by photo, place in it and size.
     pictures: RefCell<HashMap<String, gdk::Texture>>,
-    /// The row in Advanced, its line kept up to date.
+    /// The row in Settings > Gallery, its line kept up to date.
     entry: adw::ActionRow,
 }
 
 impl PeoplePage {
-    /// `back` returns to Advanced.
+    /// `back` returns to Settings > Gallery.
     pub fn new(ctx: &Ctx, back: impl Fn() + 'static) -> Rc<Self> {
         let page = adw::PreferencesPage::new();
         page.set_vexpand(true);
@@ -146,7 +146,7 @@ impl PeoplePage {
         me
     }
 
-    /// The row for Advanced > Phones and gallery: name, state, Open.
+    /// The row for Settings > Gallery: name, state, Open.
     pub fn row(&self) -> &adw::ActionRow {
         &self.entry
     }

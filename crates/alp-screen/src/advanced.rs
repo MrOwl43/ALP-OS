@@ -124,10 +124,14 @@ struct Term {
 pub struct AdvancedUi {
     ctx: Ctx,
     pub page: adw::PreferencesPage,
+    /// Settings > Gallery (owner, 2026-12-24): everything about the gallery
+    /// that he did not place in Advanced: smart search, people in photos and
+    /// the recycle bin. Not behind the password; what erases asks for it.
+    pub gallery: adw::PreferencesPage,
     files_row: adw::ActionRow,
     term_row: adw::ActionRow,
     secret_row: adw::ActionRow,
-    /// Demo 0.31: Phones and gallery > Recycle bin.
+    /// Demo 0.31: the recycle bin.
     trash_row: adw::ActionRow,
     /// Demo 0.32: "Delete everything" (Destroy archive), only while
     /// there is an archive to erase.
@@ -155,9 +159,9 @@ pub struct AdvancedUi {
     admin_win: Rc<TermWin>,
     user_win: Rc<TermWin>,
     reboot: Rc<Reboot>,
-    /// Advanced > People in photos; kept here so the page lives on.
+    /// Settings > Gallery > People in photos; kept here so the page lives on.
     people: Rc<crate::people_page::PeoplePage>,
-    /// Advanced > Smart search; kept here like the People row.
+    /// Settings > Gallery > Smart search; kept here like the People row.
     search: Rc<crate::search_page::SmartSearchRow>,
 }
 
@@ -193,7 +197,7 @@ impl AdvancedUi {
             b.set_valign(gtk4::Align::Center);
             b
         };
-        // The groups of demo 0.28: phones and gallery, disks and archive,
+        // The groups of demo 0.28: phones, disks and archive,
         // system, reset and delete.
         let group = |key: &str| adw::PreferencesGroup::builder().title(ctx.t(key)).build();
         let phones_group = group("adv.g.phones");
@@ -269,19 +273,23 @@ impl AdvancedUi {
         );
         immich_app.add_suffix(&style::Help::new(&risk, &risk).button);
         phones_group.add(&immich_app);
+        let gallery = adw::PreferencesPage::new();
+        gallery.set_vexpand(true);
+        let gallery_group = adw::PreferencesGroup::new();
+        gallery.add(&gallery_group);
         // Smart search (ADR 0056, docs/plans/0.3-smart-search.md part 3):
         // the row hides itself where the computer cannot run it; it is
         // also hidden where the image has no alp-ml (feature `smart_search`).
         let search = crate::search_page::SmartSearchRow::new(ctx);
-        phones_group.add(search.row());
+        gallery_group.add(search.row());
         // People in photos (ADR 0052, docs/plans/0.3-faces-screens.md):
         // shown only where the image has face recognition (feature `faces`).
         let people = crate::people_page::PeoplePage::new(ctx, {
             let c = ctx.clone();
-            move || c.back_to("advanced")
+            move || c.back_to("gallery")
         });
         people.row().set_visible(false);
-        phones_group.add(people.row());
+        gallery_group.add(people.row());
         // Demo 0.31: the recycle bin keeps deleted photos 160 days; emptying
         // it sooner takes three screens and the password.
         let trash_row = row(
@@ -293,8 +301,8 @@ impl AdvancedUi {
         let trash_btn = style::button("alp:trash", &ctx.t("trash.empty"), &["destructive-action"]);
         trash_btn.set_valign(gtk4::Align::Center);
         trash_row.add_suffix(&trash_btn);
-        trash_row.set_visible(false);
-        phones_group.add(&trash_row);
+        trash_row.set_sensitive(false);
+        gallery_group.add(&trash_row);
 
         // Scheduled restart (owner 2026-12-21, ADR 0053).
         let reboot = {
@@ -466,6 +474,7 @@ impl AdvancedUi {
         let me = Rc::new(AdvancedUi {
             ctx: ctx.clone(),
             page,
+            gallery,
             files_row,
             term_row,
             secret_row,
@@ -562,6 +571,12 @@ impl AdvancedUi {
         {
             let m = me.clone();
             trash_btn.connect_clicked(move |_| m.trash_wizard());
+            let m = me.clone();
+            me.gallery.connect_map(move |_| {
+                if m.trash_row.is_sensitive() {
+                    m.load_trash_count();
+                }
+            });
         }
         {
             let m = me.clone();
@@ -625,9 +640,9 @@ impl AdvancedUi {
             .set_visible(set::ResetArchive::from_state(w).asks());
         // The recycle bin: while the gallery is there (archive open).
         let gallery = alp_screen::model::setup::phones_can_connect(w);
-        let was = self.trash_row.is_visible();
-        self.trash_row.set_visible(gallery);
-        if gallery && !was {
+        let was = self.trash_row.is_sensitive();
+        self.trash_row.set_sensitive(gallery);
+        if gallery && !was && self.gallery.is_mapped() {
             self.load_trash_count();
         }
         self.files_row.set_visible(set::has(w, "media_files"));
@@ -706,8 +721,8 @@ impl AdvancedUi {
         let (me, back) = (self.clone(), self.ctx.clone());
         empty_bin(
             &self.ctx,
-            self.page.clone().upcast(),
-            move || back.back_to("advanced"),
+            self.gallery.clone().upcast(),
+            move || back.back_to("gallery"),
             move |r| match r {
                 Ok(()) => {
                     me.ctx.note.say("ok", &me.ctx.t("trash.emptied"));

@@ -28,7 +28,7 @@ pub enum Loss {
     Files,
     OldArchive,
     Unknown,
-    /// Settings > Advanced > Empty the recycle bin (demo 0.31): how many
+    /// Settings > Gallery > Empty the recycle bin (demo 0.31): how many
     /// photos and videos are in it (`None`: not known).
     PhotoTrash(Option<u64>),
 }
@@ -156,7 +156,7 @@ impl Wizard {
         Some(w)
     }
 
-    /// Settings > Advanced > Empty the recycle bin (demo 0.31): the popup,
+    /// Settings > Gallery > Empty the recycle bin (demo 0.31): the popup,
     /// STOP! and LAST CHANCE!, then the ALP-OS Password.
     pub fn photo_trash(count: Option<u64>) -> Wizard {
         let action = serde_json::json!({"do": "delete",

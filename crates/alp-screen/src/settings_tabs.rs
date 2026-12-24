@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Settings in 0.3 (plan 0.3 S15, demo 0.28 `SETTABS` and `SETGROUPS`):
-//! thirteen tabs in four groups, System, ALP-OS, Disks and Advanced, with
-//! About open first. Pure model, no GTK: the Settings window builds its
+//! fourteen tabs in four groups, System, ALP-OS, Disks and Advanced, with
+//! About open first (Gallery joined them later: owner, 2026-12-24). Pure model, no GTK: the Settings window builds its
 //! side list from [`groups`] instead of its own literal list.
 //!
 //! Tab ids are the page names the Settings window already uses
@@ -70,6 +70,7 @@ const SYSTEM: &[Tab] = &[
 const ALP_OS: &[Tab] = &[
     tab("about", "set3.tab.about", "help-about-symbolic"),
     tab("phones", "set3.tab.phones", "phone-symbolic"),
+    tab("gallery", "set3.tab.gallery", "image-x-generic-symbolic"),
     tab("password", "set3.tab.password", "dialog-password-symbolic"),
     tab(
         "notes",
@@ -161,7 +162,7 @@ mod tests {
     use crate::i18n::Texts;
 
     #[test]
-    fn thirteen_tabs_in_four_groups_as_the_demo() {
+    fn fourteen_tabs_in_four_groups() {
         let ids: Vec<Vec<&str>> = groups()
             .iter()
             .map(|g| g.tabs.iter().map(|t| t.id).collect())
@@ -170,12 +171,12 @@ mod tests {
             ids,
             [
                 vec!["display", "time", "network", "sound", "power", "mouse"],
-                vec!["about", "phones", "password", "notes"],
+                vec!["about", "phones", "gallery", "password", "notes"],
                 vec!["disk", "disks"],
                 vec!["advanced"],
             ]
         );
-        assert_eq!(tabs().count(), 13);
+        assert_eq!(tabs().count(), 14);
     }
 
     #[test]

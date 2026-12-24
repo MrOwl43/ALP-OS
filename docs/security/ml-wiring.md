@@ -6,7 +6,7 @@ a VM; the code is tested with a stand-in for systemd, the files and the photo se
 
 ## What is wired
 
-- **Screen:** Settings > Advanced > Phones and gallery > "Smart search", a switch row. It hides
+- **Screen:** Settings > Gallery > "Smart search", a switch row. It hides
   itself where the computer cannot run smart search (rating below 4, too little memory) and
   where the image has no `alp-ml` (feature `smart_search`).
 - **alpd** (`crates/alp-core/src/live_ml.rs`): `ml/status`, `ml/on`, `ml/off`, signed-in console

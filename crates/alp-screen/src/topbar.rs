@@ -149,6 +149,7 @@ impl TopBar {
             &texts.t("tray.home"),
             &["home-btn", "flat"],
         );
+        home.set_valign(gtk4::Align::Center);
         home.set_visible(false);
         let start = gtk4::Box::builder().spacing(style::px(14)).build();
         start.append(&power);

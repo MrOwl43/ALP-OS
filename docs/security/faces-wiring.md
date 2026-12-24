@@ -6,7 +6,7 @@ in a VM; the code is tested with stand-in programs only. Read with `docs/securit
 
 ## What is wired
 
-- **Screen:** Settings > Advanced > Phones and gallery > "People in photos". The row shows only
+- **Screen:** Settings > Gallery > "People in photos". The row shows only
   when the box has face recognition (the state's feature `faces`).
 - **alpd** (`crates/alp-core/src/live_faces.rs`): the eight calls of
   `docs/plans/0.3-faces-screens.md`, signed-in console and open index only. It runs

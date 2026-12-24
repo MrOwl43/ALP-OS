@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings > Advanced > Smart search (ADR 0056; `docs/plans/0.3-smart-search.md`,
+//! Settings > Gallery > Smart search (ADR 0056; `docs/plans/0.3-smart-search.md`,
 //! part 3 and the wiring list): alpd's side of the switch.
 //!
 //! - **On by default** where the box can run it (owner, 2026-12-22; plan
@@ -17,8 +17,7 @@
 //!   the start gate is asked ([`gate`]): while a graphics card is there and
 //!   cannot be used yet, smart search waits (ADR 0060, `live_api_gpu.rs`).
 //! - Turning on or off loses nothing (the numbers the photo service keeps
-//!   stay in the encrypted index), so neither asks for the password again;
-//!   Advanced asked for it on the way in.
+//!   stay in the encrypted index), so neither asks for the password.
 //! - Background work is on the live panel (ADR 0061): turning on as
 //!   "Starting smart search" ([`Ml::spawn_on`]), with the gate's wait when
 //!   it waits; the look at the photos afterwards is the photo service's

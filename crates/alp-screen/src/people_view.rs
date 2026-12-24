@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Advanced > People in photos: recognising family members in the photos
+//! Settings > Gallery > People in photos: recognising family members in the photos
 //! (ADR 0052, decision 8). Pure model, no GTK; the page is
 //! `src/people_page.rs`, built from the 0.28 demo's Settings patterns.
 //!

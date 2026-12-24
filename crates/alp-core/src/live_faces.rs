@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Settings > Advanced > People in photos (ADR 0052, decision 8;
+//! Settings > Gallery > People in photos (ADR 0052, decision 8;
 //! `docs/plans/0.3-faces-screens.md`, "Wiring"): alpd runs
 //! `/usr/bin/alp-faces` for the signed-in screen and serves one face
 //! picture per row.

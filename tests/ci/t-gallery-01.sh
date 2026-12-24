@@ -22,10 +22,15 @@ cd "$(dirname "$(realpath "$0")")/../.."
 w=$(mktemp -d)
 chmod 755 "$w"
 say() { echo "== $(date -u +%T) $*"; }
+counts() {
+    curl -s -m 10 "${au[@]}" "$A/jobs" | jq -c 'to_entries[] | select([.value.jobCounts[]] | add > 0) | [.key, .value.jobCounts]'
+    podman exec immich-postgres psql -U postgres -d immich -Atc 'select (select count(*) from smart_search), (select count(*) from asset)'
+}
 bad() {
     echo "FAIL: $1" >&2
     sudo systemctl status --no-pager -n 40 alp-ml.service >&2 || true
-    podman logs --tail 40 immich-server >&2 || true
+    podman logs immich-server 2>&1 | grep -vE 'RouterExplorer|RoutesResolver|geodata' | tail -60 >&2 || true
+    counts >&2 || true
     exit 1
 }
 
@@ -149,6 +154,7 @@ whole() { # <model>
     [[ $code == 20* ]] || bad "the job did not start: $code"
     sleep 2
     idle
+    echo "numbers for photos, photos: $(counts | tr '\n' ' ')"
     search '{"query":"car","size":10}' car
     search '{"query":"dog","size":10}' dog
     search '{"query":"beach","size":10}' beach

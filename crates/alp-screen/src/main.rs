@@ -2009,6 +2009,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
             "mouse" => &mouse_page,
             "about" => &about_page,
             "phones" => &phones_page,
+            "gallery" => &adv.gallery,
             "password" => &password_page,
             "notes" => &notes_page,
             "disk" => &disk_page,
@@ -2020,7 +2021,7 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     // Family Chain stays out of Settings until the feature is ready (owner
     // 2026-12-12): its page is kept, with no row.
     pages.add_named(&chain_page, Some("chain"));
-    // The demo's twelve tabs in four groups (S15), a heading row per group.
+    // The tabs in four groups (S15), a heading row per group.
     let mut cat_rows: Vec<(String, gtk4::ListBoxRow)> = Vec::new();
     let mut names: Vec<(String, String)> = Vec::new();
     for group in alp_screen::settings_tabs::groups() {
