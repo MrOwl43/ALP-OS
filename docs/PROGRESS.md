@@ -15,8 +15,9 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   database start or the restore question.
 - T-SCREEN-04 failed now and then ("A: the state says encrypted"): the test asked before the archive was finished; it
   waits now.
-- Open: Settings > People keeps whole preview pictures without a limit (`people_page.rs`, `docs/streams/f-ui.md`). Audit
-  findings 15-20 wait for the owner; 16 must be fixed before a screen offers "Forget".
+- T-LIVE-04 failed on its first run in CI: it asked for an encrypted archive on a disk with the user's own files, refused
+  since 2026-12-12. The test is changed; T-LIVE-05 and 06 have not run in CI yet.
+- Open: audit findings 15-20 wait for the owner; 16 must be fixed before a screen offers "Forget".
 
 ## 0.3 with the audit fixes (2026-12-23, branch M/combined-0.3)
 

@@ -7,7 +7,9 @@
 # Disks: the stick (overlay of the image), the computer's disk (virtio, one
 # ext4 partition, must stay byte-for-byte unchanged) and an EXTERNAL disk
 # (usb-storage, one ext4 partition) that holds a file of the user's own,
-# `keep-me.txt`, at its top and inside `ALPArchive/`.
+# `keep-me.txt`, inside `ALPArchive/`. A second one is put at the disk's top
+# once the archive is open: an encrypted archive is only made on a disk with
+# no files of its own there (archive.needs_whole, owner 2026-12-12).
 #
 # Boot 1 (one guest script, ok:/FAIL: lines):
 #   password setup (level 3, encrypted index);
@@ -66,7 +68,6 @@ label: gpt
 start=2048, size=46137344, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$ext_uuid
 SFDISK
 mkdir -p "$work/seed/ALPArchive"
-echo keep-top >"$work/seed/keep-me.txt"
 echo keep-inside >"$work/seed/ALPArchive/keep-me.txt"
 mkfs.ext4 -q -F -d "$work/seed" -E offset=$((2048 * 512)) "$external" $((46137344 / 2))k
 
@@ -127,8 +128,8 @@ peek
 [ ! -e /run/rst-peek/ALPArchive/data ] && [ ! -e /run/rst-peek/ALPArchive/data.partial ] && [ ! -e /run/rst-peek/ALPArchive/gocryptfs.conf ] \
   && ok "no archive left on the disk after cancel" || bad "archive files left after cancel: \$(ls -A /run/rst-peek/ALPArchive | tr '\n' ' ')"
 nokeys "after cancel"
-[ "\$(cat /run/rst-peek/keep-me.txt)" = keep-top ] && [ "\$(cat /run/rst-peek/ALPArchive/keep-me.txt)" = keep-inside ] \
-  && ok "the user's files are unchanged after cancel" || bad "the user's files changed after cancel"
+[ "\$(cat /run/rst-peek/ALPArchive/keep-me.txt)" = keep-inside ] \
+  && ok "the user's file is unchanged after cancel" || bad "the user's file changed after cancel"
 unpeek
 
 # 2. Make the archive for real, then reset.
@@ -139,7 +140,9 @@ mountpoint -q /var/lib/alp-pool/files && ok "archive open after the second creat
 # says "creating" (seen once in CI), so wait for the job before the snapshot.
 for i in \$(seq 60); do c \$A/state | tr -d '\n' | grep -q '"state": *"creating"' || break; sleep 1; done
 snap OPEN
-echo reset-me > /var/lib/alp-pool/files/test.txt; sync
+echo reset-me > /var/lib/alp-pool/files/test.txt
+echo keep-top > /run/alp/host/keep-me.txt && ok "a file of the user's own is beside the archive" || bad "could not write beside the archive"
+sync
 # What a reset must forget too: setup finished, and a preference.
 c -X POST \$A/setup/progress -d '{"complete":true}' >/dev/null
 c -X POST \$A/prefs -d '{"idle_lock_seconds":900}' >/dev/null
