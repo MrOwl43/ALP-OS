@@ -26,9 +26,12 @@ Three rules keep an erase from taking the last copy:
   photo in the bin, which the bin search can miss by up to 60 s) and over
   restoring the gallery item (needs the service during an import, and undoes
   what the owner did).
-- Before the first file is erased, every disk's `done` list is removed and the
-  removal synced. The next import of a disk compares by SHA-256 and copies
-  what was erased.
+- When an imported file is first noted in the bin, every disk's `done` list is
+  removed and the removal synced; reading a disk looks at the bin first. Not
+  only at the erase: a disk that skips a binned photo says "imported before",
+  and may be wiped before the bin is emptied. The next import of a disk
+  compares by SHA-256 (slower, once), keeps what is in the bin and copies what
+  was erased.
 
 The empty request notes the bin first and refuses (`gallery.bin_not_noted`)
 when the service did not answer about every item. The lists are rewritten
@@ -39,10 +42,9 @@ Not mounting the folders writable: the service could then erase the only copy
 for its own reasons (a bug, a restore, a library removal).
 
 Limits: a photo deleted for good less than a minute after it went to the bin,
-or deleted without going there, keeps its file. A file a disk has in its
-`done` list is not compared again, so it is not "kept": if the owner bins it,
-it is erased even when the card is inserted again before the bin is emptied
-(the screen says "imported before"; a later import copies it again). A file
+or deleted without going there, keeps its file. When the service does not
+answer while a disk is read, a photo binned in the minute before can still
+count as "imported before". A file
 kept because of an import shows up in the gallery again at the next scan.
 
 VERIFY on a real photo service:

@@ -37,6 +37,10 @@ struct Notes {
     library: String,
     /// By the id of the item in the bin.
     items: BTreeMap<String, Vec<Noted>>,
+    /// Newly noted: the disks these files came from must not skip them as
+    /// "imported before" any more.
+    #[serde(default)]
+    tell: bool,
 }
 
 fn notes_path() -> PathBuf {
@@ -185,6 +189,7 @@ fn sweep(
         }
         match note(w.root, id, ask) {
             Ok(Some(files)) => {
+                notes.tell |= !files.is_empty();
                 notes.items.insert(id.clone(), files);
             }
             Ok(None) => {}
@@ -201,6 +206,13 @@ fn sweep(
         Err(std::sync::TryLockError::Poisoned(g)) => g.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return all(missed),
     };
+    // From the bin on, not from the erase on: a disk that skips a photo in the
+    // bin says "imported before", and may be wiped before the bin is emptied.
+    if notes.tell {
+        import::forget_done(w.imports)?;
+        notes.tell = false;
+        save(w.notes, &notes)?;
+    }
     // What an import said is there already stays, whenever it was binned.
     let kept: HashSet<PathBuf> = match fs::read_to_string(w.kept) {
         Ok(t) => t.lines().filter_map(import::unword).collect(),
@@ -232,7 +244,6 @@ fn sweep(
         .cloned()
         .collect();
     let (mut at, mut ids) = (HashSet::new(), HashSet::new());
-    let mut told = false;
     for id in left {
         if !gone(ask, &id) {
             // Taken back out of the bin: not ours any more.
@@ -246,11 +257,6 @@ fn sweep(
             if f.id != id && !gone(ask, &f.id) {
                 stay.push(f);
                 continue;
-            }
-            // Before the first file goes: a disk must not skip it any more.
-            if !told {
-                import::forget_done(w.imports)?;
-                told = true;
             }
             // `false`: another file has the place by now.
             match secret_move::remove(w.root, &f.at, f.was) {
@@ -381,8 +387,12 @@ mod tests {
                 },
             )
         };
-        // One that does not answer is told, and the others are noted.
+        // One that does not answer is told, and the others are noted. An
+        // import works: what the disks had is forgotten after it.
+        let busy = writing.lock().unwrap();
         assert!(look(&has, "one", "bbbb").is_err());
+        assert!(imports.join("card/done").exists());
+        drop(busy);
         assert!(
             fs::read_to_string(&notes)
                 .unwrap()
@@ -391,6 +401,8 @@ mod tests {
         let mut look = |has: &BTreeMap<&str, Item>, library: &str| look(has, library, "").unwrap();
         look(&has, "one");
         assert!(names.iter().all(|n| file(n).exists()));
+        // In the bin, nothing erased yet: a disk compares again already.
+        assert!(!imports.join("card/done").exists());
         // Another gallery knows none of them: nothing goes.
         look(&BTreeMap::new(), "two");
         assert!(names.iter().all(|n| file(n).exists()));
@@ -406,7 +418,6 @@ mod tests {
         let busy = writing.lock().unwrap();
         look(&has, "one");
         assert!(names.iter().all(|n| file(n).exists()));
-        assert!(imports.join("card/done").exists());
         drop(busy);
         look(&has, "one");
         let left: Vec<&str> = names.into_iter().filter(|n| file(n).exists()).collect();
@@ -415,8 +426,7 @@ mod tests {
             forgotten,
             HashSet::from(["Cameras/gone.jpg".into(), "Cameras/gone.mov".into()])
         );
-        // A disk compares again, and every file was forgotten in one go.
-        assert!(!imports.join("card/done").exists());
+        // Every file was forgotten in one go.
         assert!(!kept.exists());
         assert_eq!(calls, 1);
         let _ = fs::remove_dir_all(&top);

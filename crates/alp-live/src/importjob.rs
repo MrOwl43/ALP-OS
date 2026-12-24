@@ -302,6 +302,8 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
                 ));
             });
         });
+        // A photo binned just now must not count as "imported before".
+        let _ = crate::bin_files::look();
         let _writing = import::writing();
         let p = places(&m.root, &same, secret.is_some());
         let res = import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f));
