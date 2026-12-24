@@ -776,9 +776,10 @@ fn asked() -> std::sync::MutexGuard<'static, Asked> {
 }
 
 /// A restore runs or a database backup is on its way: work that is not
-/// done only because the computer is idle has the disks.
+/// done only because the computer is idle has the disks. A restore that
+/// waits for the person's answer is no work: it could wait for weeks.
 pub fn working() -> bool {
-    pending() || RUNNING.load(Ordering::SeqCst) || asked().waiting.is_some()
+    (pending() && !asking()) || RUNNING.load(Ordering::SeqCst) || asked().waiting.is_some()
 }
 
 /// A backup of the gallery's database was asked for and is not there yet.

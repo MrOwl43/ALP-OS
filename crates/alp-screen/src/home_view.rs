@@ -99,6 +99,8 @@ pub enum Go {
     Gallery,
     /// Restart the photo service (`immich/restart`).
     RestartGallery,
+    /// Bring the old gallery back, yes or no (ADR 0025).
+    AskGallery,
     /// Save the photo service's log to the USB stick.
     SaveLog,
     /// The Files page.
@@ -124,6 +126,8 @@ pub struct Banner {
 pub enum GalleryState {
     Ready,
     Starting,
+    /// The person must say whether the old gallery comes back.
+    Ask,
     /// Starting for longer than alpd allows (`immich.stuck`).
     Slow,
     Failed,
@@ -212,6 +216,7 @@ pub fn gallery_state(w: &Value) -> GalleryState {
     match i["state"].as_str() {
         Some("ready") if crate::model::gallery::url(w).is_some() => GalleryState::Ready,
         Some("failed") => GalleryState::Failed,
+        _ if i["restore_ask"].as_bool() == Some(true) => GalleryState::Ask,
         _ if i["stuck"].as_bool() == Some(true) => GalleryState::Slow,
         _ => GalleryState::Starting,
     }
@@ -236,6 +241,8 @@ pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
         Some(Line::key("home3.sub.gone"))
     } else if g == GalleryState::Failed {
         Some(Line::key("home3.sub.gallery"))
+    } else if g == GalleryState::Ask {
+        Some(Line::key("home3.gallery.ask"))
     } else {
         // Anything else alpd counts as needing the person: its own words.
         let level = w["status"]["level"].as_str().unwrap_or("ok");
@@ -288,6 +295,13 @@ fn gallery_tile(w: &Value, g: GalleryState) -> Tile {
                 Why::Key(_) => Line::key("home3.gallery.starting"),
             });
             t.lines.push(Line::key("home3.gallery.first"));
+        }
+        GalleryState::Ask => {
+            t.tone = "warn";
+            t.lines.push(Line::key("home3.gallery.ask"));
+            t.buttons
+                .push(("home3.gallery.ask.do", Go::AskGallery, true));
+            t.go = Some(Go::AskGallery);
         }
         GalleryState::Slow => {
             t.lines.push(Line::key("home3.gallery.slow"));
@@ -590,6 +604,8 @@ pub const KEYS: &[&str] = &[
     "home3.gallery.open",
     "home3.gallery.starting",
     "home3.gallery.first",
+    "home3.gallery.ask",
+    "home3.gallery.ask.do",
     "home3.gallery.slow",
     "home3.gallery.restart",
     "home3.gallery.log",
@@ -766,6 +782,13 @@ mod tests {
         assert_eq!(h.gallery_state, GalleryState::Starting);
         assert!(h.tiles[0].spinner && h.tiles[0].buttons.is_empty());
         assert!(!h.banner.attention);
+
+        // Never a spinner nobody ends: phones wait for this answer.
+        w["immich"] = json!({"state": "starting", "restoring": true, "restore_ask": true});
+        let h = home_view(&w, NOW, Local::default());
+        assert_eq!(h.gallery_state, GalleryState::Ask);
+        assert_eq!(h.tiles[0].buttons[0].1, Go::AskGallery);
+        assert!(!h.tiles[0].spinner && h.banner.attention);
 
         w["immich"] = json!({"state": "starting", "stuck": true});
         let h = home_view(&w, NOW, Local::default());

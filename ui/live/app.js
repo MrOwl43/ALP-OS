@@ -1245,7 +1245,7 @@
             appLeft.textContent = t("phone.qr.expired");
           }, 1000);
         } catch (e) {
-          if (["pair.gallery_starting", "pair.gallery_stopped", "pair.password_late"].includes(e.key)) {
+          if (["pair.gallery_ask", "pair.gallery_starting", "pair.gallery_stopped", "pair.password_late"].includes(e.key)) {
             // The gallery is not up yet: say so and ask again until the code can be shown.
             appQr.replaceChildren(h("p", { class: "fine", role: "status" }, t("err." + e.key)));
             if (!stopped) qrTick = setTimeout(openAppQr, 3000);

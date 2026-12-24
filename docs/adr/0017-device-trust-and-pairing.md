@@ -110,6 +110,7 @@ password to show, and setup never showed it again.
 
 - **`pair/open` refuses until the photo service answers and the phone
   password is made** (`gallery_wait` in `live_api.rs`, the one rule):
+  `pair.gallery_ask` (the old gallery waits for a yes or no on Home, ADR 0025),
   `pair.gallery_starting`, `pair.gallery_stopped` (failed or stuck),
   `pair.password_late` (the service is up but refused the phone password; tried
   again every 30 seconds) or `space.full`. `state.pairing.wait` says the same to every page that offers
