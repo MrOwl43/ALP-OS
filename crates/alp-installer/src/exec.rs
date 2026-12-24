@@ -394,11 +394,24 @@ pub fn execute(
     // contents would differ.
     let fresh = {
         let runner = std::cell::RefCell::new(&mut *x.runner);
+        // No look at all without the lock (another run may be looking).
+        let guard = if cfg!(test) {
+            None
+        } else {
+            crate::look::lock()
+        };
+        let looks = guard.is_some();
         discover_looked(
             &list,
             &ctx,
             &mut |d| probe_signatures(&mut **runner.borrow_mut(), d),
-            &mut |p| crate::look::look(&mut **runner.borrow_mut(), p),
+            &mut |p| {
+                if looks {
+                    crate::look::look(&mut **runner.borrow_mut(), p)
+                } else {
+                    None
+                }
+            },
         )
     }
     .map_err(|e| x.fail(e.code, e.detail))?;

@@ -40,6 +40,20 @@ pub fn look(r: &mut dyn Runner, p: &Partition) -> Option<Look> {
     )
 }
 
+/// The lock every installer run holds while it cleans up and looks, so
+/// one run never unmounts another's look (review of ADR 0064). Blocks
+/// until it is free; `None` if it cannot be taken (then do not look).
+pub fn lock() -> Option<fs::File> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(format!("{LOOK_DIR}.lock"))
+        .ok()?;
+    f.lock().ok()?;
+    Some(f)
+}
+
 /// Unmounts what an earlier, interrupted look left behind (run once per
 /// installer start, before any look).
 pub fn clean_up(r: &mut dyn Runner) {
@@ -121,6 +135,15 @@ fn look_in(
         _ => false,
     };
     let mut seen = if mounted { classify(&at) } else { None };
+    // Still mounted after the read: a mount taken away meanwhile must not
+    // read as an empty folder.
+    let still = match (fs::metadata(&at), fs::metadata(base)) {
+        (Ok(a), Ok(b)) => a.dev() != b.dev(),
+        _ => false,
+    };
+    if !still {
+        seen = None;
+    }
     // ntfs3 reads the volume's dirty flag at mount time.
     let clean = clean_before.and_then(|c| {
         if p.fstype == "ntfs" {

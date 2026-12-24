@@ -177,7 +177,11 @@ fn main() -> ExitCode {
         let mut probe = SystemRunner;
         let mut looker = SystemRunner;
         // `list` is the developer's view: no looks inside.
-        let looks = !matches!(args.first().map(String::as_str), Some("list"));
+        // Held until the list is made: one run never unmounts another's look.
+        let guard = (!matches!(args.first().map(String::as_str), Some("list")))
+            .then(alp_installer::look::lock)
+            .flatten();
+        let looks = guard.is_some();
         if looks {
             alp_installer::look::clean_up(&mut looker);
         }
