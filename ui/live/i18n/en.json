@@ -2326,6 +2326,7 @@
  "files3.bin.none.sub": "Deleted files will appear here for 160 days.",
  "files3.bin.status": "{n} items · emptying early needs your ALP-OS password",
  "files3.bin.status.one": "1 item · emptying early needs your ALP-OS password",
+ "files3.bin.status.of": "{shown} of {n} items shown · emptying early erases all {n} and needs your ALP-OS password",
  "files3.bin.left": "About {n} days left",
  "files3.bin.left.one": "About 1 day left",
  "files3.bin.restore": "Restore",
