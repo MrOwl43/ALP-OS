@@ -207,6 +207,39 @@ fn done_key(l: &str) -> Option<u64> {
     }
 }
 
+/// Held by whoever writes the archive's lists or goes by which files a disk
+/// had: an import and its look, a Secret folder move, and the recycle bin
+/// while it erases.
+pub(crate) static WRITING: Mutex<()> = Mutex::new(());
+
+pub(crate) fn writing() -> std::sync::MutexGuard<'static, ()> {
+    WRITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Forgets which files every disk had (`all`: the folder of the notes about
+/// them), for good before it returns: the next import of a disk compares
+/// with what the archive holds, and copies what was deleted.
+pub(crate) fn forget_done(all: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    for d in fs::read_dir(all).into_iter().flatten().flatten() {
+        let n = Notes { dir: d.path() };
+        match fs::remove_file(n.done()) {
+            Ok(()) => fs::File::open(&n.dir)?.sync_all()?,
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Files an import found the archive holds already: the recycle bin must not
+/// erase them (ADR 0070).
+pub(crate) fn kept_list(catalog: &Path) -> PathBuf {
+    catalog.with_extension("kept")
+}
+
 /// Takes the names out of the notes about every disk that was imported
 /// (`all`: the folder of these). Nothing may be importing.
 pub(crate) fn forget_names(all: &Path) -> std::io::Result<()> {
@@ -1581,6 +1614,7 @@ struct Work<'a> {
     cancel: &'a AtomicBool,
     catalog: Catalog,
     done: List,
+    kept: List,
     at: At,
     free: &'a dyn Fn() -> u64,
 }
@@ -1623,6 +1657,7 @@ pub fn run(
         cancel,
         catalog: Catalog::open(&p.catalog).map_err(start)?,
         done: List::open(&notes.done()).map_err(start)?,
+        kept: List::open(&kept_list(&p.catalog)).map_err(start)?,
         at,
         free,
     };
@@ -1684,6 +1719,8 @@ impl Work<'_> {
     /// disk any more, so it has to be on the archive's list by then.
     fn keep(&mut self, notes: &Notes) -> std::io::Result<()> {
         self.catalog.keep()?;
+        // Before the file counts as done.
+        self.kept.keep()?;
         self.done.keep()?;
         match fs::remove_file(notes.open()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -1818,12 +1855,13 @@ impl Work<'_> {
         if size != m.len() {
             return Err(Copy::Unread);
         }
-        if self
+        if let Some(at) = self
             .catalog
             .find(&self.p.archive, &sha, size)
             .map_err(Copy::written)?
-            .is_some_and(|at| !nameless(&self.p.archive, &at))
+            .filter(|at| !nameless(&self.p.archive, at))
         {
+            self.kept.add(&word(&at)).map_err(Copy::written)?;
             self.done.add(&i.done()).map_err(Copy::written)?;
             return Ok(None);
         }
@@ -1860,6 +1898,7 @@ impl Work<'_> {
                         .and_then(|()| put(self.p, &tmp, &at))
                         .map_err(Copy::written)?;
                 }
+                self.kept.add(&word(&at)).map_err(Copy::written)?;
                 self.catalog
                     .add(
                         &sha,
@@ -2151,6 +2190,29 @@ mod tests {
         fs::write(t.p.archive.join(STAGING).join("copy"), "ha").unwrap();
         t.scan();
         assert_eq!(t.run(ROOM).unwrap().same, 1);
+        assert_eq!(t.has(), [format!("{AUG}/IMG_1.jpg")]);
+    }
+
+    #[test]
+    fn what_an_import_found_is_kept_and_what_was_erased_is_copied_again() {
+        let t = Disk::new("kept");
+        t.put("IMG_1.jpg", "one");
+        t.scan();
+        t.run(ROOM).unwrap();
+        // The done list is gone: the same disk compares again.
+        fs::remove_file(t.p.notes.join("done")).unwrap();
+        t.scan();
+        assert_eq!(t.run(ROOM).unwrap().same, 1);
+        assert_eq!(
+            fs::read_to_string(kept_list(&t.p.catalog)).unwrap().trim(),
+            word(&Path::new(AUG).join("IMG_1.jpg"))
+        );
+        // Erased: forgetting what each disk had makes it new again.
+        fs::remove_file(t.p.archive.join(AUG).join("IMG_1.jpg")).unwrap();
+        assert_eq!(t.scan().known, 1);
+        forget_done(&t.d).unwrap();
+        t.scan();
+        assert_eq!(t.run(ROOM).unwrap().photos, 1);
         assert_eq!(t.has(), [format!("{AUG}/IMG_1.jpg")]);
     }
 

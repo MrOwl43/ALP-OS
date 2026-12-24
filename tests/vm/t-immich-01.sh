@@ -51,6 +51,17 @@ for i in 1 2 3 4 5; do
 done
 ( cd "$work/photos" && sha256sum ./*.jpg >../hashes.txt )
 
+# A memory card with two photos, imported for T-BIN-01 (ADR 0070).
+mkdir -p "$work/card"
+for n in a b; do
+    { printf '\xff\xd8'; printf '\xff\xfe\x20\x02'; head -c 512 /dev/urandom; base64 -d <<<"$tiny" | tail -c +3; } >"$work/card/qa-bin-$n.jpg"
+done
+card="$work/card.raw"
+truncate -s 128M "$card"
+echo 'start=2048, type=0c' | sfdisk -q "$card"
+mkfs.vfat -F 32 -n QACARD --offset 2048 "$card" $(((128 - 1) * 1024)) >/dev/null
+mcopy -i "$card@@$((2048 * 512))" "$work"/card/*.jpg ::/
+
 # Runs on the host once the guest is up (ALP_HOST_HOOK). Argument: round (1|2).
 # shellcheck disable=SC2153
 hook() {
@@ -225,6 +236,10 @@ pair02() { # base, immich token
     [[ $bin == *"BIN id=36 del=1 listed=1 restored=1 empty=1 end"* ]] \
         || { echo "FAIL: T-BIN-01: the recycle bin did not list and restore a deleted photo (${bin#*PAIRAGENT })" >&2; return 1; }
     echo "ok:   T-BIN-01: a deleted photo is in the recycle bin list and can be restored"
+    bin=$(mark BINERASE 900) || { echo "FAIL: T-BIN-01: no result of the imported photos from the guest" >&2; return 1; }
+    [[ $bin == *"BINERASE had=2 del=1 gone=1 lines=0 kept=1 keptline=1 end"* ]] \
+        || { echo "FAIL: T-BIN-01: emptying the bin did not erase exactly the deleted imported photo (${bin#*PAIRAGENT })" >&2; return 1; }
+    echo "ok:   T-BIN-01: an imported photo emptied from the bin is erased with its list line; the other one stays"
 }
 export -f pair02
 export -f hook qa_phone_pw
@@ -322,6 +337,31 @@ listed=\$(c \$A/gallery/trash/list | grep -c "\$pid")
 back=\$(c -X POST \$A/gallery/trash/restore -d "{\"ids\":[\"\$pid\"]}" | grep -c '"restored": *1')
 left=\$(c \$A/gallery/trash/list | grep -c '"items": *\[\]')
 say "BIN id=\${#pid} del=\$del listed=\$listed restored=\$back empty=\$left end"
+# Imported photos (ADR 0070): put in the bin and the bin emptied, the
+# archive's copy and its list line go; the other imported file stays.
+st() { c \$A/state | tr -d ' \n'; }
+phase() { st | grep -o '"import":{[^}]*' | grep -o '"phase":"[a-z]*"'; }
+m=\$(st | grep -o '{[^{}]*"label":"QACARD"[^{}]*}' | head -n 1 | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+c -X POST \$A/media/import/look -d "{\"media\":\"\$m\"}" >/dev/null
+for i in \$(seq 60); do phase | grep -q found && break; sleep 2; done
+c -X POST \$A/media/import/start -d '{}' >/dev/null
+for i in \$(seq 60); do phase | grep -q 'done' && break; sleep 2; done
+files=/var/lib/alp-pool/files/Cameras
+catalog=/var/lib/alp-index/alp/files.catalog
+had=\$(find \$files -name 'qa-bin-*.jpg' | wc -l)
+# The gallery reads the imported files some time after the import.
+for i in \$(seq 60); do
+  a=\$(curl -s -m 30 -b /run/pa-jar -H "Origin: \$G" -H 'Content-Type: application/json' -d '{"originalFileName":"qa-bin-a.jpg"}' \$G/api/search/metadata | grep -o '"id":"[0-9a-f-]\{36\}"' | head -n 1 | cut -d'"' -f4)
+  [ -n "\$a" ] && break
+  sleep 5
+done
+del=\$(c -X POST \$A/gallery/delete -d "{\"password\":\"$pw\",\"ids\":[\"\$a\"]}" | grep -c '"deleted": *1')
+r=\$(c -X POST \$A/gallery/trash/empty -d '{"password":"$pw"}' | tr -d ' \n')
+# Erased by the next look at the bin, once the gallery let go of the item.
+for i in \$(seq 60); do [ -z "\$(find \$files -name qa-bin-a.jpg)" ] && break; sleep 5; done
+gone=\$((1 - \$(find \$files -name qa-bin-a.jpg | wc -l)))
+kept=\$(find \$files -name qa-bin-b.jpg | wc -l)
+say "BINERASE had=\$had del=\$del gone=\$gone lines=\$(grep -c qa-bin-a \$catalog) kept=\$kept keptline=\$(grep -c qa-bin-b \$catalog) end empty=\$r"
 AGENT
 agent_b64=$(base64 -w0 <<<"$agent")
 # Guest side of the start-time measurement (see the probe below).
@@ -335,7 +375,7 @@ timing_b64=$(base64 -w0 <<<"$timing")
 status=0
 for round in 1 2; do
     port=$(qa_free_port)
-    args="-drive if=none,id=ext,format=raw,file=$disk -device qemu-xhci -device usb-storage,drive=ext -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$port-:443"
+    args="-drive if=none,id=ext,format=raw,file=$disk -device qemu-xhci -device usb-storage,drive=ext -drive if=none,id=card,format=raw,file=$card -device usb-storage,drive=card -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$port-:443"
     probe=""
     if [[ $round == 1 ]]; then
         probe+="$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" "$(pwjson "$pw")")
@@ -357,7 +397,7 @@ $(qa_http_probe CREATE POST /api/v1/live/archive/create "$origin" "{\"partuuid\"
     probe+="$(qa_http_probe PAIR POST /api/v1/live/phone/pair "$origin" '{}')"
     [[ $round == 1 ]] && probe+=$'\n'"-/usr/bin/systemd-run --unit=alp-pair-agent /bin/bash -c 'echo $agent_b64 | base64 -d | bash'"
     out=$(ROUND=$round PORT=$port PW=$pw ALP_RAM=${ALP_IMMICH_RAM:-4G} ALP_PROBE="$probe" ALP_PROBE_DELAY=60 ALP_QEMU_ARGS="$args" \
-        ALP_HOST_HOOK=hook "$here/run-vm.sh" "$image" 600) || status=$?
+        ALP_HOST_HOOK=hook "$here/run-vm.sh" "$image" $((round == 1 ? 1800 : 600))) || status=$?
     qa_mask_phone_pw <<<"$out"
     if grep -q 'API-NOT-LISTENING' <<<"$out"; then qa_skip "T-IMMICH-01: live API is not in this image yet"; fi
     (( status == 0 )) || { echo "FAIL: T-IMMICH-01 round $round" >&2; exit 1; }
