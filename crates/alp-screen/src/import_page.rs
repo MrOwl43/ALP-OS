@@ -321,7 +321,7 @@ impl ImportUi {
         )
         .upcast_ref()]);
         let work = |title: &str| {
-            let r = row("emblem-synchronizing-symbolic", Tone::Blue, title, "");
+            let r = row("view-refresh-symbolic", Tone::Blue, title, "");
             r.set_subtitle(&self.moving(&v.stage));
             r.add_suffix(&gtk4::Spinner::builder().spinning(true).build());
             *self.sub.borrow_mut() = Some(r.clone());

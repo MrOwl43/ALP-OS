@@ -5,11 +5,12 @@
 //! second press within 10 seconds asks whether to restart ALP-OS (only on
 //! a signed-in screen, where Power works too).
 //!
-//! A screen that is frozen for good never sees the keys: then the screen
-//! watchdog restarts it (alp-screen.service, `WatchdogSec`).
+//! A screen that is frozen for good never sees the keys: then [`watchdog`]
+//! ends it, and alp-screen.service starts it again.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use alp_screen::i18n::Texts;
@@ -225,9 +226,54 @@ impl Refresh {
     }
 }
 
+/// Looks since the main loop last answered.
+static MISSED: AtomicU32 = AtomicU32::new(0);
+
+/// One more look without an answer; true at the ninth (45 s). Looks are
+/// counted, not time: a computer that slept or stood still froze nothing.
+fn frozen(missed: &AtomicU32) -> bool {
+    missed.fetch_add(1, Ordering::Relaxed) + 1 >= 9
+}
+
+/// A frozen screen restarts by itself (owner decision 2026-12-23): the main
+/// loop answers every 5 s, and after 45 s without an answer alp-screen ends
+/// itself, cage with it, and systemd starts the unit again like after a
+/// crash. Not `WatchdogSec=`: pam_systemd moves alp-screen out of the unit
+/// into the session's scope, so systemd never counts its WATCHDOG=1 for the
+/// unit and killed a healthy screen every 45 s (T-SCREEN-01, 2026-12-24).
+pub fn watchdog() {
+    static ON: AtomicBool = AtomicBool::new(false);
+    if ON.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    glib::timeout_add_seconds_local(5, || {
+        MISSED.store(0, Ordering::Relaxed);
+        glib::ControlFlow::Continue
+    });
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if frozen(&MISSED) {
+                eprintln!("alp-screen: the screen is frozen: starting it again");
+                std::process::abort();
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::keys;
+    use super::{frozen, keys};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn frozen_only_after_45_s_without_an_answer() {
+        let missed = AtomicU32::new(0);
+        assert!((0..8).all(|_| !frozen(&missed)));
+        missed.store(0, Ordering::Relaxed); // It answered.
+        assert!((0..8).all(|_| !frozen(&missed)));
+        assert!(frozen(&missed));
+    }
 
     #[test]
     fn only_ctrl_alt_r() {

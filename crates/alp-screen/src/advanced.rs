@@ -458,7 +458,7 @@ impl AdvancedUi {
         as_card(&phones_group, "phone-symbolic", Tone::Blue, false);
         as_card(&card.group, "video-display-symbolic", Tone::Blue, false);
         as_card(&tools, "drive-harddisk-symbolic", Tone::Orange, false);
-        as_card(&system, "emblem-system-symbolic", Tone::Grey, false);
+        as_card(&system, "alp-settings-symbolic", Tone::Grey, false);
         as_card(&drivers, "network-wireless-symbolic", Tone::Ok, false);
         as_card(&danger_group, "view-refresh-symbolic", Tone::Bad, true);
         page.add_css_class("adv-page");
