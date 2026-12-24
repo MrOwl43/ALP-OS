@@ -221,5 +221,19 @@ done
 echo "ok: the live line's key opens nothing else"
 cp out/gallery-photos/dog/001.jpg "$w/late.jpg" 2>/dev/null || cp "$(ls out/gallery-photos/*/*.jpg | head -1)" "$w/late.jpg"
 printf 'late' >>"$w/late.jpg"
+# Which phone sent a photo (crates/alp-live/src/whose.rs) is told by nginx's line
+# about the upload and the photo service's own entry: they must fit as it reckons.
+cp "$w/late.jpg" "$w/sent.jpg"; printf 'sent' >>"$w/sent.jpg"
+now=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+sent=$(curl -s -F "assetData=@$w/sent.jpg;filename=IMG-20261219-WA0003.jpg" -F deviceAssetId=1 -F deviceId=phone -F "fileCreatedAt=$now" \
+    -F "fileModifiedAt=$now" -F isFavorite=false -F duration=0 -F 'metadata=[{"key":"mobile-app","value":{"iCloudId":"x"}}]' \
+    http://127.0.0.1:8412/api/assets | jq -r .id)
+[[ ${#sent} == 36 ]] || bad "an upload through nginx: $sent"
+sleep 1
+read -r _ len end status < <(sudo tail -n 1 /run/alp/uploads.log)
+made=$(j "${fam[@]}" -d "{\"filter\":{\"id\":{\"eq\":\"$sent\"}},\"size\":1}" $A/search/metadata | jq -r '.assets.items[0].createdAt')
+size=$(stat -c %s "$w/sent.jpg") made=$(date -ud "$made" +%s) end=${end%.*}
+echo "ok: an upload: status $status, form $((len - size)), made $((end - made)) s before its end"
+((status / 10 == 20 && len - size >= 200 && len - size <= 6000 && end - made <= 60 && made - end <= 3)) || bad "which phone sent a photo cannot be told"
 LATE="$w/late.jpg" KEY="$K" node tests/ci/t-gallery-01.mjs || bad "the gallery's pages"
 echo "PASS: T-GALLERY-01"
