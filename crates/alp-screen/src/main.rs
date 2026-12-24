@@ -1359,7 +1359,15 @@ fn build(app: &adw::Application) {
     // `MIN-WIDTH live <needed> of <screen>`, and what is too wide.
     if std::env::var_os("ALP_SCREEN_MEASURE_LIVE").is_some() {
         let (shell, stack) = (shell.clone(), stack.clone());
-        glib::timeout_add_seconds_local_once(6, move || {
+        // The page to look at, once the state is there.
+        let go = std::env::var("ALP_SCREEN_MEASURE_LIVE").unwrap_or_default();
+        let to = stack.clone();
+        glib::timeout_add_seconds_local_once(3, move || {
+            if to.child_by_name(&go).is_some() {
+                to.set_visible_child_name(&go);
+            }
+        });
+        glib::timeout_add_seconds_local_once(5, move || {
             let room = shell.width();
             let (min, ..) = shell.measure(gtk4::Orientation::Horizontal, -1);
             let page = stack.visible_child_name().unwrap_or_default();

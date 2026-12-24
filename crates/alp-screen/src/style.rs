@@ -2609,6 +2609,7 @@ pub fn foot_row(pins: &[&gtk4::Widget]) -> gtk4::Box {
 /// line on one full-width strip in the top bar's colour, always in view.
 pub fn foot_bar(footer: &gtk4::Widget) -> gtk4::Box {
     footer.set_valign(gtk4::Align::Center);
+    words_may_wrap(footer);
     let bar = gtk4::Box::builder()
         .css_classes(["footbar"])
         .valign(gtk4::Align::End)
@@ -2624,6 +2625,21 @@ pub fn foot_bar(footer: &gtk4::Widget) -> gtk4::Box {
     }
     bar.append(footer);
     bar
+}
+
+/// Words on the buttons of a footer stand in one line where there is room,
+/// and in two rather than off the screen (QA U05).
+fn words_may_wrap(w: &gtk4::Widget) {
+    if let Some(l) = w.downcast_ref::<gtk4::Label>() {
+        l.set_wrap(true);
+        l.set_natural_wrap_mode(gtk4::NaturalWrapMode::None);
+        return;
+    }
+    let mut c = w.first_child();
+    while let Some(x) = c {
+        words_may_wrap(&x);
+        c = x.next_sibling();
+    }
 }
 
 /// A row of Back, a "why" line and the main button: the line stands in the

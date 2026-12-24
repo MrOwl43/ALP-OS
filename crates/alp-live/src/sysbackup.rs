@@ -178,6 +178,21 @@ impl Place {
         fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
     }
 
+    /// A backup nothing could be taken back from: it may be the only one, so
+    /// the next one is not written over it (QA R01). It stays beside it as it
+    /// is, the first such file only.
+    fn keep_aside(&self) -> Result<(), String> {
+        let from = self.file();
+        let mut to = from.clone().into_os_string();
+        to.push(".unreadable");
+        let to = PathBuf::from(to);
+        if to.exists() {
+            return Ok(());
+        }
+        eprintln!("alpd: the settings' backup that could not be read is kept beside the new one");
+        fs::rename(from, to).map_err(|e| e.to_string())
+    }
+
     fn read_in_pool(&self) -> Result<Zeroizing<Vec<u8>>, String> {
         let f = self.file();
         let n = fs::metadata(&f).map_err(|e| e.to_string())?.len();
@@ -353,14 +368,18 @@ fn restore(p: &Place, s: &Settings, found: &[u8]) -> Result<(), String> {
             if settings.is_object() {
                 (s.take_back)(&settings)?;
                 eprintln!("alpd: the settings kept on the archive were taken back");
+            } else {
+                p.keep_aside()?;
             }
             if phones.is_object() {
                 (s.phones_back)(&phones);
             }
             crate::phonekeys::wipe(&mut phones);
         }
-        // Damaged: nothing to take back, and no reason to keep it.
-        Err(e) => eprintln!("alpd: {e}"),
+        Err(e) => {
+            eprintln!("alpd: {e}");
+            p.keep_aside()?;
+        }
     }
     p.note_taken()
 }
@@ -617,14 +636,17 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_backup_is_not_kept_and_changes_nothing() {
+    fn a_damaged_backup_changes_nothing_and_stays_beside_the_new_one() {
         let h = Home::new("bad", true);
         let (a, mut r) = (h.system(1), h.run());
         a.make_dir().unwrap();
         for bad in ["", "{", "[]", r#"{"version": 1}"#, r#"{"settings": 3}"#] {
             fs::write(a.file(), bad).unwrap();
             let _ = fs::remove_file(&a.taken);
+            let aside = PathBuf::from(format!("{}.unreadable", a.file().display()));
+            let _ = fs::remove_file(&aside);
             let got = with(json!({"x": 1}), |s| step(&a, s, &mut memory(), &mut r));
+            assert_eq!(fs::read_to_string(&aside).unwrap(), bad);
             assert_eq!(got, json!({"x": 1}));
             assert_eq!(
                 parts_in(&a.read_in_pool().unwrap()).unwrap().0,
