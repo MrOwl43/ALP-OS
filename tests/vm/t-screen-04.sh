@@ -185,7 +185,9 @@ make_mirror
 pool_facts
 echo "S4-SKIPCHECK \$(c -X POST "\$A/recovery/commit" -d '{"skip_check":true}' | grep -o '"key":"[a-z_.]*"' | head -1)"
 echo s4-encrypted > /var/lib/alp-pool/files/s4-mark.txt && sync && echo "S4-MARK written"
-st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S4-STATE /'
+s4=\$(st | grep -o '"encrypted":[a-z]*' | head -1); echo "S4-STATE \$s4"
+# No answer: say how long the page really takes.
+[ -n "\$s4" ] || c -m 300 -o /dev/null -w 'S4-LOG state again: http %{http_code} after %{time_total} s\n' "\$A/state"
 journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S4-LOG /'
 GUEST
 run enc A "$guest" 1200
