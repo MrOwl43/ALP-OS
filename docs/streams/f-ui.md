@@ -6,7 +6,7 @@
 Small pictures are unpacked at the tile's size (`picker::read_small`, one at a time) and at most 256 MiB of
 them are cached. The recycle bin and its warning use `gallery/trash/count`; without it nothing is offered for
 emptying. The lock and every reload drop the Columns cache. Display test: `files3::checks`, from `lockdown.rs`.
-Open: Settings > People still keeps each whole preview picture it read, without a bound (`people_page.rs`).
+Settings > People cuts each face on the worker and keeps only the small face, at most 1,000 (`people_page.rs`).
 
 ## Keyboard-only setup and the five second hold (branch M/fix-0295-screens)
 
