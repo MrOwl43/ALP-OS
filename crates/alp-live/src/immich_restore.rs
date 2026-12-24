@@ -430,6 +430,8 @@ impl Watch {
 }
 
 fn run() -> Result<String, Fail> {
+    // The database that comes back knows other items than the bin noted.
+    crate::bin_files::clear();
     let name =
         marked_backup().ok_or_else(|| immich::failed("no backup of the gallery on the disk"))?;
     let r = immich::call(
@@ -550,6 +552,8 @@ fn adopt() -> Result<(), Fail> {
         key = immich::key_as_admin(&password);
     }
     let auth = immich::api_key_header(&key?);
+    // The brought back database may know fewer imports than the folders hold.
+    immich::note_imports();
     for queue in ["thumbnailGeneration", "videoConversion"] {
         let r = immich::call(
             "PUT",
