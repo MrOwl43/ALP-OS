@@ -49,6 +49,8 @@ refuse() { # label, ERE, output: fails when a line matches
 # Guest side, as root, signed in as the screen is (a cookie jar).
 # shellcheck disable=SC2016  # the $... must reach the guest literally
 common='set -u
+# A kernel message on the console could land inside a printed line.
+echo 1 > /proc/sys/kernel/printk
 A=http://127.0.0.1:8411/api/v1/live
 MARK=/var/lib/alp/pool-repair
 F=/var/lib/alp-pool/files
