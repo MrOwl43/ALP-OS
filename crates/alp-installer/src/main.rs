@@ -176,11 +176,22 @@ fn main() -> ExitCode {
     let disks = match lsblk(&mut runner, LSBLK_LIST_ARGS).and_then(|j| {
         let mut probe = SystemRunner;
         let mut looker = SystemRunner;
+        // `list` is the developer's view: no looks inside.
+        let looks = !matches!(args.first().map(String::as_str), Some("list"));
+        if looks {
+            alp_installer::look::clean_up(&mut looker);
+        }
         discover_looked(
             &j,
             &ctx,
             &mut |d| alp_installer::run::probe_signatures(&mut probe, d),
-            &mut |p| alp_installer::look::look(&mut looker, p),
+            &mut |p| {
+                if looks {
+                    alp_installer::look::look(&mut looker, p)
+                } else {
+                    None
+                }
+            },
         )
         .map_err(|e| e.to_string())
     }) {

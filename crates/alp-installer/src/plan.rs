@@ -1273,6 +1273,36 @@ mod tests {
         sda.disk.table = "gpt".into();
         assert_eq!(p.recheck(&fresh).unwrap_err().code, CODE_CHANGED);
 
+        // What the read-only look found changed (ADR 0064): empty when the
+        // person saw the list, files now.
+        let with_look = |look| {
+            use alp_hw::inspect::blockdev::{PartType, Partition};
+            let mut l = home();
+            let sdd = l.iter_mut().find(|a| a.disk.name == "sdd").unwrap();
+            sdd.disk.partitions.push(Partition {
+                name: "sdd1".into(),
+                size_bytes: GB,
+                part_type: PartType::Unknown,
+                label: String::new(),
+                fstype: "ntfs".into(),
+                fs_label: String::new(),
+                boot_flag: false,
+                mounted: false,
+                look,
+            });
+            l
+        };
+        use alp_hw::inspect::blockdev::Look;
+        assert!(
+            same_discovery(&with_look(Some(Look::Empty)), &with_look(Some(Look::Empty))).is_ok()
+        );
+        assert_eq!(
+            same_discovery(&with_look(Some(Look::Empty)), &with_look(Some(Look::Files)))
+                .unwrap_err()
+                .code,
+            CODE_CHANGED
+        );
+
         // A new disk plugged in.
         let mut fresh = home();
         fresh.push(fresh[0].clone());

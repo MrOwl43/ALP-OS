@@ -3910,9 +3910,21 @@ impl Live {
             // Installing from the start stick (0.2.8): signed in, or first start
             // before a password (`need_install`); the
             // installer program checks the disks again before writing.
+            // Not while an install runs: listing looks inside partitions
+            // (read-only mounts) and could hold one the installer is
+            // writing (ADR 0064).
             "install/disks" if get => self
                 .need_install()
-                .and_then(|()| live_install::disks())
+                .and_then(|()| {
+                    if live_install::running() {
+                        Err(Fail::new(
+                            "install.busy",
+                            "ALP-OS is being installed. Please wait until it is done.",
+                        ))
+                    } else {
+                        live_install::disks()
+                    }
+                })
                 .map(|v| Response::json(200, &v)),
             "install/plan" if post => self
                 .need_install()

@@ -188,8 +188,10 @@ pub enum Look {
     Empty,
     /// Files, but no operating system.
     Files,
-    /// An installed operating system (`Windows\System32`, `os-release`).
-    System,
+    /// Windows installed there (`Windows\System32`).
+    Windows,
+    /// Another installed system (`os-release`).
+    Linux,
 }
 
 /// File systems the read-only look may open.
@@ -554,12 +556,10 @@ fn partition_systems(p: &Partition, windows_disk: bool, out: &mut Vec<System>) {
     if in_list(g, &[WIN_RECOVERY]) || m == Some(0x27) || (windows_disk && g == Some(MS_RESERVED)) {
         out.push(System::Windows);
     }
-    if p.look == Some(Look::System) {
-        out.push(if p.fstype == "ntfs" {
-            System::Windows
-        } else {
-            System::Linux
-        });
+    match p.look {
+        Some(Look::Windows) => out.push(System::Windows),
+        Some(Look::Linux) => out.push(System::Linux),
+        _ => {}
     }
     if p.fstype == "ntfs" && (windows_disk || p.boot_flag) {
         out.push(System::Windows);
@@ -1374,7 +1374,7 @@ mod tests {
         );
         // Windows itself found inside.
         assert_eq!(
-            reason_of(&looked(Some(Look::System)), "nvme1n1"),
+            reason_of(&looked(Some(Look::Windows)), "nvme1n1"),
             Reason::HoldsSystem(System::Windows)
         );
         // With an EFI system partition it is Windows' own disk whatever

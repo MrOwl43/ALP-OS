@@ -1,0 +1,42 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+# 0064 — The disk list looks inside partitions before it warns
+
+- **Status:** Accepted 2026-12-24 (owner rule, field report 0.3.1)
+- **Changes:** ADR 0011 (Microsoft reserved partition meant Windows), blockdev contents
+- **Spec reference:** block 7 (installer, disk plan)
+
+## Context
+
+An SSD that Windows had formatted for files (GPT: Microsoft reserved partition + NTFS, no
+files) was greyed out in setup as a Windows disk. The owner's rule: only a disk holding an
+operating system may be blocked; any other disk can be erased, with the warnings only if
+something is found on it, and none if it holds no files.
+
+## Decision
+
+1. `alp-installer` looks inside every NTFS, exFAT, FAT and ext4 partition of every disk that is
+   not in use and is not the start stick (`look.rs`): `timeout 20 mount -o
+   ro,nosuid,nodev,noexec,nosymfollow` (ext4 also `noload`), read the top folder, unmount
+   (`umount -l` if a plain unmount fails; leftovers are unmounted at the next start).
+   `install` looks again before writing, and any difference stops it (`ALP-INST-401`).
+2. A partition is **empty** when its top folder holds only: `System Volume Information`,
+   `.fseventsd`, `.Spotlight-V100`, and `$RECYCLE.BIN`, `.Trashes`, `.Trash-*`, `lost+found`
+   while they hold nothing but folders and `desktop.ini`. More than 256 names: files.
+   `System Volume Information` may hold restore points; it counts as the file system's own.
+3. A volume not closed cleanly (ext4 journal pending, exFAT or FAT dirty bit, ntfs3 `volinfo`
+   dirty, or the flag unreadable) is never empty: what a read-only mount shows may be old.
+4. `Windows\System32` (any case) means Windows, `etc/os-release` or `usr/lib/os-release`
+   (no link followed) another system; that disk keeps the system rules.
+5. The Microsoft reserved partition alone no longer means Windows when the disk has no EFI
+   system or recovery partition and every other partition was looked at and holds no system.
+   Then the reserved partition is not listed as contents.
+6. Every doubt goes the safe way: a look that fails or times out counts as files, and keeps a
+   disk with the reserved partition a Windows disk. alpd refuses `install/disks` while an
+   install runs.
+
+## Consequences
+
+- A disk with no files is offered without the warnings; the summary still names it.
+- A copy of `C:\` on a data disk (with `Windows\System32`) is treated as Windows and blocked.
+- Open, on real hardware: ntfs3 read-only mount of a hibernated or dirty volume; that ntfs3
+  hides `$MFT` and the other system files at the top (`showmeta` off).

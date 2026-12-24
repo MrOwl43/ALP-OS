@@ -1043,7 +1043,7 @@ mod tests {
             args: &[String],
             stdin: Option<&[u8]>,
         ) -> std::io::Result<Output> {
-            if (program == "mount" || program == "umount")
+            if (program == "timeout" || program == "umount")
                 && args.iter().any(|a| a.starts_with(crate::look::LOOK_DIR))
             {
                 assert!(
