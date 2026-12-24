@@ -182,7 +182,7 @@ sudo mkdir -p /var/lib/alp-index/alp/tls /run/alp/api /usr/share/alp/immich
 sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=test \
     -keyout /var/lib/alp-index/alp/tls/server.key -out /var/lib/alp-index/alp/tls/server.crt 2>/dev/null
 sudo cp /var/lib/alp-index/alp/tls/server.crt /var/lib/alp-index/alp/tls/ca.crt
-sudo cp image/extra/usr/share/alp/immich/* /usr/share/alp/immich/
+sudo cp -r image/extra/usr/share/alp/immich/. /usr/share/alp/immich/
 sudo cp image/extra/etc/nginx/* /etc/nginx/
 # alpd's stand-in: the key for the gate, and yes to "move to the trash".
 # shellcheck disable=SC2024  # the log is ours
