@@ -117,7 +117,9 @@ The owner: when new dies before good was repaired, the archive may be used norma
 2. **The person says so:** `accept_loss` in `POST archive/disk/alone`, with the password. The screen says first that the
    newest photos are lost, that this cannot be undone, and that connecting new and restarting loses nothing.
 3. **New is never asked again:** the record says `out` from the start, so new is not waited for, compared or repaired
-   from, also when it comes back. The note about the repair is deleted. The rest is the way of the second addendum.
+   from, also when it comes back. The rest is the way of the second addendum.
+4. **Only when good can be written to:** if it does not open writable, the record from before is written back and new is
+   needed as before (`diskadd::lost`). Only after it opened is the note about the repair deleted.
 
 ## Limits
 
@@ -136,6 +138,9 @@ The owner: when new dies before good was repaired, the archive may be used norma
   generation: both disks look the same, and btrfs takes the first one's log.
 - **Good missed something and new dies before it was repaired:** the archive opens to look only, from good, until the
   person gives up what was written after good dropped out (third addendum).
+- **Good took some writes and missed others:** it may not open at all without new, not even to look (seen once in
+  `grow_loop`, kernel 6.12). Nothing is offered then; new has to come back. A power cut in the minute between the
+  choice and the opening of such a disk leaves the choice written down.
 - A mirror whose left disk misses the newest files (`older_copy`) still has no such way out: the other disk may only be
   unplugged. Not asked yet.
 - If the system disk is lost during a replacement, the archive opens to look only on the new system. The same while it

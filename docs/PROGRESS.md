@@ -17,7 +17,13 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   waits now.
 - T-LIVE-04 failed on its first run in CI: it asked for an encrypted archive on a disk with the user's own files, refused
   since 2026-12-12. The test is changed. Its second run failed because the runner
-  stopped the VM while it was restarting (test changed); T-LIVE-05 and 06 have not run in CI yet.
+  stopped the VM while it was restarting (test changed). Its third failed because "start over" keeps the archive unless
+  `erase_archive` is sent (owner 2026-12-21): the test sends it now. T-LIVE-05 and 06 have not run in CI yet.
+- Import: after a `.ts`, `.mod` or `.dv` file every other file of that folder counted as unreadable, only in the image
+  (musl; came with fix 14, never in a build). Fixed, and CI runs the server's unit tests with musl too.
+- T-MIRROR-01 failed once in CI on 75310fe6: a kernel message landed inside the alert line the test reads. Both mirror
+  tests keep kernel messages off the console now.
+- Going on without the newest files is taken back when the first disk does not open writable (ADR 0068, third addendum).
 - Open: audit findings 15-20 wait for the owner; 16 must be fixed before a screen offers "Forget".
 
 ## 0.3 with the audit fixes (2026-12-23, branch M/combined-0.3)

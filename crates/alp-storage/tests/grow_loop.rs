@@ -1629,7 +1629,7 @@ fn sh_key(lab: &Lab, dev: &str, key: &alp_crypto::keys::PoolKey) {
 }
 
 /// The disk that has everything stops taking writes for a while (its file is
-/// on a file system that is full), and files are saved meanwhile: only the
+/// on a file system with a limit), and files are saved meanwhile: only the
 /// new disk has them. Repaired as `alp-pool-check@` does it while files are
 /// copied, stopped half way and gone on with, it alone has every file again;
 /// without the repair it does not (`alp_live::repair`), but it can go on
@@ -1656,8 +1656,7 @@ fn the_good_disk_misses_files_and_gets_them_back() {
         lab.detach(&a);
         let small = lab.attach(&lab.file("small.img", 1800 << 20));
         lab.own(&small);
-        // Full means full, and empty again right after: no groups of its own.
-        sh("mkfs.btrfs", &["-q", "--mixed", &small]);
+        sh("mkfs.btrfs", &["-q", &small]);
         let place = lab.outer.join("small");
         fs::create_dir(&place).unwrap();
         let place = &*place.to_string_lossy();
@@ -1693,23 +1692,21 @@ fn the_good_disk_misses_files_and_gets_them_back() {
         sh("btrfs", &["filesystem", "sync", &lab.mnt]);
         let before = lab.sums();
 
-        let fill = format!(
-            "dd if=/dev/zero of={place}/fill bs=1M; sync -f {place}; \
-             dd if=/dev/zero of={place}/fill2 bs=4k; sync -f {place}"
-        );
-        sh_may("sh", &["-c", &fill]);
+        // A limit far below what is there: every write is refused. A file
+        // system filled to the end still took some (kernel 6.12).
+        sh("btrfs", &["quota", "enable", place]);
+        sh("btrfs", &["qgroup", "limit", "4K", place]);
         for i in 0..20 {
             lab.write(&format!("while-away{i}"), 4);
         }
         sh("btrfs", &["filesystem", "sync", &lab.mnt]);
-        let again = format!("rm -f {place}/fill {place}/fill2; sync -f {place}");
-        sh("sh", &["-c", &again]);
         // What `repair::look` sees, and nothing on the new disk.
         let missed = grow::errors(&lab.mnt, &a, r).unwrap();
         assert!(missed > 0, "{way:?}: it took everything");
         assert_eq!(grow::errors(&lab.mnt, &new, r), Some(0));
         let sums = lab.sums();
         lab.close();
+        sh("btrfs", &["quota", "disable", place]);
         lab.detach(&new);
 
         // The first disk as it is now, alone: the last files are not there.
@@ -1727,6 +1724,8 @@ fn the_good_disk_misses_files_and_gets_them_back() {
         sh_may("umount", &[&lab.mnt]);
         // The new disk never comes back, and the person gives those files up:
         // everything from before is there, and it ends as a normal archive.
+        // (A disk that took the superblock and not what that names does not
+        // open at all: ADR 0068, not made here.)
         pool::open_without(&c, None, &lab.mnt, r).unwrap();
         lab.write("after", 4);
         let kept = lab.sums();
