@@ -2,6 +2,21 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## Audit fixes 1-14 (2026-12-24, branch M/combined-0.3)
+
+- The second audit's must-fix and should-fix findings are fixed here. Photos: an export waits for the whole gallery list;
+  more camera formats, and files left on a card are counted; imports are announced to the gallery until it heard; imported
+  photos deleted for good leave the disk (ADR 0070). Restore: an unencrypted pool asks before its gallery comes back (ADR
+  0025); a first database start that was cut off begins again (ADR 0071). Screen: small pictures have a size limit, the
+  bin's count is honest, Secret names leave the Columns view. System: the CA stays on an early clock, phones cannot change
+  the password or make keys, a power cut between partitioning and marking, storage tests in CI (group `storage`).
+- **Before a release, on a real photo service:** import, bin, empty the bin: only that file may go (VERIFY list in ADR
+  0070). No VM test covers this, a cut in the first database start, or the restore question.
+- T-SCREEN-04 failed now and then ("A: the state says encrypted"): the test asked before the archive was finished; it
+  waits now.
+- Open: Settings > People keeps whole preview pictures without a limit (`people_page.rs`, `docs/streams/f-ui.md`). Audit
+  findings 15-20 wait for the owner; 16 must be fixed before a screen offers "Forget".
+
 ## 0.3 with the audit fixes (2026-12-23, branch M/combined-0.3)
 
 - main (0.3) with M/audit-fixes-2 merged in: findings 1-9 and 11-19 now also hold on 0.3's own paths (adding a disk,
