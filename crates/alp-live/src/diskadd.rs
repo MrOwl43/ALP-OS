@@ -1075,22 +1075,37 @@ fn given_up(rec: &Record) -> Record {
 }
 
 /// [`alone`] without the new disk `part`, though the first one may miss the
-/// newest files. Those are lost, also when the new disk comes back.
-pub fn lose(part: &str) -> Result<(), String> {
+/// newest files. Those are lost, also when the new disk comes back. Returns
+/// the record from before, for [`lost`].
+pub fn lose(part: &str) -> Result<Record, String> {
     let mut watch = lock(&WATCH);
     let rec = pool::record().ok_or("no archive")?;
     if lose_part_now().as_deref() != Some(part) {
         return Err("the hard disks changed; nothing was changed".into());
     }
-    let new = given_up(&rec);
-    pool::save_record(&new)?;
-    // There is nothing to repair from any more. [`finish`] does it again.
-    if let Err(e) = repair::forget() {
-        eprintln!("alpd: second disk: {e}");
-    }
+    pool::save_record(&given_up(&rec))?;
     forget(&mut watch, Work::stopped);
-    event(&new, "alone");
-    Ok(())
+    Ok(rec)
+}
+
+/// After the opening that follows [`lose`]: did the first disk open writable?
+/// A disk that missed writes may open only to look. Then the new one is still
+/// needed, and `before` says so again: it is asked when it comes back.
+pub fn lost(before: &Record, writable: bool) -> Result<(), String> {
+    if writable {
+        // Nothing to repair from any more. [`finish`] does it again.
+        if let Err(e) = repair::forget() {
+            eprintln!("alpd: second disk: {e}");
+        }
+        event(&given_up(before), "alone");
+        return Ok(());
+    }
+    pool::save_record(before)?;
+    reopen();
+    Err(
+        "the first hard disk cannot be written to without the new one. It is as it was before"
+            .into(),
+    )
 }
 
 /// Did the opening after [`leave`] or [`alone`] go on without the other disk?

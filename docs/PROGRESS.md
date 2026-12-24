@@ -18,6 +18,9 @@ what the owner still tests, open items), then `docs/plans/0.3-boot-next.md` (nex
   (ADR 0079, 0080). Not yet tried on a real computer or with a real phone.
 - Open: no test covers a power cut in the first database start, or going on with one disk; T-LIVE-05 and 06 have not run
   in CI yet.
+- Added on branch M/base-0.3.5, after the 0.3.5 image, so not in it: import no longer loses the rest of a folder after a
+  `.ts`, `.mod` or `.dv` file (musl only; CI now tests with musl too); going on without the newest files is taken back
+  when the first disk does not open writable (ADR 0068, third addendum); T-LIVE-04 and the mirror tests repaired.
 
 ## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
 
