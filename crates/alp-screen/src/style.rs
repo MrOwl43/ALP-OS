@@ -884,7 +884,6 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .files-secret label { color: #e0aaff; }
 .secret-tape { min-height: 12px; border-radius: 6px;
   background-image: repeating-linear-gradient(135deg, #b026ff 0px, #b026ff 14px, #0b0b0d 14px, #0b0b0d 28px); }
-.alp button.gallery-secret { border: 1.5px solid #b026ff; }
 .secret-band { border: 2px solid #b026ff; border-radius: 12px; padding: 10px; }
 .alp button.files-tool { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; background-color: @a_surf2; color: @a_txt; }
 .alp button.files-tool.files-pill { min-height: 16px; padding: 3px 11px; font-size: 8.8pt; border-radius: 999px; }

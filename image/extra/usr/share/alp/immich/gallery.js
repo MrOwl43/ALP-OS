@@ -61,4 +61,31 @@
   // The page draws its menu again when it goes from one page to another.
   new MutationObserver(add).observe(document.documentElement, { childList: true, subtree: true });
   add();
+
+  // The gallery stays loaded while nobody looks at it, and the photo service
+  // tells this page of nothing new (that needs a full sign-in). So while the
+  // window is out of sight the page asks how many photos there are, and loads
+  // itself again when that changed. Never while someone looks at it.
+  const EVERY = 30000;
+  let known = null;
+  async function count() {
+    try {
+      const r = await fetch("/api/timeline/buckets?visibility=timeline&withPartners=true&withStacked=true");
+      return r.ok ? await r.text() : null;
+    } catch {
+      return null;
+    }
+  }
+  async function look() {
+    const now = await count();
+    if (now === null) return;
+    if (known !== null && now !== known && document.hidden) {
+      location.reload();
+      return;
+    }
+    known ??= now;
+  }
+  look();
+  setInterval(() => document.hidden && look(), EVERY);
+  document.addEventListener("visibilitychange", () => document.hidden && look());
 })();

@@ -840,7 +840,7 @@ fn build(app: &adw::Application) {
     {
         let u = ui.clone();
         ui.bar.home.connect_clicked(move |_| {
-            u.gallery.close();
+            u.gallery.hide();
             u.stack.set_visible_child_name("home");
         });
         // The bell (demo 0.28): Settings > Notifications and logs once
@@ -848,7 +848,7 @@ fn build(app: &adw::Application) {
         let u = ui.clone();
         ui.bar.errors.connect_clicked(move |b| {
             if u.open.get() && !u.in_setup.get() {
-                u.gallery.close();
+                u.gallery.hide();
                 u.set.notes.open();
             } else {
                 u.msgs.toggle(b);
@@ -884,7 +884,7 @@ fn build(app: &adw::Application) {
         crate::webproc::set_on_look(move |on| look(on));
         let u = ui.clone();
         ui.bar.settings.connect_clicked(move |_| {
-            u.gallery.close();
+            u.gallery.hide();
             u.stack.set_visible_child_name("settings");
         });
         // A done step's dot opens that step again (owner, 2026-12-01),
@@ -911,7 +911,7 @@ fn build(app: &adw::Application) {
         ] {
             let (u, c) = (ui.clone(), ctx.clone());
             btn.connect_clicked(move |_| {
-                u.gallery.close();
+                u.gallery.hide();
                 c.back_to(cat);
             });
         }
@@ -935,6 +935,7 @@ fn build(app: &adw::Application) {
             let _ = tx.send(Msg::PowerStart(restart));
         };
         let t = ui.texts.clone();
+        let u = ui.clone();
         ui.bar.power.connect_clicked(move |b| {
             let d = adw::AlertDialog::new(Some(&t.t("power.title")), Some(&t.t("power.sub")));
             d.add_responses(&[
@@ -946,10 +947,16 @@ fn build(app: &adw::Application) {
             d.set_default_response(Some("cancel"));
             d.set_close_response("cancel");
             let power = power.clone();
+            let u = u.clone();
             d.connect_response(None, move |_, r| match r {
                 "restart" => power(true),
                 "off" => power(false),
-                _ => {}
+                // Asked from the gallery window: back to it.
+                _ => {
+                    if u.stack.visible_child_name().as_deref() == Some("gallery") {
+                        u.home.photos_btn.emit_clicked();
+                    }
+                }
             });
             d.present(Some(b));
         });
@@ -1664,6 +1671,10 @@ fn handle(ui: &Ui, m: Msg) {
                         let c = ui.client.clone();
                         ui.gallery.open(u, &c);
                     }
+                    (Some(u), false) if !ui.in_setup.get() => {
+                        ui.gallery.load_early(u, &ui.client);
+                    }
+                    (None, false) => ui.gallery.close(),
                     _ => {}
                 }
                 *ui.gallery_url.borrow_mut() = url;

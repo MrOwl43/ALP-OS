@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The Photos page of the main screen. The gallery itself runs in its own
-//! window process (webproc.rs, gallery.rs); this page is what lies under
-//! it: "Opening your photos…" while it starts, and our own page with Try
+//! window process (webproc.rs, gallery.rs), started out of sight right after
+//! signing in and kept until the console locks, so opening it only changes
+//! the window (owner, 2026-12-24). This page is what lies under it:
+//! "Opening your photos…" for the moment it takes, and our own page with Try
 //! again when it stopped by itself (field report 0.2.86: a WebKit fault
 //! used to take the whole screen down). The way back is the top bar's
 //! Home button (main.rs) or the gallery window's own Home.
 
 use alp_screen::api::Client;
 use alp_screen::i18n::Texts;
-use alp_screen::webview::{Ended, Kind};
+use alp_screen::webview::{self, Ended, Kind, Tell};
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -34,6 +36,12 @@ pub struct PhotosUi {
     /// The running gallery window (at most one).
     child: RefCell<Option<WebChild>>,
     last: RefCell<Option<(String, Arc<Client>)>>,
+    /// The gallery window is in front.
+    shown: Cell<bool>,
+    /// It stopped by itself: not loaded early again until it was opened.
+    fell: Cell<bool>,
+    /// The size and colours the running window was drawn with.
+    look: RefCell<String>,
     /// Goes to the Secret folder (set by main.rs).
     on_secret: RefCell<Option<Rc<dyn Fn()>>>,
     on_upload: RefCell<Option<Rc<dyn Fn()>>>,
@@ -91,6 +99,9 @@ impl PhotosUi {
             texts: texts.clone(),
             child: RefCell::new(None),
             last: RefCell::new(None),
+            shown: Cell::new(false),
+            fell: Cell::new(false),
+            look: RefCell::new(String::new()),
             on_secret: RefCell::new(None),
             on_upload: RefCell::new(None),
             on_bar: RefCell::new(None),
@@ -138,12 +149,54 @@ impl PhotosUi {
         *self.on_home.borrow_mut() = Some(Box::new(f));
     }
 
-    /// Starts the gallery window for `url` (already checked) with the
-    /// console session; an older one is stopped first.
+    /// Brings the gallery window for `url` (already checked) to the front.
     pub fn open(self: &Rc<Self>, url: &str, client: &Arc<Client>) {
+        self.show_opening();
+        self.fell.set(false);
+        let show = Tell::Show {
+            dark: style::dark(),
+        };
+        let tell = |u: &Self| u.child.borrow().as_ref().is_some_and(|c| c.tell(show));
+        if !self.fits(url) || !tell(self) {
+            self.start(url, client);
+            if !tell(self) {
+                self.close();
+                self.show_stopped();
+                return;
+            }
+        }
+        self.shown.set(true);
+    }
+
+    /// Loads the gallery out of sight, so that it is there when it is
+    /// opened. Called with every state while the console is signed in.
+    pub fn load_early(self: &Rc<Self>, url: &str, client: &Arc<Client>) {
+        if self.shown.get() || self.fell.get() || self.fits(url) {
+            return;
+        }
+        let room =
+            std::fs::read_to_string("/proc/meminfo").is_ok_and(|m| webview::room_to_load_early(&m));
+        // One that is loaded is let go only for a new size or colour.
+        if room {
+            self.start(url, client);
+        } else {
+            self.close();
+        }
+    }
+
+    /// A window for `url` is running, drawn in today's size and colours.
+    fn fits(&self, url: &str) -> bool {
+        self.child.borrow().as_ref().is_some_and(WebChild::running)
+            && *self.look.borrow() == look()
+            && self.last.borrow().as_ref().is_some_and(|l| l.0 == url)
+    }
+
+    /// Starts the gallery window, out of sight, with the console session;
+    /// an older one is stopped first.
+    fn start(self: &Rc<Self>, url: &str, client: &Arc<Client>) {
         self.close();
         *self.last.borrow_mut() = Some((url.to_string(), client.clone()));
-        self.show_opening();
+        *self.look.borrow_mut() = look();
         let token = client.session();
         let u = Rc::downgrade(self);
         let child = webproc::start(
@@ -152,7 +205,7 @@ impl PhotosUi {
             token.as_deref().map(|t| t.as_str()),
             move |how| {
                 let Some(u) = u.upgrade() else { return };
-                u.child.borrow_mut().take();
+                let was_shown = u.shown.replace(false);
                 match how {
                     Ended::Home => {
                         if let Some(f) = u.on_home.borrow().as_ref() {
@@ -177,26 +230,39 @@ impl PhotosUi {
                             f(p);
                         }
                     }
-                    Ended::Stopped => u.show_stopped(),
+                    Ended::Stopped => {
+                        u.close();
+                        u.fell.set(true);
+                        if was_shown {
+                            u.show_stopped();
+                        }
+                    }
                 }
             },
         );
-        if child.is_none() {
-            self.show_stopped();
-        }
         *self.child.borrow_mut() = child;
     }
 
-    /// Stops the gallery window (Home, Settings, locking, the photo frame).
+    /// Takes the gallery window out of sight; it stays loaded.
+    pub fn hide(&self) {
+        if self.shown.replace(false)
+            && let Some(c) = self.child.borrow().as_ref()
+        {
+            c.tell(Tell::Hide);
+        }
+    }
+
+    /// Stops the gallery window (locking, the photo frame, no gallery).
     pub fn close(&self) {
+        self.shown.set(false);
         // Taken out first: dropping it stops the process.
         let old = self.child.borrow_mut().take();
         drop(old);
     }
 
-    /// A gallery window is running (VM test diagnostics).
+    /// The gallery window is in front (VM test diagnostics).
     pub fn running(&self) -> bool {
-        self.child.borrow().is_some()
+        self.shown.get() && self.child.borrow().as_ref().is_some_and(WebChild::running)
     }
 
     /// The person used the gallery window since the last look.
@@ -243,4 +309,15 @@ impl PhotosUi {
         self.retry.set_visible(true);
         self.retry.grab_focus();
     }
+}
+
+/// What a running window cannot change any more: the size, the colours and
+/// the movement it was built with. (It follows light and dark itself.)
+fn look() -> String {
+    format!(
+        "{} {:?} {:?}",
+        style::scale(),
+        style::colours(),
+        gtk4::Settings::default().map(|s| s.is_gtk_enable_animations())
+    )
 }

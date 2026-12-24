@@ -8,7 +8,9 @@
 //!   with the address and the session on its stdin. cage shows its window
 //!   on top; when it ends, the main window is shown again. Only one web
 //!   window runs at a time (each owner stops its old one first), and it
-//!   ends when the main screen stops it or ends (stdin closes).
+//!   ends when the main screen stops it or ends (stdin closes). The
+//!   gallery starts out of sight, and only goes out of sight when it is
+//!   left ([`webview::Tell`]); locking stops it.
 //! - Web window side ([`main`]): one locked WebKit view (ADR 0028 #5),
 //!   the top strip with Home (or Back), our own pages when the page does
 //!   not answer or its web process stops.
@@ -26,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use alp_screen::api::Client;
 use alp_screen::i18n::{self, Texts};
-use alp_screen::webview::{self, Ended, Kind};
+use alp_screen::webview::{self, Ended, Kind, Tell};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use libadwaita as adw;
@@ -67,6 +69,20 @@ impl WebChild {
     pub fn take_touched(&self) -> bool {
         self.touched.replace(false)
     }
+
+    pub fn running(&self) -> bool {
+        !self.gone.get()
+    }
+
+    /// Shows or hides the gallery window. False: it does not listen.
+    pub fn tell(&self, t: Tell) -> bool {
+        // A few bytes: far below the pipe's buffer, so this never waits.
+        !self.gone.get()
+            && self.proc.stdin_pipe().is_some_and(|i| {
+                i.write_all(t.line().as_bytes(), None::<&gio::Cancellable>)
+                    .is_ok()
+            })
+    }
 }
 
 impl Drop for WebChild {
@@ -78,14 +94,15 @@ impl Drop for WebChild {
     }
 }
 
-/// Starts the web window for `url` (already checked by the caller).
-/// `on_end` runs once when it ends by itself: Home (or Back) pressed, or
-/// stopped (a crash). None when it could not start (logged).
+/// Starts the web window for `url` (already checked by the caller); the
+/// gallery's stays out of sight until [`WebChild::tell`]. `on_go` runs when
+/// the person leaves the window (Home, Back and the others), and when it
+/// stopped by itself (a crash). None when it could not start (logged).
 pub fn start(
     kind: Kind,
     url: &str,
     session: Option<&str>,
-    on_end: impl FnOnce(Ended) + 'static,
+    on_go: impl Fn(Ended) + 'static,
 ) -> Option<WebChild> {
     let data = zeroize::Zeroizing::new(webview::handoff(url, session)?);
     let exe = match std::env::current_exe() {
@@ -135,14 +152,25 @@ pub fn start(
         proc.force_exit();
         return None;
     }
-    let (stopped, gone, touched, home) = (
+    let on_go = Rc::new(on_go);
+    let (stopped, gone, touched, left) = (
         Rc::new(Cell::new(false)),
         Rc::new(Cell::new(false)),
         Rc::new(Cell::new(false)),
-        Rc::new(Cell::new(None)),
+        Rc::new(Cell::new(false)),
     );
     if let Some(out) = proc.stdout_pipe() {
-        read_signs(out, touched.clone(), home.clone());
+        let (st, go, l) = (stopped.clone(), on_go.clone(), left.clone());
+        read_signs(
+            out,
+            touched.clone(),
+            Rc::new(move |to| {
+                l.set(true);
+                if !st.get() {
+                    go(to);
+                }
+            }),
+        );
     }
     {
         let (p, st, g) = (proc.clone(), stopped.clone(), gone.clone());
@@ -152,9 +180,7 @@ pub fn start(
                 return;
             }
             let exited = p.has_exited();
-            let how = home.get().unwrap_or_else(|| {
-                webview::ended(exited, if exited { p.exit_status() } else { 0 })
-            });
+            let how = webview::ended(exited, if exited { p.exit_status() } else { 0 });
             if how == Ended::Stopped {
                 let why = if exited {
                     format!("exit status {}", p.exit_status())
@@ -169,7 +195,10 @@ pub fn start(
                 );
                 SAFE.with(|s| s.set(true));
             }
-            on_end(how);
+            // Said already ([`read_signs`]).
+            if how == Ended::Stopped || !left.get() {
+                on_go(how);
+            }
         });
     }
     Some(WebChild {
@@ -182,8 +211,8 @@ pub fn start(
 
 /// Reads what the web window says on its stdout: "touch" (used), "home"
 /// (Home pressed), "secret" (Secret folder pressed) or "upload" (Upload
-/// pressed); it exits after those.
-fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, home: Rc<Cell<Option<Ended>>>) {
+/// pressed); it hides or exits after those.
+fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, go: Rc<dyn Fn(Ended)>) {
     let s2 = s.clone();
     s.read_bytes_async(
         256,
@@ -196,7 +225,7 @@ fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, home: Rc<Cell<Option
             }
             let text = String::from_utf8_lossy(&b);
             if let Some(to) = webview::goes_to(&text) {
-                home.set(Some(to));
+                go(to);
             }
             if let Some(dark) = webview::look_said(&text)
                 && let Some(f) = ON_LOOK.with(|o| o.borrow().clone())
@@ -204,7 +233,7 @@ fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, home: Rc<Cell<Option
                 f(dark);
             }
             touched.set(true);
-            read_signs(s2, touched, home);
+            read_signs(s2, touched, go);
         },
     );
 }
@@ -217,6 +246,7 @@ fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, home: Rc<Cell<Option
 pub fn locked_view(safe: bool) -> (WebView, NetworkSession) {
     let session = NetworkSession::new_ephemeral();
     let view = WebView::builder()
+        .user_content_manager(&webkit6::UserContentManager::new())
         .network_session(&session)
         .vexpand(true)
         .hexpand(true)
@@ -264,10 +294,15 @@ pub fn main(kind: Kind, safe: bool) -> glib::ExitCode {
         return glib::ExitCode::from(2);
     };
     // The main screen ended or stopped us: stdin closes, the window ends.
-    std::thread::spawn(|| {
-        let mut sink = String::new();
-        while std::io::stdin().read_line(&mut sink).is_ok_and(|n| n > 0) {
-            sink.clear();
+    let (tx, rx) = std::sync::mpsc::channel::<Tell>();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        while std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+            if let Some(t) = Tell::parse(&line) {
+                let _ = tx.send(t);
+                glib::MainContext::default().wakeup();
+            }
+            line.clear();
         }
         std::process::exit(0);
     });
@@ -275,16 +310,47 @@ pub fn main(kind: Kind, safe: bool) -> glib::ExitCode {
         .application_id("org.alparchive.Screen.Web")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    let once = Rc::new(RefCell::new(Some((url, session))));
+    let once = Rc::new(RefCell::new(Some((url, session, rx))));
     app.connect_activate(move |app| {
-        if let Some((url, session)) = once.borrow_mut().take() {
-            build(app, kind, safe, &url, session.as_deref());
+        if let Some((url, session, rx)) = once.borrow_mut().take() {
+            build(app, kind, safe, &url, session.as_deref(), rx);
         }
     });
     app.run_with_args::<&str>(&[])
 }
 
-fn build(app: &adw::Application, kind: Kind, safe: bool, url: &str, session: Option<&str>) {
+thread_local! {
+    /// The gallery's window: leaving it only takes it out of sight.
+    static STAYS: RefCell<Option<glib::WeakRef<adw::ApplicationWindow>>> = const { RefCell::new(None) };
+}
+
+/// The person goes somewhere else (`word`): the gallery goes out of sight,
+/// any other window ends.
+fn leave(word: &str) {
+    let win = STAYS.with(|s| s.borrow().as_ref().and_then(glib::WeakRef::upgrade));
+    match win {
+        Some(w) => {
+            if !w.is_visible() {
+                return;
+            }
+            w.set_visible(false);
+            say(word);
+        }
+        None => {
+            say(word);
+            std::process::exit(0);
+        }
+    }
+}
+
+fn build(
+    app: &adw::Application,
+    kind: Kind,
+    safe: bool,
+    url: &str,
+    session: Option<&str>,
+    rx: std::sync::mpsc::Receiver<Tell>,
+) {
     crate::prepare_look(&Arc::new(Client::default()));
     let texts = Rc::new(Texts::load(Path::new(i18n::DIR), "en"));
     let (icon, label, title) = match kind {
@@ -300,10 +366,7 @@ fn build(app: &adw::Application, kind: Kind, safe: bool, url: &str, session: Opt
         ),
     };
     let back = style::button(icon, &label, &["home-btn", "flat"]);
-    back.connect_clicked(|_| {
-        say("home");
-        std::process::exit(0);
-    });
+    back.connect_clicked(|_| leave("home"));
     let start = gtk4::Box::builder().spacing(style::px(12)).build();
     start.append(&back);
     start.append(
@@ -320,12 +383,6 @@ fn build(app: &adw::Application, kind: Kind, safe: bool, url: &str, session: Opt
     // 2026-12-23): its light/dark switch works here, the other buttons
     // close the window and do on the main screen what they always do.
     let full = (kind == Kind::Gallery).then(|| gallery_bar(&texts));
-    if let Some(tb) = &full {
-        let own = gtk4::Box::builder().spacing(style::px(6)).build();
-        own.append(&secret_button(&texts));
-        own.append(&upload_button(&texts));
-        tb.add_end(&own);
-    }
     let shell = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
@@ -337,7 +394,14 @@ fn build(app: &adw::Application, kind: Kind, safe: bool, url: &str, session: Opt
         Kind::Gallery => {
             let g = crate::gallery::GalleryUi::new(&texts, safe);
             shell.append(&g.page);
-            g.open(url, session);
+            // Secret folder and Upload in the page's own side menu
+            // (gallery.js). Both open on the main screen: nothing of the
+            // Secret folder ever reaches the photo service or this view.
+            g.open(url, session, |word| {
+                if matches!(word, "secret" | "upload") {
+                    leave(word);
+                }
+            });
             Some(g)
         }
         Kind::Terminal => {
@@ -374,50 +438,30 @@ fn build(app: &adw::Application, kind: Kind, safe: bool, url: &str, session: Opt
     });
     win.fullscreen();
     crate::display::screenoff::guard(&win);
-    win.present();
-    match &full {
-        Some(tb) => {
-            tb.home.grab_focus();
+    let Some(tb) = full else {
+        win.present();
+        back.grab_focus();
+        return;
+    };
+    STAYS.with(|s| *s.borrow_mut() = Some(win.downgrade()));
+    glib::timeout_add_local(Duration::from_millis(30), move || {
+        for t in rx.try_iter() {
+            match t {
+                Tell::Show { dark } => {
+                    style::set_dark(dark);
+                    tb.show_theme(&texts);
+                    // Again each time: a window that was out of sight is
+                    // a new one for the window manager.
+                    win.unfullscreen();
+                    win.fullscreen();
+                    win.present();
+                    tb.home.grab_focus();
+                }
+                Tell::Hide => win.set_visible(false),
+            }
         }
-        None => {
-            back.grab_focus();
-        }
-    }
-}
-
-/// The Secret folder button at the gallery's top right (owner, 2026-12-22).
-/// The folder opens on the main screen: nothing of it ever reaches the
-/// photo service or this web view.
-fn secret_button(texts: &Texts) -> gtk4::Button {
-    let inside = gtk4::Box::builder().spacing(style::px(8)).build();
-    inside.append(&style::glyph("alp:lockC", style::Tone::Violet, 18));
-    inside.append(&gtk4::Label::new(Some(&texts.t("files3.secret"))));
-    let b = gtk4::Button::builder()
-        .child(&inside)
-        .css_classes(["flat", "gallery-secret"])
-        .valign(gtk4::Align::Center)
-        .build();
-    style::name(&b, &texts.t("files3.secret"));
-    b.set_tooltip_text(Some(&texts.t("files3.secret.ask")));
-    b.connect_clicked(|_| {
-        say("secret");
-        std::process::exit(0);
+        glib::ControlFlow::Continue
     });
-    b
-}
-
-/// Upload at the gallery's top right (demo 0.36): Files' import page opens
-/// on the main screen, where the person picks a camera, a phone or a
-/// folder. The photo service's own Upload stays hidden (gallery.css).
-fn upload_button(texts: &Texts) -> gtk4::Button {
-    let b = style::button("alp:imp", &texts.t("gallery.upload"), &["suggested-action"]);
-    b.set_valign(gtk4::Align::Center);
-    b.set_tooltip_text(Some(&texts.t("gallery.upload.tip")));
-    b.connect_clicked(|_| {
-        say("upload");
-        std::process::exit(0);
-    });
-    b
 }
 
 /// The main screen's top bar, in the gallery window: the state from alpd
@@ -433,10 +477,7 @@ fn gallery_bar(texts: &Rc<Texts>) -> Rc<crate::topbar::TopBar> {
         true,
         false,
     );
-    tb.home.connect_clicked(|_| {
-        say("home");
-        std::process::exit(0);
-    });
+    tb.home.connect_clicked(|_| leave("home"));
     // alpd keeps the new look a moment later; until then its old answer
     // must not turn the switch back.
     let switched = Rc::new(Cell::new(None::<Instant>));
@@ -460,10 +501,7 @@ fn gallery_bar(texts: &Rc<Texts>) -> Rc<crate::topbar::TopBar> {
         (&tb.battery_btn, BarPress::Battery),
         (&tb.clock_btn, BarPress::Clock),
     ] {
-        b.connect_clicked(move |_| {
-            say(p.word());
-            std::process::exit(0);
-        });
+        b.connect_clicked(move |_| leave(p.word()));
     }
     let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
     std::thread::spawn(move || {

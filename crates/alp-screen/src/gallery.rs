@@ -167,15 +167,17 @@ impl GalleryUi {
             f.fail.clone(),
         );
         gtk4::glib::timeout_add_seconds_local_once(RETRY_SECS, move || {
-            if opening.get() == at && fail.is_visible() && fail.is_mapped() {
+            // Also out of sight: it is there once the person opens it.
+            if opening.get() == at && fail.get_visible() {
                 retry.emit_clicked();
             }
         });
     }
 
     /// Opens `url` (already checked) with the console session `token`.
-    /// Once per window.
-    pub fn open(&self, url: &str, token: Option<&str>) {
+    /// Once per window. `on_word`: what the page's own script says
+    /// (`gallery.js`, one word).
+    pub fn open(&self, url: &str, token: Option<&str>, on_word: impl Fn(&str) + 'static) {
         if self.view.borrow().is_some() || !gallery::allowed(url) {
             return;
         }
@@ -186,6 +188,14 @@ impl GalleryUi {
         // lets the gallery in without one, so the page loads without the
         // cookie (0.2.85 field report: Photos stayed blank).
         let (view, session) = crate::webproc::locked_view(self.safe);
+        if let Some(m) = view.user_content_manager() {
+            m.register_script_message_handler("alp", None);
+            m.connect_script_message_received(Some("alp"), move |_, v| {
+                if v.is_string() {
+                    on_word(&v.to_str());
+                }
+            });
+        }
         let f = Fail {
             holder: self.holder.clone(),
             fail: self.fail.clone(),

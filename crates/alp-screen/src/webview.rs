@@ -96,10 +96,54 @@ pub fn read_handoff(kind: Kind, url: &str, session: &str) -> Option<(String, Opt
     Some((url.to_string(), session))
 }
 
-/// How the web window ended.
+/// What the main screen says to the gallery window on its stdin, after the
+/// two lines of [`handoff`]. The window is started out of sight and stays
+/// loaded while the console is signed in (owner, 2026-12-24: the gallery is
+/// a part of ALP-OS, not a program that starts every time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tell {
+    /// Come to the front, in the dark or the light look.
+    Show { dark: bool },
+    /// Go out of sight; the page stays as it is.
+    Hide,
+}
+
+impl Tell {
+    pub fn line(self) -> &'static str {
+        match self {
+            Tell::Show { dark: true } => "show dark\n",
+            Tell::Show { dark: false } => "show light\n",
+            Tell::Hide => "hide\n",
+        }
+    }
+
+    pub fn parse(line: &str) -> Option<Tell> {
+        match line.trim() {
+            "show dark" => Some(Tell::Show { dark: true }),
+            "show light" => Some(Tell::Show { dark: false }),
+            "hide" => Some(Tell::Hide),
+            _ => None,
+        }
+    }
+}
+
+/// Free memory the gallery needs to be loaded before anyone opens it. With
+/// less it loads when it is opened, as before.
+const EARLY_KIB: u64 = 1_500_000;
+
+/// `meminfo`: the text of /proc/meminfo.
+pub fn room_to_load_early(meminfo: &str) -> bool {
+    meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))
+        .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+        .is_some_and(|k| k >= EARLY_KIB)
+}
+
+/// Where the person goes from a web window, or how the window ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
-    /// The person pressed Home (or Back): exit status 0.
+    /// The person pressed Home (or Back).
     Home,
     /// The person pressed Secret folder in the gallery window. The folder
     /// itself opens on the main screen, never in a web page.
@@ -160,8 +204,8 @@ pub fn look_said(said: &str) -> Option<bool> {
     })
 }
 
-/// What the web window says before it ends ([`Ended::Home`], or where else
-/// the person goes); `None`: only that it was used.
+/// What the web window says when the person leaves it ([`Ended::Home`], or
+/// where else the person goes); `None`: only that it was used.
 pub fn goes_to(said: &str) -> Option<Ended> {
     if let Some(b) = BarPress::ALL
         .into_iter()
@@ -276,6 +320,27 @@ mod tests {
         assert_eq!(Kind::parse("gallery"), Some(Kind::Gallery));
         assert_eq!(Kind::parse("terminal"), Some(Kind::Terminal));
         assert_eq!(Kind::parse("other"), None);
+    }
+
+    #[test]
+    fn the_main_screen_shows_and_hides_the_gallery() {
+        for t in [
+            Tell::Show { dark: true },
+            Tell::Show { dark: false },
+            Tell::Hide,
+        ] {
+            assert_eq!(Tell::parse(t.line()), Some(t));
+        }
+        assert_eq!(Tell::parse("show"), None);
+    }
+
+    #[test]
+    fn a_small_computer_loads_the_gallery_only_when_it_is_opened() {
+        assert!(room_to_load_early(
+            "MemTotal: 8000000 kB\nMemAvailable:    3000000 kB\n"
+        ));
+        assert!(!room_to_load_early("MemAvailable: 900000 kB\n"));
+        assert!(!room_to_load_early(""));
     }
 
     #[test]

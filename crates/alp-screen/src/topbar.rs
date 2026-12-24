@@ -111,8 +111,6 @@ pub struct TopBar {
     bat_g: Glyph,
     gear_g: Glyph,
     painted_dark: Cell<bool>,
-    /// The page's own button ([`Self::add_end`]), kept first.
-    extra: std::cell::RefCell<Option<gtk4::Widget>>,
 }
 
 fn flat(child: &impl IsA<gtk4::Widget>) -> gtk4::Button {
@@ -155,7 +153,6 @@ impl TopBar {
         let start = gtk4::Box::builder().spacing(style::px(14)).build();
         start.append(&power);
         start.append(&logo);
-        start.append(&home);
 
         // Middle: the setup's act, or the clock.
         let acts = gtk4::Box::builder()
@@ -245,6 +242,8 @@ impl TopBar {
             net_btn.upcast_ref(),
             battery_btn.upcast_ref(),
             settings.upcast_ref(),
+            // Always the last one, beside Settings (owner, 2026-12-24).
+            home.upcast_ref(),
         ] {
             end.append(w);
         }
@@ -287,17 +286,9 @@ impl TopBar {
             bat_g,
             gear_g,
             painted_dark: Cell::new(style::dark()),
-            extra: std::cell::RefCell::new(None),
         };
         bar.show_theme(texts);
         bar
-    }
-
-    /// A button of the page's own at the right end of the bar, before the
-    /// status buttons (the gallery's Secret folder).
-    pub fn add_end(&self, w: &impl IsA<gtk4::Widget>) {
-        self.right.prepend(w);
-        self.extra.replace(Some(w.clone().upcast()));
     }
 
     /// The dot by message kind (0.2.88 messages): the most serious unread
@@ -353,18 +344,13 @@ impl TopBar {
         let l = layout(page, setup, layouts, b.battery.is_some());
         let has = |i: Item| l.right.contains(&i);
 
-        // Left: logo and name on app pages; the way home from the pages
-        // that have no Back of their own.
+        // Left: logo and name on app pages.
         // The version tag stays on every page, setup and lock included
         // (owner, 2026-12-24: which build is this, from its first screen?);
         // only the logo and the name follow the layout.
         self.logo.set_visible(l.logo || b.version.is_some());
         self.logo_g.img.set_visible(l.logo);
         self.title.set_visible(l.logo);
-        let everyday = signed_in && matches!(page, "settings" | "gallery");
-        // Settings leads home with its own Done.
-        self.home
-            .set_visible(everyday && !(page == "settings" && crate::pages::shell::has_done()));
         let name = match page {
             "settings" if !crate::pages::shell::has_done() => t.t("bar.settings"),
             "gallery" => t.t("bar.gallery"),
@@ -473,10 +459,6 @@ impl TopBar {
         // pages after it (demo).
         let after = setup.then(|| self.battery_btn.upcast_ref::<gtk4::Widget>());
         self.right.reorder_child_after(&self.theme, after);
-        let extra = self.extra.borrow().clone();
-        if let Some(w) = extra {
-            self.right.reorder_child_after(&w, None::<&gtk4::Widget>);
-        }
 
         // Notifications: only on app pages; they lead into Settings, so
         // only when signed in.
@@ -486,6 +468,8 @@ impl TopBar {
         self.errors.set_sensitive(open);
         self.keyboard.set_visible(has(Item::Keyboard));
         self.theme.set_visible(has(Item::Theme));
-        self.settings.set_visible(signed_in && has(Item::Settings));
+        let gear = signed_in && has(Item::Settings);
+        self.settings.set_visible(gear);
+        self.home.set_visible(gear && page != "home");
     }
 }

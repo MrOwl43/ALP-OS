@@ -46,7 +46,7 @@ sudo systemctl daemon-reload
 {
     echo 'table inet alp_ml_test { chain output { type filter hook output priority filter; policy accept;'
     grep 'dport 3003' image/extra/etc/nftables.conf | sed "s/\$IMMICH_UID/$(id -u)/"
-    echo '} }'
+    printf '%s\n' '}' '}'
 } >"$w/nft"
 [[ $(grep -c 3003 "$w/nft") == 2 ]] || bad "the firewall's lines for 3003 are not there"
 sudo nft -f "$w/nft"
