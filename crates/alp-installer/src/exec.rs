@@ -1292,7 +1292,7 @@ mod tests {
                 "lsblk", // the same disk still
                 "systemd-repart",
                 "udevadm",
-                "lsblk",  // sda
+                "lsblk", // sda
                 "lsblk", // the same disk still
                 "systemd-repart",
                 "udevadm",

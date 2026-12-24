@@ -144,7 +144,7 @@ status() { # <method> <door> <path as sent>
     case $2 in 18080 | 18412) u="http://127.0.0.1:$2" o=() ;; esac
     curl -s -m 15 --path-as-is -o /dev/null -w '%{http_code}' "${o[@]}" -X "$1" "$u$3" || true
 }
-open= shut=
+open='' shut=''
 for door in 18443 18414 18080 18412; do
     for r in "POST /api/auth/change-password" "POST /api/auth/Change-Password/" "POST /api//auth/change%2Dpassword" \
         "POST /api/api-keys" "PUT /api/api-keys/0a1b" "POST /API/API-KEYS/" "POST /api/x/../api-keys" \
