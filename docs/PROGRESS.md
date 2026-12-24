@@ -3,7 +3,7 @@
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
 **Latest (2026-12-24): read `docs/plans/0.3-handoff-0.3.3.md` first** (0.3.3 test builds,
-what the owner still tests, open items).
+what the owner still tests, open items), then `docs/plans/0.3-boot-next.md` (next boot steps).
 
 ## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
 

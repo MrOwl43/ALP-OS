@@ -29,8 +29,11 @@
 
 - The older-Macs, safe graphics and errors-only entries start the files the stick was built
   with; an update in place changes only the ALP-OS entry (as for older Macs before).
-- rEFInd's own labels (the selected entry's name, the firmware tool's) are rEFInd's; the
-  background picture carries the title and the 10-second line.
+- rEFInd draws the selected entry's name itself; the background picture carries the title and
+  the 10-second line. rEFInd has no setting for the firmware tool's text, so
+  `tools/refind-label.py` replaces that one text in the start file with "Reboot into BIOS /
+  UEFI" (owner-approved demo) after the package's SHA-256 matched. Nothing else in the file
+  changes, and the build stops if the text is not there exactly once.
 - To test on hardware: the menu on the MacBook and on a PC, Windows/macOS found, text colour
   on the white background, the last choice remembered (rEFInd writes it on the stick's ESP).
 - Not yet: the icon menu on installed systems, the loading screen with details (Plymouth).

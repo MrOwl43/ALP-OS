@@ -22,5 +22,7 @@ curl -fsSL --retry 3 -o "$tmp/refind.deb" "$URL"
 echo "$SHA256  $tmp/refind.deb" | sha256sum -c --quiet
 dpkg-deb -x "$tmp/refind.deb" "$tmp/x"
 install -m 0644 "$tmp/x/usr/share/refind/refind/refind_x64.efi" "$out/refind_x64.efi"
+tools/refind-label.py "$out/refind_x64.efi"
 install -m 0644 "$tmp/x/usr/share/doc/refind/copyright" "$out/COPYING"
+printf '\n%s\n' "ALP-OS changed one menu text in this start file (tools/refind-label.py, 2026-12-24)." >>"$out/COPYING"
 echo "rEFInd $VERSION in $out"

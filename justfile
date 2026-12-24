@@ -30,6 +30,7 @@ check:
     tests/ci/check-network.sh
     tests/ci/check-boot.sh
     python3 -I tests/lib/mdns-probe.py --self-test
+    tools/refind-label.py --self-test
     ALP_LOCK_SKIP='^(qemu-system-x86(-hwe)?|qemu-utils(-hwe)?|ovmf|swtpm|socat|ffmpeg|libheif-examples|libheif-plugin-x265)$' tests/ci/check-build-tools.sh tests/ci/build-tools.lock
 
 # Build the OS disk image into out/ and write out/SHA256SUMS
