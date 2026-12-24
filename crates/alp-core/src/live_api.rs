@@ -1530,6 +1530,65 @@ impl Live {
         r
     }
 
+    /// `DELETE gallery/trash`: the gallery's own Delete (owner, 2026-12-23).
+    /// nginx sends the page's `DELETE /api/assets` here (127.0.0.1:8412
+    /// only), with the console's cookie. The photos go to the photo
+    /// service's trash, which keeps them 160 days and gives them back on
+    /// Restore; deleting for good (`force`) is refused: only the password
+    /// empties the trash. Answers in the photo service's own shape, which
+    /// the page shows as it is.
+    fn gallery_trash(&self, req: &Request) -> Response {
+        let no = |status: u16, message: &str| {
+            Response::json(status, &json!({"message": message, "statusCode": status}))
+        };
+        if !self.console_open(req, true) {
+            return no(401, "Sign in on the screen first.");
+        }
+        if self.require_index && !index::is_open() {
+            return no(423, "The archive is closed.");
+        }
+        if self.critical() {
+            return no(
+                409,
+                "The backup is at risk. Fix the problem shown first; until then nothing is deleted.",
+            );
+        }
+        let Ok(b) = body(req) else {
+            return no(400, "Nothing to delete.");
+        };
+        if b.get("force").is_some_and(|f| f != &Value::Bool(false)) {
+            return no(
+                403,
+                "Deleted files go to the recycle bin here. Emptying the recycle bin needs the password.",
+            );
+        }
+        let list = b.get("ids").and_then(Value::as_array);
+        let ids: Vec<String> = list
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        // All or nothing: one id that is not text refuses the whole list.
+        if list.is_some_and(|l| l.len() != ids.len()) {
+            return no(400, "Nothing to delete.");
+        }
+        if ids.is_empty() || ids.len() > 1000 {
+            return no(400, "Choose 1 to 1000 photos.");
+        }
+        lock(&self.immich).at = None;
+        match immich::trash_assets(&ids) {
+            Ok(_) => Response::json(200, &json!({})),
+            Err(e) => {
+                eprintln!("alpd: gallery: moving to the trash failed ({})", e.key);
+                no(
+                    502,
+                    "The files could not be moved to the recycle bin. Please try again.",
+                )
+            }
+        }
+    }
+
     /// A new console session; the cookie goes on `r`.
     fn sign_in(&self, r: Response) -> Response {
         self.sign_in_as(r, false)
@@ -2759,6 +2818,27 @@ impl Live {
         }
     }
 
+    /// `POST gallery/trash/restore` `{"ids": [...]}`: the recycle bin's
+    /// Restore in Files (demo 0.38). Puts photos back from the photo
+    /// service's trash; no password, as nothing is lost by it. Every id
+    /// must look like one of the service's ids.
+    fn restore(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let list = field(&b, "ids")?
+            .as_array()
+            .ok_or_else(|| Fail::new("request.json", "\"ids\" must be a list."))?;
+        let ids: Vec<String> = list.iter().filter_map(immich::safe_id).collect();
+        if ids.len() != list.len() || ids.is_empty() || ids.len() > 1000 {
+            return Err(Fail::new("request.json", "Give 1 to 1000 ids."));
+        }
+        if !archive::is_open() {
+            return Err(not_open());
+        }
+        lock(&self.immich).at = None;
+        immich::restore_assets(&ids)?;
+        Ok(Response::json(200, &json!({"restored": ids.len()})))
+    }
+
     /// Background: the hardware check, the Wi-Fi network every 3 s and the
     /// battery every 30 s. Before
     /// alpha 0.2.2 the check ran before alpd listened, so anything slow in
@@ -3762,6 +3842,13 @@ impl Live {
         if route == "gallery/gate" {
             return self.gallery_gate(req, get);
         }
+        if route == "gallery/trash" {
+            return if req.method == "DELETE" {
+                self.gallery_trash(req)
+            } else {
+                Response::json(405, &json!({}))
+            };
+        }
         let free = free_route(route);
         if !free && !self.console_open(req, true) {
             return err(&Fail::new("console.locked", "Sign in first."));
@@ -3836,10 +3923,26 @@ impl Live {
                 .need_open()
                 .and_then(|()| self.not_critical())
                 .and_then(|()| self.gallery(req, false)),
+            "gallery/trash/count" if get => self.need_open().and_then(|()| {
+                let n = immich::trash_count()?;
+                Ok(Response::json(200, &json!({"count": n})))
+            }),
             "gallery/trash/empty" if post => self
                 .need_open()
                 .and_then(|()| self.not_critical())
                 .and_then(|()| self.gallery(req, true)),
+            // The recycle bin in Files (demo 0.38): what is in it, and Restore.
+            "gallery/trash/list" if get => self.need_open().and_then(|()| {
+                let items = immich::trash_list()?;
+                Ok(Response::json(
+                    200,
+                    &json!({"items": items, "days": immich::TRASH_DAYS}),
+                ))
+            }),
+            "gallery/trash/restore" if post => self
+                .need_open()
+                .and_then(|()| self.not_critical())
+                .and_then(|()| self.restore(req)),
             "wifi/networks" if get => self.networks(),
             "wifi/connect" if post => self.wifi_connect(req),
             "network/settings" if get => self.net_settings(),
@@ -4054,6 +4157,14 @@ impl Live {
                 .and_then(|b| live_files::list(&b)),
             "files/view" if req.method == "GET" => {
                 self.need_open().and_then(|()| live_files::view(req))
+            }
+            // A video in byte ranges, and what the gallery knows of a file,
+            // for the large preview (demo 0.35).
+            "files/play" if req.method == "GET" => {
+                self.need_open().and_then(|()| live_files::play(req))
+            }
+            "files/info" if req.method == "GET" => {
+                self.need_open().and_then(|()| live_files::info(req))
             }
             // The person's own photos behind Home (demo 0.28 Display).
             "home/background" if post => self
@@ -4323,6 +4434,8 @@ impl Live {
             | "media/eject"
             | "files/list"
             | "files/view"
+            | "files/play"
+            | "files/info"
             | "home/background"
             | "home/background/photo"
             | "files/export/find"
@@ -4387,7 +4500,9 @@ impl Live {
             | "archive/recover"
             | "gallery/delete"
             | "gallery/restart"
-            | "gallery/trash/empty" => {
+            | "gallery/trash/empty"
+            | "gallery/trash/list"
+            | "gallery/trash/restore" => {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
             "terminal/start" | "terminal/stop" if live_terminal::available() => {
@@ -9302,6 +9417,60 @@ mod tests {
         assert_eq!(l.state(true)["immich"]["gallery_url"], Value::Null);
     }
 
+    /// The gallery's Delete (owner, 2026-12-23): only DELETE, never "for
+    /// good", 1 to 1000 ids, and the answer in the photo service's shape.
+    #[test]
+    fn the_gallery_delete_only_moves_to_the_trash() {
+        let l = live("gallery-trash");
+        let ask = |method: &str, body: &str| {
+            l.handle(&Request {
+                method: method.into(),
+                path: format!("{PREFIX}gallery/trash"),
+                body: body.as_bytes().to_vec().into(),
+                ..Request::default()
+            })
+        };
+        assert_eq!(ask("GET", "").status, 405);
+        assert_eq!(ask("POST", r#"{"ids":["a"]}"#).status, 405);
+        for forced in [
+            r#"{"ids":["a"],"force":true}"#,
+            r#"{"ids":["a"],"force":"yes"}"#,
+        ] {
+            let r = ask("DELETE", forced);
+            assert_eq!(r.status, 403, "{forced}");
+            let v: Value = serde_json::from_slice(&r.body).unwrap();
+            assert!(v["message"].as_str().unwrap().contains("recycle bin"));
+        }
+        assert_eq!(ask("DELETE", r#"{"ids":[]}"#).status, 400);
+        assert_eq!(ask("DELETE", r#"{"ids":[1,"a"]}"#).status, 400);
+        assert_eq!(ask("DELETE", "not json").status, 400);
+        let many = json!({"ids": vec!["a"; 1001]}).to_string();
+        assert_eq!(ask("DELETE", &many).status, 400);
+        // No photo service on the test machine: it says so, nothing more.
+        let r = ask("DELETE", r#"{"ids":["a"],"force":false}"#);
+        assert_eq!(r.status, 502);
+    }
+
+    /// The recycle bin in Files (demo 0.38): Restore takes only the photo
+    /// service's ids, 1 to 1000, and only POST; the list only GET.
+    #[test]
+    fn the_recycle_bin_restores_only_real_ids() {
+        let l = live("bin-restore");
+        let id = "00000000-0000-4000-8000-000000000001";
+        assert_eq!(call(&l, "GET", "gallery/trash/restore", "").0, 405);
+        assert_eq!(call(&l, "POST", "gallery/trash/list", "{}").0, 405);
+        for bad in [
+            json!({}),
+            json!({"ids": []}),
+            json!({"ids": ["../../etc"]}),
+            json!({"ids": [id, 1]}),
+            json!({"ids": vec![id; 1001]}),
+        ] {
+            let (s, _) = call(&l, "POST", "gallery/trash/restore", &bad.to_string());
+            assert_eq!(s, 400, "{bad}");
+        }
+    }
+
     /// ADR 0058: nothing happens to a disk without a sign-in, the password
     /// and a confirmation of this very disk.
     #[test]
@@ -11797,6 +11966,10 @@ mod tests {
             "log/save",
             "files/list",
             "files/view",
+            "files/play",
+            "files/info",
+            "gallery/trash/list",
+            "gallery/trash/restore",
             "files/export/find",
             "files/export/start",
             "media/import/list",

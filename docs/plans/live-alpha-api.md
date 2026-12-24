@@ -1071,12 +1071,21 @@ the archive's disk; allowed file systems only).
   - `POST media/import/look {…, into: "secret"}`: look for what the open folder lacks; the start after it copies into it.
 - `POST files/list {path, search, kind, format, device, sort, offset}` (feature `archive_files`,
   demo 0.28 Files) → 200 `{folders [{name, files}], files [{name, kind, size_bytes, day, device,
-  key}], all, bytes, more, offset, next, formats, devices, reading}`: one page (200) of the archive's own
+  folder, key}], all, bytes, more, offset, next, formats, devices, device_kinds, reading}`: one page (200) of the archive's own
   files. `path`: folders as the page shows them (`Photos`, `Videos`, `Documents`, `Other`, `Imported`:
   device, year, month, day; `Files from devices` the same; a day is `2026-12-10`), empty for all. `kind`: `photo`, `video`,
   `document`, `other`; `sort`: `name`, `date`, `kind`, `size`. With `search`, `format` or `device` the
   files come without folders. `key`: `{gallery: <id>}` or `{at: [names]}`, for `files/view`.
   `reading`: the gallery is read for the first time and the list still grows (photos so far).
+  `folder`: the file's folder on the page (`Photos`, device, year, month, day). `devices` come in the side list's
+  order (demo 0.35): phones, cameras, action cameras, computers, then `Other phones` (gallery photos whose phone
+  names no model), `Other cameras` and `Other devices`; `device_kinds` names each: `phone`, `camera`, `action`,
+  `computer`. There is no "Unknown device" any more.
+- `GET files/play?gallery=<id>` or `?at=<JSON list>` with `Range: bytes=…` → 206: one part (at most 4 MiB) of a
+  video (`mp4`, `m4v`, `mov`, `webm`) for the large preview; without `Range` only a video up to 4 MiB (else 416).
+  Read only, never read whole into memory; the gallery's video from the photo service's store.
+- `GET files/info?gallery=<id>` or `?at=<JSON list>` → 200 `{width, height, seconds, camera, f_number, exposure,
+  iso, city, state, country}` as the photo service read them, any of them null, or `{}`.
 - `GET files/view?gallery=<id>` or `?at=<JSON list, URL-encoded>` → a picture of a photo or video
   (`image/jpeg`, `image/png`, `image/webp`), or the first 256 KiB of a text file. `422 media.type`: nothing to show.
 - `POST files/export/find {path, search, kind, format, device}` → 200 `{files, bytes, devices}`: what an export would copy.
@@ -1423,6 +1432,21 @@ Body `{ "password": "…" }`. Deletes the trash for good. Same errors.
 The gallery itself (view, scroll, search in the kiosk) is not in this
 change.
 
+### `GET /api/v1/live/gallery/trash/list` → 200 `{ "items": [...], "days": 160 }`
+
+The recycle bin in Files (demo 0.38): what is in the photo service's trash,
+newest first, at most 2000. Each item `{ id, name, kind ("photo"|"video"),
+size_bytes, device, days_left }`; `days_left` counts from the service's
+`updatedAt`. Names and devices are plain text. Errors: `423` closed index,
+`502` photo service.
+
+### `POST /api/v1/live/gallery/trash/restore` → 200 `{ "restored": 2 }`
+
+Body `{ "ids": ["<immich asset id>", …] }` (1–1000 ids, each 36 hex digits
+and dashes). Puts these back from the trash where they were; no password
+(nothing is lost). Errors: `400 request.json`, `409 archive.not_open`,
+`409 archive.critical`, `502` photo service.
+
 ### `POST /api/v1/live/archive/forget` → 200 `{}`
 
 Body `{}`. Only when `archive.state` is `missing`: this stick forgets that
@@ -1678,7 +1702,7 @@ the computer usually helps.").
 **Disks (features `disks`, `events`, `disk_check`, `disk_eject`, ADR 0022).** See `GET live/disks`, `GET live/events`, `disks/eject`, `disks/check` and the 2026-11-08 additions to `disks/format/estimate` and `disks/format` above.
 
 **Screen settings (T56; features `prefs` and `display_modes`).**
-- **`state.prefs`** is `{natural_scrolling: bool, ui_scale: 1|1.25|1.5|1.75|2|null, home_background: "blue", ui_dark: bool, ...}` (`ui_dark`: the top bar's light/dark switch, on by default; `work_panel`: the panel of running work on Home, ADR 0061). `null` means automatic. The lock screen sees it too (it needs the scale).
+- **`state.prefs`** is `{natural_scrolling: bool, ui_scale: 1|1.25|1.5|1.75|2|null, home_background: "blue", ui_dark: bool, ...}` (`ui_dark`: the top bar's light/dark switch, on by default; `work_panel`: the panel of running work on Home, ADR 0061; `status_window`: the status window on Home, on by default, and while it is on the top bar has no bell; `info_window`: a list of `system`, `network`, `disks` shown in the status window instead of on Home). `null` means automatic. The lock screen sees it too (it needs the scale).
 - **`POST live/prefs {…}`** takes any subset of those keys and answers `{prefs}`. An unknown key or a value not in the list gets `422 prefs.invalid`, and then nothing changes. Kept on the stick in `/var/lib/alp/live/prefs.json` (written atomically, checked again when read); Start over removes it.
 - **`state.display`** is `{width_mm, height_mm, auto_scale}`. The size comes from the screen's EDID (base block only, after a header and checksum check; `null` when unknown). `auto_scale` is the listed step nearest to about 96 effective DPI, or 1. No EDID text (monitor name, serial) is ever sent.
 - **`GET live/display/modes`** → `{modes: [{id, width, height, refresh, native, current}]}` for the first screen. `refresh` is in Hz. `id` is the position in this list. `503 display.unavailable` when the screen cannot be asked (no kiosk running).

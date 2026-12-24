@@ -280,7 +280,8 @@ fn unpack_args(work: &Path) -> Vec<String> {
         "CapabilityBoundingSet=",
         "NoNewPrivileges=yes",
         "PrivateNetwork=yes",
-        "RestrictAddressFamilies=none",
+        // Empty = no sockets ("none" is refused by systemd-run).
+        "RestrictAddressFamilies=",
         "PrivateDevices=yes",
         "PrivateTmp=yes",
         "PrivateIPC=yes",
@@ -882,8 +883,11 @@ mod tests {
             "ProtectSystem=strict",
             "BindPaths=/var/lib/alp/gpu/.work:/unpack",
             "--extract-only",
+            "RestrictAddressFamilies= ",
         ] {
             assert!(a.contains(need), "{need}");
         }
+        // systemd-run refuses the whole unit for "=none" (QA 0.3.0 #1).
+        assert!(!a.contains("=none"), "{a}");
     }
 }

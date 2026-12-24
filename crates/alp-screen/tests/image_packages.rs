@@ -59,3 +59,28 @@ fn the_image_carries_the_sound_system() {
     assert!(policy.contains("node.disabled = true"));
     assert!(!policy.contains("hardware.bluetooth"));
 }
+
+/// Video on the screen (owner, 2026-12-23): WebKit and GTK play through
+/// GStreamer; libav decodes phone videos. And a screen that hangs is
+/// restarted: alp-screen ends itself (refresh.rs, `watchdog`) and the unit
+/// starts it again. The unit has no watchdog of its own: systemd killed a
+/// healthy screen with it every 45 s (T-SCREEN-01, 2026-12-24).
+#[test]
+fn the_image_plays_video_and_restarts_a_frozen_screen() {
+    for want in [
+        "gstreamer1.0-plugins-base",
+        "gstreamer1.0-plugins-good",
+        "gstreamer1.0-libav",
+        "libgtk-4-media-gstreamer",
+    ] {
+        assert!(
+            INSTALLED.lines().any(|l| l.trim() == want),
+            "{want} is not in the image"
+        );
+    }
+    let unit = include_str!(
+        "../../../image/mkosi.profiles/installed/extra/usr/lib/systemd/system/alp-screen.service"
+    );
+    assert!(unit.lines().any(|l| l == "Restart=always"));
+    assert!(!unit.lines().any(|l| l.starts_with("WatchdogSec=")));
+}

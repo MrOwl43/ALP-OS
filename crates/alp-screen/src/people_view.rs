@@ -209,12 +209,12 @@ impl Action {
     /// alpd's path for it (POST).
     pub fn path(&self) -> &'static str {
         match self {
-            Action::TurnOn => "faces/on",
-            Action::TurnOff => "faces/off",
-            Action::Answer { .. } => "faces/answer",
-            Action::NameGroup { .. } => "faces/name-group",
-            Action::Rename { .. } => "faces/rename",
-            Action::Delete { .. } => "faces/delete-person",
+            Action::TurnOn => "live/faces/on",
+            Action::TurnOff => "live/faces/off",
+            Action::Answer { .. } => "live/faces/answer",
+            Action::NameGroup { .. } => "live/faces/name-group",
+            Action::Rename { .. } => "live/faces/rename",
+            Action::Delete { .. } => "live/faces/delete-person",
         }
     }
 
@@ -451,7 +451,11 @@ mod tests {
             key: 77,
             reply: Reply::NotAFace,
         };
-        assert_eq!(a.path(), "faces/answer");
+        assert_eq!(a.path(), "live/faces/answer");
+        // alpd serves faces/ under /api/v1/live/ only ("Not found" in 0.3).
+        for b in [Action::TurnOn, Action::TurnOff] {
+            assert!(b.path().starts_with("live/faces/"));
+        }
         assert_eq!(a.body(), json!({"key": 77, "answer": "not-a-face"}));
         assert_eq!(a.args(), ["answer", "77", "not-a-face"]);
         let d = Action::Delete {

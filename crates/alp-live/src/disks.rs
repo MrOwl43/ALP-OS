@@ -581,6 +581,10 @@ pub fn list_json() -> Value {
                 "locked": lock.is_some(),
                 "lock": lock,
                 "safe_to_remove": class == Class::External && used.is_none(),
+                // An ALP-OS archive (this one or an old one, by its labels):
+                // its erase button says "Destroy archive" (owner,
+                // 2026-12-23); any other disk says "Delete".
+                "alp_archive": backup || mine.iter().any(|p| archive::pool_member(p)),
                 "health": s.health,
                 "temperature_c": s.temperature_c,
                 "hours": s.hours,

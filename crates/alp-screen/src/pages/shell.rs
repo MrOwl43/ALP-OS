@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The frame of Settings as in demo 0.28 (`.set`): the list of tabs, 240
-//! wide, the open page, 700 wide, and the bottom bar with Done. The pages
+//! The frame of Settings as in demo 0.39 (`.set`): the whole window, the
+//! list of tabs 260 wide at the left edge, the open page in all the room
+//! that is left, and the bottom bar with Done. The pages
 //! themselves come from their own files; `main.rs` fills the list.
 
 use std::cell::Cell;
@@ -12,11 +13,12 @@ use libadwaita as adw;
 use crate::style::{self, Tone};
 
 #[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
-const SIDE: i32 = 240;
+const SIDE: i32 = 260;
 #[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
-const PANE: i32 = 700;
+/// No real limit: the page takes the window's width (demo 0.39).
+const PANE: i32 = 8000;
 #[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
-const GAP: i32 = 16;
+const GAP: i32 = 24;
 
 thread_local! {
     /// Set once the frame with Done stands: the top bar then needs no way
@@ -48,6 +50,7 @@ pub fn tab_icon(id: &str) -> gtk4::Image {
         "network" => ("alp:wifi", Tone::Ok),
         "sound" => ("alp:vol", Tone::Teal),
         "power" => ("alp:power", Tone::Blue),
+        "mouse" => ("alp:pc", Tone::Blue),
         "phones" => ("alp:phone", Tone::Blue),
         "password" => ("alp:pwd", Tone::Warn),
         "notes" => ("alp:bell", Tone::Blue),
@@ -113,6 +116,9 @@ pub fn frame(
     let window = style::window(&both, SIDE + GAP + PANE + 4);
     window.set_margin_top(style::px(18));
     window.set_margin_bottom(style::px(12));
+    // The list stands at the window's left edge (demo 0.39: 20 px).
+    window.set_margin_start(style::px(20));
+    window.set_margin_end(style::px(16));
     page.append(&window);
     page.append(&style::foot_bar(go.upcast_ref()));
     HAS_DONE.set(true);

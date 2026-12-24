@@ -158,11 +158,17 @@ impl PeoplePage {
     pub fn reload(self: &Rc<Self>) {
         let me = self.clone();
         self.ctx.run(
-            |c| c.get("faces/review"),
+            |c| c.get("live/faces/review"),
             move |r| match r.map(|v| people_view::parse(&v)) {
                 Ok(Ok(s)) => me.draw(s),
-                Ok(Err(_)) => me.ctx.note.say("bad", &me.ctx.t("people3.unavailable")),
-                Err(e) => me.ctx.fail(&e),
+                Ok(Err(_)) => {
+                    me.set_switch(false);
+                    me.ctx.note.say("bad", &me.ctx.t("people3.unavailable"));
+                }
+                Err(e) => {
+                    me.set_switch(false);
+                    me.ctx.fail(&e);
+                }
             },
         );
     }
@@ -179,7 +185,18 @@ impl PeoplePage {
 
     fn switched(self: &Rc<Self>, on: bool) {
         if on {
-            return self.act(Action::TurnOn);
+            let me = self.clone();
+            return self
+                .ctx
+                .post(Action::TurnOn.path(), Action::TurnOn.body(), move |r| {
+                    if let Err(e) = r {
+                        // Not on: the switch goes back at once, whatever the
+                        // list says after (QA 0.3.0 #2: it stayed on).
+                        me.set_switch(false);
+                        me.ctx.fail(&e);
+                    }
+                    me.reload();
+                });
         }
         // Off erases every name: the password, then the slide (as the demo
         // does before anything is lost). The switch stays on until then.

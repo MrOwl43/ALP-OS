@@ -1,0 +1,714 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Files: the large preview (demo 0.29, like Quick Look on a Mac; demo 0.35
+//! adds the information panel and video; demo 0.37 makes it a floating
+//! window with a Full screen button, the information hidden at first). Space opens it on the chosen
+//! file; the arrows, the round buttons or a swipe move to the file before
+//! or after; Space or Esc closes it. Info or I shows or hides the
+//! information; Enter plays or pauses a video.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use alp_screen::api::Client;
+use alp_screen::files_view::{Facts, FileItem, FileType, Info};
+use alp_screen::videorelay::Relay;
+use gtk4::prelude::*;
+use gtk4::{gdk, gio, glib};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use serde_json::Value;
+
+use crate::dialogs::Ctx;
+use crate::style;
+
+/// The largest picture asked for (as the single file page did).
+const PICTURE_MAX: usize = 32 * 1024 * 1024;
+/// What alpd said of files, kept while the page is used.
+const FACTS_KEPT: usize = 400;
+/// The demo's pin for a place.
+const PIN: &str = r#"<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M12 2a7 7 0 0 0-7 7c0 5 7 13 7 13s7-8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>"#;
+
+thread_local! {
+    /// The information is hidden (Info or I); kept between previews, and
+    /// hidden at first (demo 0.37).
+    static INFO_OFF: Cell<bool> = const { Cell::new(true) };
+    /// What the photo service read of each file, by its key.
+    static FACTS: RefCell<HashMap<String, Facts>> = RefCell::default();
+}
+
+/// Where the files are: inside the Secret folder or not, the text of the
+/// button for the file shown (none: no button), whether a video starts at
+/// once (Play video), and the kind of each device.
+pub struct Place<'a> {
+    pub inside: bool,
+    pub act: Option<&'a str>,
+    pub play: bool,
+    pub kinds: Vec<(String, String)>,
+}
+
+/// A video on the stage: the stream, and the relay it reads from.
+struct Playing {
+    media: gtk4::MediaFile,
+    _relay: Relay,
+}
+
+pub struct QuickLook {
+    ctx: Ctx,
+    dialog: adw::Dialog,
+    files: Vec<FileItem>,
+    at: Cell<usize>,
+    /// Inside the Secret folder: its own view, and no Move button.
+    inside: bool,
+    kinds: Vec<(String, String)>,
+    title: gtk4::Label,
+    count: gtk4::Label,
+    stage: gtk4::Box,
+    side: gtk4::ScrolledWindow,
+    facts: gtk4::Box,
+    info_btn: gtk4::Button,
+    full_btn: gtk4::Button,
+    /// Over the whole screen (Full screen).
+    full: Cell<bool>,
+    parent: gtk4::Widget,
+    hint: gtk4::Label,
+    prev: gtk4::Button,
+    next: gtk4::Button,
+    act: gtk4::Button,
+    /// The next video starts at once (Play video); then off.
+    play: Cell<bool>,
+    playing: RefCell<Option<Playing>>,
+    /// Bumped for each file: a late picture of another one is dropped.
+    seq: Cell<u32>,
+    /// The page follows: the file now shown (its place in `files`).
+    on_at: Box<dyn Fn(usize)>,
+    /// Move to (or out of) the Secret folder, for the file shown.
+    on_act: Box<dyn Fn(&FileItem)>,
+}
+
+fn heading(words: &str) -> gtk4::Label {
+    gtk4::Label::builder()
+        .label(words.to_uppercase())
+        .xalign(0.0)
+        .css_classes(["files-sec"])
+        .build()
+}
+
+/// The information about `f` (demo 0.35 `details`) into `holder`: at once
+/// with what is known, again when alpd has said more.
+pub(crate) fn info_into(
+    ctx: &Ctx,
+    holder: &gtk4::Box,
+    f: &FileItem,
+    kind: Option<String>,
+    inside: bool,
+) {
+    let id = f.key.to_string();
+    let known = FACTS.with_borrow(|m| m.get(&id).cloned());
+    draw_info(ctx, holder, f, kind.as_deref(), known.as_ref());
+    if known.is_some() || inside || f.key.is_null() {
+        return;
+    }
+    let (c, h, f, key) = (ctx.clone(), holder.clone(), f.clone(), f.key.clone());
+    ctx.run(
+        move |client: &Client| client.file_facts(&key).ok(),
+        move |v: Option<Value>| {
+            let Some(v) = v else { return };
+            let facts = Facts::read(&v);
+            FACTS.with_borrow_mut(|m| {
+                if m.len() >= FACTS_KEPT {
+                    m.clear();
+                }
+                m.insert(id, facts.clone());
+            });
+            if h.root().is_some() {
+                draw_info(&c, &h, &f, kind.as_deref(), Some(&facts));
+            }
+        },
+    );
+}
+
+fn draw_info(
+    ctx: &Ctx,
+    holder: &gtk4::Box,
+    f: &FileItem,
+    kind: Option<&str>,
+    facts: Option<&Facts>,
+) {
+    while let Some(c) = holder.first_child() {
+        holder.remove(&c);
+    }
+    let info = Info::of(&ctx.texts, f, facts.unwrap_or(&Facts::default()), kind);
+    let pairs = |rows: &[(String, String)]| {
+        let g = gtk4::Grid::builder()
+            .column_spacing(style::px(10))
+            .row_spacing(style::px(3))
+            .build();
+        for (n, (k, v)) in rows.iter().enumerate() {
+            let name = gtk4::Label::builder()
+                .label(k)
+                .xalign(0.0)
+                .valign(gtk4::Align::Start)
+                .css_classes(["files-key"])
+                .build();
+            let words = gtk4::Label::builder()
+                .label(v)
+                .xalign(1.0)
+                .justify(gtk4::Justification::Right)
+                .wrap(true)
+                .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                .hexpand(true)
+                .halign(gtk4::Align::End)
+                .build();
+            g.attach(&name, 0, n as i32, 1, 1);
+            g.attach(&words, 1, n as i32, 1, 1);
+        }
+        g
+    };
+    holder.append(&heading(&ctx.t("files3.info.details")));
+    holder.append(&pairs(&info.details));
+    if !info.device.is_empty() {
+        holder.append(&heading(&ctx.t("files3.info.device")));
+        holder.append(&pairs(&info.device));
+    }
+    holder.append(&heading(&ctx.t("files3.info.location")));
+    match &info.place {
+        Some(p) => {
+            let row = gtk4::Box::builder().spacing(style::px(6)).build();
+            let pin = gtk4::Image::new();
+            style::paint_drawing(&pin, PIN, 16, "#e5484d");
+            row.append(&pin);
+            row.append(&style::text(p, &[], false));
+            holder.append(&row);
+        }
+        None => holder.append(&style::text(
+            &ctx.t("files3.info.noplace"),
+            &["files-none"],
+            false,
+        )),
+    }
+    holder.append(&heading(&ctx.t("files3.info.archive")));
+    let path = style::text(&info.path, &[], false);
+    path.set_max_width_chars(-1);
+    holder.append(&path);
+}
+
+/// Opens the preview on `files[at]` over `parent`.
+pub fn show(
+    ctx: &Ctx,
+    parent: &impl IsA<gtk4::Widget>,
+    files: Vec<FileItem>,
+    at: usize,
+    place: Place<'_>,
+    on_at: impl Fn(usize) + 'static,
+    on_act: impl Fn(&FileItem) + 'static,
+) -> Option<Rc<QuickLook>> {
+    if at >= files.len() {
+        return None;
+    }
+    let close = gtk4::Button::builder()
+        .label("×")
+        .css_classes(["ql-close"])
+        .valign(gtk4::Align::Center)
+        .build();
+    style::name(&close, &ctx.t("files3.ql.close"));
+    let title = gtk4::Label::builder()
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+        .css_classes(["ql-title"])
+        .build();
+    let count = gtk4::Label::builder()
+        .css_classes(["ql-count"])
+        .xalign(1.0)
+        .width_chars(9)
+        .build();
+    let full_btn = gtk4::Button::builder()
+        .label(ctx.t("files3.full"))
+        .tooltip_text(ctx.t("files3.full"))
+        .css_classes(["ql-info-btn"])
+        .valign(gtk4::Align::Center)
+        .build();
+    let info_btn = gtk4::Button::builder()
+        .label(ctx.t("files3.info"))
+        .tooltip_text(ctx.t("files3.info.tip"))
+        .css_classes(["ql-info-btn"])
+        .valign(gtk4::Align::Center)
+        .build();
+    let bar = gtk4::Box::builder()
+        .spacing(style::px(12))
+        .css_classes(["ql-bar"])
+        .build();
+    bar.append(&close);
+    bar.append(&title);
+    bar.append(&count);
+    bar.append(&full_btn);
+    bar.append(&info_btn);
+
+    let stage = gtk4::Box::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .halign(gtk4::Align::Fill)
+        .valign(gtk4::Align::Fill)
+        .build();
+    let nav = |label: &str, key: &str, at: gtk4::Align| {
+        let b = gtk4::Button::builder()
+            .label(label)
+            .css_classes(["ql-nav"])
+            .halign(at)
+            .valign(gtk4::Align::Center)
+            .build();
+        style::name(&b, &ctx.t(key));
+        b
+    };
+    let prev = nav("‹", "files3.ql.prev", gtk4::Align::Start);
+    let next = nav("›", "files3.ql.next", gtk4::Align::End);
+    let over = gtk4::Overlay::builder()
+        .child(&stage)
+        .css_classes(["ql-stage"])
+        .hexpand(true)
+        .build();
+    over.add_overlay(&prev);
+    over.add_overlay(&next);
+
+    // The information panel at the right (demo 0.35 `qlside`).
+    let facts = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(2))
+        .build();
+    // "Information" with its own × (demo 0.37).
+    let side_head = gtk4::Box::builder().build();
+    let head = heading(&ctx.t("files3.info.title"));
+    head.set_margin_top(0);
+    head.set_hexpand(true);
+    head.set_valign(gtk4::Align::Center);
+    side_head.append(&head);
+    let side_close = gtk4::Button::builder()
+        .label("×")
+        .tooltip_text(ctx.t("files3.info.close"))
+        .css_classes(["ql-side-close"])
+        .valign(gtk4::Align::Center)
+        .build();
+    style::name(&side_close, &ctx.t("files3.info.close"));
+    side_head.append(&side_close);
+    let side_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .build();
+    side_box.append(&side_head);
+    side_box.append(&facts);
+    let side = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .width_request(style::px(270))
+        .child(&side_box)
+        .css_classes(["ql-side"])
+        .visible(!INFO_OFF.get())
+        .build();
+    let main = gtk4::Box::builder().vexpand(true).build();
+    main.append(&over);
+    main.append(&side);
+
+    let act = gtk4::Button::builder()
+        .css_classes(["ql-act"])
+        .halign(gtk4::Align::Center)
+        .visible(place.act.is_some())
+        .build();
+    if let Some(k) = place.act {
+        act.set_label(&ctx.t(k));
+    }
+    let hint = gtk4::Label::builder()
+        .label(ctx.t("files3.ql.hint"))
+        .css_classes(["ql-hint"])
+        .wrap(true)
+        .justify(gtk4::Justification::Center)
+        .build();
+    let foot = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(4))
+        .css_classes(["ql-foot"])
+        .build();
+    foot.append(&act);
+    foot.append(&hint);
+
+    let body = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .css_classes(["ql"])
+        .build();
+    body.append(&bar);
+    body.append(&main);
+    body.append(&foot);
+    let dialog = adw::Dialog::builder()
+        .child(&body)
+        .content_width(style::px(800))
+        .content_height(style::px(560))
+        .build();
+
+    let me = Rc::new(QuickLook {
+        ctx: ctx.clone(),
+        dialog: dialog.clone(),
+        files,
+        at: Cell::new(at),
+        inside: place.inside,
+        kinds: place.kinds,
+        title,
+        count,
+        stage,
+        side,
+        facts,
+        info_btn: info_btn.clone(),
+        full_btn: full_btn.clone(),
+        full: Cell::new(false),
+        parent: parent.clone().upcast(),
+        hint,
+        prev: prev.clone(),
+        next: next.clone(),
+        act: act.clone(),
+        play: Cell::new(place.play),
+        playing: RefCell::new(None),
+        seq: Cell::new(0),
+        on_at: Box::new(on_at),
+        on_act: Box::new(on_act),
+    });
+    {
+        let d = dialog.clone();
+        close.connect_clicked(move |_| {
+            d.close();
+        });
+        let m = Rc::downgrade(&me);
+        side_close.connect_clicked(move |_| {
+            if let Some(m) = m.upgrade() {
+                m.toggle_info();
+            }
+        });
+        let m = Rc::downgrade(&me);
+        full_btn.connect_clicked(move |_| {
+            if let Some(m) = m.upgrade() {
+                m.toggle_full();
+            }
+        });
+        let m = Rc::downgrade(&me);
+        info_btn.connect_clicked(move |_| {
+            if let Some(m) = m.upgrade() {
+                m.toggle_info();
+            }
+        });
+        let m = Rc::downgrade(&me);
+        prev.connect_clicked(move |_| {
+            if let Some(m) = m.upgrade() {
+                m.step(-1);
+            }
+        });
+        let m = Rc::downgrade(&me);
+        next.connect_clicked(move |_| {
+            if let Some(m) = m.upgrade() {
+                m.step(1);
+            }
+        });
+        let m = Rc::downgrade(&me);
+        act.connect_clicked(move |_| {
+            if let Some(m) = m.upgrade() {
+                let f = m.files[m.at.get()].clone();
+                m.dialog.close();
+                (m.on_act)(&f);
+            }
+        });
+        // The keys: before the buttons in the dialog see them.
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let m = Rc::downgrade(&me);
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            let Some(m) = m.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            match key {
+                gdk::Key::Right | gdk::Key::Down => m.step(1),
+                gdk::Key::Left | gdk::Key::Up => m.step(-1),
+                gdk::Key::i | gdk::Key::I => m.toggle_info(),
+                gdk::Key::Return | gdk::Key::KP_Enter if m.toggle_video() => {}
+                gdk::Key::space | gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter => {
+                    m.dialog.close();
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        dialog.add_controller(keys);
+        // A swipe on a touch screen.
+        let swipe = gtk4::GestureSwipe::new();
+        swipe.set_touch_only(true);
+        let m = Rc::downgrade(&me);
+        swipe.connect_swipe(move |_, vx, vy| {
+            if let Some(m) = m.upgrade()
+                && vx.abs() > 400.0
+                && vx.abs() > vy.abs()
+            {
+                m.step(if vx < 0.0 { 1 } else { -1 });
+            }
+        });
+        over.add_controller(swipe);
+        // The dialog holds the only strong link once it is open; closed,
+        // the video stops and its relay with it.
+        let keep = RefCell::new(Some(me.clone()));
+        dialog.connect_closed(move |_| {
+            let m = keep.borrow_mut().take();
+            if let Some(m) = m {
+                m.stop_video();
+            }
+        });
+    }
+    me.size();
+    me.draw();
+    dialog.present(Some(parent));
+    dialog.grab_focus();
+    Some(me)
+}
+
+impl QuickLook {
+    fn step(self: &Rc<Self>, by: isize) {
+        let Some(n) = self.at.get().checked_add_signed(by) else {
+            return;
+        };
+        if n >= self.files.len() {
+            return;
+        }
+        self.at.set(n);
+        (self.on_at)(n);
+        self.draw();
+    }
+
+    fn toggle_info(&self) {
+        INFO_OFF.set(!INFO_OFF.get());
+        self.size();
+    }
+
+    fn toggle_full(&self) {
+        self.full.set(!self.full.get());
+        self.size();
+    }
+
+    /// The window's size: medium, wider with the information, or the whole
+    /// screen; the hint only in full screen (demo 0.37).
+    fn size(&self) {
+        let info = !INFO_OFF.get();
+        self.side.set_visible(info);
+        if info {
+            self.info_btn.add_css_class("on");
+        } else {
+            self.info_btn.remove_css_class("on");
+        }
+        let full = self.full.get();
+        if full {
+            self.full_btn.add_css_class("on");
+        } else {
+            self.full_btn.remove_css_class("on");
+        }
+        self.hint.set_visible(full);
+        let root = self.parent.root().map(|r| (r.width(), r.height()));
+        let (w, h) = match root {
+            Some((w, h)) if full && w > 0 && h > 0 => (w, h),
+            _ => (style::px(if info { 1080 } else { 800 }), style::px(560)),
+        };
+        self.dialog.set_content_width(w);
+        self.dialog.set_content_height(h);
+    }
+
+    /// Enter on a video: play or pause. `false`: no video is shown.
+    fn toggle_video(&self) -> bool {
+        let media = self.playing.borrow().as_ref().map(|p| p.media.clone());
+        match media {
+            Some(m) => {
+                m.set_playing(!m.is_playing());
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn stop_video(&self) {
+        let p = self.playing.borrow_mut().take();
+        if let Some(p) = p {
+            p.media.set_playing(false);
+            p.media.clear();
+        }
+    }
+
+    fn draw(self: &Rc<Self>) {
+        let n = self.at.get();
+        let f = &self.files[n];
+        let ctx = &self.ctx;
+        let my = self.seq.get() + 1;
+        self.seq.set(my);
+        self.stop_video();
+        self.title.set_label(&f.name);
+        self.dialog.set_title(&f.name);
+        self.count.set_label(&ctx.fill(
+            "files3.ql.count",
+            &[
+                ("n", &(n + 1).to_string()),
+                ("all", &self.files.len().to_string()),
+            ],
+        ));
+        self.prev.set_sensitive(n > 0);
+        self.next.set_sensitive(n + 1 < self.files.len());
+        self.act.set_sensitive(!f.key.is_null());
+        let kind = self
+            .kinds
+            .iter()
+            .find(|(d, _)| *d == f.device)
+            .map(|(_, k)| k.clone());
+        info_into(ctx, &self.facts, f, kind, self.inside);
+        while let Some(c) = self.stage.first_child() {
+            self.stage.remove(&c);
+        }
+        let video = f.kind == FileType::Video;
+        let playable = video && !self.inside;
+        self.hint.set_label(&ctx.t(if playable {
+            "files3.ql.hint.video"
+        } else {
+            "files3.ql.hint"
+        }));
+        let play = self.play.replace(false);
+        if playable && let Some(v) = self.video(f, play) {
+            self.stage.append(&v);
+            return;
+        }
+        let wait = gtk4::Spinner::builder()
+            .spinning(true)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        self.stage.append(&wait);
+        let (key, inside, kind) = (f.key.clone(), self.inside, f.kind);
+        let spoken = f.name.clone();
+        let me = Rc::downgrade(self);
+        ctx.run(
+            move |c| {
+                if key.is_null() {
+                    return None;
+                }
+                c.view_file(&key, PICTURE_MAX, inside).ok()
+            },
+            move |r| {
+                let Some(me) = me.upgrade() else { return };
+                if me.seq.get() != my {
+                    return;
+                }
+                me.stage.remove(&wait);
+                let shown: gtk4::Widget = match r {
+                    Some((mime, bytes)) if mime.starts_with("text/") => {
+                        let t = gtk4::Label::builder()
+                            .label(String::from_utf8_lossy(&bytes).replace('\0', "\u{fffd}"))
+                            .selectable(true)
+                            .wrap(true)
+                            .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                            .xalign(0.0)
+                            .yalign(0.0)
+                            .css_classes(["monospace", "ql-text"])
+                            .build();
+                        let s = style::scroll(&t);
+                        s.set_hexpand(true);
+                        s.set_vexpand(true);
+                        s.upcast()
+                    }
+                    Some((_, bytes)) => {
+                        match gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
+                            Ok(t) => {
+                                let p = gtk4::Picture::for_paintable(&t);
+                                p.set_content_fit(gtk4::ContentFit::Contain);
+                                p.set_hexpand(true);
+                                p.set_vexpand(true);
+                                p.add_css_class("ql-picture");
+                                p.update_property(&[gtk4::accessible::Property::Label(&spoken)]);
+                                if video {
+                                    // Inside the Secret folder: a picture only.
+                                    let b = gtk4::Box::builder()
+                                        .orientation(gtk4::Orientation::Vertical)
+                                        .spacing(style::px(8))
+                                        .hexpand(true)
+                                        .vexpand(true)
+                                        .build();
+                                    b.append(&p);
+                                    b.append(&style::text(
+                                        &me.ctx.t("files.novideo"),
+                                        &["ql-hint"],
+                                        false,
+                                    ));
+                                    b.upcast()
+                                } else {
+                                    p.upcast()
+                                }
+                            }
+                            Err(_) => me.no_picture(kind, "files.unreadable"),
+                        }
+                    }
+                    None if me.inside => me.no_picture(kind, "secret.noview"),
+                    None => me.no_picture(kind, "files3.noview"),
+                };
+                me.stage.append(&shown);
+            },
+        );
+    }
+
+    /// The video `f`, played by GTK from the relay (`videorelay`); `play`:
+    /// it starts at once. `None`: it cannot be played here.
+    fn video(self: &Rc<Self>, f: &FileItem, play: bool) -> Option<gtk4::Widget> {
+        let q = Client::play_query(&f.key)?;
+        let relay = match Relay::start(self.ctx.client.clone(), q) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("alp-screen: video: no relay: {}", e.kind());
+                return None;
+            }
+        };
+        let media = gtk4::MediaFile::for_file(&gio::File::for_uri(&relay.uri()));
+        let video = gtk4::Video::builder()
+            .media_stream(&media)
+            .hexpand(true)
+            .vexpand(true)
+            .css_classes(["ql-video"])
+            .build();
+        video.update_property(&[gtk4::accessible::Property::Label(&f.name)]);
+        let (me, my, kind) = (Rc::downgrade(self), self.seq.get(), f.kind);
+        media.connect_error_notify(move |m| {
+            let Some(me) = me.upgrade() else { return };
+            if me.seq.get() != my || m.error().is_none() {
+                return;
+            }
+            // Never the address: only that it failed.
+            eprintln!("alp-screen: video: GTK could not play it");
+            me.stop_video();
+            while let Some(c) = me.stage.first_child() {
+                me.stage.remove(&c);
+            }
+            me.stage.append(&me.no_picture(kind, "files3.novideo"));
+        });
+        if play {
+            media.play();
+        }
+        self.playing.replace(Some(Playing {
+            media,
+            _relay: relay,
+        }));
+        Some(video.upcast())
+    }
+
+    /// The file's sign, large, and why there is no picture.
+    fn no_picture(&self, kind: FileType, key: &str) -> gtk4::Widget {
+        let b = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(14))
+            .hexpand(true)
+            .vexpand(true)
+            .valign(gtk4::Align::Center)
+            .build();
+        let (id, tone) = crate::files3::icon_of(kind);
+        let sign = crate::files3::drawn(id, 96, tone);
+        sign.set_halign(gtk4::Align::Center);
+        b.append(&sign);
+        let l = style::text(&self.ctx.t(key), &["ql-hint"], false);
+        l.set_halign(gtk4::Align::Center);
+        b.append(&l);
+        b.upcast()
+    }
+}

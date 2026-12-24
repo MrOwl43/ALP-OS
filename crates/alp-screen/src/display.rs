@@ -9,8 +9,10 @@ pub mod appearance;
 pub mod brightness;
 pub mod keyboard;
 mod looks;
+pub mod mouse;
 pub mod screenoff;
 pub mod sound;
+mod status;
 pub mod wallpaper;
 
 use std::cell::{Cell, RefCell};
@@ -42,8 +44,9 @@ pub struct DisplayUi {
     /// choices, plus the current value when it is none of them).
     idle_values: RefCell<Vec<u64>>,
     idle_plain: adw::ActionRow,
-    natural: adw::SwitchRow,
     screen: Rc<ScreenRows>,
+    /// Refresh the screen, and the status window (demo 0.36).
+    status: Rc<status::StatusRows>,
     own: Rc<looks::Looks>,
     last: RefCell<Option<(DisplayPrefs, LocalPrefs)>>,
     /// A control is being set from the state, not by the person.
@@ -79,6 +82,9 @@ impl DisplayUi {
         }
         looks.add(&appearance::motion_row(ctx));
         page.add(&looks);
+        let status = status::StatusRows::new(ctx);
+        page.add(&status.freeze);
+        page.add(&status.group);
         let screen = ScreenRows::new(ctx);
         page.add(&screen.group);
 
@@ -149,13 +155,7 @@ impl DisplayUi {
         g.add(&idle);
         g.add(&idle_plain);
 
-        let natural = adw::SwitchRow::builder()
-            .title(ctx.t("set.natural"))
-            .subtitle(ctx.t("set.natural.d"))
-            .build();
-        natural.add_prefix(&style::chip("input-touchpad-symbolic", Tone::Grey, 20));
-        g.add(&natural);
-
+        // Natural scrolling moved to Mouse and touchpad (demo 0.36).
         page.add(&g);
 
         let ui = Rc::new(DisplayUi {
@@ -168,8 +168,8 @@ impl DisplayUi {
             idle,
             idle_values: RefCell::new(set::IDLE_CHOICES.to_vec()),
             idle_plain,
-            natural,
             screen,
+            status,
             own,
             last: RefCell::new(None),
             quiet: Cell::new(false),
@@ -252,27 +252,6 @@ impl DisplayUi {
                 },
             );
         });
-        let u = self.clone();
-        self.natural.connect_active_notify(move |r| {
-            if u.quiet.get() {
-                return;
-            }
-            let (u2, r2) = (u.clone(), r.clone());
-            u.ctx.post(
-                "live/prefs",
-                json!({"natural_scrolling": r.is_active()}),
-                move |res| match res {
-                    Ok(_) => {
-                        u2.ctx.note.set("");
-                        u2.ctx.refresh();
-                    }
-                    Err(e) => {
-                        u2.set_quiet(|| r2.set_active(!r2.is_active()));
-                        u2.ctx.fail(&e);
-                    }
-                },
-            );
-        });
     }
 
     fn set_quiet(&self, f: impl FnOnce()) {
@@ -286,6 +265,7 @@ impl DisplayUi {
         apply_scale(w);
         self.screen.update(w);
         self.own.update(w);
+        self.status.update(w);
         let p = DisplayPrefs::from_state(w);
         if self.last.borrow().as_ref() == Some(&(p.clone(), local)) {
             return;
@@ -333,8 +313,6 @@ impl DisplayUi {
             if let Some(i) = values.iter().position(|v| *v == p.idle) {
                 self.idle.set_selected(i as u32);
             }
-            self.natural.set_visible(p.natural_pref);
-            self.natural.set_active(p.natural_scrolling != Some(false));
         });
     }
 }

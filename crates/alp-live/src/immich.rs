@@ -1151,14 +1151,74 @@ pub fn asset_file(id: &str) -> Option<(String, PathBuf)> {
     ))
 }
 
+/// What the large preview's information panel shows of one photo or video
+/// (demo 0.35): its size in pixels, how long a video is, the camera and
+/// the place, as the photo service read them. Text anyone could have
+/// written: the screen shows it as plain text only.
+pub fn asset_facts(id: &str) -> Option<Value> {
+    let id = safe_id(&json!(id))?;
+    let k = family_key()?;
+    let r = call("GET", &format!("/assets/{id}"), &api_key_header(&k), None).ok()?;
+    let v = r.json().filter(|_| r.status == 200)?;
+    Some(facts_of(&v))
+}
+
+/// [`asset_facts`] from the photo service's answer.
+fn facts_of(v: &Value) -> Value {
+    let e = &v["exifInfo"];
+    let text = |x: &Value| {
+        x.as_str()
+            .map(|s| s.trim().chars().take(80).collect::<String>())
+            .filter(|s| !s.is_empty())
+    };
+    let (mut w, mut h) = (e["exifImageWidth"].as_u64(), e["exifImageHeight"].as_u64());
+    // Turned on its side by the camera.
+    let turned = match &e["orientation"] {
+        Value::String(o) => matches!(o.as_str(), "5" | "6" | "7" | "8"),
+        o => matches!(o.as_u64(), Some(5..=8)),
+    };
+    if turned {
+        std::mem::swap(&mut w, &mut h);
+    }
+    // "0:01:35.000000"; photos say 0.
+    let seconds = v["duration"].as_str().and_then(|d| {
+        let mut s = 0.0;
+        for part in d.split(':') {
+            s = s * 60.0 + part.parse::<f64>().ok()?;
+        }
+        (s > 0.0).then_some(s)
+    });
+    let camera = crate::layout::camera_name(e["make"].as_str(), e["model"].as_str());
+    json!({
+        "width": w, "height": h, "seconds": seconds, "camera": camera,
+        "f_number": e["fNumber"].as_f64(), "exposure": text(&e["exposureTime"]),
+        "iso": e["iso"].as_u64(), "city": text(&e["city"]), "state": text(&e["state"]),
+        "country": text(&e["country"]),
+    })
+}
+
 /// A photo or a picture of a video, as large as a screen: what it is and
 /// its bytes. The photo service made it, so also of HEIC and RAW.
 pub fn asset_preview(id: &str) -> Result<(&'static str, Vec<u8>), Fail> {
+    asset_picture(id, "preview")
+}
+
+/// The photo service's small picture of `id` for a grid (about 250 pixels),
+/// or its preview when the small one is WebP, which the screen may have no
+/// reader for.
+pub fn asset_small(id: &str) -> Result<(&'static str, Vec<u8>), Fail> {
+    match asset_picture(id, "thumbnail") {
+        Ok((kind, body)) if kind != "image/webp" => Ok((kind, body)),
+        _ => asset_picture(id, "preview"),
+    }
+}
+
+fn asset_picture(id: &str, size: &str) -> Result<(&'static str, Vec<u8>), Fail> {
     let id = safe_id(&json!(id)).ok_or_else(|| failed("not an id"))?;
     let k = family_key().ok_or_else(|| failed("the gallery is not set up yet"))?;
     let r = call(
         "GET",
-        &format!("/assets/{id}/thumbnail?size=preview"),
+        &format!("/assets/{id}/thumbnail?size={size}"),
         &api_key_header(&k),
         None,
     )?;
@@ -1175,7 +1235,7 @@ pub fn asset_preview(id: &str) -> Result<(&'static str, Vec<u8>), Fail> {
     }
 }
 
-/// Move the family's photos `ids` to Immich's trash (kept 30 days).
+/// Move the family's photos `ids` to Immich's trash (kept 160 days, immich.json).
 pub fn trash_assets(ids: &[String]) -> Result<usize, Fail> {
     as_family(|auth| {
         let r = call(
@@ -1341,6 +1401,18 @@ pub fn have(sums: &[String]) -> Result<Vec<(String, String)>, Fail> {
     })
 }
 
+/// How many photos and videos are in the family's trash (Settings >
+/// Advanced > Photo trash, demo 0.31).
+pub fn trash_count() -> Result<u64, Fail> {
+    as_family(|auth| {
+        let r = call("GET", "/assets/statistics?isTrashed=true", auth, None)?;
+        r.json()
+            .filter(|_| r.status == 200)
+            .and_then(|v| v["total"].as_u64())
+            .ok_or_else(|| failed(format!("no trash count (answer {})", r.status)))
+    })
+}
+
 /// Empty the family's trash for good.
 pub fn empty_trash() -> Result<(), Fail> {
     as_family(|auth| {
@@ -1350,6 +1422,126 @@ pub fn empty_trash() -> Result<(), Fail> {
         } else {
             Err(failed(format!(
                 "The photo service did not empty the trash (answer {}).",
+                r.status
+            )))
+        }
+    })
+}
+
+/// How long the photo service keeps what is in its trash
+/// (`trash.days` in immich.json).
+pub const TRASH_DAYS: i64 = 160;
+
+/// The most the recycle bin lists at once (Files, demo 0.38).
+pub const TRASH_LIST_MAX: usize = 2000;
+
+/// What is in the family's trash, newest first, for the recycle bin in
+/// Files (demo 0.38): `{id, name, kind, size_bytes, device, days_left}`
+/// each, at most [`TRASH_LIST_MAX`]. Names and devices are text anyone
+/// could have written: the screen shows them as plain text only.
+///
+/// The search filter `trashedAt` and its `ne` test are in the v3.3.3
+/// OpenAPI file (`SearchFilter`, `DateFilterNullable`). The answer has no
+/// time of deletion, so `days_left` counts from `updatedAt`, which moving
+/// to the trash sets. VERIFY on a real server that the search lists
+/// trashed photos with this filter and that `updatedAt` is the time of
+/// deletion.
+pub fn trash_list() -> Result<Vec<Value>, Fail> {
+    let today = days_now();
+    as_family(|auth| {
+        let mut out = Vec::new();
+        let mut cursor = Value::Null;
+        // At most 10 pages (review 2026-12-24): if the filter were ignored,
+        // the loop would otherwise walk the whole library in one request.
+        for _ in 0..10 {
+            if out.len() >= TRASH_LIST_MAX {
+                break;
+            }
+            let mut q = json!({"filter": {"trashedAt": {"ne": null}}, "size": 250,
+                "withExif": true, "orderBy": {"field": "fileCreatedAt", "direction": "desc"}});
+            if !cursor.is_null() {
+                q["cursor"] = cursor.take();
+            }
+            let r = call("POST", "/search/metadata", auth, Some(&q))?;
+            let v = r
+                .json()
+                .filter(|_| r.status == 200)
+                .ok_or_else(|| failed(format!("no trash list (answer {})", r.status)))?;
+            let items = v["assets"]["items"].as_array().cloned().unwrap_or_default();
+            out.extend(items.iter().filter_map(|a| trashed(a, today)));
+            cursor = v["assets"]["nextCursor"].clone();
+            if cursor.is_null() || items.is_empty() {
+                break;
+            }
+        }
+        out.truncate(TRASH_LIST_MAX);
+        Ok(out)
+    })
+}
+
+/// One line of [`trash_list`]; `None` for what is not in the trash or is
+/// the moving half of a live photo (restored with its photo).
+fn trashed(a: &Value, today: i64) -> Option<Value> {
+    if a["isTrashed"] != true || a["visibility"] == "hidden" {
+        return None;
+    }
+    let id = safe_id(&a["id"])?;
+    let e = &a["exifInfo"];
+    let since = a["updatedAt"]
+        .as_str()
+        .and_then(day_number)
+        .unwrap_or(today);
+    Some(json!({
+        "id": id,
+        "name": a["originalFileName"].as_str().unwrap_or("?"),
+        "kind": if a["type"] == "VIDEO" { "video" } else { "photo" },
+        "size_bytes": e["fileSizeInByte"].as_u64().unwrap_or(0),
+        "device": crate::layout::camera_name(e["make"].as_str(), e["model"].as_str())
+            .unwrap_or_default(),
+        "days_left": (TRASH_DAYS - (today - since)).clamp(0, TRASH_DAYS),
+    }))
+}
+
+/// Days since 1970-01-01 of an RFC 3339 time (`YYYY-MM-DD…`), the inverse
+/// of `live::utc` (days-from-civil, Howard Hinnant's public-domain
+/// algorithm).
+fn day_number(t: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+fn days_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| (d.as_secs() / 86_400) as i64)
+}
+
+/// Put the family's photos `ids` back from the trash where they were
+/// (`POST /trash/restore/assets`, `BulkIdsDto`, in the v3.3.3 OpenAPI
+/// file).
+pub fn restore_assets(ids: &[String]) -> Result<(), Fail> {
+    as_family(|auth| {
+        let r = call(
+            "POST",
+            "/trash/restore/assets",
+            auth,
+            Some(&json!({"ids": ids})),
+        )?;
+        if (200..300).contains(&r.status) {
+            Ok(())
+        } else {
+            Err(failed(format!(
+                "The photo service did not restore them (answer {}).",
                 r.status
             )))
         }
@@ -2192,8 +2384,8 @@ fn imports_library(list: &Value, owner: &str) -> Option<String> {
         .and_then(|l| safe_id(&l["id"]))
 }
 
-/// An id of the photo service that may go into a path.
-fn safe_id(v: &Value) -> Option<String> {
+/// An id as the photo service writes them (36 hex digits and dashes), or `None`.
+pub fn safe_id(v: &Value) -> Option<String> {
     v.as_str()
         .filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
         .map(str::to_string)
@@ -2247,6 +2439,57 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_recycle_bin_list() {
+        use super::{TRASH_DAYS, day_number, trashed};
+        use serde_json::json;
+        assert_eq!(day_number("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(day_number("2026-12-24T10:00:00.000Z"), Some(20811));
+        assert_eq!(day_number("2024-03-01"), Some(19783));
+        assert_eq!(day_number("nonsense"), None);
+        let a = json!({"id": "00000000-0000-4000-8000-000000000001", "isTrashed": true,
+            "visibility": "timeline", "type": "VIDEO", "originalFileName": "clip.mp4",
+            "updatedAt": "2026-12-14T08:00:00.000Z",
+            "exifInfo": {"make": "Google", "model": "Pixel 9", "fileSizeInByte": 7}});
+        let v = trashed(&a, 20811).unwrap();
+        assert_eq!(v["kind"], "video");
+        assert_eq!(v["days_left"], TRASH_DAYS - 10);
+        assert_eq!(v["size_bytes"], 7);
+        let mut kept = a.clone();
+        kept["isTrashed"] = json!(false);
+        assert!(trashed(&kept, 20811).is_none());
+        let mut bad = a.clone();
+        bad["id"] = json!("../x");
+        assert!(trashed(&bad, 20811).is_none());
+        let mut old = a;
+        old["updatedAt"] = json!("2020-01-01T00:00:00Z");
+        assert_eq!(trashed(&old, 20811).unwrap()["days_left"], 0);
+    }
+
+    #[test]
+    fn facts_for_the_information_panel() {
+        use super::facts_of;
+        use serde_json::json;
+        let v = json!({"duration": "0:01:35.500000", "exifInfo": {"exifImageWidth": 4032,
+            "exifImageHeight": 3024, "orientation": "6", "make": "Google", "model": "Pixel 8",
+            "fNumber": 1.7, "exposureTime": "1/320", "iso": 50, "city": "Dor", "state": null,
+            "country": "  "}});
+        let f = facts_of(&v);
+        assert_eq!(
+            (f["width"].as_u64(), f["height"].as_u64()),
+            (Some(3024), Some(4032))
+        );
+        assert_eq!(f["seconds"].as_f64(), Some(95.5));
+        assert_eq!(f["camera"], "Google Pixel 8");
+        assert_eq!(
+            (f["iso"].as_u64(), f["exposure"].as_str()),
+            (Some(50), Some("1/320"))
+        );
+        assert!(f["country"].is_null() && f["state"].is_null());
+        let photo = facts_of(&json!({"duration": "0:00:00.00000", "exifInfo": null}));
+        assert!(photo["seconds"].is_null() && photo["width"].is_null());
+    }
+
     /// The ALP-OS Password never reaches the photo service (audit 0.2.89,
     /// H4): the family account is set with no password argument, and what
     /// phones are given is made by `easy_password`.

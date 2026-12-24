@@ -637,42 +637,48 @@ fn answers(out: &[u8]) -> HashMap<String, Facts> {
         .collect()
 }
 
+/// The locked-down unit ExifTool runs in (`systemd-run -p`).
+const UNIT: [&str; 22] = [
+    "DynamicUser=yes",
+    // An old computer's disk (ext4, HFS+) has folders only their
+    // owner may open. It may read past that, and nothing else.
+    "AmbientCapabilities=CAP_DAC_READ_SEARCH",
+    "CapabilityBoundingSet=CAP_DAC_READ_SEARCH",
+    "PrivateNetwork=yes",
+    // No sockets at all. Through systemd-run this is an empty list:
+    // "none" works only in unit files; here systemd refused the whole
+    // unit, so ExifTool never started (QA 0.3.0 #1).
+    "RestrictAddressFamilies=",
+    "ProtectSystem=strict",
+    "ProtectHome=yes",
+    "PrivateTmp=yes",
+    "PrivateDevices=yes",
+    "ProtectProc=invisible",
+    "ProtectKernelTunables=yes",
+    "ProtectControlGroups=yes",
+    "RestrictNamespaces=yes",
+    "LockPersonality=yes",
+    "NoNewPrivileges=yes",
+    "SystemCallArchitectures=native",
+    // This set lacks the call that opens a file by its number,
+    // which with the right above would reach past these folders.
+    "SystemCallFilter=@system-service",
+    "InaccessiblePaths=-/var/lib/alp -/var/lib/alp-index -/var/lib/alp-pool -/var/lib/immich -/var/lib/private -/var/log -/etc/shadow -/etc/gshadow -/etc/ssh -/run/credentials",
+    // /run/alp holds the open pool, the photo database password and
+    // the API's token. An empty folder replaces it; the disk itself is
+    // still bound in below (systemd binds from the host's view).
+    "TemporaryFileSystem=/run/alp:ro",
+    "MemoryMax=1G",
+    "TasksMax=16",
+    "LimitCORE=0",
+];
+
 impl Exif {
     /// The program with `args` and `list` on its input; its output.
     fn run(&self, args: &[&str], list: String) -> std::io::Result<std::process::Output> {
         let mut c = Command::new("systemd-run");
         c.args(["--quiet", "--pipe", "--wait", "--collect"]);
-        for p in [
-            "DynamicUser=yes",
-            // An old computer's disk (ext4, HFS+) has folders only their
-            // owner may open. It may read past that, and nothing else.
-            "AmbientCapabilities=CAP_DAC_READ_SEARCH",
-            "CapabilityBoundingSet=CAP_DAC_READ_SEARCH",
-            "PrivateNetwork=yes",
-            "RestrictAddressFamilies=none",
-            "ProtectSystem=strict",
-            "ProtectHome=yes",
-            "PrivateTmp=yes",
-            "PrivateDevices=yes",
-            "ProtectProc=invisible",
-            "ProtectKernelTunables=yes",
-            "ProtectControlGroups=yes",
-            "RestrictNamespaces=yes",
-            "LockPersonality=yes",
-            "NoNewPrivileges=yes",
-            "SystemCallArchitectures=native",
-            // This set lacks the call that opens a file by its number,
-            // which with the right above would reach past these folders.
-            "SystemCallFilter=@system-service",
-            "InaccessiblePaths=-/var/lib/alp -/var/lib/alp-index -/var/lib/alp-pool -/var/lib/immich -/var/lib/private -/var/log -/etc/shadow -/etc/gshadow -/etc/ssh -/run/credentials",
-            // /run/alp holds the open pool, the photo database password and
-            // the API's token. An empty folder replaces it; the disk itself is
-            // still bound in below (systemd binds from the host's view).
-            "TemporaryFileSystem=/run/alp:ro",
-            "MemoryMax=1G",
-            "TasksMax=16",
-            "LimitCORE=0",
-        ] {
+        for p in UNIT {
             c.args(["-p", p]);
         }
         c.args(["-p", &format!("RuntimeMaxSec={META_SECS}")]);
@@ -738,14 +744,14 @@ impl import::Meta for Exif {
             serde_json::from_slice::<Value>(&o.stdout).ok()?;
             Some(answers(&o.stdout))
         };
-        let works = || {
-            let ok = self
-                .run(&["-ver"], String::new())
-                .is_ok_and(|o| o.status.success() && !o.stdout.is_empty());
-            if !ok {
-                eprintln!("alpd: import: ExifTool does not start");
+        let works = || match self.run(&["-ver"], String::new()) {
+            Ok(o) if o.status.success() && !o.stdout.is_empty() => true,
+            r => {
+                // Only the status: no file names reach the log.
+                let how = r.map_or_else(|e| e.kind().to_string(), |o| o.status.to_string());
+                eprintln!("alpd: import: ExifTool does not start ({how})");
+                false
             }
-            ok
         };
         let mut by = read_in_parts(files, &ask, &works)?;
         Some(
@@ -798,6 +804,16 @@ pub fn json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn systemd_run_takes_every_setting() {
+        // Through systemd-run, "none" is read as a socket family's name
+        // and the whole unit is refused (QA 0.3.0 #1: no import worked).
+        for p in UNIT {
+            assert!(!p.ends_with("=none"), "{p}");
+        }
+        assert!(UNIT.contains(&"RestrictAddressFamilies="));
+    }
 
     #[test]
     fn days_from_seconds() {

@@ -22,3 +22,75 @@ a[href="/explore"], a[href^="/explore/"],
 a[href="/auth/login"], a[href^="/auth/"] {
   display: none !important;
 }
+
+/* The sidebar's "Server Online/Offline" line and version (v3.3.3,
+   side-bar/ServerStatus.svelte). It follows the live connection, which
+   accepts only a key with every right; the console's family key has fewer
+   on purpose, so the line always said "Server Offline" in red although
+   the gallery works (QA 0.3.0 #4). New photos show after the page is
+   opened again, not live. */
+div.min-w-52.justify-between.ps-5.pe-1:has(div.rounded-full.bg-red-500),
+div.min-w-52.justify-between.ps-5.pe-1:has(div.rounded-full.bg-green-500) {
+  display: none !important;
+}
+
+/* Controls the console's family key or nginx refuses, so the page showed
+   them and they failed (QA 0.3.0 gallery report). The photo service's
+   pages have no stable names for them; each is found by its icon (the
+   drawing in its svg path, @mdi/js 7.4.47 as pinned by the web pages of
+   v3.3.3), in toolbars (button) and menus (role menuitem). A new photo
+   service version must be checked against this list.
+   Hiding is tidiness only: nginx and the key still refuse these. */
+/* Locked folder: the Secret folder of ALP-OS is the one private place (QA #1, #19) */
+button:has(svg > path[d^="M12,17C10.89,17 10,16.1 10,15C10,13.89 10.89,13 12,13A2,2 0 0,1 14,15A2,2 0 0,1 "]),
+[role="menuitem"]:has(svg > path[d^="M12,17C10.89,17 10,16.1 10,15C10,13.89 10.89,13 12,13A2,2 0 0,1 14,15A2,2 0 0,1 "]),
+button:has(svg > path[d^="M10 13C11.1 13 12 13.89 12 15C12 16.11 11.11 17 10 17S8 16.11 8 15 8.9 13 10 13M"]),
+[role="menuitem"]:has(svg > path[d^="M10 13C11.1 13 12 13.89 12 15C12 16.11 11.11 17 10 17S8 16.11 8 15 8.9 13 10 13M"]),
+/* Upload: files come in through Files > Import (QA #2); the screen's own
+   Upload button in the top bar opens it (demo 0.36) */
+button:has(svg > path[d^="M2 12H4V17H20V12H22V17C22 18.11 21.11 19 20 19H4C2.9 19 2 18.11 2 17V12M12 2L6.4"]),
+[role="menuitem"]:has(svg > path[d^="M2 12H4V17H20V12H22V17C22 18.11 21.11 19 20 19H4C2.9 19 2 18.11 2 17V12M12 2L6.4"]),
+/* Refresh faces, metadata, thumbnails, videos: ALP-OS runs this work (QA #3) */
+button:has(svg > path[d^="M13 3C16.88 3 20 6.14 20 10C20 12.8 18.37 15.19 16 16.31V21H9V18H8C6.89 18 6 17."]),
+[role="menuitem"]:has(svg > path[d^="M13 3C16.88 3 20 6.14 20 10C20 12.8 18.37 15.19 16 16.31V21H9V18H8C6.89 18 6 17."]),
+button:has(svg > path[d^="M6 12.45V9.64C7.47 10.47 9.61 11 12 11S16.53 10.47 18 9.64V12.03C18.17 12 18.33 "]),
+[role="menuitem"]:has(svg > path[d^="M6 12.45V9.64C7.47 10.47 9.61 11 12 11S16.53 10.47 18 9.64V12.03C18.17 12 18.33 "]),
+button:has(svg > path[d^="M14.68 13.25C13.45 14.15 12.54 15.47 12.18 17H6.5L9.25 13.47L11.21 15.83L13.96 1"]),
+[role="menuitem"]:has(svg > path[d^="M14.68 13.25C13.45 14.15 12.54 15.47 12.18 17H6.5L9.25 13.47L11.21 15.83L13.96 1"]),
+button:has(svg > path[d^="M18 14.5C19.1 14.5 20.1 14.9 20.8 15.7L22 14.5V18.5H18L19.8 16.7C19.3 16.3 18.7 "]),
+[role="menuitem"]:has(svg > path[d^="M18 14.5C19.1 14.5 20.1 14.9 20.8 15.7L22 14.5V18.5H18L19.8 16.7C19.3 16.3 18.7 "]),
+/* Delete for good and Empty trash: only the password empties the trash, on
+   the screen's own pages; Delete moves to the trash (160 days, alpd) (QA #4, #14) */
+button:has(svg > path[d^="M14.12,10.47L12,12.59L9.87,10.47L8.46,11.88L10.59,14L8.47,16.12L9.88,17.53L12,15"]),
+[role="menuitem"]:has(svg > path[d^="M14.12,10.47L12,12.59L9.87,10.47L8.46,11.88L10.59,14L8.47,16.12L9.88,17.53L12,15"]),
+/* Share, share links, sharing an album: nothing is shared from here (QA #7, #9) */
+button:has(svg > path[d^="M18 16.08C17.24 16.08 16.56 16.38 16.04 16.85L8.91 12.7C8.96 12.47 9 12.24 9 12S"]),
+[role="menuitem"]:has(svg > path[d^="M18 16.08C17.24 16.08 16.56 16.38 16.04 16.85L8.91 12.7C8.96 12.47 9 12.24 9 12S"]),
+button:has(svg > path[d^="M3.9,12C3.9,10.29 5.29,8.9 7,8.9H11V7H7A5,5 0 0,0 2,12A5,5 0 0,0 7,17H11V15.1H7C"]),
+[role="menuitem"]:has(svg > path[d^="M3.9,12C3.9,10.29 5.29,8.9 7,8.9H11V7H7A5,5 0 0,0 2,12A5,5 0 0,0 7,17H11V15.1H7C"]),
+/* Set as profile picture: no account to manage here (QA #8) */
+button:has(svg > path[d^="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M7.07"]),
+[role="menuitem"]:has(svg > path[d^="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M7.07"]),
+/* Download: the screen keeps no downloads; Files > Export copies out */
+button:has(svg > path[d^="M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z"]),
+[role="menuitem"]:has(svg > path[d^="M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z"]),
+button:has(svg > path[d^="M20 18H4V8H20M20 6H12L10 4H4A2 2 0 0 0 2 6V18A2 2 0 0 0 4 20H20A2 2 0 0 0 22 18V"]),
+[role="menuitem"]:has(svg > path[d^="M20 18H4V8H20M20 6H12L10 4H4A2 2 0 0 0 2 6V18A2 2 0 0 0 4 20H20A2 2 0 0 0 22 18V"]),
+/* Cast to a television: not offered on this screen */
+button:has(svg > path[d^="M1,10V12A9,9 0 0,1 10,21H12C12,14.92 7.07,10 1,10M1,14V16A5,5 0 0,1 6,21H8A7,7 0"]),
+[role="menuitem"]:has(svg > path[d^="M1,10V12A9,9 0 0,1 10,21H12C12,14.92 7.07,10 1,10M1,14V16A5,5 0 0,1 6,21H8A7,7 0"]),
+button:has(svg > path[d^="M21,3H3C1.89,3 1,3.89 1,5V8H3V5H21V19H14V21H21A2,2 0 0,0 23,19V5C23,3.89 22.1,3 "]),
+[role="menuitem"]:has(svg > path[d^="M21,3H3C1.89,3 1,3.89 1,5V8H3V5H21V19H14V21H21A2,2 0 0,0 23,19V5C23,3.89 22.1,3 "]),
+/* The account button (name, settings, "Support & Feedback" leading off
+   the box, sign out) and the photo service's own logo (QA #16): the
+   console signs in for the family and is called ALP-OS. */
+#dashboard-navbar section > div:has(> button[title]):last-child,
+#dashboard-navbar a[href="/photos"]:has(svg) {
+  display: none !important;
+}
+
+/* Albums: "All / Owned / Shared" means nothing without sharing, and it
+   pushed the toolbar off the right edge at 1280 wide (QA #18). */
+div.h-10.hidden:has(> fieldset input[type="radio"]) {
+  display: none !important;
+}

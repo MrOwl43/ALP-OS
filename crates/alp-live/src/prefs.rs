@@ -41,6 +41,10 @@ pub const PAPERS: [&str; 5] = ["sky", "lavender", "mint", "rose", "slate"];
 /// On in 0.3; the owner turns it off later, and this is the one place.
 pub const WORK_PANEL_DEFAULT: bool = true;
 
+/// The information items that can stand on Home or at the bottom of the
+/// status window (demo 0.36, Settings > Display).
+pub const INFO_ITEMS: [&str; 3] = ["system", "network", "disks"];
+
 /// A screen mode: pixels and refresh rate in millihertz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
@@ -122,6 +126,12 @@ pub struct Prefs {
     /// The panel of running work on Home; None: nobody chose, so it goes
     /// by [`WORK_PANEL_DEFAULT`], also when a later version changes that.
     pub work_panel: Option<bool>,
+    /// The status window on the left of Home (demo 0.36); on by default.
+    /// While it is on, the top bar has no notifications bell.
+    pub status_window: bool,
+    /// The information items from [`INFO_ITEMS`] shown in the status
+    /// window instead of on Home.
+    pub info_window: Vec<&'static str>,
 }
 
 impl Default for Prefs {
@@ -150,6 +160,8 @@ impl Default for Prefs {
             home_color: PAPERS[0],
             lock_color: PAPERS[1],
             work_panel: None,
+            status_window: true,
+            info_window: Vec::new(),
         }
     }
 }
@@ -346,6 +358,8 @@ impl Prefs {
             home_color: one_of(&v["home_color"], &PAPERS).unwrap_or(d.home_color),
             lock_color: one_of(&v["lock_color"], &PAPERS).unwrap_or(d.lock_color),
             work_panel: v.get("work_panel").and_then(Value::as_bool),
+            status_window: v["status_window"].as_bool().unwrap_or(d.status_window),
+            info_window: names_of(&v["info_window"], &INFO_ITEMS).unwrap_or(d.info_window),
         }
     }
 
@@ -368,6 +382,8 @@ impl Prefs {
             "home_color": self.home_color,
             "lock_color": self.lock_color,
             "work_panel": self.work_panel.unwrap_or(WORK_PANEL_DEFAULT),
+            "status_window": self.status_window,
+            "info_window": self.info_window,
         })
     }
 
@@ -478,6 +494,15 @@ impl Prefs {
                 "work_panel" => {
                     next.work_panel =
                         Some(v.as_bool().ok_or("\"work_panel\" must be true or false.")?);
+                }
+                "status_window" => {
+                    next.status_window = v
+                        .as_bool()
+                        .ok_or("\"status_window\" must be true or false.")?;
+                }
+                "info_window" => {
+                    next.info_window = names_of(v, &INFO_ITEMS)
+                        .ok_or("\"info_window\" must be a list of information items.")?;
                 }
                 "home_hide" => {
                     next.home_hide = names_of(v, &HOME_NOTES)
@@ -620,6 +645,29 @@ mod tests {
             Prefs::parse(r#"{"accent": "url(x)"}"#).accent,
             Prefs::default().accent
         );
+    }
+
+    #[test]
+    fn the_status_window_and_its_information_items_are_kept() {
+        let mut p = Prefs::default();
+        assert!(p.status_window && p.info_window.is_empty());
+        p.apply(&json!({"status_window": false, "info_window": ["disks", "system", "disks"]}))
+            .unwrap();
+        assert_eq!(p.json()["info_window"], json!(["system", "disks"]));
+        let q = Prefs::parse(&p.file_json().to_string());
+        assert_eq!(
+            (q.status_window, q.info_window),
+            (false, vec!["system", "disks"])
+        );
+        for bad in [
+            json!({"status_window": "no"}),
+            json!({"info_window": ["cpu"]}),
+            json!({"info_window": "system"}),
+        ] {
+            assert!(p.apply(&bad).is_err(), "{bad}");
+        }
+        let odd = Prefs::parse(r#"{"status_window": 1, "info_window": ["phones"]}"#);
+        assert!(odd.status_window && odd.info_window.is_empty());
     }
 
     #[test]
@@ -782,7 +830,7 @@ mod tests {
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
                    "ui_dark": true, "less_motion": false, "screen_off_seconds": 300, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
-                   "work_panel": true})
+                   "work_panel": true, "status_window": true, "info_window": []})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

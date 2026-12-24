@@ -17,6 +17,9 @@ use std::sync::Arc;
 use crate::style::{self, Tone};
 use crate::webproc::{self, WebChild};
 
+/// What the main screen does for a bar button pressed in the gallery.
+type OnBar = Rc<dyn Fn(alp_screen::webview::BarPress)>;
+
 pub struct PhotosUi {
     pub page: gtk4::Box,
     title: gtk4::Label,
@@ -33,6 +36,9 @@ pub struct PhotosUi {
     last: RefCell<Option<(String, Arc<Client>)>>,
     /// Goes to the Secret folder (set by main.rs).
     on_secret: RefCell<Option<Rc<dyn Fn()>>>,
+    on_upload: RefCell<Option<Rc<dyn Fn()>>>,
+    /// A top bar button pressed in the gallery window.
+    on_bar: RefCell<Option<OnBar>>,
     /// Goes to Home (set by main.rs).
     on_home: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -86,6 +92,8 @@ impl PhotosUi {
             child: RefCell::new(None),
             last: RefCell::new(None),
             on_secret: RefCell::new(None),
+            on_upload: RefCell::new(None),
+            on_bar: RefCell::new(None),
             on_home: RefCell::new(None),
         });
         let u = Rc::downgrade(&ui);
@@ -113,8 +121,17 @@ impl PhotosUi {
         *self.on_restart.borrow_mut() = Some(Box::new(f));
     }
 
+    pub fn set_on_bar(&self, f: impl Fn(alp_screen::webview::BarPress) + 'static) {
+        *self.on_bar.borrow_mut() = Some(Rc::new(f));
+    }
+
     pub fn set_on_secret(&self, f: impl Fn() + 'static) {
         *self.on_secret.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// The gallery window's Upload: Files' import page (demo 0.36).
+    pub fn set_on_upload(&self, f: impl Fn() + 'static) {
+        *self.on_upload.borrow_mut() = Some(Rc::new(f));
     }
 
     pub fn set_on_home(&self, f: impl Fn() + 'static) {
@@ -146,6 +163,18 @@ impl PhotosUi {
                         let f = u.on_secret.borrow().clone();
                         if let Some(f) = f {
                             f();
+                        }
+                    }
+                    Ended::Upload => {
+                        let f = u.on_upload.borrow().clone();
+                        if let Some(f) = f {
+                            f();
+                        }
+                    }
+                    Ended::Bar(p) => {
+                        let f = u.on_bar.borrow().clone();
+                        if let Some(f) = f {
+                            f(p);
                         }
                     }
                     Ended::Stopped => u.show_stopped(),

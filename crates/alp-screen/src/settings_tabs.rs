@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Settings in 0.3 (plan 0.3 S15, demo 0.28 `SETTABS` and `SETGROUPS`):
-//! twelve tabs in four groups, System, ALP-OS, Disks and Advanced, with
+//! thirteen tabs in four groups, System, ALP-OS, Disks and Advanced, with
 //! About open first. Pure model, no GTK: the Settings window builds its
 //! side list from [`groups`] instead of its own literal list.
 //!
@@ -64,6 +64,7 @@ const SYSTEM: &[Tab] = &[
     tab("network", "set3.tab.network", "network-wireless-symbolic"),
     tab("sound", "set3.tab.sound", "audio-volume-high-symbolic"),
     tab("power", "set3.tab.power", "system-shutdown-symbolic"),
+    tab("mouse", "set3.tab.mouse", "input-touchpad-symbolic"),
 ];
 
 const ALP_OS: &[Tab] = &[
@@ -160,7 +161,7 @@ mod tests {
     use crate::i18n::Texts;
 
     #[test]
-    fn twelve_tabs_in_four_groups_as_the_demo() {
+    fn thirteen_tabs_in_four_groups_as_the_demo() {
         let ids: Vec<Vec<&str>> = groups()
             .iter()
             .map(|g| g.tabs.iter().map(|t| t.id).collect())
@@ -168,13 +169,13 @@ mod tests {
         assert_eq!(
             ids,
             [
-                vec!["display", "time", "network", "sound", "power"],
+                vec!["display", "time", "network", "sound", "power", "mouse"],
                 vec!["about", "phones", "password", "notes"],
                 vec!["disk", "disks"],
                 vec!["advanced"],
             ]
         );
-        assert_eq!(tabs().count(), 12);
+        assert_eq!(tabs().count(), 13);
     }
 
     #[test]

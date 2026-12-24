@@ -173,7 +173,18 @@ pub struct Ml {
     /// The live panel's line (ADR 0061) while turning on waits for the
     /// start gate (the graphics card): kept so the line stays.
     held: Arc<Mutex<Option<Work>>>,
+    /// Turning on failed by itself (not from the screen): how often, and
+    /// when last. The tick tries again a few times ([`RETRY_AFTER`]): at
+    /// the first start the photo service is often still busy (QA 0.3.0 #8).
+    retry: Arc<Mutex<(usize, Option<Instant>)>>,
 }
+
+/// Waits before the tick turns smart search on again after a failure.
+pub const RETRY_AFTER: [Duration; 3] = [
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+    Duration::from_secs(900),
+];
 
 static LIVE: LazyLock<Ml> = LazyLock::new(|| Ml::new(Arc::new(Real)));
 
@@ -184,7 +195,24 @@ impl Ml {
             working: Arc::new(AtomicBool::new(false)),
             failed: Arc::new(Mutex::new(None)),
             held: Arc::new(Mutex::new(None)),
+            retry: Arc::new(Mutex::new((0, None))),
         }
+    }
+
+    /// The tick may try again now: a failure, a wait not yet used up and
+    /// past. Clears the failure when it may.
+    fn may_retry(&self) -> bool {
+        let mut r = lock(&self.retry);
+        let (tries, at) = *r;
+        let due = match (RETRY_AFTER.get(tries), at) {
+            (Some(wait), Some(at)) => at.elapsed() >= *wait,
+            _ => false,
+        };
+        if due {
+            *r = (tries + 1, None);
+            *lock(&self.failed) = None;
+        }
+        due
     }
 
     pub fn live() -> &'static Ml {
@@ -229,6 +257,7 @@ impl Ml {
                     ));
                 }
                 *lock(&self.failed) = None;
+                *lock(&self.retry) = (0, None);
                 // The person decided: the default never applies again.
                 let _ = ensure_parent(CHOSEN_PATH)
                     .and_then(|()| self.sys.write(CHOSEN_PATH, &format!("{route}\n"), 0o600));
@@ -278,11 +307,12 @@ impl Ml {
     /// itself (`live_api_work.rs`). No line while the photo service does
     /// not run: then nothing long happens now.
     fn spawn_on(&self, rating: u8, model: Spec) {
-        let (sys, working, failed, held) = (
+        let (sys, working, failed, held, retry) = (
             self.sys.clone(),
             self.working.clone(),
             self.failed.clone(),
             self.held.clone(),
+            self.retry.clone(),
         );
         std::thread::spawn(move || {
             let w = lock(&held).take().or_else(|| {
@@ -309,6 +339,7 @@ impl Ml {
                 Err(e) => {
                     eprintln!("alpd: smart search: {CODE_FAILED}: {e}");
                     *lock(&failed) = Some(e);
+                    lock(&retry).1 = Some(Instant::now());
                     if let Some(w) = w {
                         w.failed();
                     }
@@ -379,6 +410,18 @@ impl Ml {
         // every time.
         if on && matches!(gate().check(), Gate::Wait { .. }) {
             return;
+        }
+        // Turning on failed: all of it again, a few times, later.
+        // (The lock is let go first: may_retry takes it again.)
+        let failed = lock(&self.failed).is_some();
+        if on
+            && failed
+            && let (Some(r), Some(m)) = (rating, model)
+            && self.may_retry()
+            && !self.working.swap(true, Ordering::SeqCst)
+        {
+            eprintln!("alpd: smart search: trying to turn on again");
+            return self.spawn_on(r, m);
         }
         match next(
             on,
@@ -748,6 +791,31 @@ mod tests {
 
     const MEM: u64 = 16_000_000_000;
 
+    /// The live panel is shared, and a new "Starting smart search" line
+    /// drops the ended one: tests that turn on take turns.
+    static PANEL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_failed_turn_on_is_tried_again_later_a_few_times() {
+        let ml = Ml::new(Fake::new(true));
+        let ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs));
+        // No failure: nothing to try again.
+        assert!(!ml.may_retry());
+        for wait in RETRY_AFTER {
+            *lock(&ml.failed) = Some("the photo service did not answer".into());
+            lock(&ml.retry).1 = ago(wait.as_secs() - 10);
+            assert!(!ml.may_retry(), "not before {wait:?}");
+            lock(&ml.retry).1 = ago(wait.as_secs() + 1);
+            assert!(ml.may_retry());
+            assert!(lock(&ml.failed).is_none());
+        }
+        // Used up: it stays failed until the person switches.
+        *lock(&ml.failed) = Some("no".into());
+        lock(&ml.retry).1 = ago(3600);
+        assert!(!ml.may_retry());
+        assert!(lock(&ml.failed).is_some());
+    }
+
     #[test]
     fn on_starts_the_server_then_the_photo_service_uses_it() {
         let f = Fake::new(true);
@@ -821,7 +889,7 @@ mod tests {
 
     #[test]
     fn on_by_default_once_where_the_box_can_and_off_stays_off() {
-        let _board = lock(&BOARD);
+        let _turn = lock(&PANEL);
         let f = Fake::new(true);
         let ml = Ml::new(f.clone());
         // Once: the first time.
@@ -863,7 +931,7 @@ mod tests {
 
     #[test]
     fn status_on_and_off_through_the_calls() {
-        let _board = lock(&BOARD);
+        let _turn = lock(&PANEL);
         let f = Fake::new(true);
         let ml = Ml::new(f.clone());
         let st = |ml: &Ml| {
@@ -901,7 +969,7 @@ mod tests {
 
     #[test]
     fn weak_boxes_and_images_without_alp_ml_get_no_switch() {
-        let _board = lock(&BOARD);
+        let _turn = lock(&PANEL);
         let f = Fake::new(true);
         let ml = Ml::new(f.clone());
         let ask = |route: &str, m: &str, rating: Option<u8>, mem: u64, bin: bool| {
@@ -935,9 +1003,6 @@ mod tests {
         ml.settle();
     }
 
-    /// Held by the tests that turn it on: the live panel's board is shared.
-    static BOARD: Mutex<()> = Mutex::new(());
-
     /// The panel's lines of this kind, as `state.work` shows them.
     fn panel(kind: &str) -> Vec<Value> {
         work::json(&[])
@@ -951,7 +1016,8 @@ mod tests {
 
     #[test]
     fn turning_on_is_on_the_live_panel_and_says_when_it_failed() {
-        let _board = lock(&BOARD);
+        let _turn = lock(&PANEL);
+        // Only this test reports this kind; the board is shared.
         let f = Fake::new(true);
         f.index_fails.store(true, Ordering::SeqCst);
         let ml = Ml::new(f.clone());

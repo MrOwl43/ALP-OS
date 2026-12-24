@@ -28,6 +28,9 @@ pub enum Loss {
     Files,
     OldArchive,
     Unknown,
+    /// Settings > Advanced > Empty the recycle bin (demo 0.31): how many
+    /// photos and videos are in it (`None`: not known).
+    PhotoTrash(Option<u64>),
 }
 
 impl Loss {
@@ -152,6 +155,50 @@ impl Wizard {
         Some(w)
     }
 
+    /// Settings > Advanced > Empty the recycle bin (demo 0.31): the popup,
+    /// STOP! and LAST CHANCE!, then the ALP-OS Password.
+    pub fn photo_trash(count: Option<u64>) -> Wizard {
+        let action = serde_json::json!({"do": "delete",
+            "confirm": ["popup", "stop", "last_chance"]});
+        let mut w = Wizard::from_offer(&action, "").unwrap_or_else(|| unreachable!());
+        w.loss = Loss::PhotoTrash(count);
+        w.from_settings = true;
+        w.icon = "alp:trash";
+        w
+    }
+
+    /// The recycle bin, not a disk.
+    pub fn is_trash(&self) -> bool {
+        matches!(self.loss, Loss::PhotoTrash(_))
+    }
+
+    /// "all 12 photos and videos in the recycle bin".
+    fn trash_words(n: Option<u64>) -> String {
+        match n {
+            Some(1) => "the 1 file in the recycle bin".into(),
+            Some(n) => format!("all {n} files in the recycle bin"),
+            None => "all files in the recycle bin".into(),
+        }
+    }
+
+    /// The second tick of LAST CHANCE!
+    pub fn tick_two(&self) -> &'static str {
+        if self.is_trash() {
+            text::TICK_TRASH_CHECKED
+        } else {
+            text::TICK_NOT_BACKUP
+        }
+    }
+
+    /// The last line of STOP!
+    pub fn stop_backup(&self) -> &'static str {
+        if self.is_trash() {
+            text::STOP_TRASH
+        } else {
+            text::STOP_BACKUP
+        }
+    }
+
     pub fn state(&self) -> &State {
         &self.state
     }
@@ -193,6 +240,7 @@ impl Wizard {
             Loss::Files => format!("all files on {}", self.disk),
             Loss::OldArchive => format!("the old ALP-Archive on {}", self.disk),
             Loss::Unknown => format!("everything on {}", self.disk),
+            Loss::PhotoTrash(n) => Self::trash_words(*n),
         }
     }
 
@@ -206,6 +254,7 @@ impl Wizard {
             Loss::Files => format!("*all files* on *{disk}*"),
             Loss::OldArchive => format!("*the old ALP-Archive* on *{disk}*"),
             Loss::Unknown => format!("*everything* on *{disk}*"),
+            Loss::PhotoTrash(n) => format!("*{}*", Self::trash_words(*n)),
         }
     }
 
@@ -234,6 +283,13 @@ impl Wizard {
                 "FILES found on this hard disk".into(),
                 format!("You are about to delete *all files on {disk}*. This cannot be undone."),
             ),
+            Loss::PhotoTrash(n) => (
+                "Empty the recycle bin?".into(),
+                format!(
+                    "You are about to permanently delete *{}*. Without this step they would be removed automatically after 160 days. This cannot be undone.",
+                    Self::trash_words(*n)
+                ),
+            ),
             Loss::Unknown => (
                 "Delete this hard disk?".into(),
                 format!("Everything on *{disk}* will be deleted. This cannot be undone."),
@@ -252,6 +308,9 @@ pub mod text {
     pub const TICK_UNDERSTAND: &str =
         "I understand that everything will be deleted and cannot be restored";
     pub const TICK_NOT_BACKUP: &str = "This is NOT the disk I want to back up";
+    pub const TICK_TRASH_CHECKED: &str =
+        "I have checked the recycle bin and there is nothing in it that I need";
+    pub const STOP_TRASH: &str = "Files deleted from the recycle bin can never be brought back.";
     pub const SLIDE: &str = "Slide to confirm";
     pub const HOLD_ENTER: &str = "Or hold Enter for five seconds";
     pub const LIVE_TITLE: &str = "This computer needs the ALP-OS USB stick to start";

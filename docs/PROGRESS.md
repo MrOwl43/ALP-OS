@@ -23,6 +23,9 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 - Fixed 2026-12-23: smart search restarted the photo service while a gallery restore ran, so the restore hung
   (T-IMMICH-03 round 3).
 - Open for the owner: a first disk that missed files, then the new disk dies: today the archive only opens to look.
+- Merged main (5fcf8227, new screens) on 2026-12-24. On main T-SCREEN-01 fails: systemd's `WatchdogSec=` killed a healthy
+  screen every 45 s (its messages come from the session scope, not the unit). Here alp-screen ends itself when frozen
+  (`refresh.rs`); no test freezes a running screen yet. Main's ADR 0063 (gallery trash) is now ADR 0069.
 - Next: T-MIRROR-01 (CI group `installed-f`) once more, then a VM test for going on with one disk. No version bump, no image before the owner's 0.2.95 checklist is done.
 
 ## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
