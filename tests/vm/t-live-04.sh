@@ -223,8 +223,14 @@ out=$(tr -d '\r' <"$work/boot1.log" 2>/dev/null || true)
 res=$(sed -n '/RST-BEGIN/,/RST-END/p' <<<"$out" | grep -E '^(ok|FAIL):' || true)
 echo "$res"
 if ! grep -q 'RST-END' <<<"$out" || [[ -z $res ]]; then tail -n 40 "$work/boot1.out"; echo "FAIL: T-LIVE-04 boot 1" >&2; exit 1; fi
-restarted() { (( $1 != 0 )) && grep -q 'reboot: Restarting system' <<<"$2"; }
-if restarted "$status" "$out"; then echo "ok:   the computer restarted by itself after the reset"
+# The shutdown can end the probe first; the runner then stops QEMU (status 0)
+# before the kernel's last line. A shutdown after the probe's own end mark ($3)
+# counts as the restart (as in T-SCREEN-04). No pipe into grep -q: pipefail.
+restarted() {
+    if (( $1 != 0 )); then grep -q 'reboot: Restarting system' <<<"$2"
+    else grep -q 'Stopped target .*Graphical Interface' <<<"$(sed -n "/^$3/,\$p" <<<"$2")"; fi
+}
+if restarted "$status" "$out" RST-END; then echo "ok:   the computer restarted by itself after the reset"
 else tail -n 40 "$work/boot1.out"; echo "FAIL: T-LIVE-04 boot 1 did not end in a restart (runner status $status)" >&2; exit 1; fi
 
 # Boot 2: the same stick, after the restart.
@@ -315,7 +321,7 @@ ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="-/bin/bash -c 'echo $b64w | base64 -d | bash'"
 out3=$(tr -d '\r' <"$work/boot3.log" 2>/dev/null || true)
 res3=$(sed -n '/WIPE-BEGIN/,/WIPE-END/p' <<<"$out3" | grep -E '^(ok|FAIL):|wipe: ' || true)
 echo "$res3"
-if ! restarted "$status" "$out3" || ! grep -q 'WIPE-END' <<<"$out3"; then
+if ! restarted "$status" "$out3" WIPE-END || ! grep -q 'WIPE-END' <<<"$out3"; then
     tail -n 80 "$work/boot3.out"; echo "FAIL: T-LIVE-04 boot 3 did not end in a restart (runner status $status)" >&2; exit 1
 fi
 b64m=$(base64 -w0 <<<"$guest4")
