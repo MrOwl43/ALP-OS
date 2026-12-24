@@ -12,8 +12,10 @@ what the owner still tests, open items), then `docs/plans/0.3-boot-next.md` (nex
   service:** import, bin, empty the bin: only that file may go (VERIFY list in ADR 0070).
 - Every phone has its own gallery password (ADR 0073, T-PHONEPW-01): not yet tried with a real photo service or phone.
 - "Reverse scroll direction" now works everywhere (ADR 0074, T-SCROLL-01): not yet tried with a real touchpad or mouse.
-- Next (0.3.7, demo first): photos without a phone model go under the phone that sent them, with the name of the folder
-  they came from; what cannot be placed goes to "Other files", where each can be moved to a device.
+- Test build 0.3.5 holds all of it, and: photos under the phone that sent them (ADR 0077), the gallery loaded with the
+  screen and its live line (ADR 0076, T-GALLERY-01 presses every button with the real photo service), a white loading
+  screen (ADR 0075), smart search repaired, the photo on the lock screen (ADR 0078), the outside test report's findings
+  (ADR 0079, 0080). Not yet tried on a real computer or with a real phone.
 - Open: no test covers a power cut in the first database start, or going on with one disk; T-LIVE-05 and 06 have not run
   in CI yet.
 

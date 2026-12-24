@@ -180,6 +180,7 @@ fn tile_picture(
         .halign(gtk4::Align::Center)
         .valign(gtk4::Align::Center)
         .build();
+    frame.set_hexpand(false);
     sign.set_hexpand(true);
     sign.set_valign(gtk4::Align::Center);
     frame.append(&sign);

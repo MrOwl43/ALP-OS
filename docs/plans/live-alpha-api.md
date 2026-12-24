@@ -103,7 +103,7 @@ listed here, newest first, before the code changes.
      service is ready and the family account exists, else `null`. nginx
      serves the web gallery there (loopback only, the delete guard of 443).
   2. `GET gallery/gate` is for that nginx only (`auth_request`): `200` with
-     the header `X-Alp-Gallery-Key` while the console is signed in, `401`
+     the header `X-Alp-Gallery-Key` (and `X-Alp-Live-Line-Key`, for the page's live line alone) while the console is signed in, `401`
      otherwise and for every request that carries `Sec-Fetch-Site` or
      `Origin` (every browser request). It does not count as use of the
      console. The browser never holds a credential of the photo service.
@@ -1082,9 +1082,12 @@ the archive's disk; allowed file systems only).
   files come without folders. `key`: `{gallery: <id>}` or `{at: [names]}`, for `files/view`.
   `reading`: the gallery is read for the first time and the list still grows (photos so far).
   `folder`: the file's folder on the page (`Photos`, device, year, month, day). `devices` come in the side list's
-  order (demo 0.35): phones, cameras, action cameras, computers, then `Other phones` (gallery photos whose phone
-  names no model), `Other cameras` and `Other devices`; `device_kinds` names each: `phone`, `camera`, `action`,
+  order (demo 0.35): phones, cameras, action cameras, computers, `Other cameras`, `Other devices`, then `Other files`
+  (gallery photos nobody knows the phone of; ADR 0077); `device_kinds` names each: `phone`, `camera`, `action`,
   `computer`. There is no "Unknown device" any more.
+- `POST files/place {picked, device, folder}`, `POST files/tag {picked, tag}` → 200 `{files, undo}`: where gallery
+  photos stand on the page, and a tag on them. Only the page changes, never a photo. `POST files/undo {undo}` takes
+  the last of these back; `files.no_undo` when it no longer can.
 - `GET files/play?gallery=<id>` or `?at=<JSON list>` with `Range: bytes=…` → 206: one part (at most 4 MiB) of a
   video (`mp4`, `m4v`, `mov`, `webm`) for the large preview; without `Range` only a video up to 4 MiB (else 416).
   Read only, never read whole into memory; the gallery's video from the photo service's store.

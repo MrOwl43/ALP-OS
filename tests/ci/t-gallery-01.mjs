@@ -326,6 +326,12 @@ for (const m of menus) {
     } catch (x) {
       bad(`${what}: ${String(x.message || x).split("\n")[0].slice(0, 400)}`);
     }
+    if (i.name === "Options") await shot(page, "album_options");
+    // The next lines are those of a photo that is not archived.
+    if (/archive$/i.test(i.name)) {
+      const code = await page.evaluate((id) => fetch(`/api/assets/${id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ visibility: "timeline" }) }).then((r) => r.status), id);
+      if (code !== 200) bad(`${what}: not taken back (${code})`);
+    }
     if (/similar/i.test(i.name)) { await page.waitForTimeout(4000); await shot(page, "similar"); }
     await page.close();
   }

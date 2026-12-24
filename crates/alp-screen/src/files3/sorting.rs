@@ -168,6 +168,8 @@ impl Bar {
             .visible(false)
             .build();
         let said_words = line("", &["files-act-count"], 0);
+        said_words.set_wrap(true);
+        said_words.set_lines(2);
         let undo = button("files3.sort.undo", &["flat", "files-tool", "files-undo"]);
         let close = button("files3.sort.close", &["flat", "files-tool"]);
         close.set_label("✕");

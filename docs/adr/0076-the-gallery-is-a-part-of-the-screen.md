@@ -24,9 +24,14 @@ owner: it must be a part of ALP-OS, not a program that is opened.
   `gallery.css`, puts "Secret folder" and "Upload" under Trash in the page's side menu, as
   copies of the Trash row. A press is one word to the window around the page. Nothing of the
   Secret folder is in the page.
-- The photo service tells this page of nothing new (its live connection needs a full sign-in,
-  which the console does not have). While the window is hidden, the page asks every 30 seconds
-  how many photos there are and loads itself again if that changed. Never while it is shown.
+- The page's live line (`/api/socket.io/`) brings new photos and says when an edit is done. The
+  photo service opens it only for a key with every right, so the family account has a second
+  key for it. alpd keeps it like the first one and gives it to nginx alone; nginx adds it at
+  that one address, whose way on is written out, and nowhere else. The page never has it. An
+  index from before gets it at the next sign-in. Without the line the photo editor said
+  "Failed to apply edits" although the edit was saved.
+- Should the line be cut: while the window is hidden, the page asks every 30 seconds how many
+  photos there are and loads itself again if that changed. Never while it is shown.
 - Home is always the last button of the bar, beside Settings, on every page but Home.
 - Settings > Gallery holds smart search, people in photos and the recycle bin, which were in
   Advanced. It opens without the password; what erases still asks for it.
@@ -34,6 +39,7 @@ owner: it must be a part of ALP-OS, not a program that is opened.
 ## Consequences
 
 - The web engine's memory stays in use while someone is signed in.
-- A new photo is in an open gallery only after it was hidden for up to half a minute.
+- What the page may do over its live line is what the photo service lets a page do there; the
+  line takes no orders that change photos.
 - `tests/ci/t-gallery-01.sh` looks for both rows and presses every button of the gallery with
   the real photo service.
