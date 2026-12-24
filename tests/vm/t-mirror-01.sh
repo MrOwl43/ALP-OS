@@ -161,6 +161,8 @@ slow() {
     echo "M1-SLOW-\$1 \$(repairs)"
 }
 held() { echo "M1-HELD-\$1 \$(find /dev/mapper -name 'alp-pool-*' | wc -l) \$(repairs)"; }
+begun() { journalctl -b -u alpd.service -o cat --no-pager | grep -c "damage check: \$1"; }
+before=\$(begun start)
 slow DIRECT needed
 alert RUNNING
 alpctl live archive close; echo "M1-CLOSE-DIRECT \$?"
@@ -175,7 +177,7 @@ note CLOSED
 systemctl restart alp-live-archive.service
 gone
 note REPAIRED
-echo "M1-REPAIR-STARTS \$(journalctl -b -u alpd.service -o cat --no-pager | grep -c 'damage check: start') \$(journalctl -b -u alpd.service -o cat --no-pager | grep -c 'damage check: resume')"
+echo "M1-REPAIR-STARTS \$((\$(begun start) - before)) \$(begun resume)"
 mkdir \$F/cut
 for i in \$(seq 100); do head -c \$((2000 + i * 40)) /dev/urandom > /run/m1-new; dd if=/run/m1-new of=\$F/cut/\$i conv=fsync status=none || echo "M1-CUT-FAILED \$i"; [ \$i = 1 ] && sync; done
 echo "M1-CUT-WRITTEN \$(cutsum)"
@@ -196,8 +198,10 @@ for how in DIRECT UNIT; do
 done
 expect "2: a repair cut off stays noted" '^M1-NOTE-CLOSED needed' "$out"
 expect "2: and is finished at the next opening" '^M1-NOTE-REPAIRED none' "$out"
-# Begun for the drop and once more for the note written by hand; the two closings only paused it.
-expect "2: from where it stood, not from the beginning" '^M1-REPAIR-STARTS 2 [2-9]' "$out"
+# Begun once for the note written by hand; the two closings only paused it. The
+# one for the drop does not count: it reads twice when the disk that came back
+# still had an old superblock (`doubtful`, crates/alp-storage/src/scrub.rs).
+expect "2: from where it stood, not from the beginning" '^M1-REPAIR-STARTS 1 [2-9]' "$out"
 refuse "2: every small file is synced" '^M1-CUT-FAILED' "$out"
 cut=$(sed -n 's/^M1-CUT-WRITTEN \([0-9a-f]\{64\}\).*/\1/p' <<<"$out" | head -1)
 [[ -n $cut ]] || { echo "FAIL: 2: no small files written" >&2; fail=1; }
