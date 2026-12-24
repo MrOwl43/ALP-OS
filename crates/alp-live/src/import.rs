@@ -234,10 +234,13 @@ pub(crate) fn forget_done(all: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Files an import found the archive holds already: the recycle bin must not
-/// erase them (ADR 0070).
-pub(crate) fn kept_list(catalog: &Path) -> PathBuf {
-    catalog.with_extension("kept")
+/// Marks a file the archive holds already as wanted now: its ctime moves, so
+/// the recycle bin does not erase it for having been put there before
+/// (ADR 0070).
+pub(crate) fn seen_again(root: &Path, at: &Path) -> std::io::Result<()> {
+    let f = open_file(root, at)?;
+    f.set_permissions(f.metadata()?.permissions())?;
+    f.sync_all()
 }
 
 /// Takes the names out of the notes about every disk that was imported
@@ -1614,7 +1617,6 @@ struct Work<'a> {
     cancel: &'a AtomicBool,
     catalog: Catalog,
     done: List,
-    kept: List,
     at: At,
     free: &'a dyn Fn() -> u64,
 }
@@ -1657,7 +1659,6 @@ pub fn run(
         cancel,
         catalog: Catalog::open(&p.catalog).map_err(start)?,
         done: List::open(&notes.done()).map_err(start)?,
-        kept: List::open(&kept_list(&p.catalog)).map_err(start)?,
         at,
         free,
     };
@@ -1719,8 +1720,6 @@ impl Work<'_> {
     /// disk any more, so it has to be on the archive's list by then.
     fn keep(&mut self, notes: &Notes) -> std::io::Result<()> {
         self.catalog.keep()?;
-        // Before the file counts as done.
-        self.kept.keep()?;
         self.done.keep()?;
         match fs::remove_file(notes.open()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -1861,7 +1860,8 @@ impl Work<'_> {
             .map_err(Copy::written)?
             .filter(|at| !nameless(&self.p.archive, at))
         {
-            self.kept.add(&word(&at)).map_err(Copy::written)?;
+            // Before the file counts as done.
+            seen_again(&self.p.archive, &at).map_err(Copy::written)?;
             self.done.add(&i.done()).map_err(Copy::written)?;
             return Ok(None);
         }
@@ -1898,7 +1898,7 @@ impl Work<'_> {
                         .and_then(|()| put(self.p, &tmp, &at))
                         .map_err(Copy::written)?;
                 }
-                self.kept.add(&word(&at)).map_err(Copy::written)?;
+                seen_again(&self.p.archive, &at).map_err(Copy::written)?;
                 self.catalog
                     .add(
                         &sha,
@@ -2202,11 +2202,15 @@ mod tests {
         // The done list is gone: the same disk compares again.
         fs::remove_file(t.p.notes.join("done")).unwrap();
         t.scan();
+        let changed = || {
+            let m = fs::metadata(t.p.archive.join(AUG).join("IMG_1.jpg")).unwrap();
+            std::os::unix::fs::MetadataExt::ctime(&m) * 1_000_000_000
+                + std::os::unix::fs::MetadataExt::ctime_nsec(&m)
+        };
+        let before = changed();
+        std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(t.run(ROOM).unwrap().same, 1);
-        assert_eq!(
-            fs::read_to_string(kept_list(&t.p.catalog)).unwrap().trim(),
-            word(&Path::new(AUG).join("IMG_1.jpg"))
-        );
+        assert!(changed() > before);
         // Erased: forgetting what each disk had makes it new again.
         fs::remove_file(t.p.archive.join(AUG).join("IMG_1.jpg")).unwrap();
         assert_eq!(t.scan().known, 1);

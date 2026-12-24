@@ -28,6 +28,9 @@ struct Noted {
     id: String,
     at: PathBuf,
     was: (u64, i64, i64),
+    /// Its ctime: any new file, and one an import found again, has another.
+    #[serde(default)]
+    changed: (i64, i64),
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -105,7 +108,6 @@ fn look_now() -> Result<(), Fail> {
         root: Path::new(archive::FILES_MNT),
         pictures: Path::new(immich::PICTURES),
         imports: &index::path("alp/import"),
-        kept: &import::kept_list(&index::path("alp/files.catalog")),
         writing: &import::WRITING,
     };
     sweep(
@@ -113,6 +115,7 @@ fn look_now() -> Result<(), Fail> {
         &library,
         &immich::binned()?,
         &mut immich::item,
+        &mut immich::binned_after,
         &mut secret_move::forget_files,
     )
     .map_err(|e| immich::failed(e.to_string()))
@@ -128,6 +131,7 @@ fn noted(root: &Path, id: &str, item: &Item) -> std::io::Result<Option<Noted>> {
         Ok(m) => Ok(Some(Noted {
             id: id.to_string(),
             was: (m.len(), m.mtime(), m.mtime_nsec()),
+            changed: (m.ctime(), m.ctime_nsec()),
             at,
         })),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -151,6 +155,8 @@ fn save(at: &Path, notes: &Notes) -> std::io::Result<()> {
 }
 
 type Ask<'a> = dyn FnMut(&str) -> Result<Option<Item>, Fail> + 'a;
+/// [`immich::binned_after`].
+type Since<'a> = dyn FnMut(&str, i64) -> Result<bool, Fail> + 'a;
 type Forget<'a> = dyn FnMut(&HashSet<PathBuf>, &HashSet<String>) -> std::io::Result<()> + 'a;
 
 struct Where<'a> {
@@ -160,8 +166,6 @@ struct Where<'a> {
     pictures: &'a Path,
     /// The notes about every disk that was imported.
     imports: &'a Path,
-    /// [`import::kept_list`].
-    kept: &'a Path,
     writing: &'a Mutex<()>,
 }
 
@@ -174,6 +178,7 @@ fn sweep(
     library: &str,
     bin: &[String],
     ask: &mut Ask,
+    since: &mut Since,
     forget: &mut Forget,
 ) -> std::io::Result<()> {
     let mut notes: Notes = fs::read(w.notes)
@@ -187,7 +192,7 @@ fn sweep(
         if notes.items.contains_key(id) {
             continue;
         }
-        match note(w.root, id, ask) {
+        match note(w.root, id, ask, since) {
             Ok(Some(files)) => {
                 notes.tell |= !files.is_empty();
                 notes.items.insert(id.clone(), files);
@@ -212,22 +217,6 @@ fn sweep(
         import::forget_done(w.imports)?;
         notes.tell = false;
         save(w.notes, &notes)?;
-    }
-    // What an import said is there already stays, whenever it was binned.
-    let kept: HashSet<PathBuf> = match fs::read_to_string(w.kept) {
-        Ok(t) => t.lines().filter_map(import::unword).collect(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
-        Err(e) => return Err(e),
-    };
-    if !kept.is_empty() {
-        for files in notes.items.values_mut() {
-            files.retain(|f| !kept.contains(&f.at));
-        }
-        save(w.notes, &notes)?;
-        // Items that could not be noted still need it.
-        if missed.is_none() {
-            fs::remove_file(w.kept)?;
-        }
     }
     // Where the pictures cannot be seen, nothing is known to be gone.
     if !w.pictures.join("thumbs").is_dir() {
@@ -258,7 +247,14 @@ fn sweep(
                 stay.push(f);
                 continue;
             }
-            // `false`: another file has the place by now.
+            // Another file has the place by now, or an import found this one
+            // again: it stays.
+            let changed = import::open_file(w.root, &f.at)
+                .and_then(|o| o.metadata())
+                .is_ok_and(|m| (m.ctime(), m.ctime_nsec()) != f.changed);
+            if changed {
+                continue;
+            }
             match secret_move::remove(w.root, &f.at, f.was) {
                 Ok(true) => {
                     ids.extend([id.clone(), f.id]);
@@ -282,7 +278,12 @@ fn sweep(
 }
 
 /// The files of the item `id` in the bin; `None`: not to be noted now.
-fn note(root: &Path, id: &str, ask: &mut Ask) -> std::io::Result<Option<Vec<Noted>>> {
+fn note(
+    root: &Path,
+    id: &str,
+    ask: &mut Ask,
+    since: &mut Since,
+) -> std::io::Result<Option<Vec<Noted>>> {
     let fail = |f: Fail| std::io::Error::other(f.message);
     let Some(item) = ask(id).map_err(fail)?.filter(|i| i.trashed) else {
         return Ok(None);
@@ -299,6 +300,13 @@ fn note(root: &Path, id: &str, ask: &mut Ask) -> std::io::Result<Option<Vec<Note
             return Ok(None);
         };
         files.extend(moving);
+    }
+    // Erasable only when the item was binned after the file last changed: an
+    // import that found it since then wants it kept.
+    if let Some(last) = files.iter().map(|f| f.changed.0).max()
+        && !since(id, last).map_err(fail)?
+    {
+        files.clear();
     }
     // Others (a phone's upload) are noted as none: not asked about again.
     Ok(Some(files))
@@ -352,7 +360,6 @@ mod tests {
         let mut forgotten = HashSet::new();
         let mut calls = 0;
         let imports = top.join("import");
-        let kept = top.join("files.kept");
         let writing = Mutex::new(());
         fs::create_dir_all(imports.join("card")).unwrap();
         fs::write(imports.join("card/done"), "#1\n").unwrap();
@@ -361,7 +368,6 @@ mod tests {
             root: &root,
             pictures: &pictures,
             imports: &imports,
-            kept: &kept,
             writing: &writing,
         };
         let mut look = |has: &BTreeMap<&str, Item>, library: &str, fails: &str| {
@@ -380,6 +386,8 @@ mod tests {
                     }
                     Ok(has.get(id).cloned())
                 },
+                // "gggg" was binned before an import found its file.
+                &mut |id, _| Ok(id != "gggg"),
                 &mut |at, _| {
                     calls += 1;
                     forgotten.extend(at.clone());
@@ -407,7 +415,6 @@ mod tests {
         look(&BTreeMap::new(), "two");
         assert!(names.iter().all(|n| file(n).exists()));
         look(&has, "one");
-        fs::write(&kept, "Cameras/there.jpg\n").unwrap();
         // Emptied; one was taken back first, one file has another in its place.
         has.get_mut("bbbb").unwrap().trashed = false;
         fs::write(file("Cameras/reused.jpg"), "a later import").unwrap();
@@ -427,8 +434,81 @@ mod tests {
             HashSet::from(["Cameras/gone.jpg".into(), "Cameras/gone.mov".into()])
         );
         // Every file was forgotten in one go.
-        assert!(!kept.exists());
         assert_eq!(calls, 1);
         let _ = fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn a_fresh_or_seen_again_copy_is_never_erased() {
+        let top = std::env::temp_dir().join(format!("alp-bin-again-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        let (root, pictures, notes) = (top.join("files"), top.join("data"), top.join("notes"));
+        fs::create_dir_all(root.join("Cameras")).unwrap();
+        fs::create_dir_all(pictures.join("thumbs")).unwrap();
+        let x = root.join("Cameras/x.jpg");
+        let writing = Mutex::new(());
+        let w = Where {
+            notes: &notes,
+            root: &root,
+            pictures: &pictures,
+            imports: &top.join("import"),
+            writing: &writing,
+        };
+        // `binned`: when the item went to the bin; `None`: it is gone.
+        let look = |binned: Option<i64>, power_fails: bool| {
+            let bin: Vec<String> = binned.iter().map(|_| "aaaa".to_string()).collect();
+            sweep(
+                &w,
+                "one",
+                &bin,
+                &mut |_| Ok(binned.map(|_| item("Cameras/x.jpg", true, None))),
+                &mut |_, after| Ok(binned.is_some_and(|t| t > after)),
+                &mut |_, _| match power_fails {
+                    true => Err(std::io::Error::other("power")),
+                    false => Ok(()),
+                },
+            )
+        };
+        let pause = || std::thread::sleep(Duration::from_millis(1100));
+        // Erased, the power fails before the notes are written, and the card
+        // brings the same file back, with its old time.
+        fs::write(&x, "photo").unwrap();
+        let time = fs::metadata(&x).unwrap().modified().unwrap();
+        look(Some(i64::MAX), false).unwrap();
+        assert!(look(None, true).is_err());
+        assert!(!x.exists());
+        pause();
+        fs::write(&x, "photo").unwrap();
+        let f = fs::File::options().write(true).open(&x).unwrap();
+        f.set_times(fs::FileTimes::new().set_modified(time))
+            .unwrap();
+        look(None, false).unwrap();
+        assert!(x.exists());
+        // Binned, then an import finds it; the notes are cleared by a gallery
+        // restore (or were never made), and it is noted only now.
+        let binned = fs::metadata(&x).unwrap().ctime() + 1;
+        pause();
+        import::seen_again(&root, Path::new("Cameras/x.jpg")).unwrap();
+        clear_at(&notes);
+        look(Some(binned), false).unwrap();
+        look(None, false).unwrap();
+        assert!(x.exists());
+        // Noted first, then found by an import.
+        clear_at(&notes);
+        look(Some(i64::MAX), false).unwrap();
+        pause();
+        import::seen_again(&root, Path::new("Cameras/x.jpg")).unwrap();
+        look(None, false).unwrap();
+        assert!(x.exists());
+        // Binned again after all that: it goes.
+        clear_at(&notes);
+        look(Some(i64::MAX), false).unwrap();
+        look(None, false).unwrap();
+        assert!(!x.exists());
+        let _ = fs::remove_dir_all(&top);
+    }
+
+    fn clear_at(notes: &Path) {
+        fs::remove_file(notes).unwrap();
     }
 }
