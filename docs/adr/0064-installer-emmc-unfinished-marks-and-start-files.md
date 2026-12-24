@@ -55,3 +55,6 @@
 - A photo disk (only `alp-data`) has the same weakness without any mark: with its first superblock damaged it is offered
   as "an unfinished ALP-OS photos disk", with the strong warning. Not changed here.
 - Not tried on a real eMMC laptop.
+- Changed 2026-12-24 (audit I2): the mark is no longer set by a second step after partitioning. `10-esp.conf` gives the
+  ESP the mark as its label, so `systemd-repart` writes it with the table itself; the last step renames it to `esp`.
+  A power cut in between no longer leaves a disk the installer refuses for good.

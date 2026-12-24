@@ -497,34 +497,6 @@ pub fn execute(
                         format!("{dev}: partitions {labels:?}, expected {want:?}"),
                     ));
                 }
-                // A system disk carries the "install not finished" mark
-                // (its ESP labelled `alp-installing`) until the last step,
-                // so a failed install can be erased again by the next try
-                // (alp_hw blockdev: unfinished_install) instead of being
-                // greyed out as an ALP-OS system. Fresh table: partition
-                // numbers follow the layout order.
-                if let Some(n) = got.iter().position(|p| p.label == "esp") {
-                    x.run(
-                        CODE_PARTITION,
-                        "sfdisk",
-                        &owned(&[
-                            "--part-label",
-                            &sure,
-                            &(n + 1).to_string(),
-                            UNFINISHED_LABEL,
-                        ]),
-                        None,
-                    )?;
-                    // sfdisk makes the kernel and udev read the table again:
-                    // the by-partuuid links the next steps use come back
-                    // only after this.
-                    x.run(
-                        CODE_PARTITION,
-                        "udevadm",
-                        &owned(&["settle", "--timeout=30"]),
-                        None,
-                    )?;
-                }
                 parts.push((disk.clone(), got));
                 // Every partition UUID must be new and unique: pool members
                 // are found by it (repart's --seed=random, VERIFY).
@@ -542,7 +514,7 @@ pub fn execute(
                 let esp = parts
                     .iter()
                     .find(|(d, _)| d == disk)
-                    .and_then(|(_, p)| p.iter().find(|p| p.label == "esp"))
+                    .and_then(|(_, p)| p.iter().find(|p| p.label == UNFINISHED_LABEL))
                     .map(|p| format!("/dev/disk/by-partuuid/{}", p.partuuid))
                     .ok_or_else(|| x.fail(CODE_COPY, format!("no esp partition on {disk}")))?;
                 let start = start
@@ -725,9 +697,12 @@ pub fn execute(
             }
         }
     }
-    // Everything is written: the ESP gets its contract label back.
+    // Everything is written: the ESP gets its contract label. Until here it
+    // carries the "install not finished" mark, which repart writes with the
+    // partition table (layout 10-esp.conf), so a failed or cut install can be
+    // erased again (alp_hw blockdev: unfinished_install).
     for (disk, got) in &parts {
-        if let Some(n) = got.iter().position(|p| p.label == "esp") {
+        if let Some(n) = got.iter().position(|p| p.label == UNFINISHED_LABEL) {
             let sure = x.by_id(disk, confirmed)?;
             x.run(
                 CODE_SEED,
@@ -1234,7 +1209,7 @@ mod tests {
     }
 
     const SYSTEM: &[&str] = &[
-        "esp",
+        "alp-installing",
         "alp-os_0.2.8",
         "alp-os_0.2.8_verity",
         "_empty",
@@ -1318,8 +1293,6 @@ mod tests {
                 "systemd-repart",
                 "udevadm",
                 "lsblk",  // sda
-                "sfdisk", // ESP marked "install not finished"
-                "udevadm",
                 "lsblk", // the same disk still
                 "systemd-repart",
                 "udevadm",
@@ -1356,8 +1329,14 @@ mod tests {
             .map(|c| c.1.clone())
             .collect();
         let by_id = "/dev/disk/by-id/ata-DISK_sda";
-        assert_eq!(sf[0], ["--part-label", by_id, "1", "alp-installing"]);
-        assert_eq!(sf[1], ["--part-label", by_id, "1", "esp"]);
+        assert_eq!(sf, [["--part-label", by_id, "1", "esp"]]);
+        // The mark is in what repart writes: a power cut between partitioning
+        // and a later relabel left a disk refused for good.
+        assert!(
+            include_str!("../../../image/install-layout/system/10-esp.conf")
+                .lines()
+                .any(|l| l == format!("Label={UNFINISHED_LABEL}"))
+        );
         let repart = &m.calls[7].1;
         assert_eq!(
             repart,
@@ -1373,7 +1352,7 @@ mod tests {
         // Asked by that name right before it is written.
         assert_eq!(m.calls[6].1.last().unwrap(), by_id);
         assert_eq!(
-            m.calls[13].1[4],
+            m.calls[11].1[4],
             "--definitions=/usr/lib/alp/install-layout/data-disk"
         );
         // Only the three planned disks are ever named.
@@ -1387,18 +1366,18 @@ mod tests {
             );
         }
         // The seed goes to the new alp-state, with both members.
-        for n in [2, 24, 28] {
+        for n in [2, 22, 26] {
             let (_, args, _) = &m.calls[n];
             assert_eq!(args[..4], ["-t", "vfat", "-o", "ro,nodev,nosuid,noexec"]);
             assert_eq!(args[4], "/dev/sdc1");
         }
-        let (_, args, _) = &m.calls[25];
+        let (_, args, _) = &m.calls[23];
         assert!(args[3].ends_with("/loader/loader.conf"), "{args:?}");
         assert_eq!(args[4], "/run/alp-installer/esp/loader/loader.conf");
-        let (_, args, _) = &m.calls[29];
+        let (_, args, _) = &m.calls[27];
         assert!(args[3].ends_with("EFI/Linux/alp-os-6.12-1.efi"), "{args:?}");
         assert_eq!(args[4], "/run/alp-installer/esp/EFI/Linux/alp-os_0.2.8.efi");
-        let (_, args, stdin) = &m.calls[35];
+        let (_, args, stdin) = &m.calls[33];
         assert_eq!(args[..3], ["-m", "0600", "/dev/stdin"]);
         assert_eq!(args[3], "/run/alp-installer/state/firstboot-seed.toml");
         let seed: toml::Table = stdin.as_deref().unwrap().parse().unwrap();
@@ -1427,7 +1406,7 @@ mod tests {
         );
         // Wrong partitions after repart: stop before copying anything.
         let mut m = mock();
-        m.layout[0].1 = vec!["esp"];
+        m.layout[0].1 = vec!["alp-installing"];
         let (r, _) = run_it(&p, &mut m, &TestDigest(true));
         let e = r.unwrap_err();
         assert_eq!((e.code, e.step), (CODE_PARTITION, 1));
