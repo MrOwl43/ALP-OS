@@ -984,26 +984,42 @@ fn build(app: &adw::Application) {
                     d.set_close_response("later");
                     let (c, anchor) = (c.clone(), u.stack.clone());
                     let (client, tx) = (u.client.clone(), u.tx.clone());
-                    d.connect_response(None, move |_, r| {
-                        if r == "later" {
-                            return;
-                        }
-                        let (c2, t, anchor) = (c.clone(), t.clone(), anchor.clone());
+                    let t2 = t.clone();
+                    let answer = Rc::new(move |yes: bool| {
+                        let (c2, t, anchor) = (c.clone(), t2.clone(), anchor.clone());
                         let (client, tx) = (client.clone(), tx.clone());
-                        c.post(
-                            "live/gallery/restore",
-                            json!({"restore": r == "yes"}),
-                            move |r| {
-                                if let Err(e) = r {
-                                    let d = adw::AlertDialog::new(Some(&c2.err_text(&e)), None);
-                                    d.add_responses(&[("ok", &t.t("common.close"))]);
-                                    d.present(Some(&anchor));
-                                }
-                                std::thread::spawn(move || {
-                                    let _ = tx.send(Msg::State(client.get("live/state")));
-                                });
-                            },
-                        );
+                        c.post("live/gallery/restore", json!({"restore": yes}), move |r| {
+                            if let Err(e) = r {
+                                let d = adw::AlertDialog::new(Some(&c2.err_text(&e)), None);
+                                d.add_responses(&[("ok", &t.t("common.close"))]);
+                                d.present(Some(&anchor));
+                            }
+                            std::thread::spawn(move || {
+                                let _ = tx.send(Msg::State(client.get("live/state")));
+                            });
+                        });
+                    });
+                    let anchor = u.stack.clone();
+                    d.connect_response(None, move |_, r| match r {
+                        "yes" => answer(true),
+                        // A No cannot be taken back: asked once more.
+                        "no" => {
+                            let d = adw::AlertDialog::new(
+                                Some(&t.t("restore.no.title")),
+                                Some(&t.t("restore.no.text")),
+                            );
+                            d.add_responses(&[
+                                ("cancel", &t.t("common.cancel")),
+                                ("no", &t.t("restore.ask.no")),
+                            ]);
+                            d.set_response_appearance("no", adw::ResponseAppearance::Destructive);
+                            d.set_default_response(Some("cancel"));
+                            d.set_close_response("cancel");
+                            let answer = answer.clone();
+                            d.connect_response(Some("no"), move |_, _| answer(false));
+                            d.present(Some(&anchor));
+                        }
+                        _ => {}
                     });
                     d.present(Some(&u.stack));
                 }

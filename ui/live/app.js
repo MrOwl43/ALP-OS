@@ -376,6 +376,11 @@
       h("div", { class: "row" }, h("button", { class: "primary", onclick: () => { closeModal(); powerOff(true); } }, t("power.restart.yes")),
         h("button", { class: "secondary", "data-back": "", onclick: closeModal }, t("common.cancel"))));
   }
+  function askNoRestore(go) {   // a No to the old gallery cannot be taken back
+    sheet(h("h2", { style: "margin-top:0" }, t("restore.no.title")), h("p", { class: "fine", style: "margin:0" }, t("restore.no.text")),
+      h("div", { class: "row" }, h("button", { class: "primary", "data-back": "", onclick: closeModal }, t("common.cancel")),
+        h("button", { class: "secondary", onclick: () => { closeModal(); go(); } }, t("restore.ask.no"))));
+  }
   function askPowerOff() {
     sheet(h("h2", { style: "margin-top:0" }, t("power.title")), h("p", { class: "fine", style: "margin:0" }, t("power.sub")),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: () => { closeModal(); powerOff(); } }, t("power.yes")),
@@ -1961,7 +1966,7 @@
         const askRestore = has("restore_ask") && s.immich.state === "starting" && s.immich.restoreAsk && !miss && !empty;
         if (askRestore !== !!restoreBox.firstChild) {
           const yes = h("button", { class: "primary", type: "button" }, t("restore.ask.yes")), no = h("button", { class: "secondary", type: "button" }, t("restore.ask.no"));
-          yes.onclick = () => restoreAnswer(true, [yes, no]); no.onclick = () => restoreAnswer(false, [yes, no]);
+          yes.onclick = () => restoreAnswer(true, [yes, no]); no.onclick = () => askNoRestore(() => restoreAnswer(false, [yes, no]));
           restoreBox.replaceChildren(...(askRestore ? [h("div", { class: "rem restore-ask", role: "group", "aria-label": t("restore.ask.title") },
             h("div", {}, h("b", {}, t("restore.ask.title")), h("span", { class: "d" }, t("restore.ask.text"))), h("div", { class: "restore-ask-btns" }, yes, no))] : []));
         }
