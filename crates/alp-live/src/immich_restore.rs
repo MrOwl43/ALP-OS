@@ -296,6 +296,9 @@ pub fn tick() {
             .1
             .is_some_and(|t| t.elapsed() < TRY_AGAIN_AFTER)
         || !immich::ping()
+        || immich::database_works()
+            .inspect_err(|e| eprintln!("alpd: gallery: the restore waits: {}", e.message))
+            .is_err()
         || RUNNING.swap(true, Ordering::SeqCst)
     {
         return;
