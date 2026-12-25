@@ -96,6 +96,8 @@ pub struct QuickLook {
     act: gtk4::Button,
     /// The only strong link to itself, while it is open.
     keep: RefCell<Option<Rc<QuickLook>>>,
+    /// Told once the preview is gone.
+    gone: RefCell<Option<Box<dyn Fn()>>>,
     /// The next video starts at once (Play video); then off.
     play: Cell<bool>,
     playing: RefCell<Option<Playing>>,
@@ -431,6 +433,7 @@ pub fn show(
         next: next.clone(),
         act: act.clone(),
         keep: RefCell::new(None),
+        gone: RefCell::new(None),
         play: Cell::new(place.play),
         playing: RefCell::new(None),
         seq: Cell::new(0),
@@ -685,7 +688,16 @@ impl QuickLook {
     fn end(&self) {
         self.stop_video();
         let me = self.keep.borrow_mut().take();
+        let gone = self.gone.borrow_mut().take();
+        if let Some(f) = gone {
+            f();
+        }
         drop(me);
+    }
+
+    /// `f` runs once, when the preview is closed.
+    pub fn when_gone(&self, f: impl Fn() + 'static) {
+        self.gone.replace(Some(Box::new(f)));
     }
 
     /// The layer over the whole screen, and what is under it.

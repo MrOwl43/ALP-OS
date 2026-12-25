@@ -1637,6 +1637,10 @@ impl FilesUi {
             // Drawn again even when the folders are the same.
             self.rows.remove_all();
             self.load(true);
+        } else if self.has_keys() {
+            // From the button to the files: the next arrow key moves in them.
+            self.hold_keys();
+            self.focus_files_soon();
         }
     }
 
@@ -2380,7 +2384,7 @@ impl FilesUi {
             }
         };
         let w = Rc::downgrade(self);
-        crate::quicklook::show(
+        let look = crate::quicklook::show(
             &self.ctx,
             &parent,
             files,
@@ -2408,6 +2412,15 @@ impl FilesUi {
                 }
             },
         );
+        // The keys go on from the photo that was shown last.
+        let w = Rc::downgrade(self);
+        if let Some(l) = look {
+            l.when_gone(move || {
+                if let Some(me) = w.upgrade() {
+                    me.focus_files_soon();
+                }
+            });
+        }
     }
 
     fn draw_menus(&self, q: &Query, s: &Shown) {
