@@ -114,6 +114,18 @@ fn off_and_on_bring_back_the_mode_in_use() {
     assert!(r.calls().contains("--on --mode 1920x1080@60.000000Hz"));
 }
 
+/// wlr-randr leaves the refresh rate out where there is none.
+#[test]
+fn a_screen_without_a_refresh_rate_turns_off_and_on_too() {
+    let r = Rig::new("norate", &["VGA-1"]);
+    let plain = RANDR.replace(" px, 60.000000 Hz (preferred, current)", " px (current)");
+    fs::write(r.0.join("wlr-randr"), plain).unwrap();
+    r.run("off");
+    assert!(!r.on("VGA-1") && r.listed());
+    r.run("on");
+    assert!(r.on("VGA-1") && !r.listed());
+}
+
 #[test]
 fn a_screen_that_refuses_is_tried_again() {
     let r = Rig::new("again", &["DP-1"]);
