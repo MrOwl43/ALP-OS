@@ -24,16 +24,17 @@ mkdir -p "$out" "$w/usr/bin"
 cp -r "$root/image/fileman" "$w/fileman"
 cp -r "$root/image/mkosi.profiles/installed/extra/usr/lib" "$w/extra-lib"
 cp "$bin/alpd" "$w/usr/bin/"
-cp "$root/tests/ci/t-fileman-01.py" "$root/image/dialogs/alp-dialogs.c" "$w/"
+cp "$root/tests/ci/t-fileman-01.py" "$w/"
+cp -r "$root/image/dialogs" "$w/"
 snapshot=$(sed -n 's/^Snapshot=//p' "$root/image/mkosi.conf")
 cat >"$w/Dockerfile" <<D
 FROM debian:trixie AS base
 RUN rm -f /etc/apt/sources.list.d/* && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$snapshot trixie main" >/etc/apt/sources.list
 RUN echo 'Acquire::Retries "8";' >/etc/apt/apt.conf.d/9retry && printf 'Package: *\nPin: origin snapshot.debian.org\nPin-Priority: 1001\n' >/etc/apt/preferences.d/snapshot && apt-get update -q && apt-get -y -q --allow-downgrades dist-upgrade
 FROM base AS dialogs
-RUN apt-get install -y -q --no-install-recommends --allow-downgrades gcc libc6-dev pkg-config libwlroots-0.18-dev
-COPY alp-dialogs.c /
-RUN cc -std=gnu17 -O2 -Wall -Wextra -Werror -shared -fPIC -s -Wl,-z,relro,-z,now \$(pkg-config --cflags-only-I wlroots-0.18 | sed 's/-I/-isystem /g') -o /libalp-dialogs.so /alp-dialogs.c
+RUN apt-get install -y -q --no-install-recommends --allow-downgrades gcc libc6-dev pkg-config libwlroots-0.18-dev libwayland-bin wayland-protocols
+COPY dialogs /dialogs
+RUN /dialogs/build.sh /
 FROM base
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --allow-downgrades \
     systemd systemd-sysv dbus nautilus cage wtype grim fonts-noto-core adwaita-icon-theme librsvg2-common \

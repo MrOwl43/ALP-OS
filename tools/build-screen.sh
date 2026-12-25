@@ -39,7 +39,7 @@ tests/lib/locks.sh cargo "$engine" run --rm \
         printf "Package: *\nPin: origin snapshot.debian.org\nPin-Priority: 1001\n" >/etc/apt/preferences.d/snapshot
         apt-get update -q
         apt-get -y -q --allow-downgrades dist-upgrade
-        apt-get install -y -q --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libvte-2.91-gtk4-dev libwlroots-0.18-dev
+        apt-get install -y -q --no-install-recommends ca-certificates curl gcc libc6-dev pkg-config libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libvte-2.91-gtk4-dev libwlroots-0.18-dev libwayland-bin wayland-protocols
         # The toolchain of rust-toolchain.toml, from rustup (same as CI).
         curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain "$TOOLCHAIN"
         . "$HOME/.cargo/env"
@@ -54,8 +54,7 @@ tests/lib/locks.sh cargo "$engine" run --rm \
         # The scroll direction (ADR 0074): a library loaded into cage.
         gcc -std=gnu17 -O2 -Wall -Wextra -Werror -shared -fPIC -s -Wl,-z,relro,-z,now -o /out/libalp-scroll.so image/scroll/alp-scroll.c
         # Windows that belong to another window (ADR 0085): the same way.
-        cc -std=gnu17 -O2 -Wall -Wextra -Werror -shared -fPIC -s -Wl,-z,relro,-z,now $(pkg-config --cflags-only-I wlroots-0.18 | sed "s/-I/-isystem /g") \
-            -o /out/libalp-dialogs.so image/dialogs/alp-dialogs.c
+        image/dialogs/build.sh /out
         install -m 0755 target/release/alp-screen /out/alp-screen
         install -m 0755 target/release/alp-faces /out/alp-faces
         install -m 0755 target/release/alp-ml /out/alp-ml
