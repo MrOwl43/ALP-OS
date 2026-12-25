@@ -19,7 +19,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-
 const BLOCK: usize = 1 << 20;
 /// The list is made safe on the stick this often; what was copied after the
 /// last time is copied again after a power cut.

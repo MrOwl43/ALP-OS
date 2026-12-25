@@ -1306,14 +1306,20 @@ mod tests {
             e.input(&buf);
         }
         let old = sha256::Hash::from_engine(e).to_string();
-        eprintln!("sha256 bitcoin_hashes: {:.0} MB/s", 256.0 / t.elapsed().as_secs_f64());
+        eprintln!(
+            "sha256 bitcoin_hashes: {:.0} MB/s",
+            256.0 / t.elapsed().as_secs_f64()
+        );
         let t = std::time::Instant::now();
         let mut e = crate::fasthash::Sha256::default();
         for _ in 0..256 {
             e.input(&buf);
         }
         let new = e.finish();
-        eprintln!("sha256 sha2:           {:.0} MB/s", 256.0 / t.elapsed().as_secs_f64());
+        eprintln!(
+            "sha256 sha2:           {:.0} MB/s",
+            256.0 / t.elapsed().as_secs_f64()
+        );
         assert_eq!(old, new);
     }
 }
