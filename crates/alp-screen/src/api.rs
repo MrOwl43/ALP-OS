@@ -16,7 +16,9 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::order::Order;
 
 /// The console's own origin; alpd refuses a POST without exactly this.
 pub const ORIGIN: &str = "http://127.0.0.1:8411";
@@ -60,6 +62,13 @@ impl ApiError {
 pub struct Client {
     target: Target,
     session: Mutex<Option<zeroize::Zeroizing<String>>>,
+    order: Order,
+}
+
+/// An answer to "what is the state", and when it was asked for.
+pub struct StateRead {
+    begun: Instant,
+    pub answer: Result<Value, ApiError>,
 }
 
 /// Where alpd listens.
@@ -145,6 +154,7 @@ impl Client {
         Client {
             target,
             session: Mutex::new(None),
+            order: Order::default(),
         }
     }
 
@@ -158,6 +168,26 @@ impl Client {
 
     pub fn get(&self, path: &str) -> Result<Value, ApiError> {
         self.call("GET", path, None)
+    }
+
+    /// The whole state, for [`Client::still_true`].
+    pub fn state(&self) -> StateRead {
+        StateRead {
+            begun: Instant::now(),
+            answer: self.get("live/state"),
+        }
+    }
+
+    /// Whether `r` may be shown: nothing was changed, and no newer answer
+    /// shown, since it was asked for. Asked when it is shown, not before.
+    pub fn still_true(&self, r: &StateRead) -> bool {
+        let stale = r
+            .answer
+            .as_ref()
+            .ok()
+            .and_then(|w| w["stale_seconds"].as_u64())
+            .map_or(Duration::ZERO, |s| Duration::from_secs(s + 1));
+        self.order.accept(r.begun, stale, Instant::now())
     }
 
     /// A GET that may take long (the system log asks many programs).
@@ -422,6 +452,9 @@ impl Client {
             *s = Some(zeroize::Zeroizing::new(c));
         }
         if (200..300).contains(&answer.status) {
+            if method != "GET" {
+                self.order.changed(Instant::now());
+            }
             return Ok(answer.body);
         }
         let e = &answer.body["error"];
@@ -590,6 +623,47 @@ mod tests {
         assert!(c.session.lock().unwrap().is_none());
         let seen = server.join().unwrap();
         assert!(seen[1].contains("Cookie: alp_console=s1"));
+    }
+
+    /// Asked for before a POST and answered after it: not shown.
+    #[test]
+    fn a_state_from_before_a_change_is_not_true_any_more() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let ok = |s: &mut TcpStream| {
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .unwrap();
+            };
+            let mut buf = [0u8; 4096];
+            // The first question waits; the change is answered meanwhile.
+            let (mut slow, _) = l.accept().unwrap();
+            let _ = slow.read(&mut buf).unwrap();
+            let (mut post, _) = l.accept().unwrap();
+            let _ = post.read(&mut buf).unwrap();
+            ok(&mut post);
+            drop(post);
+            std::thread::sleep(Duration::from_millis(50));
+            ok(&mut slow);
+            drop(slow);
+            let (mut next, _) = l.accept().unwrap();
+            let _ = next.read(&mut buf).unwrap();
+            ok(&mut next);
+        });
+        let c = std::sync::Arc::new(Client::new(port));
+        let old = {
+            let c = c.clone();
+            std::thread::spawn(move || c.state())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        c.post("live/disks/format", &json!({})).unwrap();
+        let old = old.join().unwrap();
+        assert!(old.answer.is_ok());
+        assert!(!c.still_true(&old));
+        let new = c.state();
+        assert!(c.still_true(&new));
+        assert!(!c.still_true(&old));
+        server.join().unwrap();
     }
 
     #[test]

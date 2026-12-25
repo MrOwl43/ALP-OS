@@ -35,6 +35,7 @@ pub mod model;
 pub mod msgkind;
 pub mod netset;
 pub mod notes_view;
+pub mod order;
 pub mod overload;
 pub mod paging;
 pub mod password_rules;

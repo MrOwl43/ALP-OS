@@ -81,6 +81,8 @@ const APP_ID: &str = "org.alparchive.Screen";
 const POLL: Duration = Duration::from_secs(2);
 
 enum Msg {
+    /// The state as it was read; shown as `State` unless it is out of date.
+    Read(alp_screen::api::StateRead),
     State(Result<Value, ApiError>),
     SignedIn(Result<Value, ApiError>),
     Install(install::InstallMsg),
@@ -1017,7 +1019,7 @@ fn build(app: &adw::Application) {
                     let (client, tx) = (u.client.clone(), u.tx.clone());
                     std::thread::spawn(move || {
                         let _ = client.post("live/gallery/restart", &json!({}));
-                        let _ = tx.send(Msg::State(client.get("live/state")));
+                        let _ = tx.send(Msg::Read(client.state()));
                     });
                 }
                 Go::AskGallery => {
@@ -1046,7 +1048,7 @@ fn build(app: &adw::Application) {
                                 d.present(Some(&anchor));
                             }
                             std::thread::spawn(move || {
-                                let _ = tx.send(Msg::State(client.get("live/state")));
+                                let _ = tx.send(Msg::Read(client.state()));
                             });
                         });
                     });
@@ -1135,7 +1137,7 @@ fn build(app: &adw::Application) {
             let (client, tx) = (client.clone(), tx.clone());
             std::thread::spawn(move || {
                 let _ = client.post("live/gallery/restart", &json!({}));
-                let _ = tx.send(Msg::State(client.get("live/state")));
+                let _ = tx.send(Msg::Read(client.state()));
             });
         });
     }
@@ -1169,7 +1171,7 @@ fn build(app: &adw::Application) {
                 let r = client.post_slow("live/console/signin", &json!({"password": pw.as_str()}));
                 if r.is_ok() {
                     // Home's buttons work only once the state says "open".
-                    let _ = tx.send(Msg::State(client.get("live/state")));
+                    let _ = tx.send(Msg::Read(client.state()));
                 }
                 let _ = tx.send(Msg::SignedIn(r));
             });
@@ -1189,7 +1191,7 @@ fn build(app: &adw::Application) {
             std::thread::spawn(move || {
                 let _ = client.post("live/console/lock", &json!({}));
                 client.forget();
-                let _ = tx.send(Msg::State(client.get("live/state")));
+                let _ = tx.send(Msg::Read(client.state()));
             });
         });
     }
@@ -1199,7 +1201,7 @@ fn build(app: &adw::Application) {
         let (client, tx) = (client.clone(), tx.clone());
         std::thread::spawn(move || {
             loop {
-                if tx.send(Msg::State(client.get("live/state"))).is_err() {
+                if tx.send(Msg::Read(client.state())).is_err() {
                     break;
                 }
                 std::thread::sleep(POLL);
@@ -1502,7 +1504,7 @@ fn check_saver(ui: &Rc<Ui>) {
     std::thread::spawn(move || {
         let _ = c.post("live/console/lock", &json!({}));
         c.forget();
-        let _ = tx.send(Msg::State(c.get("live/state")));
+        let _ = tx.send(Msg::Read(c.state()));
     });
     ui.saver.start(ui.zone.borrow().clone());
     ui.stack.set_visible_child_name("saver");
@@ -1604,6 +1606,11 @@ fn show_time(ui: &LockUi) {
 
 fn handle(ui: &Ui, m: Msg) {
     match m {
+        Msg::Read(r) => {
+            if ui.client.still_true(&r) {
+                handle(ui, Msg::State(r.answer));
+            }
+        }
         Msg::State(Ok(w)) if ui.power.update(&w) => redraw_bar(ui),
         // "Delete everything" erases, then waits for its restart: its page
         // stays in front of the setup and sign-in pages (review S2).
@@ -1873,7 +1880,7 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Refresh => {
             let (c, tx) = (ui.client.clone(), ui.tx.clone());
             std::thread::spawn(move || {
-                let _ = tx.send(Msg::State(c.get("live/state")));
+                let _ = tx.send(Msg::Read(c.state()));
             });
         }
         Msg::SignedIn(r) => {
