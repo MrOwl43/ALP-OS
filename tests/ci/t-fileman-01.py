@@ -86,6 +86,9 @@ def disk(name, usb, parts):
         d.mkdir()
         for k, v in {"partition": n, "size": 131072, "dev": dev, "ro": 0}.items():
             (d / k).write_text(f"{v}\n")
+        # Whether it is locked: the kernel's own word.
+        (d / "ro").unlink()
+        (d / "ro").symlink_to(f"/sys/devices/virtual/block/{P(LOOPS[part]).name}/ro")
         P(f"/sys/class/block/{part}").symlink_to(d)
         uuid = f"{len(LOOPS):08d}-0000-4000-8000-000000000001"
         P(f"/run/udev/data/b{dev}").write_text(
@@ -116,9 +119,9 @@ disk("sdr", False, [("Windows", "ntfs" if "ntfs3" in P("/proc/filesystems").read
                      {"Users/me/letter.txt": ("dear\n", *root)}),
                     ("", "BitLocker", BASIC, {})])
 disk("sds", True, [("USB STICK", "exfat", BASIC, {"one.txt": ("1\n", *root), "two.txt": ("2\n", *root)})])
-# It says it is exFAT, and nothing of that is on it.
+# Its start says exFAT, and nothing behind that is right.
 disk("sdu", True, [("BROKEN ONE", "exfat", BASIC, {})])
-subprocess.run(["dd", "if=/dev/zero", "of=/dev/sdu1", "bs=1M", "count=8", "conv=notrunc"], capture_output=True)
+subprocess.run(["dd", "if=/dev/zero", "of=/dev/sdu1", "bs=1M", "seek=1", "count=63", "conv=notrunc"], capture_output=True)
 disk("sdt", True, [("linux", "ext4", "0", {"home/note.txt": ("private\n", 1000, 0o700)})])
 
 # Started from sdq; an index with a password for the screen; an archive.
@@ -391,6 +394,8 @@ check("Files opens the stick", s == 200, (s, v))
 start({"change": usb, "password": PW}, "with changes")
 s, v = api("media/open", {"media": stick})
 check("Files does not open it while it is changed", s != 200 and "media.busy" in json.dumps(v), (s, v))
+locked = lambda: P("/sys/class/block/sds1/ro").read_text().strip() == "1"
+check("the disk that is changed is not locked, although another one does not open", not locked())
 go(DISKS / "ALP-REPORT")
 key("-M", "ctrl", "a", "-m", "ctrl")
 key("-M", "ctrl", "c", "-m", "ctrl")

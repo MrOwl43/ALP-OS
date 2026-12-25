@@ -283,7 +283,10 @@ fn options(fs_type: &str, change: bool) -> String {
 fn mount_part(p: &Part, at: &Path, change: bool) -> Result<(), String> {
     let drv = media::driver(&p.fs_type).ok_or("a kind of disk that cannot be read")?;
     if !media::one_kind(&p.name) {
-        return Err("two kinds of disk at once, or it does not answer".into());
+        return Err(format!(
+            "{}: two kinds of disk at once, or it does not answer",
+            p.name
+        ));
     }
     folder(at, 0o755)?;
     let to = at.to_string_lossy();
@@ -612,7 +615,11 @@ impl Opened {
                     self.hold = Some(writing::Hold::take(part).map_err(Err)?);
                 }
                 if let Err(e) = mount_part(part, &at, change) {
-                    self.hold = None;
+                    // Never the hold of the disk that is changed because
+                    // another one does not open: it would lock that disk.
+                    if change {
+                        self.hold = None;
+                    }
                     return Err(Err(e));
                 }
             }
