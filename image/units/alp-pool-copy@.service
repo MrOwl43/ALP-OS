@@ -17,8 +17,13 @@ Type=exec
 ExecStart=/usr/bin/alpctl live archive pool-copy %i
 # Waits until the piece in hand (1 GiB at most) is on both disks. The kernel
 # does the copying, so ending the process by force would not be faster.
+# 90 s here + archive 60 s + index 60 s stay under the 240 s after which
+# switching off is forced (poweroff.target.d/50-alp-watchdog.conf). A disk so
+# stuck that the pause cannot even be ended by force takes longer (systemd
+# waits this long again after each signal); then the force comes first, and
+# Btrfs goes on from its last whole state.
 ExecStop=-/usr/bin/btrfs balance pause /run/alp/pool
-TimeoutStopSec=3min
+TimeoutStopSec=90
 Nice=19
 IOSchedulingClass=idle
 CPUSchedulingPolicy=idle

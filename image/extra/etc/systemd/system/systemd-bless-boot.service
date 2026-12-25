@@ -21,8 +21,10 @@ Requires=boot-complete.target
 After=local-fs.target boot-complete.target alp-live-state.service alpd.service
 Conflicts=shutdown.target
 Before=shutdown.target
-# boot-complete.target not reached within 10 minutes: this start hangs.
-JobTimeoutSec=10min
+# Not done within 15 minutes: this start hangs. More than the longest start
+# that still goes on by itself on a very slow disk: 90 s (own disks
+# read-only) + 200 s (state) + 90 s (report) + 7 min (below).
+JobTimeoutSec=15min
 JobTimeoutAction=reboot-force
 # alpd does not answer, or the counter could not be removed.
 FailureAction=reboot

@@ -743,6 +743,51 @@ pub(crate) fn while_report_is_free(
     f(&dev)
 }
 
+/// Written when this start has looked the report drive over.
+const REPORT_REPAIRED: &str = "/run/alp/report-repaired";
+
+/// A power cut in the middle of a write leaves faults on the report drive
+/// (FAT, no journal), and each later write could make them worse: once per
+/// start, before the first write, it is repaired (`fsck.vfat -a`, 64 MiB).
+/// Whatever comes of it, the drive is used as before.
+fn repair_report_once(dev: &str) {
+    if Path::new(REPORT_REPAIRED).exists() {
+        return;
+    }
+    // Never under somebody who has it open: the full file manager keeps the
+    // drive mounted (`O_EXCL` on a block device: refused while in use).
+    use std::os::unix::fs::OpenOptionsExt;
+    let free = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0o200)
+        .open(dev);
+    if let Err(e) = free {
+        eprintln!("ALP-OS Live: report drive not looked over: {e}");
+        return;
+    }
+    // Noted first: a program that hangs on a dying stick is not asked twice.
+    let _ = fs::write(REPORT_REPAIRED, "");
+    let done = Command::new("timeout")
+        .args(REPORT_REPAIR)
+        .arg(dev)
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .output();
+    match done {
+        Ok(o) if o.status.code() == Some(0) => {}
+        Ok(o) => eprintln!(
+            "ALP-OS Live: report drive looked over ({}): {}",
+            o.status,
+            String::from_utf8_lossy(&o.stdout).trim()
+        ),
+        Err(e) => eprintln!("ALP-OS Live: report drive not looked over: {e}"),
+    }
+}
+
+/// `timeout` and its arguments before the partition. Short enough for the
+/// first boot log (30 s, `alp-live-bootlog-early.service`).
+const REPORT_REPAIR: [&str; 4] = ["--kill-after=2", "12", "fsck.vfat", "-a"];
+
 /// Mount the report partition, run `f` in it, unmount.
 fn on_report_drive(
     r: &HwReport,
@@ -760,6 +805,7 @@ fn on_report_drive(
         let _ = run("umount", &[REPORT_MOUNT]);
     }
     fs::create_dir_all(REPORT_MOUNT).map_err(|e| e.to_string())?;
+    repair_report_once(&dev);
     run(
         "mount",
         &[
@@ -1110,6 +1156,12 @@ fn boot_log_due(up: Option<u64>, saved: Option<u64>, same: bool) -> bool {
     up.is_none_or(|u| u < 15 * 60) || !same || saved.is_none_or(|s| s >= 59 * 60)
 }
 
+/// How long ago, in seconds. `None` for a time to come: the clock was set
+/// back since, and nobody knows.
+fn age(t: std::time::SystemTime) -> Option<u64> {
+    t.elapsed().ok().map(|d| d.as_secs())
+}
+
 /// `alpctl live bootlog`: write the boot log to the ALP-REPORT drive. The
 /// first write of a new boot moves the earlier logs one place older
 /// (`boot-log-previous.txt`, then `boot-log-2.txt` to `-4.txt`), so a start
@@ -1124,7 +1176,7 @@ pub fn boot_log() -> i32 {
     let saved = fs::metadata(BOOT_LOG_SAVED)
         .and_then(|m| m.modified())
         .ok()
-        .map(|t| t.elapsed().unwrap_or_default().as_secs());
+        .and_then(age);
     let same = fs::read_to_string(BOOT_LOG_SAVED).is_ok_and(|s| s == state);
     if !boot_log_due(up, saved, same) {
         return 0;
@@ -1222,6 +1274,12 @@ mod boot_log_tests {
         assert!(due(Some(5000), Some(60), false));
         assert!(due(Some(5000), Some(3590), true));
         assert!(due(None, Some(60), true));
+        // The clock was set back after the last write.
+        let now = std::time::SystemTime::now();
+        let hours = std::time::Duration::from_secs(4 * 3600);
+        assert_eq!(super::age(now + hours), None);
+        assert!(super::age(now - hours).is_some_and(|s| s >= 4 * 3600));
+        assert!(due(Some(5000), super::age(now + hours), true));
     }
 
     #[test]

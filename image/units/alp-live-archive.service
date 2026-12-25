@@ -19,9 +19,10 @@ ConditionPathExists=|/var/lib/alp/pool.toml
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStartPre=-/usr/bin/udevadm settle --timeout=30
+ExecStartPre=-/usr/bin/udevadm settle --timeout=10
 ExecStart=/usr/bin/alpctl live archive open
-# udev settle (30 s) plus up to 60 s waiting for a late USB photos disk
+# udev settle (10 s: the start has waited for the disks already, in
+# alp-live-state.service) plus up to 60 s waiting for a late USB photos disk
 # (crates/alp-live/src/pool.rs, MEMBER_WAIT_SECS; field report 0.2.89),
 # plus unlocking and mounting.
 TimeoutStartSec=3min

@@ -49,16 +49,30 @@ pub enum Load {
     },
 }
 
-/// What to load, and a new reason to set NVIDIA's driver aside.
+/// This start is "safe graphics": the kernel was told to keep every graphics
+/// driver from the screen. NVIDIA's own driver does not listen to that word.
 #[must_use]
-pub fn decide(cards: &[Card], kept: &Kept, modules: Option<&str>) -> (Load, Option<&'static str>) {
+pub fn safe_graphics(cmdline: &str) -> bool {
+    cmdline.split_whitespace().any(|w| w == "nomodeset")
+}
+
+/// What to load, and a new reason to set NVIDIA's driver aside. A `safe`
+/// start never takes NVIDIA's driver, and says nothing about it either.
+#[must_use]
+pub fn decide(
+    cards: &[Card],
+    kept: &Kept,
+    modules: Option<&str>,
+    safe: bool,
+) -> (Load, Option<&'static str>) {
     if !cards.iter().any(|c| c.pci_id.starts_with("10de:")) {
         return (Load::Nothing, None);
     }
     let Some(card) = gpu::pick(cards).filter(|c| c.needs == Needs::NvidiaDriver) else {
         return (Load::Nouveau, None);
     };
-    if kept.installed.as_deref() != Some(NVIDIA_DRIVER)
+    if safe
+        || kept.installed.as_deref() != Some(NVIDIA_DRIVER)
         || modules != Some(NVIDIA_DRIVER)
         || kept.set_aside.is_some()
     {
@@ -151,9 +165,9 @@ fn load_nvidia(m: &dyn Machine, slot: &str, screen: bool) -> Result<(), (&'stati
 }
 
 /// One start. Never leaves an NVIDIA card without a driver.
-pub fn run(cards: &[Card], modules: Option<&str>, dir: &Path, m: &dyn Machine) -> Did {
+pub fn run(cards: &[Card], modules: Option<&str>, safe: bool, dir: &Path, m: &dyn Machine) -> Did {
     let mut kept = Kept::load(dir);
-    let (load, aside) = decide(cards, &kept, modules);
+    let (load, aside) = decide(cards, &kept, modules, safe);
     let mut trouble = None;
     if let Some(why) = aside {
         kept.set_aside = Some(why.into());
@@ -298,6 +312,7 @@ pub fn main() -> i32 {
     let did = run(
         &cards,
         modules.as_deref().map(str::trim),
+        safe_graphics(&fs::read_to_string("/proc/cmdline").unwrap_or_default()),
         Path::new(DIR),
         &Real,
     );
@@ -432,35 +447,59 @@ mod tests {
     #[test]
     fn without_the_driver_every_nvidia_card_gets_nouveau() {
         let c = [card(Needs::NvidiaDriver)];
-        assert_eq!(decide(&c, &Kept::default(), V), (Load::Nouveau, None));
+        assert_eq!(
+            decide(&c, &Kept::default(), V, false),
+            (Load::Nouveau, None)
+        );
         // Too old for NVIDIA's driver.
         let old = [card(Needs::NotSupported)];
-        assert_eq!(decide(&old, &good(), V), (Load::Nouveau, None));
+        assert_eq!(decide(&old, &good(), V, false), (Load::Nouveau, None));
         // The image has other modules (after a system update), or none.
-        assert_eq!(decide(&c, &good(), Some("595.1")), (Load::Nouveau, None));
-        assert_eq!(decide(&c, &good(), None), (Load::Nouveau, None));
+        assert_eq!(
+            decide(&c, &good(), Some("595.1"), false),
+            (Load::Nouveau, None)
+        );
+        assert_eq!(decide(&c, &good(), None, false), (Load::Nouveau, None));
     }
 
     #[test]
     fn a_computer_without_nvidia_loads_nothing() {
         let mut amd = card(Needs::Nothing);
         amd.pci_id = "1002:73df".into();
-        assert_eq!(decide(&[amd], &good(), V), (Load::Nothing, None));
-        assert_eq!(decide(&[], &good(), V), (Load::Nothing, None));
+        assert_eq!(decide(&[amd], &good(), V, false), (Load::Nothing, None));
+        assert_eq!(decide(&[], &good(), V, false), (Load::Nothing, None));
     }
 
     #[test]
     fn a_start_nobody_confirmed_sets_the_driver_aside() {
         let c = [card(Needs::NvidiaDriver)];
         let mut k = good();
-        assert_eq!(decide(&c, &k, V).0, Load::Nvidia { screen: true });
+        assert_eq!(decide(&c, &k, V, false).0, Load::Nvidia { screen: true });
         k.starts = 1;
-        assert_eq!(decide(&c, &k, V), (Load::Nouveau, Some("start")));
+        assert_eq!(decide(&c, &k, V, false), (Load::Nouveau, Some("start")));
         // Once somebody saw its picture, a power cut or two is forgiven.
         k.proven = Some(NVIDIA_DRIVER.into());
-        assert_eq!(decide(&c, &k, V).0, Load::Nvidia { screen: true });
+        assert_eq!(decide(&c, &k, V, false).0, Load::Nvidia { screen: true });
         k.starts = STARTS;
-        assert_eq!(decide(&c, &k, V), (Load::Nouveau, Some("start")));
+        assert_eq!(decide(&c, &k, V, false), (Load::Nouveau, Some("start")));
+    }
+
+    /// "Safe graphics" is what somebody picks when the picture is gone: it
+    /// must not load the driver that took it away, nor use up its tries.
+    #[test]
+    fn safe_graphics_leaves_nvidias_driver_out() {
+        assert!(safe_graphics("quiet nomodeset loglevel=7"));
+        assert!(!safe_graphics("quiet x.nomodeset=1 loglevel=7"));
+        let mut k = good();
+        k.proven = Some(NVIDIA_DRIVER.into());
+        k.starts = STARTS;
+        let d = at("safe", &k);
+        let m = pretend(&d);
+        let did = run(&[card(Needs::NvidiaDriver)], V, true, &d, &m);
+        assert_eq!((did.loaded, did.trouble), (Load::Nouveau, None));
+        assert_eq!(*m.log.borrow(), ["nouveau"]);
+        assert_eq!(Kept::load(&d), k, "nothing is counted or set aside");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -469,13 +508,13 @@ mod tests {
         c.first_screen = false;
         let d = at("second", &good());
         let m = pretend(&d);
-        let did = run(&[c.clone()], V, &d, &m);
+        let did = run(&[c.clone()], V, false, &d, &m);
         assert_eq!(did.loaded, Load::Nvidia { screen: false });
         assert_eq!(*m.log.borrow(), ["nvidia", "devices", "nvidia-modeset"]);
         // A screen hung on it when the driver was installed.
         let mut k = good();
         k.screen = true;
-        assert_eq!(decide(&[c], &k, V).0, Load::Nvidia { screen: true });
+        assert_eq!(decide(&[c], &k, V, false).0, Load::Nvidia { screen: true });
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -483,13 +522,13 @@ mod tests {
     fn the_start_is_written_down_before_the_driver_loads() {
         let d = at("written", &good());
         let m = pretend(&d);
-        run(&[card(Needs::NvidiaDriver)], V, &d, &m);
+        run(&[card(Needs::NvidiaDriver)], V, false, &d, &m);
         assert_eq!(*m.starts_at_load.borrow(), Some(1));
         // The computer stopped there: the next start takes nouveau, and so
         // do all after it until somebody tries again.
         for _ in 0..2 {
             let m = pretend(&d);
-            let did = run(&[card(Needs::NvidiaDriver)], V, &d, &m);
+            let did = run(&[card(Needs::NvidiaDriver)], V, false, &d, &m);
             assert_eq!(did.loaded, Load::Nouveau);
             assert_eq!(*m.log.borrow(), ["nouveau"]);
         }
@@ -511,7 +550,7 @@ mod tests {
                 no_screen,
                 ..pretend(&d)
             };
-            let did = run(&[card(Needs::NvidiaDriver)], V, &d, &m);
+            let did = run(&[card(Needs::NvidiaDriver)], V, false, &d, &m);
             assert_eq!(did.loaded, Load::Nouveau, "{tag}");
             assert!(did.trouble.is_some());
             assert_eq!(m.log.borrow().last().unwrap(), "nouveau", "{tag}");
@@ -531,7 +570,7 @@ mod tests {
         fs::create_dir_all(d.join("state.json.part")).unwrap();
         fs::write(&k, text).unwrap();
         let m = pretend(&d);
-        let did = run(&[card(Needs::NvidiaDriver)], V, &d, &m);
+        let did = run(&[card(Needs::NvidiaDriver)], V, false, &d, &m);
         assert_eq!(did.loaded, Load::Nouveau);
         assert!(!m.log.borrow().iter().any(|l| l == "nvidia"));
         fs::remove_dir_all(&d).unwrap();

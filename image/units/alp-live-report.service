@@ -6,14 +6,14 @@ Description=ALP-OS: hardware report, saved on the ALP-REPORT drive
 # ALP-REPORT drive), and a hard dependency on a masked unit kept the report
 # from ever starting there (field report 0.2.89: ALP-REPORT held only the
 # boot and shutdown logs). On the Live profile protect still runs first.
-# tests/ci/check-boot.sh keeps it so.
+# tests/ci/check-boot.sh keeps it so. alp-live-state.service orders itself
+# before this and has waited for the disks (udevadm settle): not again here.
 After=alp-live-protect.service
 Before=alp-healthy.target alp-live-screen.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStartPre=-/usr/bin/udevadm settle --timeout=30
 ExecStart=/usr/bin/alpctl live report
 TimeoutStartSec=90s
 

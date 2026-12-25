@@ -77,7 +77,7 @@ writing the stick again, which empties the index.
 8. **An unhealthy new version restarts by itself** (contract
    `systemd-targets.md`, reboot on failure): `systemd-bless-boot.service`
    is in the start only when the started entry has a boot counter
-   (systemd-bless-boot-generator), so its `JobTimeoutSec=10min` /
+   (systemd-bless-boot-generator), so its `JobTimeoutSec=15min` (10 until ADR 0089) /
    `JobTimeoutAction=reboot-force` (the start hangs) and
    `FailureAction=reboot` (alpd does not answer: `alpctl live update
    healthy`) can never restart a version that was marked good or the

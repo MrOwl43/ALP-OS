@@ -1609,6 +1609,28 @@ pub fn restart_disarm() -> Result<(), String> {
     }
 }
 
+/// A stick may show its partitions some seconds after alpd starts; the
+/// ticket is good for one try only, so that try waits for them.
+const INDEX_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Asks `f` every `step` until it has an answer, for `wait` at most.
+fn until<T>(
+    wait: std::time::Duration,
+    step: std::time::Duration,
+    mut f: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let end = std::time::Instant::now() + wait;
+    loop {
+        if let Some(t) = f() {
+            return Some(t);
+        }
+        if std::time::Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(step);
+    }
+}
+
 /// At start, before the screen asks for the password: open the index once
 /// with a planned restart's ticket (ADR 0053). The ticket and the one-time
 /// slot are gone afterwards, whether it opened or not.
@@ -1624,7 +1646,15 @@ pub fn restart_unlock_at_start() -> RestartTaken {
     let _auto = AutoOpening::start();
     let _opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
     let _one = restart_lock();
-    let Ok((name, _)) = index_partition() else {
+    let found = until(INDEX_WAIT, std::time::Duration::from_millis(250), || {
+        match index_partition() {
+            Ok(found) => Some(Some(found)),
+            // None set up: nothing to wait for.
+            Err(_) if configured().is_none() => Some(None),
+            Err(_) => None,
+        }
+    });
+    let Some((name, _)) = found.flatten() else {
         // No index (Start over, a new stick): the ticket has nothing to open.
         let _ = fs::remove_file(&ticket);
         return Taken::NotUsed("no index to open".into());
@@ -2391,5 +2421,26 @@ mod tests {
         assert_eq!(space_level(100 * g, g, 10), "full");
         // Small index: the reserve is at least 512 MiB.
         assert_eq!(space_level(8 * g, 400 << 20, 10), "full");
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::until;
+    use std::time::Duration;
+
+    #[test]
+    fn a_partition_that_comes_late_is_waited_for() {
+        let mut asked = 0;
+        let mut ask = |from| {
+            until(Duration::from_secs(5), Duration::ZERO, || {
+                asked += 1;
+                (asked >= from).then_some(asked)
+            })
+        };
+        assert_eq!(ask(1), Some(1), "there at once: no waiting");
+        assert_eq!(ask(4), Some(4));
+        // And not for ever.
+        assert_eq!(until(Duration::ZERO, Duration::ZERO, || None::<u8>), None);
     }
 }

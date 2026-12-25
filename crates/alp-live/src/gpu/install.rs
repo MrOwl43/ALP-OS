@@ -528,6 +528,22 @@ fn need_room(need: u64, free: Option<u64>) -> Result<(), Fail> {
     }
 }
 
+/// Saves the list of the driver that was put in place. The package goes when
+/// it is of no more use (room for the model), or when it could not be
+/// unpacked (it would only fail again). It stays when only the list could
+/// not be saved: the next try needs no second download.
+fn keep_driver(
+    made: Result<String, Fail>,
+    run: &Path,
+    keep_list: &dyn Fn(&str) -> Result<(), Fail>,
+) -> Result<(), Fail> {
+    if let Ok(list) = &made {
+        keep_list(list)?;
+    }
+    let _ = fs::remove_file(run);
+    made.map(drop)
+}
+
 /// Installs what is missing for `card`. Everything is downloaded and
 /// checked before the old files go. Safe to call again after a stop: what
 /// is complete is not downloaded twice. `keep_list` gets the new list for
@@ -550,7 +566,8 @@ pub fn install(
             kept.save(&p.dir).map_err(io)?;
             let _ = fs::remove_dir_all(p.driver());
         }
-        let have = fs::metadata(work.join("driver.part")).map_or(0, |m| m.len());
+        let size = |name| fs::metadata(work.join(name)).map_or(0, |m| m.len());
+        let have = size("driver.part").max(size("driver.run"));
         need_room(DRIVER_ROOM.saturating_sub(have), free_room(&p.dir))?;
         let s = nvidia_package();
         say(Step::Driver(0, s.size));
@@ -558,10 +575,8 @@ pub fn install(
         download(&s, &run, &mut |n| say(Step::Driver(n, s.size)))?;
         say(Step::Unpack);
         let made = unpack(&work).and_then(|out| place_driver(&out, p));
-        // Room for the model; and the package would only fail again.
         let _ = fs::remove_dir_all(work.join("out"));
-        let _ = fs::remove_file(&run);
-        keep_list(&made?)?;
+        keep_driver(made, &run, keep_list)?;
         kept.installed = Some(NVIDIA_DRIVER.into());
         kept.starts = 0;
         kept.set_aside = None;
@@ -806,6 +821,24 @@ mod tests {
                 ..s.clone()
             }
         ));
+        end(&p);
+    }
+
+    #[test]
+    fn the_package_stays_only_when_its_list_was_not_saved() {
+        let p = places("list");
+        fs::create_dir_all(&p.dir).unwrap();
+        let run = p.dir.join("driver.run");
+        let no = || Fail::new("index.busy", "locked");
+        let (good, bad) = (|_: &str| Ok(()), |_: &str| Err(no()));
+        fs::write(&run, b"x").unwrap();
+        assert!(keep_driver(Ok("list".into()), &run, &bad).is_err());
+        assert!(run.exists());
+        keep_driver(Ok("list".into()), &run, &good).unwrap();
+        assert!(!run.exists());
+        fs::write(&run, b"x").unwrap();
+        assert!(keep_driver(Err(no()), &run, &good).is_err());
+        assert!(!run.exists());
         end(&p);
     }
 

@@ -549,6 +549,7 @@ pub fn execute(
                     .and_then(|(_, p)| p.iter().find(|p| p.label == UNFINISHED_LABEL))
                     .map(|p| format!("/dev/disk/by-partuuid/{}", p.partuuid))
                     .ok_or_else(|| x.fail(CODE_COPY, format!("no esp partition on {disk}")))?;
+                verify_copy(&mut x, disk, confirmed, &parts)?;
                 let start = start
                     .as_ref()
                     .ok_or_else(|| x.fail(CODE_COPY, "no start file was found".into()))?;
@@ -957,6 +958,50 @@ fn on_stick<T>(
     r.and_then(|v| unmounted.map(|_| v))
 }
 
+/// The new system partition is what the running system is, to the last block.
+/// repart copies it without looking: a bad cable or a worn disk would show
+/// only at some later start, as a computer that does not come up. Read back
+/// from the disk itself, not from memory (`--flushbufs`), and compared with
+/// the root hash this system started with. By the disk's own name and the
+/// number of the partition, never by partition UUID: the copy has the same
+/// ones as the stick, so that name may lead to the stick (ADR 0088).
+fn verify_copy(
+    x: &mut Exec<'_>,
+    disk: &str,
+    confirmed: &[Identity],
+    parts: &[(String, Vec<NewPartition>)],
+) -> Result<(), ExecError> {
+    let hash = x
+        .cfg
+        .roothash
+        .clone()
+        .ok_or_else(|| x.fail(CODE_COPY, "the running system has no root hash".into()))?;
+    let version = x.cfg.image_version.clone();
+    let sure = x.by_id(disk, confirmed)?;
+    let part = |x: &Exec<'_>, label: &str| {
+        parts
+            .iter()
+            .filter(|(d, _)| d == disk)
+            .find_map(|(_, p)| {
+                p.iter()
+                    .position(|p| label_matches(label, &p.label, &version))
+            })
+            .map(|n| format!("{sure}-part{}", n + 1))
+            .ok_or_else(|| x.fail(CODE_COPY, format!("no {label} partition on {disk}")))
+    };
+    let (root, tree) = (part(x, "alp-os_@v")?, part(x, "alp-os_@v_verity")?);
+    for dev in [&root, &tree] {
+        x.run(CODE_COPY, "blockdev", &owned(&["--flushbufs", dev]), None)?;
+    }
+    x.run(
+        CODE_COPY,
+        "veritysetup",
+        &owned(&["verify", &root, &tree, &hash]),
+        None,
+    )?;
+    Ok(())
+}
+
 /// Everything [`install_start_files`] reads from the start stick, looked for
 /// before anything is erased. Nothing is written.
 fn find_start_files(x: &mut Exec<'_>, fresh: &[Assessed]) -> Result<StartFiles, ExecError> {
@@ -976,8 +1021,9 @@ fn find_start_files(x: &mut Exec<'_>, fresh: &[Assessed]) -> Result<StartFiles, 
     };
     let (esp, boot) = (part(ESP_TYPE), part(BOOT_TYPE));
     let esp = esp.ok_or_else(|| x.fail(CODE_COPY, "the start stick has no ESP".into()))?;
-    if boot.is_some() && x.cfg.roothash.is_none() {
-        // Only the root hash says which of the versions on it is running.
+    if x.cfg.roothash.is_none() {
+        // Only the root hash says which of several versions is running, and
+        // whether its copy is right (`verify_copy`).
         return Err(x.fail(CODE_COPY, "the running system has no root hash".into()));
     }
     let src = std::path::PathBuf::from(&x.cfg.stick_esp_dir);
@@ -1461,6 +1507,9 @@ mod tests {
                 "systemd-repart",
                 "udevadm",
                 "lsblk", // sdd
+                "blockdev",
+                "blockdev",
+                "veritysetup", // the copy is right
                 "mkdir",
                 "mount", // new ESP
                 "bootctl",
@@ -1526,18 +1575,18 @@ mod tests {
             );
         }
         // The seed goes to the new alp-state, with both members.
-        for n in [2, 22, 26] {
+        for n in [2, 25, 29] {
             let (_, args, _) = &m.calls[n];
             assert_eq!(args[..4], ["-t", "vfat", "-o", "ro,nodev,nosuid,noexec"]);
             assert_eq!(args[4], "/dev/sdc1");
         }
-        let (_, args, _) = &m.calls[23];
+        let (_, args, _) = &m.calls[26];
         assert!(args[3].ends_with("/loader/loader.conf"), "{args:?}");
         assert_eq!(args[4], "/run/alp-installer/esp/loader/loader.conf");
-        let (_, args, _) = &m.calls[27];
+        let (_, args, _) = &m.calls[30];
         assert!(args[3].ends_with("EFI/Linux/alp-os-6.12-1.efi"), "{args:?}");
         assert_eq!(args[4], "/run/alp-installer/esp/EFI/Linux/alp-os_0.2.8.efi");
-        let (_, args, stdin) = &m.calls[33];
+        let (_, args, stdin) = &m.calls[36];
         assert_eq!(args[..3], ["-m", "0600", "/dev/stdin"]);
         assert_eq!(args[3], "/run/alp-installer/state/firstboot-seed.toml");
         let seed: toml::Table = stdin.as_deref().unwrap().parse().unwrap();
@@ -1551,6 +1600,38 @@ mod tests {
         assert_eq!(events.last().unwrap().key, "install.done");
         assert_eq!(events.last().unwrap().percent, 100);
         assert!(events.windows(2).all(|w| w[0].percent <= w[1].percent));
+    }
+
+    /// A copy with a fault is never called installed, and the disk can be
+    /// installed again (its ESP keeps the "not finished" mark).
+    #[test]
+    fn a_copy_that_reads_back_wrong_stops_the_install() {
+        let p = install("sda", &[]);
+        let mut m = mock();
+        run_it(&p, &mut m, &TestDigest(true)).0.unwrap();
+        let of = |p: &str| -> Vec<Vec<String>> {
+            let calls = m.calls.iter().filter(|c| c.0 == p);
+            calls.map(|c| c.1.clone()).collect()
+        };
+        let (flushed, verified) = (of("blockdev"), of("veritysetup"));
+        let [v] = verified.as_slice() else {
+            panic!("{verified:?}")
+        };
+        // On the new disk itself: the stick has the same partition UUIDs.
+        let on_disk = |n: u8| format!("/dev/disk/by-id/ata-DISK_sda-part{n}");
+        assert_eq!(*v, ["verify", &on_disk(2), &on_disk(3), "abc"]);
+        assert_eq!(flushed, [["--flushbufs", &v[1]], ["--flushbufs", &v[2]]]);
+
+        let mut m = Mock {
+            fail: Some("veritysetup"),
+            ..mock()
+        };
+        let (r, events) = run_it(&p, &mut m, &TestDigest(true));
+        assert_eq!(r.unwrap_err().code, CODE_COPY);
+        assert!(events.iter().all(|e| e.key != "install.done"));
+        for never in ["bootctl", "sfdisk"] {
+            assert!(!programs(&m).contains(&never.to_string()), "{never}");
+        }
     }
 
     #[test]

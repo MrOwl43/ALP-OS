@@ -88,7 +88,7 @@ technician = "systemd-repart, udevadm settle or the partition read-back failed, 
 severity = "action"
 title = "ALP-OS could not be copied to the disk"
 action = "The installation stopped while copying ALP-OS. The disks you chose were already erased. Disks you did not choose were not touched. Restart from the USB stick and try again."
-technician = "bootctl install, or copying loader.conf or the start file from the start stick, failed on the system disk after partitioning. What the stick must have was checked before (ALP-INST-411), so look for a read or write error first. Logs: journalctl -b -t alp-installer."
+technician = "bootctl install, or copying loader.conf or the start file from the start stick, failed on the system disk after partitioning, or the copied system is not the same as the one on the stick (veritysetup verify: a bad disk, cable or port). What the stick must have was checked before (ALP-INST-411), so look for a read or write error first. Logs: journalctl -b -t alp-installer."
 
 [ALP-INST-406]
 severity = "action"
