@@ -254,7 +254,10 @@ fn options(fs_type: &str, change: bool) -> String {
         "ext4" => "noload".into(),
         _ => String::new(),
     };
-    let mode = if change { "rw" } else { "ro" };
+    // Deleting asks and then deletes: a bin of its own on the disk would be a
+    // hidden folder that nobody empties. The file manager reads this word in
+    // /run/mount/utab, which its unit lets it see.
+    let mode = if change { "rw,x-gvfs-notrash" } else { "ro" };
     [mode, base, &rest]
         .into_iter()
         .filter(|s| !s.is_empty())
