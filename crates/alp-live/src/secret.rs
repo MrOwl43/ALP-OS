@@ -1348,12 +1348,15 @@ mod tests {
                 c.arg("-u").arg(&at);
                 c
             };
+            // fusermount3 reads nothing: writing to it fails once it has ended.
             let mut c = c
-                .stdin(Stdio::piped())
+                .stdin(if yes { Stdio::piped() } else { Stdio::null() })
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
-            c.stdin.take().unwrap().write_all(PW.as_bytes()).unwrap();
+            if let Some(mut i) = c.stdin.take() {
+                i.write_all(PW.as_bytes()).unwrap();
+            }
             c.wait().unwrap().success()
         };
         if !mounted(true) {
