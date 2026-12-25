@@ -22,6 +22,7 @@ image keeps the systemd-boot text menu.
 import importlib.util
 import os
 import re
+import shlex
 import struct
 import sys
 import tempfile
@@ -58,7 +59,9 @@ def profiles(uki_bytes):
             continue  # the first .profile block is the default profile's
         end = starts[k + 1] if k + 1 < len(starts) else len(secs)
         meta = secs[i][1].decode("utf-8", "replace")
-        pid = next((l[3:].strip() for l in meta.splitlines() if l.startswith("ID=")), "")
+        # mkosi writes ID="errors-only", as in os-release. Taken with its
+        # quotes, 0.3.4 had no safe graphics and no show errors entry.
+        pid = next((" ".join(shlex.split(l[3:])) for l in meta.splitlines() if l.startswith("ID=")), "")
         own = dict(secs[i + 1:end])
         cmd = om.mangle_cmdline(own[".cmdline"]) if ".cmdline" in own else base_cmd
         if "roothash=" not in cmd:

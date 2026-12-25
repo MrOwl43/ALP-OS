@@ -209,6 +209,8 @@ os.chmod(p, 0o666)
 s.serve_forever()
 PY
 for _ in $(seq 50); do sudo test -S /run/alp/api/phone.sock && break; sleep 0.1; done
+# A phone may upload without a certificate here (alpd writes this file).
+printf 'set $%s 0;\n' alp_strict | sudo tee /run/alp/pairing-mode.conf >/dev/null
 sudo systemctl stop nginx 2>/dev/null || true
 sudo nginx || { sudo ss -Htlnp "sport = :443"; bad "nginx did not start"; }
 code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8412/api/users/me)

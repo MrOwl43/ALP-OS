@@ -26,7 +26,7 @@ secs = [(b".linux", b"KERNEL"), (b".initrd", b"INITRD"),
         (b".cmdline", b"console=tty0 roothash=abc splash"), (b".profile", b"ID=main\n")]
 for p in profiles:
     pid, cmd = p.split(":")
-    secs += [(b".profile", f"ID={pid}\n".encode()), (b".cmdline", f"console=tty0 roothash=abc {cmd}".encode())]
+    secs += [(b".profile", f'ID="{pid}"\nTITLE="ALP-OS (x)"\n'.encode()), (b".cmdline", f"console=tty0 roothash=abc {cmd}".encode())]
 head = bytearray(b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40))
 head += b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, len(secs), 0, 0, 0, 0, 0x22)
 at, table, body = 1024, b"", b""
