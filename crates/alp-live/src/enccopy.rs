@@ -19,7 +19,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use bitcoin_hashes::{Hash, HashEngine, sha256};
 
 const BLOCK: usize = 1 << 20;
 /// The list is made safe on the stick this often; what was copied after the
@@ -158,7 +157,7 @@ impl List {
 /// Reads `from` to its end, writes it to `to` where given; the SHA-256 and
 /// the number of bytes.
 fn pass(from: &mut fs::File, mut to: Option<&mut fs::File>) -> std::io::Result<(String, u64)> {
-    let mut e = sha256::HashEngine::default();
+    let mut e = crate::fasthash::Sha256::default();
     let mut buf = vec![0u8; BLOCK];
     let mut all = 0u64;
     loop {
@@ -172,7 +171,7 @@ fn pass(from: &mut fs::File, mut to: Option<&mut fs::File>) -> std::io::Result<(
         }
         all += n as u64;
     }
-    Ok((sha256::Hash::from_engine(e).to_string(), all))
+    Ok((e.finish(), all))
 }
 
 fn sync_dir(dir: &Path) -> std::io::Result<()> {

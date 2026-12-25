@@ -21,7 +21,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use bitcoin_hashes::{Hash, HashEngine, sha256};
+use bitcoin_hashes::{Hash, sha256};
 use serde_json::{Value, json};
 
 use crate::fail::Fail;
@@ -239,11 +239,11 @@ fn from_the_disk(at: &Path) {
 
 fn sha_of(at: &Path) -> std::io::Result<String> {
     let mut f = fs::File::open(at)?;
-    let mut e = sha256::HashEngine::default();
+    let mut e = crate::fasthash::Sha256::default();
     let mut buf = vec![0u8; BLOCK];
     loop {
         match f.read(&mut buf)? {
-            0 => return Ok(sha256::Hash::from_engine(e).to_string()),
+            0 => return Ok(e.finish()),
             n => e.input(&buf[..n]),
         }
     }
@@ -525,7 +525,7 @@ impl Work<'_> {
         }
         let (part, mut out) = self.part()?;
         let mut buf = vec![0u8; BLOCK];
-        let mut sha = sha256::HashEngine::default();
+        let mut sha = crate::fasthash::Sha256::default();
         let mut all = 0u64;
         let mut read_ok = true;
         let res = loop {
@@ -564,7 +564,7 @@ impl Work<'_> {
             folder,
             name: i.name.clone(),
             line,
-            sha: sha256::Hash::from_engine(sha).to_string(),
+            sha: sha.finish(),
         });
         self.fresh_at.insert(key);
         self.fresh_bytes += size;
@@ -1290,5 +1290,30 @@ mod tests {
         assert_eq!(numbered("a.b.jpg", 1), "a.b.jpg");
         assert_eq!(numbered("a.b.jpg", 3), "a.b (3).jpg");
         assert_eq!(numbered("Read me", 2), "Read me (2)");
+    }
+
+    /// Not a check: how fast the copy's read-back hashes (the read-back
+    /// reads each copy once more). By hand: `cargo test -p alp-live --lib
+    /// --release hash_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn hash_speed() {
+        use bitcoin_hashes::HashEngine;
+        let buf = vec![0xa5u8; BLOCK];
+        let t = std::time::Instant::now();
+        let mut e = sha256::HashEngine::default();
+        for _ in 0..256 {
+            e.input(&buf);
+        }
+        let old = sha256::Hash::from_engine(e).to_string();
+        eprintln!("sha256 bitcoin_hashes: {:.0} MB/s", 256.0 / t.elapsed().as_secs_f64());
+        let t = std::time::Instant::now();
+        let mut e = crate::fasthash::Sha256::default();
+        for _ in 0..256 {
+            e.input(&buf);
+        }
+        let new = e.finish();
+        eprintln!("sha256 sha2:           {:.0} MB/s", 256.0 / t.elapsed().as_secs_f64());
+        assert_eq!(old, new);
     }
 }

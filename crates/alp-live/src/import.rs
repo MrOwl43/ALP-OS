@@ -1391,7 +1391,6 @@ pub(crate) fn take(
     cancel: &AtomicBool,
     moved: &mut dyn FnMut(u64),
 ) -> Result<Taken, Copy> {
-    use bitcoin_hashes::sha1;
     let m = src.metadata().map_err(|_| Copy::Unread)?;
     let staging = p.archive.join(TAKING);
     match fs::create_dir(&staging) {
@@ -1401,7 +1400,10 @@ pub(crate) fn take(
     }
     let tmp = staging.join("copy");
     let mut out = fs::File::create(&tmp).map_err(Copy::written)?;
-    let (mut a, mut b) = (sha256::HashEngine::default(), sha1::HashEngine::default());
+    let (mut a, mut b) = (
+        crate::fasthash::Sha256::default(),
+        crate::fasthash::Sha1::default(),
+    );
     let mut buf = vec![0u8; BLOCK];
     let mut size = 0u64;
     loop {
@@ -1421,8 +1423,8 @@ pub(crate) fn take(
     if size != m.len() {
         return Err(Copy::Unread);
     }
-    let sha256 = sha256::Hash::from_engine(a).to_string();
-    let sha1 = sha1::Hash::from_engine(b).to_string();
+    let sha256 = a.finish();
+    let sha1 = b.finish();
     let done = |at: PathBuf| Taken {
         at,
         size,
@@ -1535,7 +1537,7 @@ fn pass(
     cancel: &AtomicBool,
     moved: &mut dyn FnMut(u64),
 ) -> Result<(String, u64), Copy> {
-    let mut e = sha256::HashEngine::default();
+    let mut e = crate::fasthash::Sha256::default();
     let mut buf = vec![0u8; BLOCK];
     let mut all = 0u64;
     loop {
@@ -1553,7 +1555,7 @@ fn pass(
         all += n as u64;
         moved(n as u64);
     }
-    Ok((sha256::Hash::from_engine(e).to_string(), all))
+    Ok((e.finish(), all))
 }
 
 /// Why one file was not copied.

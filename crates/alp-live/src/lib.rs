@@ -14,6 +14,7 @@ pub mod display;
 pub mod enccopy;
 pub mod events;
 pub mod export;
+pub mod fasthash;
 pub mod fail;
 pub mod filelist;
 pub mod format;

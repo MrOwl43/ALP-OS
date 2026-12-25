@@ -46,6 +46,12 @@ bitcoin_hashes = { version = "=0.14.101", default-features = false }
 # SHA3-256 for plan digests (spec block 4: one canonical digest per confirmed plan;
 # RustCrypto's implementation, no own cryptography; MIT OR Apache-2.0).
 sha3 = { version = "=0.11.0", default-features = false }
+# SHA-256 and SHA-1 of the files the archive copies (export and import read each
+# file twice): RustCrypto's versions use the processor's SHA instructions when it
+# has them, the one in bitcoin_hashes does not (112 MB/s measured). Same digest
+# crates as sha3 above; no own cryptography; MIT OR Apache-2.0.
+sha2 = { version = "=0.11.3", default-features = false }
+sha1 = { version = "=0.11.0", default-features = false }
 # ONNX Runtime bindings for the face models (ADR 0052; pykeio/ort, MIT OR Apache-2.0).
 # rc.13 with only `api-20` speaks ONNX Runtime's 1.20 API; `load-dynamic` opens Debian trixie's
 # libonnxruntime1.21 at run time instead of downloading binaries at build time.
