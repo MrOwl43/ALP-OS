@@ -380,9 +380,6 @@ picture("copied")
 on = DISKS / "USB STICK"
 check("copy: a file comes from another disk", (on / "boot-log.txt").exists() and (on / "boot-log.txt").read_text() == "started\n",
       os.listdir(on))
-key("one", pause=2)
-key("-k", "Escape", pause=1)
-go(on)
 key("-M", "ctrl", "-M", "shift", "n", "-m", "shift", "-m", "ctrl", pause=1.5)
 key("new folder", "-k", "Return", pause=2)
 picture("new-folder")
@@ -394,8 +391,8 @@ picture("renamed")
 check("rename", (on / "renamed").is_dir(), os.listdir(on))
 key("-k", "Delete", pause=2)
 picture("delete-asks")
-if (on / "renamed").exists():
-    key("-k", "Return", pause=2)
+check("delete asks first", (on / "renamed").exists())
+key("-k", "Return", pause=2)
 picture("deleted")
 check("delete", not (on / "renamed").exists() and (on / "one.txt").exists(), os.listdir(on))
 check("no hidden bin is left on the disk", not any(n.startswith(".Trash") for n in os.listdir(on)), os.listdir(on))
@@ -412,7 +409,10 @@ check("the disk is whole", subprocess.run(["fsck.exfat", "-n", "/dev/sds1"], cap
 check("it is look-only again", not any(P("/run/alp/writing").glob("*")) if P("/run/alp/writing").exists() else True)
 
 # --- the report partition may be changed too.
+s, v = api("prefs", {"ui_dark": False})
+check("the light look is chosen", s == 200, (s, v))
 start({"change": "report", "password": PW}, "changes on the reports")
+picture("light")
 check("the reports can be changed", in_unit(f"echo y >'{DISKS}/ALP-REPORT/mine.txt'").returncode == 0)
 
 # --- pulled out while it may be changed.

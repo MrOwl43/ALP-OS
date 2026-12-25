@@ -25,6 +25,14 @@ font-name='Noto Sans 11'
 [org/gnome/desktop/privacy]
 remember-recent-files=false
 K
+# Its first four places (Home, Starred, Network, Trash) lead nowhere here: the
+# list at the left shows the disks alone.
+cat >"$home/.config/gtk-4.0/gtk.css" <<'C'
+placessidebar row:nth-child(-n+4), placessidebar row:nth-child(-n+4) * {
+  min-height: 0; margin: 0; padding: 0; border: none; font-size: 0; -gtk-icon-size: 0; opacity: 0;
+}
+placessidebar separator { min-height: 0; margin: 0; opacity: 0; }
+C
 look=prefer-dark
 [ "$(cat /run/alp-files/look)" = dark ] || look=prefer-light
 # Only drawn by the processor: the unit has no devices.
