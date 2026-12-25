@@ -169,7 +169,7 @@ jobs:
       - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
         with:
           tool: shellcheck@0.11.0
-      - run: shellcheck --version && shellcheck tests/vm/*.sh tests/ci/*.sh tests/contracts/*.sh tests/e2e/*.sh tests/lib/*.sh
+      - run: shellcheck --version && shellcheck tests/vm/*.sh tests/ci/*.sh tests/contracts/*.sh tests/e2e/*.sh tests/lib/*.sh image/fileman/*.sh
       - run: tests/ci/check-snapshot-epoch.sh image/mkosi.conf
       - run: tests/ci/check-live-tls.sh
       - run: tests/ci/check-immich-load.sh
@@ -239,14 +239,24 @@ jobs:
       - run: npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.63.0 && "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
       - run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" tests/ci/t-gallery-01.sh
 
+  # T-FILEMAN-01: the full file manager, every action from end to end.
   fileman:
     if: ${{ !inputs.only || inputs.only == 'fileman' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: |
-          docker run --rm -v "$PWD:/s:ro" debian:trixie bash /s/tests/ci/t-fileman-01.sh
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends musl-tools
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p alp-core
+      - run: tests/ci/t-fileman-01.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fileman
+          path: out/fileman/
 
   image:
     if: ${{ !inputs.release_version && !inputs.only }}

@@ -44,3 +44,13 @@ for f in "$BUILDROOT"/usr/sbin/plymouthd "$BUILDROOT"/usr/bin/plymouth "$lib"/pl
     "$BUILDROOT"/usr/share/plymouth/themes/alp/alp.{plymouth,script}; do
     [[ -s $f ]] || { echo "FAIL: ${f#"$BUILDROOT"} is missing (loading screen)" >&2; exit 1; }
 done
+
+# The full file manager (ADR 0085): alpd offers it when the program and the
+# unit are there, so everything else it stands on must be there too.
+# image/fileman/trim.sh has checked the program itself.
+for f in usr/bin/nautilus usr/bin/dbus-run-session usr/lib/alp/alp-files usr/lib/systemd/system/alp-files.service \
+    usr/lib/sysusers.d/alp-files.conf; do
+    [[ -s $BUILDROOT/$f ]] || { echo "FAIL: $f is missing (full file manager)" >&2; exit 1; }
+done
+[[ -x $BUILDROOT/usr/lib/alp/alp-files ]] || { echo "FAIL: alp-files does not start (full file manager)" >&2; exit 1; }
+[[ -s $BUILDROOT/usr/share/alp/immich/alp-search-cut.mjs ]] || { echo "FAIL: alp-search-cut.mjs is missing (smart search)" >&2; exit 1; }

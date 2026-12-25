@@ -25,6 +25,10 @@ Measured on 160 public photos of 16 topics (`tools/ml/search-cut.py`), the first
 small model 74 % before, 79 % now; medium 82 % before, 86 % now. With the cut, about 7 of 10 photos shown are of the topic
 and 8 of 10 photos of the topic are shown (many of the "wrong" ones are right too: there are people at a wedding).
 
+In a language that is written from right to left the models know less: the first ten are right in 46 % (small) and 53 %
+(medium). The small model leaves out two of three photos of the topic, the medium one shows three wrong photos for each right
+one. Concrete things (dog, cat, car, boat) work, others hardly.
+
 Other ways: a cut without step 1 shows more wrong photos for the same number of right ones; a changed copy of the photo
 service's file would have to be made again for every version.
 

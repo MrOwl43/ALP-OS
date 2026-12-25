@@ -1,31 +1,53 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# What the full file manager (Settings > Advanced) brings into the image, from
-# the snapshot the image is built from.
-set -e
-sn=$(sed -n 's/^Snapshot=//p' /s/image/mkosi.conf)
-rm -f /etc/apt/sources.list.d/*; echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$sn trixie main non-free-firmware contrib" >/etc/apt/sources.list
-printf 'Acquire::Retries "5";\n' >/etc/apt/apt.conf.d/9
-apt-get update -q 2>&1 | tail -2
-pk() { python3 - "$@" <<'P'
-import sys,configparser,re
-out=[]
-for f in sys.argv[1:]:
-    on=False
-    for l in open(f):
-        l=l.split('#')[0].rstrip()
-        if re.match(r'[A-Za-z]+=',l): on=l.startswith('Packages='); l=l.split('=',1)[1] if on else ''
-        elif not l.startswith((' ','\t')): on=on and l=='' 
-        if on: out+=l.split()
-print(' '.join(out))
-P
-}
-apt-get install -y -q python3 >/dev/null 2>&1
-B=$(pk /s/image/mkosi.conf $(ls /s/image/mkosi.conf.d/*.conf /s/image/mkosi.conf.d/*/mkosi.conf 2>/dev/null) /s/image/mkosi.profiles/installed/mkosi.conf)
-echo "BASE $B"
-apt-get install -s --no-install-recommends $B 2>&1 | sed -n 's/^Inst \([^ ]*\).*/\1/p' | sort >/tmp/a; wc -l </tmp/a
-apt-get install -s --no-install-recommends $B nautilus 2>&1 | sed -n 's/^Inst \([^ ]*\).*/\1/p' | sort >/tmp/b
-echo "NEW:"; for p in $(comm -13 /tmp/a /tmp/b); do apt-cache show $p | awk -v p=$p '/^Version/{v=$2}/^Installed-Size/{s=$2}/^Depends/{d=$0}END{print "N",p,v,s,d}'; done
-for p in nautilus gvfs gvfs-daemons udisks2 cage wtype grim dbus-bin; do apt-cache show $p | grep -E "^(Package|Version|Depends|Recommends)"; done
-apt-get install -y -q --no-install-recommends nautilus >/tmp/i 2>&1 || tail /tmp/i
-for p in nautilus nautilus-data gvfs gvfs-daemons gvfs-libs udisks2 polkitd localsearch tinysparql xdg-desktop-portal-gtk; do echo "== $p"; dpkg -L $p 2>/dev/null | grep -vE "/locale|/doc|/man/|/help/" | tr '\n' ' '; done
+# T-FILEMAN-01 (ADR 0085): the full file manager, every action from end to end.
+# The image's own packages (Debian trixie at the image's snapshot, trimmed by
+# image/fileman/trim.sh), systemd, cage without a display, the real alpd, the
+# real unit and GNOME's Files, driven by keys, on real file systems in files.
+# Only the list of disks (/sys/block) is made up. In a container; no virtual
+# computer.
+#
+# Checks (t-fileman-01.py): what it shows and what it never shows; look-only is
+# look-only; copy, change, delete and rename on the one disk that is allowed;
+# a disk pulled out while open; the lock while open; closing its window; that
+# doing nothing is not taken for use; nothing stays mounted.
+#
+# Needs docker, root for loop devices, alpd built for musl (ALP_BIN).
+set -euo pipefail
+root=$(realpath "$(dirname "$(realpath "$0")")/../..")
+bin=$(realpath "${ALP_BIN:-$root/target/x86_64-unknown-linux-musl/release}")
+out=$root/out/fileman
+[[ -x $bin/alpd ]] || { echo "FAIL: no alpd in $bin" >&2; exit 1; }
+w=$(mktemp -d)
+trap 'sudo docker rm -f alp-fileman >/dev/null 2>&1; sudo rm -rf "$w"' EXIT
+mkdir -p "$out" "$w/usr/bin"
+cp -r "$root/image/fileman" "$w/fileman"
+cp -r "$root/image/mkosi.profiles/installed/extra/usr/lib" "$w/extra-lib"
+cp "$bin/alpd" "$w/usr/bin/"
+cp "$root/tests/ci/t-fileman-01.py" "$w/"
+snapshot=$(sed -n 's/^Snapshot=//p' "$root/image/mkosi.conf")
+cat >"$w/Dockerfile" <<D
+FROM debian:trixie
+RUN rm -f /etc/apt/sources.list.d/* && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$snapshot trixie main" >/etc/apt/sources.list
+RUN echo 'Acquire::Retries "8";' >/etc/apt/apt.conf.d/9retry && apt-get update -q
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --allow-downgrades \
+    systemd systemd-sysv dbus nautilus cage wtype grim fonts-noto-core adwaita-icon-theme librsvg2-common \
+    openssl python3 dosfstools exfatprogs ntfs-3g e2fsprogs procps
+COPY fileman /fileman
+RUN /fileman/trim.sh
+COPY usr/bin/alpd /usr/bin/alpd
+COPY extra-lib/alp/alp-files /usr/lib/alp/alp-files
+COPY extra-lib/sysusers.d/alp-files.conf /usr/lib/sysusers.d/
+COPY extra-lib/systemd/system/alp-files.service /usr/lib/systemd/system/
+RUN systemd-sysusers && groupadd -g 58411 alp-kiosk && useradd -u 58411 -g 58411 -d /run/alp-kiosk alp-kiosk && systemctl mask systemd-udevd.service systemd-udev-trigger.service systemd-logind.service console-getty.service getty@tty1.service
+COPY t-fileman-01.py /t.py
+CMD ["/sbin/init"]
+D
+sudo docker build -q -t alp-fileman "$w" || sudo docker build -t alp-fileman "$w"
+for m in vfat exfat ntfs3 ext4 loop; do sudo modprobe "$m" 2>/dev/null || true; done
+sudo docker run -d --name alp-fileman --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec -v "$out:/out" alp-fileman >/dev/null
+for _ in $(seq 60); do
+    sudo docker exec alp-fileman systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded' && break
+    sleep 1
+done
+sudo docker exec alp-fileman python3 -I /t.py

@@ -16,6 +16,7 @@ pub mod events;
 pub mod export;
 pub mod fail;
 pub mod filelist;
+pub mod fileman;
 pub mod format;
 pub mod gallerylist;
 pub mod gpu;

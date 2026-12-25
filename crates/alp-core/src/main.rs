@@ -43,6 +43,7 @@ fn main() {
     alp_core::live_admin_shell::end_leftover();
     // So does a Terminal session of the limited user (ADR 0047).
     alp_core::live_user_shell::end_leftover();
+    alp_core::live_fileman::end_leftover();
     // Nobody has typed the Secret folder's password to this alpd (ADR 0037).
     // Beside the start: a folder that something still uses can take long, and
     // the screen must not wait (T28). Until then nobody opens it.

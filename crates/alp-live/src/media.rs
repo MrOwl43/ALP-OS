@@ -203,6 +203,11 @@ pub fn probe_verdict(exit_code: Option<i32>) -> ProbeVerdict {
     }
 }
 
+/// One clear kind of file system on it.
+pub(crate) fn one_kind(name: &str) -> bool {
+    probe(name) == ProbeVerdict::Clear
+}
+
 fn probe(name: &str) -> ProbeVerdict {
     let code = Command::new("timeout")
         .args([
@@ -517,7 +522,7 @@ pub fn mount_ro(id: &str) -> Result<MountedMedia, Fail> {
 }
 
 /// The file system mounted at `at` is partition `p` (its `major:minor`).
-fn mounted_is(p: &Part, at: &Path) -> Result<(), String> {
+pub(crate) fn mounted_is(p: &Part, at: &Path) -> Result<(), String> {
     let want = fs::read_to_string(Path::new("/sys/class/block").join(&p.name).join("dev"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default();

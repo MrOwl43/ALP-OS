@@ -99,7 +99,7 @@ works in the gallery only".
   The picture resize repeats Pillow's bilinear resize step for step and gives the same
   bytes (tests); the tokenizer gave the same ids on the real file.
 - A short search can be wrapped in a caption ("a photo of ...", or the same caption in a right-to-left language) before it
-  reaches the text model (`alp-ml serve --photo-prompt`, off by default): one right-to-left word
+  reaches the text model (always since ADR 0084): one right-to-left word
   can mean two things (one word for "mountains" also means "lifted"). It is turned on only if a
   measurement shows it helps.
 

@@ -18,6 +18,7 @@ pub mod diskadvice;
 pub mod diskfacts;
 pub mod displaymodes;
 pub mod export_view;
+pub mod fileman_view;
 pub mod files_view;
 pub mod firstscreen;
 pub mod holdkey;

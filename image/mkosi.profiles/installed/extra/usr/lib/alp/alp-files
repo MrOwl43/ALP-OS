@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Starts GNOME's Files as alp-files, inside alp-files.service (ADR 0085). Its
+# home is in memory and new each time: no history, no settings are kept.
+set -eu
+umask 077
+home=$RUNTIME_DIRECTORY
+mkdir -p "$home/.config/gtk-3.0" "$home/.config/glib-2.0/settings" "$home/.config/gtk-4.0" "$home/.local/share"
+# The disks at the left; alpd renews them when one comes or goes.
+ln -s /run/alp-files/places "$home/.config/gtk-3.0/bookmarks"
+# No small pictures and no looking into files: nothing on a disk is opened
+# until the person does. Only a close button: there is one window.
+cat >"$home/.config/glib-2.0/settings/keyfile" <<'K'
+[org/gnome/nautilus/preferences]
+show-image-thumbnails='never'
+show-directory-item-counts='never'
+recursive-search='never'
+default-folder-viewer='icon-view'
+show-delete-permanently=true
+[org/gnome/desktop/wm/preferences]
+button-layout=':close'
+[org/gnome/desktop/interface]
+enable-animations=false
+font-name='Noto Sans 11'
+[org/gnome/desktop/privacy]
+remember-recent-files=false
+K
+look=prefer-dark
+[ "$(cat /run/alp-files/look)" = dark ] || look=prefer-light
+# Only drawn by the processor: the unit has no devices.
+exec /usr/bin/env -i HOME="$home" XDG_RUNTIME_DIR="$home" WAYLAND_DISPLAY=/run/alp-files/wayland-0 \
+    GDK_BACKEND=wayland GSK_RENDERER=cairo GSETTINGS_BACKEND=keyfile GIO_USE_VFS=local GIO_USE_VOLUME_MONITOR=unix \
+    ADW_DEBUG_COLOR_SCHEME=$look LANG=C.UTF-8 PATH=/usr/bin \
+    /usr/bin/dbus-run-session -- /usr/bin/nautilus --new-window file:///run/alp-files/disks

@@ -17,6 +17,7 @@ mod disk_page;
 mod disks;
 mod display;
 mod export_page;
+mod fileman;
 mod files;
 mod files3;
 mod gallery;
@@ -99,6 +100,7 @@ enum Msg {
     OpenLog,
     /// The system log (Settings > Advanced).
     OpenSysLog,
+    OpenFileManager,
 }
 
 struct Ui {
@@ -143,6 +145,7 @@ struct Ui {
     msgs: Rc<messages::MessagesUi>,
     log: Rc<msglog::MsgLogUi>,
     syslog: Rc<syslog::SysLogUi>,
+    fileman: Rc<fileman::FileManUi>,
     /// Home's "too hot" in the bottom bar.
     home_heat: gtk4::Box,
     lock_alert: Rc<lockalert::LockAlert>,
@@ -545,6 +548,7 @@ fn build(app: &adw::Application) {
     let msgs = messages::MessagesUi::new(&ctx);
     let log = msglog::MsgLogUi::new(&ctx);
     let syslog = syslog::SysLogUi::new(&ctx);
+    let fileman = fileman::FileManUi::new(&ctx);
     // Orange "important change" rows (flow 0.2.88): shown on the sign-in
     // page without Close, and in Home's status window with Close (only a signed-in owner
     // may close them; security review of "replace recovery words").
@@ -685,6 +689,7 @@ fn build(app: &adw::Application) {
         msgs,
         log,
         syslog,
+        fileman,
         home_heat,
         lock_alert,
         home_alert,
@@ -1470,7 +1475,8 @@ fn check_saver(ui: &Rc<Ui>) {
     // While the maintenance terminal runs (ADR 0043, ADR 0047), alpd
     // decides when the console locks (it watches typing in its window,
     // also while the window is hidden).
-    if ui.set.adv.admin_shell_running() {
+    // So it does while the file manager is over the screen (ADR 0085).
+    if ui.set.adv.admin_shell_running() || ui.fileman.is_running() {
         ui.last_touch.set(std::time::Instant::now());
         return;
     }
@@ -1753,6 +1759,7 @@ fn handle(ui: &Ui, m: Msg) {
                 *ui.gallery_url.borrow_mut() = url;
                 ui.pair.show_pending(&model::pairing::pending(&w));
                 ui.set.about.update(&w);
+                ui.fileman.update(&w);
                 ui.set.time.update(&w);
                 ui.set.power.update(&w);
                 ui.reminders.show(&w);
@@ -1852,6 +1859,10 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::OpenSysLog => {
             ui.msgs.close();
             ui.syslog.open();
+        }
+        Msg::OpenFileManager => {
+            ui.msgs.close();
+            ui.fileman.show();
         }
         Msg::Refresh => {
             let (c, tx) = (ui.client.clone(), ui.tx.clone());

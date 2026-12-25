@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Settings > Advanced > "All files on this computer" (ADR 0085): GNOME's Files
+# over the screen. Only alpd starts it, after it opened the disks below
+# /run/alp-files/disks; never at boot (no [Install]).
+#
+# It sees those disks, the programs of the image and nothing else: no network,
+# no devices, no archive keys, no index, no logs. CAP_DAC_READ_SEARCH lets it
+# read a disk's private folders (a Mac's or Linux computer's), and only read;
+# opening by handle, which would lead past what it sees, is refused.
+[Unit]
+Description=ALP-OS: the full file manager (started by alpd)
+After=alpd.service
+PartOf=alpd.service
+
+[Service]
+Type=exec
+User=alp-files
+Group=alp-files
+SupplementaryGroups=
+# A start alpd did not ask for fails (as for the terminals, ADR 0043).
+ExecStartPre=+/usr/bin/rm /run/alp/files-manager.ok
+ExecStart=/usr/lib/alp/alp-files
+Restart=no
+RuntimeDirectory=alp-files-home
+RuntimeDirectoryMode=0700
+KillMode=control-group
+TimeoutStopSec=5s
+# The names of files would be in its messages.
+StandardOutput=null
+StandardError=null
+LogLevelMax=notice
+UMask=0077
+LimitCORE=0
+# The photo service comes first when memory runs out.
+OOMScoreAdjust=500
+MemoryMax=1G
+TasksMax=256
+KeyringMode=private
+
+NoNewPrivileges=yes
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @privileged @raw-io @reboot @swap @module @debug open_by_handle_at name_to_handle_at
+SystemCallErrorNumber=EPERM
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateDevices=yes
+DevicePolicy=closed
+PrivateIPC=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectSystem=strict
+# Empty in place of everything that is this computer's own.
+TemporaryFileSystem=/run:ro /var:ro /home:ro /root:ro /boot:ro /efi:ro /mnt:ro /media:ro /srv:ro
+InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow-
+BindPaths=/run/alp-files
+ReadWritePaths=/run/alp-files/disks
+BindPaths=/run/alp-files-home

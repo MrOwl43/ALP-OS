@@ -672,30 +672,37 @@ fn is_mountpoint(dir: &str) -> bool {
         .any(|l| l.split(' ').nth(4) == Some(dir))
 }
 
-/// Mount the report partition of the disk ALP-OS started from (the stick,
-/// or an installed disk since 0.2.89; disks installed before have none),
-/// run `f` in it, unmount.
-fn on_report_drive(
-    r: &HwReport,
-    f: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
-    let part = r
-        .disks
+/// The report partition of the disk ALP-OS started from (the stick, or an
+/// installed disk since 0.2.89; disks installed before have none): its
+/// device and size.
+fn report_part_in(r: &HwReport) -> Option<(String, u64)> {
+    r.disks
         .iter()
         .filter(|d| d.is_system_disk)
         .flat_map(|d| &d.partitions)
         .find(|p| p.label == REPORT_LABEL && !p.partition_uuid.is_empty())
-        .ok_or(NO_REPORT_DRIVE)?;
-    let dev = format!("/dev/disk/by-partuuid/{}", part.partition_uuid);
-    // One user of the drive at a time (the boot log runs every minute,
-    // next to reports and diagnoses).
+        .map(|p| {
+            (
+                format!("/dev/disk/by-partuuid/{}", p.partition_uuid),
+                p.size_bytes,
+            )
+        })
+}
+
+pub fn report_part() -> Option<(String, u64)> {
+    report_part_in(&inspect::inspect(&inspect::Roots::system()))
+}
+
+/// One user of the report drive at a time (the boot log runs every minute,
+/// next to reports and diagnoses).
+fn report_lock() -> Result<fs::File, String> {
     fs::create_dir_all("/run/alp").map_err(|e| e.to_string())?;
     let guard = fs::File::create("/run/alp/report.lock").map_err(|e| e.to_string())?;
     // Bounded: the shutdown line must not wait behind a stuck boot log.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         match guard.try_lock() {
-            Ok(()) => break,
+            Ok(()) => return Ok(guard),
             Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(200))
             }
@@ -703,6 +710,25 @@ fn on_report_drive(
             Err(fs::TryLockError::Error(e)) => return Err(e.to_string()),
         }
     }
+}
+
+/// `f` with the report partition's device, while nothing of ALP-OS has it
+/// mounted.
+pub(crate) fn while_report_is_free(
+    f: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let (dev, _) = report_part().ok_or(NO_REPORT_DRIVE)?;
+    let _guard = report_lock()?;
+    f(&dev)
+}
+
+/// Mount the report partition, run `f` in it, unmount.
+fn on_report_drive(
+    r: &HwReport,
+    f: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let (dev, _) = report_part_in(r).ok_or(NO_REPORT_DRIVE)?;
+    let _guard = report_lock()?;
     // A user that was killed while the drive was mounted (unit timeout)
     // leaves the mount; with the lock held, any mount here is such a one.
     for _ in 0..4 {

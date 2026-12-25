@@ -129,6 +129,7 @@ pub struct AdvancedUi {
     /// the recycle bin. Not behind the password; what erases asks for it.
     pub gallery: adw::PreferencesPage,
     files_row: adw::ActionRow,
+    fileman_row: adw::ActionRow,
     term_row: adw::ActionRow,
     secret_row: adw::ActionRow,
     /// Demo 0.31: the recycle bin.
@@ -231,10 +232,13 @@ impl AdvancedUi {
         );
         let term_btn = open(ctx.t("set.open"));
         term_row.add_suffix(&term_btn);
+        let fileman_row = crate::fileman::settings_row(ctx, open(ctx.t("set.open")));
+        fileman_row.set_visible(false);
         files_row.set_visible(false);
         term_row.set_visible(false);
         tools.add(&disks_row);
         tools.add(&files_row);
+        tools.add(&fileman_row);
         system.add(&term_row);
         // The activity log (0.2.88 messages): every message, also the cleared ones.
         let log_row = row(
@@ -491,6 +495,7 @@ impl AdvancedUi {
             page,
             gallery,
             files_row,
+            fileman_row,
             term_row,
             secret_row,
             trash_row,
@@ -661,6 +666,7 @@ impl AdvancedUi {
             self.load_trash_count();
         }
         self.files_row.set_visible(set::has(w, "media_files"));
+        self.fileman_row.set_visible(set::has(w, "file_manager"));
         self.people.row().set_visible(set::has(w, "faces"));
         if !set::has(w, "smart_search") {
             self.search.row().set_visible(false);

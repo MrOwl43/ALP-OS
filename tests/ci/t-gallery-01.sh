@@ -74,18 +74,6 @@ if curl -s -m 2 http://127.0.0.1:3003/ping >/dev/null && sudo -u nobody curl -s 
 fi
 
 say "photos"
-sed '/^#/d;/^document/d;/^night/d' tools/ml/topics.txt >"$w/topics"
-printf '%s\n' "people people - Quality_images_of_people Portrait_photographs" "night night - Night_photography Fireworks Night" \
-    "document document - Receipts Invoices Handwritten_documents" "boat boat - Quality_images_of_boats Quality_images_of_ships Boats" \
-    "airplane airplane - Quality_images_of_aircraft Airplanes" "wedding wedding - Weddings Brides" "baby baby - Babies Infants" "guitar guitar - Guitars Acoustic_guitars" >>"$w/topics"
-python3 tools/ml/fetch-public-photos.py out/cut-photos --per-topic 10 --topics "$w/topics" || true
-MORE_SEARCHES=$(python3 -c 'print("|".join(["\u05db\u05dc\u05d1","\u05d7\u05ea\u05d5\u05dc","\u05de\u05db\u05d5\u05e0\u05d9\u05ea","\u05d7\u05d5\u05e3","\u05d4\u05e8\u05d9\u05dd","\u05e4\u05e8\u05d7\u05d9\u05dd","\u05d0\u05d5\u05db\u05dc","\u05e9\u05dc\u05d2","\u05d0\u05e0\u05e9\u05d9\u05dd","\u05dc\u05d9\u05dc\u05d4","\u05de\u05e1\u05de\u05da","\u05e1\u05d9\u05e8\u05d4","\u05de\u05d8\u05d5\u05e1","\u05d7\u05ea\u05d5\u05e0\u05d4","\u05ea\u05d9\u05e0\u05d5\u05e7","\u05d2\u05d9\u05d8\u05e8\u05d4","\u05e4\u05d9\u05dc"]))')
-
-sudo env MORE_SEARCHES="$MORE_SEARCHES" python3 tools/ml/search-cut.py out/cut-photos "$SMALL"
-server "$MEDIUM"
-sudo env MORE_SEARCHES="$MORE_SEARCHES" python3 tools/ml/search-cut.py out/cut-photos "$MEDIUM"
-server "$SMALL"
-say "photos"
 printf '%s\n' "dog dog - Quality_images_of_dogs" "car car - Quality_images_of_automobiles" \
     "beach beach - Quality_images_of_beaches" "flower flowers - Quality_images_of_flowers" \
     "food food - Quality_images_of_food Pizza" "people people - Quality_images_of_people Portrait_photographs" \

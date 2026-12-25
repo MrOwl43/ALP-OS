@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use crate::console::{Body, Request, Response};
 use crate::live_admin_shell;
 use crate::live_faces;
+use crate::live_fileman;
 use crate::live_files;
 use crate::live_install;
 use crate::live_media;
@@ -909,6 +910,10 @@ fn status_for(key: &str) -> u16 {
         "user_shell.running" | "user_shell.no_password" | "user_shell.no_archive" => 409,
         "user_shell.unavailable" => 404,
         "user_shell.failed" => 500,
+        "fileman.running" | "fileman.no_password" => 409,
+        "fileman.gone" => 404,
+        "fileman.change" | "fileman.windows" => 422,
+        "fileman.failed" => 500,
         "admin_shell.pty" | "user_shell.pty" => 400,
         "tunnel.relay" | "tunnel.relay_unreachable" | "tunnel.not_checked" => 422,
         "tunnel.no_relay" | "tunnel.not_ready" | "tunnel.no_password" => 409,
@@ -2145,6 +2150,35 @@ impl Live {
         self.check_password(&pw)?;
         let me = Arc::clone(self);
         live_user_shell::start(pts, move || me.console_fresh())?;
+        Ok(Response::json(200, &json!({})))
+    }
+
+    /// `POST file-manager/start {change?, password?}` (ADR 0085): all disks
+    /// in GNOME's Files, look-only; `change` names the one disk that may be
+    /// changed, and needs the password each time.
+    fn file_manager_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        let change = body(req)?["change"].as_str().map(str::to_string);
+        if change.is_some() {
+            if self.require_index
+                && (index::lock_state() == "setup" || index::protection() == "none")
+            {
+                return Err(Fail::new(
+                    "fileman.no_password",
+                    "Choose an ALP-OS Password first to change files on a disk.",
+                ));
+            }
+            self.check_password(&password_field(req)?)?;
+        }
+        let (a, b, c) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
+        live_fileman::start(
+            change.as_deref(),
+            lock(&self.prefs).ui_dark,
+            live_admin_shell::Console {
+                signed_in: Box::new(move || a.console_fresh()),
+                in_use: Box::new(move || b.console_in_use()),
+                lock_after: Box::new(move || c.idle_lock()),
+            },
+        )?;
         Ok(Response::json(200, &json!({})))
     }
 
@@ -3945,6 +3979,7 @@ impl Live {
                 live_terminal::stop();
                 live_admin_shell::stop("screen locked");
                 live_user_shell::stop();
+                live_fileman::stop();
                 // The face pictures the page may ask for end with it too.
                 live_faces::Faces::live().forget_review();
                 // Words shown on the screen are wiped there; the code
@@ -3958,6 +3993,16 @@ impl Live {
             "user-shell/start" if post && live_user_shell::available() => {
                 self.user_shell_start(req)
             }
+            "file-manager/list" if post && live_fileman::available() => {
+                body(req).map(|_| Response::json(200, &live_fileman::list_json()))
+            }
+            "file-manager/start" if post && live_fileman::available() => {
+                self.file_manager_start(req)
+            }
+            "file-manager/stop" if post && live_fileman::available() => body(req).map(|_| {
+                live_fileman::stop();
+                Response::json(200, &json!({}))
+            }),
             "user-shell/stop" if post && live_user_shell::available() => body(req).map(|_| {
                 live_user_shell::stop();
                 Response::json(200, &json!({}))
@@ -4639,6 +4684,11 @@ impl Live {
             "user-shell/start" | "user-shell/stop" if live_user_shell::available() => {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
+            "file-manager/list" | "file-manager/start" | "file-manager/stop"
+                if live_fileman::available() =>
+            {
+                return Response::error(405, "request.method", "Not allowed here.");
+            }
             "tunnel" if live_tunnel::available() => {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
@@ -5210,6 +5260,7 @@ impl Live {
             "terminal": live_terminal::state_json(),
             "admin_shell": live_admin_shell::state_json(),
             "user_shell": live_user_shell::state_json(),
+            "file_manager": live_fileman::state_json(),
             "tunnel": live_tunnel::state_json(remote_access, false, index::is_open(), &remote_relay),
             "index": self.space_json(index::MNT, index::is_open()),
             "archive": self.archive_state(),
@@ -8096,6 +8147,9 @@ fn features() -> Vec<&'static str> {
     }
     if live_user_shell::available() {
         f.push("user_shell");
+    }
+    if live_fileman::available() {
+        f.push("file_manager");
     }
     if live_tunnel::available() {
         f.push("tunnel");
