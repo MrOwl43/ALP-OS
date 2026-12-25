@@ -18,7 +18,7 @@ mapfile -t gone < <("${run[@]}" dpkg-query -W -f '${db:Status-Status} ${Package}
 ((${#gone[@]})) || fail "nothing of drop.list is installed: is nautilus there?"
 # Only the file manager's own packages may miss one of them: anything else
 # would be a part of ALP-OS that needs it.
-needs=$("${run[@]}" dpkg --simulate --purge "${gone[@]}" 2>&1 | sed -n 's/^ \([^ :]*\)[^ ]* depends on .*/\1/p' | sort -u | grep -vxE 'nautilus|libgnome-autoar-0-0|libgnome-desktop-4-2t64|libgexiv2-2|libexiv2-28|libtinysparql-3.0-0|libjson-glib-1.0-0|libportal[a-z0-9-]*' || true)
+needs=$("${run[@]}" dpkg --simulate --force-depends --purge "${gone[@]}" 2>&1 | sed -n 's/^ \([^ :]*\)[^ ]* depends on .*/\1/p' | sort -u | grep -vxE 'nautilus|libgnome-autoar-0-0|libgnome-desktop-4-2t64|libgexiv2-2|libexiv2-28|libtinysparql-3.0-0|libjson-glib-1.0-0|libportal[a-z0-9-]*' | grep -vxF -f <(printf '%s\n' "${gone[@]}") || true)
 [[ -z $needs ]] || fail "these packages need something of drop.list: $needs"
 "${run[@]}" dpkg --purge --force-depends "${gone[@]}" >/dev/null 2>&1 || fail "the packages do not go"
 
