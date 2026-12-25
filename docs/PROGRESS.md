@@ -2,7 +2,12 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
-**Latest (2026-12-24): read `docs/plans/0.3-handoff-0.3.3.md` first** (0.3.3 test builds,
+**Next test build (after 0.3.5; nothing built yet, 2026-12-25):** the owner's findings on 0.3.5. ADR 0081 (the archive opens
+sooner), 0082 (no check by itself), 0083 (no message moves the tiles), 0084 (a search has an end), 0085 (a full file manager,
+T-FILEMAN-01), 0086 (keys in Files, system log), and additions to 0057 and 0076. Left: one code review, then the owner's yes
+for the build. Open: a computer refused to start once; no cause found, its log is asked for.
+
+**Earlier (2026-12-24): read `docs/plans/0.3-handoff-0.3.3.md` first** (0.3.3 test builds,
 what the owner still tests, open items), then `docs/plans/0.3-boot-next.md` (next boot steps).
 
 ## Rules of the owner for every screen (2026-12-24 and 25)

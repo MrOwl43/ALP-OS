@@ -43,3 +43,12 @@ owner: it must be a part of ALP-OS, not a program that is opened.
   line takes no orders that change photos.
 - `tests/ci/t-gallery-01.sh` looks for both rows and presses every button of the gallery with
   the real photo service.
+
+## A page that hangs or breaks (2026-12-25, field report 0.3.5)
+
+- "Importing a module script failed" came from the photo service itself: every start ran with the image's settings first
+  and was restarted half a minute later with smart search. The settings with smart search are now kept in the index and are
+  there at the start, unless the image brought other ones.
+- A page that hangs for 12 seconds, or did not load all its parts, ends and loads again. After 24 tries our own page says
+  so, with a button. The rest of the screen goes on.
+- The gallery's page has a memory limit of its own below the unit's (35 % of the memory, 1536 to 4096 MB).

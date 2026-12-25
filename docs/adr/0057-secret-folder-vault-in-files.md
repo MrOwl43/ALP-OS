@@ -89,3 +89,10 @@ only. The gallery's window on this computer has a button that opens the same fol
 ## To try on a real computer
 
 `docs/qa/0.3-secret-folder-tests.md`. What was checked, and how: `docs/security/secret-folder-check.md`.
+
+## Faster to make (2026-12-25, field report 0.3.5)
+
+- A password of 9 characters is enough (the owner's choice); scrypt makes every guess slow.
+- Making the folder wrote out the whole disk, which takes minutes while the gallery is busy with it. On an archive without
+  encryption each new file and folder is synced by itself instead. With a layer in between (gocryptfs) the whole disk is
+  still written out: only that is certain there.
