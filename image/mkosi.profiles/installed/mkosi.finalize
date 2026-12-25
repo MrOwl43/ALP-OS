@@ -31,6 +31,8 @@ done
 lib=$BUILDROOT/usr/lib/x86_64-linux-gnu
 [[ -s $BUILDROOT/usr/lib/alp/libalp-scroll.so ]] ||
     { echo "FAIL: libalp-scroll.so is missing (scroll direction)" >&2; exit 1; }
+[[ -s $BUILDROOT/usr/lib/alp/libalp-dialogs.so ]] ||
+    { echo "FAIL: libalp-dialogs.so is missing (questions of the file manager)" >&2; exit 1; }
 grep -qs libinput_get_event "$lib"/libwlroots*.so* ||
     { echo "FAIL: cage's wlroots does not call libinput_get_event (scroll direction)" >&2; exit 1; }
 for c in libinput_get_event libinput_event_get_device libinput_device_config_scroll_{has_natural_scroll,get_natural_scroll_enabled,set_natural_scroll_enabled}; do

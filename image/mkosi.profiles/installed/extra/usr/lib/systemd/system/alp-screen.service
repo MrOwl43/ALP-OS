@@ -65,10 +65,11 @@ ExecStartPre=!/bin/sh -c 'for i in $(seq 30); do for c in /dev/dri/card*; do [ -
 # session's /run/user/<uid> stayed read-only: "%U" in a system unit is the
 # service manager's uid (0), not User='s, so a ReadWritePaths= on it missed
 # ("Unable to open Wayland socket: Invalid argument", T-SCREEN-01).
-# LD_PRELOAD: "Reverse scroll direction" (ADR 0074), for cage only: named
+# LD_PRELOAD: "Reverse scroll direction" (ADR 0074) and windows that belong
+# to another window (image/dialogs, ADR 0085), for cage only: named
 # here and not in Environment=, because the library takes itself out of the
 # environment of the first program it is loaded into.
-ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk LD_PRELOAD=/usr/lib/alp/libalp-scroll.so /usr/bin/cage -d -- /usr/lib/alp/alp-screen
+ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk LD_PRELOAD=/usr/lib/alp/libalp-scroll.so:/usr/lib/alp/libalp-dialogs.so /usr/bin/cage -d -- /usr/lib/alp/alp-screen
 Restart=always
 RestartSec=3
 # No WatchdogSec= (field report 0.3.1): pam_systemd moves alp-screen out

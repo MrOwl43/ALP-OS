@@ -24,14 +24,17 @@ mkdir -p "$out" "$w/usr/bin"
 cp -r "$root/image/fileman" "$w/fileman"
 cp -r "$root/image/mkosi.profiles/installed/extra/usr/lib" "$w/extra-lib"
 cp "$bin/alpd" "$w/usr/bin/"
-cp "$root/tests/ci/t-fileman-01.py" "$w/"
-docker run --rm debian:trixie bash -c 'sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources; apt-get update -q >/dev/null; apt-get install -y -q dpkg-dev >/dev/null 2>&1; cd /tmp; apt-get source -q cage 2>&1 | tail -3; cd cage-*; ls debian/patches; for f in xdg_shell.c view.c; do echo "SRC== $f"; sed "s/^/SRC/" $f; done; apt-cache depends cage'
-exit 1
+cp "$root/tests/ci/t-fileman-01.py" "$root/image/dialogs/alp-dialogs.c" "$w/"
 snapshot=$(sed -n 's/^Snapshot=//p' "$root/image/mkosi.conf")
 cat >"$w/Dockerfile" <<D
-FROM debian:trixie
+FROM debian:trixie AS base
 RUN rm -f /etc/apt/sources.list.d/* && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$snapshot trixie main" >/etc/apt/sources.list
 RUN echo 'Acquire::Retries "8";' >/etc/apt/apt.conf.d/9retry && apt-get update -q
+FROM base AS dialogs
+RUN apt-get install -y -q --no-install-recommends --allow-downgrades gcc libc6-dev pkg-config libwlroots-0.18-dev
+COPY alp-dialogs.c /
+RUN cc -std=gnu17 -O2 -Wall -Wextra -Werror -shared -fPIC -s -Wl,-z,relro,-z,now \$(pkg-config --cflags-only-I wlroots-0.18 | sed 's/-I/-isystem /g') -o /libalp-dialogs.so /alp-dialogs.c
+FROM base
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --allow-downgrades \
     systemd systemd-sysv dbus nautilus cage wtype grim fonts-noto-core adwaita-icon-theme librsvg2-common \
     openssl python3 cryptsetup-bin btrfs-progs dosfstools exfatprogs ntfs-3g e2fsprogs procps
@@ -42,6 +45,7 @@ COPY extra-lib/alp/alp-files /usr/lib/alp/alp-files
 COPY extra-lib/sysusers.d/alp-files.conf /usr/lib/sysusers.d/
 COPY extra-lib/systemd/system/alp-files.service /usr/lib/systemd/system/
 RUN systemd-sysusers && groupadd -g 58411 alp-kiosk && useradd -u 58411 -g 58411 -d /run/alp-kiosk alp-kiosk && systemctl mask systemd-udevd.service systemd-udev-trigger.service systemd-logind.service console-getty.service getty@tty1.service
+COPY --from=dialogs /libalp-dialogs.so /usr/lib/alp/
 COPY t-fileman-01.py /t.py
 CMD ["/sbin/init"]
 D

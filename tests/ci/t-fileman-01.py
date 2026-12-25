@@ -150,7 +150,7 @@ os.chmod(arch / "Cameras", 0o700)
 P("/run/systemd/system/screen.service").parent.mkdir(parents=True, exist_ok=True)
 P("/run/systemd/system/screen.service").write_text(
     "[Service]\nUser=alp-kiosk\nRuntimeDirectory=alp-kiosk\nRuntimeDirectoryMode=0700\n"
-    "Environment=XDG_RUNTIME_DIR=/run/alp-kiosk WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1\n"
+    "Environment=XDG_RUNTIME_DIR=/run/alp-kiosk WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 LD_PRELOAD=/usr/lib/alp/libalp-dialogs.so\n"
     "ExecStart=/usr/bin/cage -- /usr/bin/sleep infinity\n")
 P("/run/systemd/system/alpd.service").write_text("[Service]\nExecStart=/usr/bin/alpd\nStandardError=file:/out/alpd.log\n")
 # Only here: what the program says is kept, to see why something fails.
@@ -392,8 +392,10 @@ picture("renamed")
 check("rename", (on / "renamed").is_dir(), os.listdir(on))
 key("-k", "Delete", pause=2)
 picture("delete-asks")
-print("no bin on:", in_unit("cat /run/mount/utab").stdout)
 check("delete asks first", (on / "renamed").exists())
+key("-k", "Escape", pause=1)
+check("Escape deletes nothing", (on / "renamed").exists())
+key("-k", "Delete", pause=2)
 key("-k", "Return", pause=2)
 picture("deleted")
 check("delete", not (on / "renamed").exists() and (on / "one.txt").exists(), os.listdir(on))
