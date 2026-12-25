@@ -60,5 +60,14 @@ esp="$image@@$((esp_start * 512))"
 mapfile -t ukis < <(MTOOLS_SKIP_CHECK=1 mdir -b -i "$esp" '::/EFI/Linux' | tr -d '\r' | grep -i '\.efi$')
 (( ${#ukis[@]} == 1 )) || { echo "update-files: expected one UKI on the ESP, found ${#ukis[@]}" >&2; exit 1; }
 MTOOLS_SKIP_CHECK=1 mcopy -n -i "$esp" "${ukis[0]}" "$out/$uki"
+# Sticks and computers with ALP-OS 0.3 take any newer signed version. The
+# frozen Live image (Chromium screen, no installer) offered as an update would
+# replace their system with another product, so it never becomes one.
+# T-UPD-02 updates one Live image with another: ALP_UPDATE_PROFILE=live.
+[[ ${ALP_UPDATE_PROFILE:-installed} == live ]] || grep -qaF ' alp.image=installed' "$out/$uki" || {
+    rm -f "$out/$root.xz" "$out/$verity.xz" "$out/$uki"
+    echo "update-files: this image was not built with ALP_PROFILE=installed; no update files made" >&2
+    exit 1
+}
 
 (cd "$out" && sha256sum "$root.xz" "$verity.xz" "$uki" > SHA256SUMS && cat SHA256SUMS)

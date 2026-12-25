@@ -103,6 +103,8 @@ jobs:
       - run: sudo ALP_BIN="$PWD/target/debug" tests/ci/t-phonepw-01.sh
       # T-BOOTMENU-01: the boot menu step of the image build.
       - run: tests/ci/t-bootmenu-01.sh
+      # T-UPDFILES-01: only the image that people have becomes an update.
+      - run: tests/ci/t-updfiles-01.sh
       # T-SCROLL-01: the scroll direction, with a stand-in for libinput.
       - run: tests/ci/t-scroll-01.sh
       # T-BOOTLOAD-01: the loading screen in the real Plymouth, in a window.
@@ -408,7 +410,11 @@ jobs:
           # Two names must never give one update version (0.2.1 and 0.2.10
           # would both be 0.2.10): tools/update-version.sh refuses those.
           tools/update-version.sh "$VERSION" >/dev/null
+      # The version people have (0.3 and later). Without it, `just` builds the
+      # frozen Live image, and tools/update-files.sh below stops the release.
       - run: just build-image
+        env:
+          ALP_PROFILE: installed
       - name: Compress and hash
         env:
           VERSION: ${{ inputs.release_version }}

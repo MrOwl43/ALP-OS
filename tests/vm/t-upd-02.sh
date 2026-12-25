@@ -50,7 +50,7 @@ port=$(qa_free_port)
 # The update files of the next version, signed with a key that exists only here.
 mkdir -m 700 "$work/gnupg"
 mkdir "$work/srv"
-"$here/../../tools/update-files.sh" "$next" "$version" "$work/srv" >/dev/null
+ALP_UPDATE_PROFILE=live "$here/../../tools/update-files.sh" "$next" "$version" "$work/srv" >/dev/null
 export GNUPGHOME="$work/gnupg"
 gpg --batch --quiet --passphrase '' --quick-generate-key 'T-UPD-02 test key' ed25519 sign never
 gpg --batch --yes --detach-sign -o "$work/srv/SHA256SUMS.gpg" "$work/srv/SHA256SUMS"
