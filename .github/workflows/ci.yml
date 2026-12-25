@@ -239,6 +239,15 @@ jobs:
       - run: npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.63.0 && "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
       - run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" tests/ci/t-gallery-01.sh
 
+  fileman:
+    if: ${{ !inputs.only || inputs.only == 'fileman' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          docker run --rm -v "$PWD:/s:ro" debian:trixie bash /s/tests/ci/t-fileman-01.sh
+
   image:
     if: ${{ !inputs.release_version && !inputs.only }}
     # Same Ubuntu release as the dev VM, so build tools (mkosi, systemd-repart,
