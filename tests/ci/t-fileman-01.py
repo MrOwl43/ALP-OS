@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """T-FILEMAN-01, inside the container (t-fileman-01.sh)."""
-import json, os, pathlib, re, socket, subprocess, sys, time
+import fcntl, json, os, pathlib, re, socket, subprocess, sys, time
 
 P = pathlib.Path
 PW = "screen-password-1"
@@ -116,6 +116,9 @@ disk("sdr", False, [("Windows", "ntfs" if "ntfs3" in P("/proc/filesystems").read
                      {"Users/me/letter.txt": ("dear\n", *root)}),
                     ("", "BitLocker", BASIC, {})])
 disk("sds", True, [("USB STICK", "exfat", BASIC, {"one.txt": ("1\n", *root), "two.txt": ("2\n", *root)})])
+# It says it is exFAT, and nothing of that is on it.
+disk("sdu", True, [("BROKEN ONE", "exfat", BASIC, {})])
+subprocess.run(["dd", "if=/dev/zero", "of=/dev/sdu1", "bs=1M", "count=8", "conv=notrunc"], capture_output=True)
 disk("sdt", True, [("linux", "ext4", "0", {"home/note.txt": ("private\n", 1000, 0o700)})])
 
 # Started from sdq; an index with a password for the screen; an archive.
@@ -289,7 +292,7 @@ if "places" not in v:
     sys.exit(f"FAIL: no list: {v}\n" + P("/out/alpd.log").read_text()[-3000:])
 by = {p["name"] or p["fs"]: p for p in v["places"]}
 print("places:", json.dumps(v))
-check("every disk has its line", set(by) == {"ALP-REPORT", "ALP-Archive", "Windows", "BitLocker", "USB STICK", "linux"}, set(by))
+check("every disk has its line", set(by) == {"ALP-REPORT", "ALP-Archive", "Windows", "BitLocker", "USB STICK", "BROKEN ONE", "linux"}, set(by))
 check("no part of ALP-OS itself", not any("alp-state" in n or "alp-index" in n for n in by))
 check("a locked disk says so", by["BitLocker"]["refused"] == "locked")
 check("the archive and a Linux disk stay look-only", by["ALP-Archive"]["look_only"] == "archive" and by["linux"]["look_only"] == "kind")
@@ -328,6 +331,8 @@ check("the keys delete nothing on a look-only disk", (DISKS / "USB STICK/one.txt
 cpu = P(f"/sys/fs/cgroup/system.slice/{UNIT}/cpu.stat")
 use = lambda: int(re.search(r"usage_usec (\d+)", cpu.read_text())[1])
 time.sleep(8)
+check("a disk that does not open is left out", not (DISKS / "BROKEN ONE").exists())
+before = DISKS.stat().st_mtime_ns
 ticks = []
 for _ in range(10):
     a = use()
@@ -335,6 +340,7 @@ for _ in range(10):
     ticks.append(use() - a)
 print("processor time in 2 s of doing nothing (µs):", ticks)
 check("doing nothing is not taken for use", max(ticks) < 1250, ticks)
+check("a disk that does not open is not tried again and again", DISKS.stat().st_mtime_ns == before)
 a = use()
 key("-k", "Right", pause=1.5)
 one = use() - a
@@ -370,7 +376,21 @@ s, _ = api("file-manager/start", {"change": by["linux"]["id"], "password": PW})
 check("no changes on a disk ALP-OS cannot write to", s == 404, s)
 check("nothing opened meanwhile", not active() and not mounts())
 
+# The archive is being closed: whoever closes it holds this lock.
+with open("/run/alp/files-manager.lock", "w") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    s, v = api("file-manager/start", {})
+    check("it does not open while the archive closes", s != 200 and "fileman.busy" in json.dumps(v) and not active(), (s, v))
+
+# The same disk is open in Files, to look at.
+_, st = api("state")
+stick = next((m["id"] for m in st["media"] if m.get("label") == "USB STICK"), None)
+check("Files knows the stick", stick is not None, st["media"])
+s, v = api("media/open", {"media": stick})
+check("Files opens the stick", s == 200, (s, v))
 start({"change": usb, "password": PW}, "with changes")
+s, v = api("media/open", {"media": stick})
+check("Files does not open it while it is changed", s != 200 and "media.busy" in json.dumps(v), (s, v))
 go(DISKS / "ALP-REPORT")
 key("-M", "ctrl", "a", "-m", "ctrl")
 key("-M", "ctrl", "c", "-m", "ctrl")
@@ -405,6 +425,7 @@ check("every other disk stays look-only", in_unit(f"touch '{DISKS}/Windows/x'").
 # --- the lock.
 api("console/lock", {})
 ended("the lock")
+check("the screen can say that it may be unplugged", api("state")[1]["file_manager"]["ended"] == "written", api("state")[1]["file_manager"])
 api("console/signin", {"password": PW})
 run("mount", "-o", "ro", "/dev/sds1", "/mnt")
 check("everything is on the disk", sorted(n for n in os.listdir("/mnt") if n.endswith(".txt")) == ["boot-log.txt", "one.txt", "two.txt"], os.listdir("/mnt"))
@@ -438,6 +459,8 @@ check("the next alpd lets go of the disks", bool(wait(lambda: not mounts(), 30))
 
 log = P("/out/alpd.log").read_text()
 check("no name of a file in the log", "letter" not in log and "one.txt" not in log)
+check("no name of a disk in the log", not [l for l in log.splitlines() if "file manager" in l and re.search("USB STICK|BROKEN ONE|Windows|linux", l)])
+check("the log says that a disk did not open, once for each start", 0 < log.count("a disk does not open: sdu1") <= 6, log.count("a disk does not open: sdu1"))
 print("--- alpd:", *[l for l in log.splitlines() if "file manager" in l], sep="\n")
 print("FAIL: T-FILEMAN-01" if failed else "PASS: T-FILEMAN-01")
 sys.exit(failed)

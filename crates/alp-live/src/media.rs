@@ -440,7 +440,44 @@ fn resolve(id: &str) -> Result<Part, Fail> {
     if crate::format::formatting(&p.disk) {
         return Err(refused("This disk is being formatted."));
     }
+    // Whoever writes it (an export, the file manager): the look-only way
+    // would lock the disk in the middle of it.
+    if writing::allowed_on(&p.disk, &archive::disk_key(&p.disk)).is_some() {
+        return Err(Fail::new(
+            "media.busy",
+            "This disk is being changed. Wait until that is done, or stop it.",
+        ));
+    }
     Ok(p)
+}
+
+/// The look-only mount of `p` here goes, when it has one: the file manager
+/// is to change that disk.
+pub(crate) fn let_look_only_go(p: &Part) -> Result<(), Fail> {
+    let _g = locked();
+    let key = part_key(p);
+    let Some(id) = load_ids()
+        .into_iter()
+        .find_map(|(id, k)| (k == key).then_some(id))
+    else {
+        return Ok(());
+    };
+    let at = mount_point(&id);
+    if is_mounted(&at) {
+        run("umount", &[&at.to_string_lossy()]).map_err(|e| {
+            eprintln!("ALP-OS Live: media: {id}: {e}");
+            still_in_use()
+        })?;
+        let _ = fs::remove_dir(&at);
+    }
+    Ok(())
+}
+
+fn still_in_use() -> Fail {
+    Fail::new(
+        "media.busy",
+        "The disk is still in use. Close what is open on it and try again.",
+    )
 }
 
 /// The disk's name, and what stays the same when it is plugged in again
@@ -573,10 +610,7 @@ pub fn eject(id: &str) -> Result<(), Fail> {
     if is_mounted(&at) {
         run("umount", &[&at.to_string_lossy()]).map_err(|e| {
             eprintln!("ALP-OS Live: media: {id}: {e}");
-            Fail::new(
-                "media.busy",
-                "The disk is still in use. Close what is open on it and try again.",
-            )
+            still_in_use()
         })?;
     }
     let _ = fs::remove_dir(&at);
@@ -693,10 +727,7 @@ pub fn mount_rw(id: &str) -> Result<Writable, Fail> {
     if is_mounted(&ro) {
         run("umount", &[&ro.to_string_lossy()]).map_err(|e| {
             eprintln!("ALP-OS Live: media: {id}: {e}");
-            Fail::new(
-                "media.busy",
-                "The disk is still in use. Close what is open on it and try again.",
-            )
+            still_in_use()
         })?;
         let _ = fs::remove_dir(&ro);
     }

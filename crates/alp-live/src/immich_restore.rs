@@ -84,6 +84,31 @@ fn has_pictures(data: &Path) -> bool {
     })
 }
 
+/// The photos that have their small picture below `dir` (`thumbs`).
+fn small_pictures(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => small_pictures(&e.path()),
+            Ok(t) if t.is_file() => {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                u64::from(name.contains("thumbnail") && !name.contains("edited"))
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Immich makes only those again that its database does not know, never one
+/// whose file is gone. So when more than one in a hundred is gone (a few
+/// photos never get one: a damaged file), all are made again (pure).
+fn many_gone(photos: u64, small: u64) -> bool {
+    small + photos / 100 < photos
+}
+
 /// Noted before the photo service starts, so that pictures it makes later do
 /// not count. In a folder archive they were in the lost index.
 fn note_pictures() -> Result<(), Fail> {
@@ -591,7 +616,13 @@ fn adopt() -> Result<(), Fail> {
     let auth = immich::api_key_header(&key?);
     // The brought back database may know fewer imports than the folders hold.
     immich::note_imports();
-    let all = !pictures_path().exists();
+    let all = !pictures_path().exists()
+        || count(&auth).is_none_or(|n| {
+            many_gone(
+                n,
+                small_pictures(&Path::new(immich::DATA).join("data/thumbs")),
+            )
+        });
     for queue in ["thumbnailGeneration", "videoConversion"] {
         let r = immich::call(
             "PUT",
@@ -1009,6 +1040,16 @@ mod tests {
         assert!(!has_pictures(&dir), "no picture in it");
         fs::create_dir_all(dir.join("thumbs/owner/ab")).unwrap();
         assert!(has_pictures(&dir));
+        for f in [
+            "a_thumbnail.webp",
+            "a_thumbnail_edited.webp",
+            "a_preview.jpeg",
+        ] {
+            fs::write(dir.join("thumbs/owner/ab").join(f), "").unwrap();
+        }
+        assert_eq!(small_pictures(&dir.join("thumbs")), 1);
+        assert!(many_gone(1, 0) && !many_gone(1, 1) && !many_gone(0, 0));
+        assert!(many_gone(1000, 980) && !many_gone(1000, 995));
         let _ = fs::remove_dir_all(&dir);
     }
 

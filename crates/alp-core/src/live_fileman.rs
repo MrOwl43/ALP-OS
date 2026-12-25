@@ -38,6 +38,8 @@ const LOOK: Duration = Duration::from_secs(2);
 const USED_MICROS: u64 = 2_500;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Its window is gone, and the disks are being let go.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 static TURN: Mutex<()> = Mutex::new(());
 /// How the last one ended, until the next start.
 static ENDED: Mutex<Option<&'static str>> = Mutex::new(None);
@@ -51,11 +53,19 @@ pub fn available() -> bool {
     Path::new(UNIT_FILE).exists() && Path::new("/usr/bin/nautilus").exists()
 }
 
-/// `file_manager` in the state. `ended`: `unwritten` (the disk that was
-/// changed may not have everything) or `pulled` (it was unplugged while open).
+/// `file_manager` in the state: `off`, `running`, or `closing` until every
+/// disk is let go. `ended`: how the disk that was changed was left:
+/// `written` (it can be unplugged now), `unwritten` (it may not have
+/// everything) or `pulled` (it was unplugged while open).
 pub fn state_json() -> Value {
     json!({
-        "state": if RUNNING.load(Ordering::SeqCst) { "running" } else { "off" },
+        "state": if CLOSING.load(Ordering::SeqCst) {
+            "closing"
+        } else if RUNNING.load(Ordering::SeqCst) {
+            "running"
+        } else {
+            "off"
+        },
         "ended": *lock(&ENDED),
     })
 }
@@ -76,7 +86,7 @@ pub fn list_json() -> Value {
 pub fn end_leftover() {
     if available() {
         let _ = fs::remove_file(TICKET);
-        fileman::let_go();
+        fileman::let_go_of_all();
     }
 }
 
@@ -184,18 +194,22 @@ fn watch(mut open: Opened, c: &Console) {
             pulled |= open.refresh();
         }
     }
+    CLOSING.store(true, Ordering::SeqCst);
     while active() {
         stop_unit();
         std::thread::sleep(LOOK);
     }
-    let _turn = lock(&TURN);
+    // Without `TURN`: a disk may need minutes to write everything, and the
+    // console's lock must not wait for it. `RUNNING` keeps a start away.
+    let external = open.changes_external();
     let clean = open.close();
     *lock(&ENDED) = match (pulled, clean) {
         (true, _) => Some("pulled"),
         (_, false) => Some("unwritten"),
-        _ => None,
+        _ => external.then_some("written"),
     };
     RUNNING.store(false, Ordering::SeqCst);
+    CLOSING.store(false, Ordering::SeqCst);
 }
 
 fn ticket() -> std::io::Result<()> {

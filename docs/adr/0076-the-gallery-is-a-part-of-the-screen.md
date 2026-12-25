@@ -49,6 +49,7 @@ owner: it must be a part of ALP-OS, not a program that is opened.
 - "Importing a module script failed" came from the photo service itself: every start ran with the image's settings first
   and was restarted half a minute later with smart search. The settings with smart search are now kept in the index and are
   there at the start, unless the image brought other ones.
-- A page that hangs for 12 seconds, or did not load all its parts, ends and loads again. After 24 tries our own page says
-  so, with a button. The rest of the screen goes on.
+- A page that did not load all its parts loads again by itself, up to 24 times; five minutes without a broken part start a
+  new count. A page that hangs for 12 seconds is ended and does not load again by itself, because it may hang again. In
+  both cases our own page says so, with a button, and the rest of the screen goes on.
 - The gallery's page has a memory limit of its own below the unit's (35 % of the memory, 1536 to 4096 MB).

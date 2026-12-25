@@ -39,8 +39,9 @@ FROM base
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --allow-downgrades \
     systemd systemd-sysv dbus nautilus cage wtype grim fonts-noto-core adwaita-icon-theme librsvg2-common \
     openssl python3 cryptsetup-bin btrfs-progs dosfstools exfatprogs ntfs-3g e2fsprogs procps
-COPY fileman /fileman
-RUN /fileman/trim.sh
+# As mkosi runs it: a copy of the script alone, the folder by SRCDIR.
+COPY fileman /src/fileman
+RUN mkdir /work && cp /src/fileman/trim.sh /work/postinst && SRCDIR=/src /work/postinst
 COPY usr/bin/alpd /usr/bin/alpd
 COPY extra-lib/alp/alp-files /usr/lib/alp/alp-files
 COPY extra-lib/sysusers.d/alp-files.conf /usr/lib/sysusers.d/

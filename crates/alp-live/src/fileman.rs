@@ -10,7 +10,10 @@
 //! - One disk at a time may be changed, when the person asked for it with the
 //!   ALP-OS Password ([`open`]); FAT32, exFAT and NTFS only, as an export.
 //! - The mounts are plain mounts of the computer, so that whoever closes the
-//!   archive ([`let_go`], also from `alpctl`) can end them without alpd.
+//!   archive ([`let_go`], also from `alpctl`) can take its folders away
+//!   without alpd. The other disks are let go by alpd, however long one of
+//!   them still has to write.
+//! - No name of a disk or file goes to the log: only kernel names.
 
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, chown};
@@ -199,6 +202,8 @@ struct Open {
     at: PathBuf,
     /// It may be changed.
     change: bool,
+    /// It is plugged in and can be unplugged.
+    external: bool,
 }
 
 /// What is open, until [`Opened::close`].
@@ -206,37 +211,48 @@ struct Open {
 pub struct Opened {
     disks: Vec<Open>,
     hold: Option<writing::Hold>,
+    /// Disks that did not open: not tried again until they are plugged in
+    /// again. Each try would change the folder the person looks at, and
+    /// count as use.
+    failed: Vec<String>,
 }
 
-/// Open or closed, one at a time, also between alpd and `alpctl`.
-fn gate() -> Option<fs::File> {
-    let f = fs::OpenOptions::new()
+/// While this is held no file manager opens: whoever closes the archive
+/// keeps it until everything is closed.
+#[must_use]
+#[derive(Debug)]
+pub struct Shut(#[allow(dead_code)] Option<fs::File>);
+
+/// The gate between opening and closing, also between alpd and `alpctl`.
+fn gate_file() -> Option<fs::File> {
+    fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(GATE_FILE)
-        .ok()?;
-    f.lock().ok()?;
-    Some(f)
+        .ok()
 }
 
-fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
+fn gate() -> Shut {
+    Shut(gate_file().filter(|f| f.lock().is_ok()))
+}
+
+/// The error says how it ended and nothing else: what the program itself
+/// prints has the disk's name in it.
+fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
     let o = Command::new(cmd)
         .args(args)
         .output()
         .map_err(|e| format!("{cmd}: {e}"))?;
     if o.status.success() {
-        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        Ok(())
     } else {
-        Err(format!(
-            "{cmd}: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
+        Err(format!("{cmd}: {}", o.status))
     }
 }
 
 fn folder(at: &Path, mode: u32) -> Result<(), String> {
-    let e = |e: std::io::Error| format!("{}: {e}", at.display());
+    let e = |e: std::io::Error| format!("a folder: {e}");
     if !at.is_dir() {
         fs::DirBuilder::new().mode(mode).create(at).map_err(e)?;
     }
@@ -287,8 +303,9 @@ fn mount_part(p: &Part, at: &Path, change: bool) -> Result<(), String> {
             let _ = run("umount", &[&to]);
         })
     })
-    .inspect_err(|_| {
+    .map_err(|e| {
         let _ = fs::remove_dir(at);
+        format!("{} ({}): {e}", p.name, p.fs_type)
     })
 }
 
@@ -301,8 +318,7 @@ fn mount_report(at: &Path, change: bool) -> Result<(), String> {
         run(
             "mount",
             &["-t", "vfat", "-o", &options("vfat", true), dev, &to],
-        )
-        .map(drop)?;
+        )?;
         if change {
             return Ok(());
         }
@@ -310,10 +326,9 @@ fn mount_report(at: &Path, change: bool) -> Result<(), String> {
             "mount",
             &["-o", "remount,bind,ro,nosuid,nodev,noexec,nosymfollow", &to],
         )
-        .map(drop)
     });
     if done.is_err() {
-        unmount(at);
+        unmount(at, 0);
     }
     done
 }
@@ -354,13 +369,25 @@ fn below(mountinfo: &str, at: &str) -> Vec<String> {
     v
 }
 
-/// Takes away what is mounted at or below `at`, then the folders. False:
+/// A disk whose last words are being written may be busy for a moment.
+const TRIES: u32 = 5;
+
+/// Takes away what is mounted at or below `at`, then the folders. `again`:
+/// so often, a second apart, one that is still in use is asked again. False:
 /// something was still in use, or gone; nobody uses it any more all the same.
-fn unmount(at: &Path) -> bool {
+fn unmount(at: &Path, again: u32) -> bool {
     let info = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     let mut clean = true;
     for m in below(&info, &at.to_string_lossy()) {
-        if let Err(e) = run("umount", &[&m]) {
+        let mut res = run("umount", &[&m]);
+        for _ in 0..again {
+            if res.is_ok() || !is_mounted(Path::new(&m)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            res = run("umount", &[&m]);
+        }
+        if let Err(e) = res {
             eprintln!("alp-live: file manager: {e}");
             clean = false;
             let _ = run("umount", &["-l", &m]);
@@ -374,17 +401,27 @@ fn unmount(at: &Path) -> bool {
     clean
 }
 
-/// Its program ends and every disk of it is let go, whoever opened it. The
-/// archive's closing comes here first.
-pub fn let_go() {
-    if !Path::new(DISKS).exists() {
-        return;
+/// The archive closes: the program ends and the archive's folders are let
+/// go; none opens again while the answer is held. The other disks are not
+/// waited for: alpd lets go of them when it sees that the program ended.
+pub fn let_go() -> Shut {
+    let shut = gate();
+    if Path::new(DISKS).exists() {
+        end_program();
+        for at in archive_places() {
+            unmount(&at, TRIES);
+        }
     }
-    let _gate = gate();
-    let_go_now();
+    shut
 }
 
-fn let_go_now() {
+/// What an earlier alpd left, all of it.
+pub fn let_go_of_all() {
+    let _gate = gate();
+    end_all();
+}
+
+fn end_program() {
     if let Err(e) = run("systemctl", &["stop", UNIT]) {
         eprintln!("alp-live: file manager: {e}");
     }
@@ -392,9 +429,35 @@ fn let_go_now() {
     if left > 0 {
         eprintln!("alp-live: file manager: {left} programs of it had to be ended");
     }
-    for e in fs::read_dir(DISKS).into_iter().flatten().flatten() {
-        unmount(&e.path());
+}
+
+fn end_all() {
+    if !Path::new(DISKS).exists() {
+        return;
     }
+    end_program();
+    for e in fs::read_dir(DISKS).into_iter().flatten().flatten() {
+        unmount(&e.path(), TRIES);
+    }
+}
+
+/// Where the archive's folders are shown. Its name here may have a number
+/// behind it; a disk of that name has one mount, not some below it (pure).
+fn archive_in(mountinfo: &str) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = crate::immich::mount_points(mountinfo)
+        .iter()
+        .filter_map(|m| {
+            let below = m.strip_prefix(DISKS)?.strip_prefix('/')?;
+            let (top, _) = below.split_once('/')?;
+            Some(Path::new(DISKS).join(top))
+        })
+        .collect();
+    v.dedup();
+    v
+}
+
+fn archive_places() -> Vec<PathBuf> {
+    archive_in(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
 }
 
 /// The lines at the left of the window (GTK bookmarks). `look_only`: the
@@ -427,22 +490,31 @@ fn places_file(disks: &[Open], look_only: &str) -> String {
 /// A disk that does not open is left out and logged; the one to change must
 /// open.
 pub fn open(change: Option<&str>) -> Result<Opened, Fail> {
-    let _gate = gate();
+    let file = gate_file();
+    if file.as_ref().is_some_and(|f| f.try_lock().is_err()) {
+        return Err(Fail::new(
+            "fileman.busy",
+            "The archive is being closed. Try again in a moment.",
+        ));
+    }
+    let _gate = Shut(file);
     let failed = |e: String| {
         eprintln!("alp-live: file manager: {e}");
         Fail::new("fileman.failed", "The file manager could not open.")
     };
-    let_go_now();
+    end_all();
     folder(Path::new(ROOT), 0o750).map_err(failed)?;
     chown(ROOT, Some(0), Some(UID)).map_err(|e| failed(e.to_string()))?;
     folder(Path::new(DISKS), 0o755).map_err(failed)?;
     let mut o = Opened::default();
-    if let Err(f) = o.fill(change) {
+    let filled = o
+        .fill(change)
+        .and_then(|()| o.save_places().map_err(failed))
+        .and_then(|()| save_mount_words().map_err(failed));
+    if let Err(f) = filled {
         o.end();
         return Err(f);
     }
-    o.save_places().map_err(failed)?;
-    save_mount_words().map_err(failed)?;
     Ok(o)
 }
 
@@ -505,6 +577,7 @@ impl Opened {
                 if let Err(e) = e {
                     eprintln!("alp-live: file manager: a disk does not open: {e}");
                 }
+                self.failed.push(p.id.clone());
             }
         }
         Ok(())
@@ -519,7 +592,7 @@ impl Opened {
             "report" => mount_report(&at, change).map_err(Err)?,
             "archive" => {
                 if let Err(e) = mount_archive(&at) {
-                    unmount(&at);
+                    unmount(&at, 0);
                     return Err(Err(e));
                 }
             }
@@ -532,6 +605,7 @@ impl Opened {
                     return Err(Err("it is being formatted".into()));
                 }
                 if change {
+                    media::let_look_only_go(part).map_err(Ok)?;
                     if let Some(f) = media::windows_asleep(part) {
                         return Err(Ok(Fail::new("fileman.windows", f.message)));
                     }
@@ -548,6 +622,7 @@ impl Opened {
             folder: name,
             at,
             change,
+            external: p.kind == "external",
         });
         Ok(())
     }
@@ -572,21 +647,31 @@ impl Opened {
             .into_iter()
             .partition(|d| fixed(&d.id) || list.iter().any(|p| p.id == d.id));
         self.disks = stay;
+        self.failed.retain(|id| list.iter().any(|p| p.id == *id));
         let mut changed = !gone.is_empty();
         for d in gone {
-            unmount(&d.at);
+            unmount(&d.at, 0);
             if d.change {
                 lost = true;
                 self.hold = None;
             }
         }
         for p in &list {
-            if p.refused.is_none()
-                && !fixed(&p.id)
-                && !self.disks.iter().any(|d| d.id == p.id)
-                && self.add(p, &parts, false).is_ok()
+            if p.refused.is_some()
+                || fixed(&p.id)
+                || self.failed.contains(&p.id)
+                || self.disks.iter().any(|d| d.id == p.id)
             {
-                changed = true;
+                continue;
+            }
+            match self.add(p, &parts, false) {
+                Ok(()) => changed = true,
+                Err(e) => {
+                    if let Err(e) = e {
+                        eprintln!("alp-live: file manager: a disk does not open: {e}");
+                    }
+                    self.failed.push(p.id.clone());
+                }
             }
         }
         if changed && let Err(e) = self.save_places() {
@@ -598,8 +683,12 @@ impl Opened {
     /// Its program has ended: everything is written out and let go. False:
     /// the disk that was changed may not have everything.
     pub fn close(mut self) -> bool {
-        let _gate = gate();
         self.end()
+    }
+
+    /// The disk that may be changed is one that can be unplugged.
+    pub fn changes_external(&self) -> bool {
+        self.disks.iter().any(|d| d.change && d.external)
     }
 
     fn end(&mut self) -> bool {
@@ -609,7 +698,7 @@ impl Opened {
             let synced = !d.change
                 || !mounted
                 || run("sync", &["--file-system", &d.at.to_string_lossy()]).is_ok();
-            let clean = unmount(&d.at);
+            let clean = unmount(&d.at, TRIES);
             if d.change {
                 good = synced && clean;
                 match self.hold.take() {
@@ -689,6 +778,30 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_archive_takes_only_its_folders() {
+        let line = |at: &str| format!("36 35 98:0 / {DISKS}/{at} ro - ext4 /dev/x rw\n");
+        let info = [
+            "USB\\040STICK",
+            "ALP-Archive\\040(2)/Cameras",
+            "ALP-Archive\\040(2)/Gallery",
+            "ALP-REPORT",
+        ]
+        .map(line)
+        .concat();
+        assert_eq!(
+            archive_in(&info),
+            [Path::new(DISKS).join("ALP-Archive (2)")]
+        );
+        assert!(archive_in("").is_empty());
+    }
+
+    #[test]
+    fn what_a_program_says_stays_out_of_the_log() {
+        let e = run("ls", &["/no/such/HOLIDAY PICTURES"]).unwrap_err();
+        assert!(e.starts_with("ls: ") && !e.contains("HOLIDAY"), "{e}");
+    }
+
+    #[test]
     fn the_secret_folder_and_the_databases_never_show() {
         let names = ["Cameras", ".alp-secret", ".alp-secret.new", "immich"].map(String::from);
         let v = archive_folders(&names);
@@ -754,6 +867,7 @@ mod tests {
             folder: f.into(),
             at: Path::new(DISKS).join(f),
             change,
+            external: true,
         };
         assert_eq!(
             places_file(&[d("My disk", false), d("USB", true)], "look only"),

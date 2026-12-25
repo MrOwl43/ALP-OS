@@ -74,15 +74,26 @@ pub fn rows(v: &Value) -> Vec<Row> {
         .collect()
 }
 
+/// Open, or its disks are still being let go.
 pub fn running(w: &Value) -> bool {
-    w["file_manager"]["state"].as_str() == Some("running")
+    matches!(
+        w["file_manager"]["state"].as_str(),
+        Some("running" | "closing")
+    )
 }
 
-/// The words about how the last one ended, if there is something to say.
-pub fn ended(w: &Value) -> Option<&'static str> {
+/// Its window is closed, and ALP-OS still lets go of the disks.
+pub fn closing(w: &Value) -> bool {
+    w["file_manager"]["state"].as_str() == Some("closing")
+}
+
+/// How the last one ended: kind of note and words, if there is something
+/// to say.
+pub fn ended(w: &Value) -> Option<(&'static str, &'static str)> {
     match w["file_manager"]["ended"].as_str()? {
-        "pulled" => Some("fileman.ended.pulled"),
-        "unwritten" => Some("fileman.ended.unwritten"),
+        "written" => Some(("ok", "fileman.ended.written")),
+        "pulled" => Some(("bad", "fileman.ended.pulled")),
+        "unwritten" => Some(("bad", "fileman.ended.unwritten")),
         _ => None,
     }
 }
@@ -113,7 +124,16 @@ mod tests {
     #[test]
     fn how_it_ended() {
         let w = |e: Value| json!({"file_manager": {"state": "off", "ended": e}});
-        assert_eq!(ended(&w(json!("pulled"))), Some("fileman.ended.pulled"));
+        assert_eq!(
+            ended(&w(json!("pulled"))),
+            Some(("bad", "fileman.ended.pulled"))
+        );
+        assert_eq!(
+            ended(&w(json!("written"))),
+            Some(("ok", "fileman.ended.written"))
+        );
+        let c = json!({"file_manager": {"state": "closing"}});
+        assert!(running(&c) && closing(&c) && !closing(&w(Value::Null)));
         assert_eq!(ended(&w(Value::Null)), None);
         assert!(!running(&w(Value::Null)));
         assert!(running(&json!({"file_manager": {"state": "running"}})));
@@ -131,8 +151,10 @@ mod tests {
         );
         keys.extend(
             [
+                "fileman.ended.written",
                 "fileman.ended.pulled",
                 "fileman.ended.unwritten",
+                "fileman.closing",
                 "fileman.look",
             ]
             .map(Into::into),
@@ -140,6 +162,7 @@ mod tests {
         keys.extend(
             [
                 "running",
+                "busy",
                 "no_password",
                 "gone",
                 "change",

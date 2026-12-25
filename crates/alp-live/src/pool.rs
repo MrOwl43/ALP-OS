@@ -2270,7 +2270,7 @@ pub fn close() -> Result<(), String> {
     // The settings' backup is a file on the pool: none is open from here on.
     let _backup = crate::sysbackup::hold();
     // The file manager may show the archive's folders (ADR 0085).
-    crate::fileman::let_go();
+    let _files = crate::fileman::let_go();
     // The Terminal user's sessions, services and home first (ADR 0047);
     // never a reason for the closing to fail (review S4).
     crate::userhome::hide();

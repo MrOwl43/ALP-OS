@@ -2158,6 +2158,10 @@ impl Live {
     /// changed, and needs the password each time.
     fn file_manager_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let change = body(req)?["change"].as_str().map(str::to_string);
+        // Its folders would come back while something else closes it.
+        if self.archive_busy() {
+            return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
         if change.is_some() {
             if self.require_index
                 && (index::lock_state() == "setup" || index::protection() == "none")

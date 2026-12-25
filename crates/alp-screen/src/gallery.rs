@@ -35,6 +35,8 @@ const RETRY_SECS: u32 = 5;
 /// So often a page whose parts do not load is tried again by itself; then
 /// only when the person asks.
 const BROKEN_TRIES: u32 = 24;
+/// After so long without a broken part the page was well: a new count.
+const BROKEN_APART: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// How long a page may hang (WebKit's own word for it comes after 3 s)
 /// before our page shows.
 const HANG_SECS: u32 = 12;
@@ -219,7 +221,7 @@ impl GalleryUi {
         };
         if let Some(m) = view.user_content_manager() {
             m.register_script_message_handler("alp", None);
-            let (f, broken) = (f.clone(), Cell::new(0));
+            let (f, broken) = (f.clone(), Cell::new((0, std::time::Instant::now())));
             m.connect_script_message_received(Some("alp"), move |_, v| {
                 if !v.is_string() {
                     return;
@@ -230,9 +232,15 @@ impl GalleryUi {
                 }
                 // A part of the page did not load: nearly always the photo
                 // service was not there for a moment (field report 0.3.5).
-                broken.set(broken.get() + 1);
+                let (before, last) = broken.get();
+                let n = if last.elapsed() < BROKEN_APART {
+                    before + 1
+                } else {
+                    1
+                };
+                broken.set((n, std::time::Instant::now()));
                 eprintln!("alp-screen --web gallery: a part of the page did not load");
-                let again = broken.get() <= BROKEN_TRIES;
+                let again = n <= BROKEN_TRIES;
                 let key = if again {
                     "gallery.wait.starting"
                 } else {

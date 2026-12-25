@@ -3017,7 +3017,7 @@ pub fn close() -> Result<(), String> {
 /// go of the disk; or an old archive's bind mount and Btrfs), close an old
 /// archive and detach our loop devices; the disk stays mounted.
 fn release() -> Result<(), String> {
-    crate::fileman::let_go();
+    let _files = crate::fileman::let_go();
     crate::secret::shut()?;
     crate::vault::unmount(Path::new(FILES_MNT))?;
     if is_mounted(POOL_MNT) {

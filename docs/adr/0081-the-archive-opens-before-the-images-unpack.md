@@ -17,6 +17,7 @@ Decisions:
 - `unpack_after_archive`: after setup's password the images wait until no archive is being made or opened. They start
   90 seconds later when nobody opens one ("Later").
 - `restore-has-pictures`, noted before the photo service starts: only what is missing is made again. An archive in a
-  folder keeps the old way.
+  folder keeps the old way. Immich goes by its database, not by the files, so ALP-OS counts them first: when more than one
+  in a hundred is gone, all are made again.
 
 VERIFY on a real computer: the "unpacked in" lines and the time from the password to the gallery.

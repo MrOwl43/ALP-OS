@@ -6,13 +6,18 @@
 # rights would stay. mkosi runs it after the packages are installed;
 # tests/ci/t-fileman-01.sh runs it in the test's own Debian (no BUILDROOT).
 set -euo pipefail
-list=$(dirname "$(realpath "$0")")/drop.list
+# mkosi runs a copy of this script alone, away from its folder.
+here=${SRCDIR:+$SRCDIR/fileman}
+list=${here:-$(dirname "$(realpath "$0")")}/drop.list
 root=${BUILDROOT:-}
 run=()
 [[ -z $root ]] || run=(mkosi-chroot)
 fail() { echo "FAIL: file manager: $*" >&2; exit 1; }
 
-mapfile -t want < <(grep -v '^#' "$list")
+[[ -s $list ]] || fail "$list is not there"
+mapfile -t want < <(grep -vE '^(#|$)' "$list")
+# With no names dpkg would speak of every package there is.
+((${#want[@]})) || fail "$list names no package"
 # shellcheck disable=SC2016 # dpkg-query fills these in
 mapfile -t gone < <("${run[@]}" dpkg-query -W -f '${db:Status-Status} ${Package}\n' "${want[@]}" 2>/dev/null | sed -n 's/^installed //p')
 ((${#gone[@]})) || fail "nothing of drop.list is installed: is nautilus there?"
@@ -26,7 +31,7 @@ keep=$(mktemp -d)
 trap 'rm -rf "$keep"' EXIT
 schemas=usr/share/glib-2.0/schemas
 cp "$root/$schemas"/org.freedesktop.Tracker3.* "$keep/" || fail "the indexer's settings are not where they were"
-"${run[@]}" dpkg --purge --force-depends "${gone[@]}" >/dev/null 2>&1 || fail "the packages do not go"
+out=$("${run[@]}" dpkg --purge --force-depends "${gone[@]}" 2>&1) || { tail -n 20 <<<"$out" >&2; fail "the packages do not go"; }
 cp "$keep"/* "$root/$schemas/"
 "${run[@]}" /usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas --strict "/$schemas" || fail "its settings do not compile"
 grep -qs org.freedesktop.Tracker3.Miner.Files "$root/$schemas/gschemas.compiled" || fail "the indexer's settings are missing"

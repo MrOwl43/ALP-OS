@@ -145,7 +145,7 @@ impl FileManUi {
         self.ctx
             .post_slow("live/file-manager/list", json!({}), move |r| match r {
                 Ok(v) => me.draw(view::rows(&v)),
-                Err(e) => me.note.set(&me.ctx.err_text(&e)),
+                Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
             });
     }
 
@@ -219,7 +219,7 @@ impl FileManUi {
 
     fn busy(&self, on: bool) {
         self.busy.set(on);
-        self.open.set_sensitive(!on);
+        self.open.set_sensitive(!on && !self.running.get());
         self.list.set_sensitive(!on);
         self.spin.set_spinning(on);
     }
@@ -272,7 +272,7 @@ impl FileManUi {
                         *me.changing.borrow_mut() = None;
                         match &from {
                             Some(h) => h.fail(&e),
-                            None => me.note.set(&me.ctx.err_text(&e)),
+                            None => me.note.say("bad", &me.ctx.err_text(&e)),
                         }
                     }
                 }
@@ -290,11 +290,20 @@ impl FileManUi {
     /// The state from alpd.
     pub fn update(self: &Rc<Self>, w: &Value) {
         let now = view::running(w);
-        if self.running.replace(now) && !now {
+        let was = self.running.replace(now);
+        let busy = self.busy.get();
+        self.open.set_sensitive(!now && !busy);
+        self.list.set_sensitive(!now && !busy);
+        self.spin.set_spinning(busy || view::closing(w));
+        if view::closing(w) && self.changing.borrow().is_some() {
+            self.note.say("warn", &self.ctx.t("fileman.closing"));
+        }
+        if was && !now {
             *self.changing.borrow_mut() = None;
             self.set_switches();
-            if let Some(k) = view::ended(w) {
-                self.note.set(&self.ctx.t(k));
+            match view::ended(w) {
+                Some((kind, k)) => self.note.say(kind, &self.ctx.t(k)),
+                None => self.note.set(""),
             }
             if self.shown() {
                 self.read();
