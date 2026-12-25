@@ -246,7 +246,11 @@ pub fn rename(
     // The service first: if it fails, nothing changed, and the next sync
     // does not read the old name back as the family's choice.
     if let Some(rid) = map.people.get(&person) {
-        api.rename_person(rid, &name)?;
+        match api.rename_person(rid, &name) {
+            // Deleted in the app a moment ago: the next sync reads that.
+            Err(e) if e.gone() => {}
+            r => r?,
+        }
     }
     let _ = k.rename(person, &name);
     Ok(())
@@ -282,7 +286,10 @@ pub fn name_group(
         // emptied group goes then.
         p
     } else {
-        api.rename_person(group, &name)?;
+        match api.rename_person(group, &name) {
+            Err(e) if e.gone() => return Err(ReviewError::NoSuchGroup),
+            r => r?,
+        }
         let p = k.new_person(&name);
         map.groups.remove(group);
         map.people.insert(p, group.to_owned());
@@ -493,6 +500,9 @@ mod tests {
         fn people(&mut self) -> Result<Vec<crate::immich::RemotePerson>, ApiError> {
             unreachable!()
         }
+        fn person_name(&mut self, _: &str) -> Result<String, ApiError> {
+            unreachable!()
+        }
         fn create_person(&mut self, _: &str) -> Result<String, ApiError> {
             unreachable!()
         }
@@ -531,7 +541,7 @@ mod tests {
         }
         fn rename_person(&mut self, id: &str, name: &str) -> Result<(), ApiError> {
             if self.1 {
-                return Err(ApiError("down".into()));
+                return Err(ApiError::new("down"));
             }
             self.0.insert(id.to_owned(), name.to_owned());
             Ok(())

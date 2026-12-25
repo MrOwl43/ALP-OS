@@ -51,11 +51,43 @@ pub struct RemoteAsset {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApiError(pub String);
+pub struct ApiError {
+    pub text: String,
+    /// The HTTP status, when the photo service answered at all.
+    pub status: Option<u16>,
+}
+
+impl ApiError {
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            status: None,
+        }
+    }
+
+    /// The thing asked for is not there (any more). Immich says 404, or 400
+    /// ("no access") for a photo in the recycle bin, deleted or locked, and
+    /// for a face or person that is gone. An ordinary event, never a reason
+    /// to stop.
+    #[must_use]
+    pub fn gone(&self) -> bool {
+        matches!(self.status, Some(400 | 404))
+    }
+}
+
+/// `None` when it is gone ([`ApiError::gone`]).
+fn if_there<T>(r: Result<T, ApiError>) -> Result<Option<T>, ApiError> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.gone() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "photo service: {}", self.0)
+        write!(f, "photo service: {}", self.text)
     }
 }
 
@@ -64,7 +96,11 @@ impl std::error::Error for ApiError {}
 /// The parts of Immich's public API this module uses. [`Http`] is the real
 /// one (feature `onnx`); tests use an in-memory fake.
 pub trait Api {
+    /// Only people with a photo that shows in the gallery: not those whose
+    /// photos are all archived or in the recycle bin.
     fn people(&mut self) -> Result<Vec<RemotePerson>, ApiError>;
+    /// One person's name, whether or not a photo of them shows.
+    fn person_name(&mut self, id: &str) -> Result<String, ApiError>;
     fn create_person(&mut self, name: &str) -> Result<String, ApiError>;
     fn delete_person(&mut self, id: &str) -> Result<(), ApiError>;
     fn faces(&mut self, asset: &str) -> Result<Vec<RemoteFace>, ApiError>;
@@ -87,6 +123,23 @@ pub trait Api {
     fn person_asset_count(&mut self, id: &str) -> Result<usize, ApiError>;
     /// Gives a person a new name (`PUT /people/{id}`).
     fn rename_person(&mut self, id: &str, name: &str) -> Result<(), ApiError>;
+}
+
+/// What a run hands out to be saved while it works, so that a restart loses
+/// little. Without this nothing would know what a killed run had made.
+pub trait Keep {
+    /// Progress in the photos ([`CHECKPOINT_EVERY`]).
+    fn photos(&mut self, _: &mut Photos) {}
+    /// Everything: after the family's changes were read, and before the
+    /// photo service is written to.
+    fn all(&mut self, _: &Knowledge, _: &mut Photos, _: &Map) {}
+    /// What was made in the photo service so far. Asked for often: the
+    /// saver decides how often it writes, unless `now`.
+    fn map(&mut self, _: &Map, _now: bool) {}
+    /// Stop soon (face recognition was turned off).
+    fn stop(&self) -> bool {
+        false
+    }
 }
 
 /// Which Immich people and faces ALP created. Saved next to the knowledge
@@ -193,6 +246,11 @@ impl Map {
         Ok(m)
     }
 
+    /// Is this Immich person one ALP made?
+    fn made(&self, remote: &str) -> bool {
+        self.groups.contains_key(remote) || self.alp_person_of(remote).is_some()
+    }
+
     fn alp_person_of(&self, remote: &str) -> Option<PersonId> {
         self.people
             .iter()
@@ -214,6 +272,8 @@ pub struct Report {
     pub photos_done: usize,
     pub analysed: usize,
     pub unreadable: usize,
+    /// Photos the gallery has no preview of (yet): asked again next time.
+    pub no_preview: usize,
     pub family_changes: usize,
     pub created_faces: usize,
     pub moved_faces: usize,
@@ -236,8 +296,17 @@ pub fn pull(
     full: bool,
     r: &mut Report,
 ) -> Result<(), ApiError> {
-    let remote: BTreeMap<String, String> =
+    let mut remote: BTreeMap<String, String> =
         api.people()?.into_iter().map(|p| (p.id, p.name)).collect();
+    // Not listed is not deleted: all their photos may be archived or in the
+    // recycle bin. Forgotten (with every answer) only when really gone.
+    for rid in map.people.values().chain(map.groups.keys()) {
+        if !remote.contains_key(rid)
+            && let Some(name) = if_there(api.person_name(rid))?
+        {
+            remote.insert(rid.clone(), name);
+        }
+    }
     let mut orphans: Vec<FaceId> = Vec::new();
     for (p, rid) in map.people.clone() {
         match remote.get(&rid) {
@@ -287,8 +356,9 @@ pub fn pull(
     }
     // ALP's faces of a person or group the family deleted are ALP's to clean up.
     for f in orphans {
-        if let Some((rf, _)) = map.faces.remove(&f) {
-            api.delete_face(&rf)?;
+        if let Some((rf, _)) = map.faces.get(&f) {
+            if_there(api.delete_face(rf))?;
+            map.faces.remove(&f);
         }
     }
 
@@ -301,7 +371,9 @@ pub fn pull(
         .cloned()
         .collect::<Vec<_>>()
     {
-        let n = api.person_asset_count(&rid)?;
+        let Some(n) = if_there(api.person_asset_count(&rid))? else {
+            continue;
+        };
         if full || map.counts.get(&rid) != Some(&n) {
             changed.insert(rid);
         }
@@ -317,11 +389,12 @@ pub fn pull(
         }
     }
     for (asset, faces) in by_asset {
-        let now: BTreeMap<String, Option<String>> = api
-            .faces(&asset)?
-            .into_iter()
-            .map(|x| (x.id, x.person))
-            .collect();
+        // In the recycle bin or deleted: that says nothing about the faces.
+        let Some(now) = if_there(api.faces(&asset))? else {
+            continue;
+        };
+        let now: BTreeMap<String, Option<String>> =
+            now.into_iter().map(|x| (x.id, x.person)).collect();
         for f in faces {
             let Some((rf, rp)) = map.faces.get(&f).cloned() else {
                 continue;
@@ -380,77 +453,95 @@ impl Limits {
     }
 }
 
+/// The whole list of photos, newest first.
+fn all_assets(api: &mut dyn Api) -> Result<Vec<RemoteAsset>, ApiError> {
+    let mut all = Vec::new();
+    let mut page = Some(1);
+    while let Some(n) = page {
+        let (assets, next) = api.assets(n)?;
+        all.extend(assets.into_iter().filter(|a| is_uuid(&a.id)));
+        page = next;
+    }
+    Ok(all)
+}
+
 /// Step 2: finds faces in photos not analysed yet or changed since, newest
-/// first, within `limits`; `checkpoint` saves progress every
-/// [`CHECKPOINT_EVERY`] photos. Photos the service no longer lists are
-/// forgotten (once the whole list has been read).
+/// first, within `limits`; `keep` saves progress every [`CHECKPOINT_EVERY`]
+/// photos. Photos the service no longer lists are forgotten.
 pub fn analyse_new(
     api: &mut dyn Api,
     analyse: &mut Analyse<'_>,
     photos: &mut Photos,
     limits: Limits,
-    checkpoint: &mut dyn FnMut(&mut Photos),
+    keep: &mut dyn Keep,
     r: &mut Report,
 ) -> Result<(), ApiError> {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut page = Some(1);
-    while let Some(n) = page {
-        let (assets, next) = api.assets(n)?;
-        for a in assets {
-            if !is_uuid(&a.id) {
-                continue;
-            }
-            seen.insert(a.id.clone());
-            if photos.get(&a.id).is_some_and(|p| p.checksum == a.checksum) {
-                r.photos_done += 1;
-                continue;
-            }
-            if limits.reached(r) {
-                r.photos_waiting += 1;
-                continue;
-            }
-            let bytes = api.preview(&a.id)?;
-            let (width, height, obs) = match analyse(&bytes) {
-                Ok(x) => x,
-                Err(_) => {
-                    // Kept as analysed with no faces, so it is not tried on every run.
-                    r.unreadable += 1;
-                    (0, 0, Vec::new())
-                }
-            };
-            let faces = obs
-                .into_iter()
-                .map(|o| StoredFace {
-                    id: photos.new_face_id(),
-                    x: o.detection.x,
-                    y: o.detection.y,
-                    w: o.detection.w,
-                    h: o.detection.h,
-                    score: o.detection.score,
-                    turn: o.quality.turn,
-                    good: o.good,
-                    embedding: family::quantise(&o.embedding),
-                })
-                .collect();
-            photos.put(
-                &a.id,
-                Photo {
-                    checksum: a.checksum,
-                    taken_at: a.taken_at,
-                    width,
-                    height,
-                    faces,
-                },
-            );
-            r.analysed += 1;
-            if r.analysed.is_multiple_of(CHECKPOINT_EVERY) {
-                checkpoint(photos);
-            }
-        }
-        page = next;
+    // The list first, the slow work after it: pages move up when photos are
+    // deleted meanwhile, and photos that still exist would be missed.
+    let assets = all_assets(api)?;
+    let mut seen: BTreeSet<String> = assets.iter().map(|a| a.id.clone()).collect();
+    if photos.iter().any(|(a, _)| !seen.contains(a)) {
+        // Before anything is forgotten, a second look.
+        seen.extend(all_assets(api)?.into_iter().map(|a| a.id));
     }
     r.photos_total = seen.len();
     photos.keep_only(&|a| seen.contains(a));
+    for a in assets {
+        if photos.get(&a.id).is_some_and(|p| p.checksum == a.checksum) {
+            r.photos_done += 1;
+            continue;
+        }
+        if limits.reached(r) || keep.stop() {
+            r.photos_waiting += 1;
+            continue;
+        }
+        let bytes = match api.preview(&a.id) {
+            Ok(b) => b,
+            // This one photo has none (damaged, not made yet, deleted this
+            // moment): the older ones must not wait for it.
+            Err(e) if e.gone() || e.status == Some(500) => {
+                r.no_preview += 1;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let (width, height, obs) = match analyse(&bytes) {
+            Ok(x) => x,
+            Err(_) => {
+                // Kept as analysed with no faces, so it is not tried on every run.
+                r.unreadable += 1;
+                (0, 0, Vec::new())
+            }
+        };
+        let faces = obs
+            .into_iter()
+            .map(|o| StoredFace {
+                id: photos.new_face_id(),
+                x: o.detection.x,
+                y: o.detection.y,
+                w: o.detection.w,
+                h: o.detection.h,
+                score: o.detection.score,
+                turn: o.quality.turn,
+                good: o.good,
+                embedding: family::quantise(&o.embedding),
+            })
+            .collect();
+        photos.put(
+            &a.id,
+            Photo {
+                checksum: a.checksum,
+                taken_at: a.taken_at,
+                width,
+                height,
+                faces,
+            },
+        );
+        r.analysed += 1;
+        if r.analysed.is_multiple_of(CHECKPOINT_EVERY) {
+            keep.photos(photos);
+        }
+    }
     Ok(())
 }
 
@@ -476,14 +567,16 @@ fn bbox(f: &StoredFace, p: &Photo) -> [i64; 4] {
 
 /// Step 3: writes the outcome to Immich: named people, suggested groups (as
 /// unnamed people) and their faces. Hidden people are kept but not shown.
+/// `keep` learns of everything as it is made; `Ok(false)`: stopped early.
 pub fn push(
     api: &mut dyn Api,
     map: &mut Map,
     k: &Knowledge,
     photos: &Photos,
     out: &Outcome,
+    keep: &mut dyn Keep,
     r: &mut Report,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let asset_of = photos.asset_of_faces();
     let mut want: BTreeMap<FaceId, String> = BTreeMap::new();
 
@@ -529,11 +622,17 @@ pub fn push(
         }
         map.groups.insert(rid, faces);
     }
+    // Before the first face is drawn. (A person without a face shows
+    // nowhere, so one made in the moment before a power cut does no harm.)
+    keep.map(map, true);
 
     // Faces no longer wanted where they are.
     for (f, (rf, _)) in map.faces.clone() {
+        if keep.stop() {
+            return Ok(false);
+        }
         if !want.contains_key(&f) {
-            api.delete_face(&rf)?;
+            if_there(api.delete_face(&rf))?;
             map.faces.remove(&f);
             r.deleted_faces += 1;
         }
@@ -541,56 +640,98 @@ pub fn push(
     // Groups that no longer form: their (now empty) Immich person goes.
     for rid in map.groups.keys().cloned().collect::<Vec<_>>() {
         if !kept.contains(&rid) {
-            api.delete_person(&rid)?;
+            if_there(api.delete_person(&rid))?;
             map.groups.remove(&rid);
         }
     }
 
-    // Move or create.
+    // Move, and collect what is new by photo.
     let mut new_on: BTreeMap<String, Vec<FaceId>> = BTreeMap::new();
     for (f, rid) in &want {
-        match map.faces.get(f) {
-            Some((_, rp)) if rp == rid => {}
+        match map.faces.get(f).cloned() {
+            Some((_, rp)) if rp == *rid => {}
             Some((rf, _)) => {
-                api.reassign_face(rf, rid)?;
-                let rf = rf.clone();
-                map.faces.insert(*f, (rf, rid.clone()));
-                r.moved_faces += 1;
+                if keep.stop() {
+                    return Ok(false);
+                }
+                if if_there(api.reassign_face(&rf, rid))?.is_some() {
+                    map.faces.insert(*f, (rf, rid.clone()));
+                    r.moved_faces += 1;
+                } else {
+                    map.faces.remove(f);
+                }
+                keep.map(map, false);
             }
             None => {
-                let Some((asset, photo, face)) = locate(photos, &asset_of, *f) else {
-                    continue;
-                };
-                api.create_face(asset, rid, (photo.width, photo.height), bbox(face, photo))?;
-                new_on.entry(asset.to_owned()).or_default().push(*f);
-                r.created_faces += 1;
+                if let Some((asset, _, _)) = locate(photos, &asset_of, *f) {
+                    new_on.entry(asset.to_owned()).or_default().push(*f);
+                }
             }
         }
     }
-    // POST /faces returns nothing: find the new faces by their boxes.
+    let mut known: BTreeSet<String> = map.faces.values().map(|(rf, _)| rf.clone()).collect();
     for (asset, faces) in new_on {
-        let known: BTreeSet<String> = map.faces.values().map(|(rf, _)| rf.clone()).collect();
-        let remote: Vec<RemoteFace> = api
-            .faces(&asset)?
+        if keep.stop() {
+            return Ok(false);
+        }
+        let mut left: Vec<(FaceId, [i64; 4])> = faces
             .into_iter()
-            .filter(|x| !known.contains(&x.id))
+            .filter_map(|f| {
+                locate(photos, &asset_of, f).map(|(_, photo, face)| (f, bbox(face, photo)))
+            })
             .collect();
-        for f in faces {
-            let Some((_, photo, face)) = locate(photos, &asset_of, f) else {
+        // Drawn already, by a run that was cut off, or before the photo was
+        // in the recycle bin: taken over, never drawn twice.
+        let Some(there) = if_there(api.faces(&asset))? else {
+            continue;
+        };
+        let mut taken = Vec::new();
+        for (f, b) in &left {
+            let Some(m) = there.iter().find(|m| !known.contains(&m.id) && at(m, b)) else {
                 continue;
             };
-            let [x, y, w, h] = bbox(face, photo);
-            let rid = &want[&f];
-            if let Some(m) = remote.iter().find(|m| {
-                m.person.as_deref() == Some(rid.as_str())
-                    && m.x1 == x
-                    && m.y1 == y
-                    && m.x2 == x + w
-                    && m.y2 == y + h
-            }) {
-                map.faces.insert(f, (m.id.clone(), rid.clone()));
+            taken.push(*f);
+            match m.person.as_deref() {
+                Some(p) if !map.made(p) => {
+                    // The family gave it to a person of their own meanwhile.
+                    map.released.insert(*f);
+                    continue;
+                }
+                Some(p) if p == want[f] => {}
+                _ => {
+                    if if_there(api.reassign_face(&m.id, &want[f]))?.is_none() {
+                        continue;
+                    }
+                    r.moved_faces += 1;
+                }
+            }
+            known.insert(m.id.clone());
+            map.faces.insert(*f, (m.id.clone(), want[f].clone()));
+        }
+        left.retain(|(f, _)| !taken.contains(f));
+        if left.is_empty() {
+            keep.map(map, false);
+            continue;
+        }
+        let Some(size) = photos.get(&asset).map(|p| (p.width, p.height)) else {
+            continue;
+        };
+        for (f, b) in &left {
+            if if_there(api.create_face(&asset, &want[f], size, *b))?.is_some() {
+                r.created_faces += 1;
             }
         }
+        // POST /faces returns nothing: find the new faces by their boxes.
+        let there = if_there(api.faces(&asset))?.unwrap_or_default();
+        for (f, b) in &left {
+            if let Some(m) = there.iter().find(|m| {
+                !known.contains(&m.id) && m.person.as_deref() == Some(want[f].as_str()) && at(m, b)
+            }) {
+                known.insert(m.id.clone());
+                map.faces.insert(*f, (m.id.clone(), want[f].clone()));
+            }
+        }
+        keep.map(map, false);
     }
     // Remember the counts after ALP's own writes, so the next run only looks
     // at people the family changed.
@@ -602,10 +743,17 @@ pub fn push(
         .cloned()
         .collect::<Vec<_>>()
     {
-        let n = api.person_asset_count(&rid)?;
-        map.counts.insert(rid, n);
+        if let Some(n) = if_there(api.person_asset_count(&rid))? {
+            map.counts.insert(rid, n);
+        }
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Is this the box ALP draws for a face? The same photo always gives the
+/// same box, to the pixel.
+fn at(m: &RemoteFace, [x, y, w, h]: &[i64; 4]) -> bool {
+    m.x1 == *x && m.y1 == *y && m.x2 == x + w && m.y2 == y + h
 }
 
 /// One run: read the family's changes, analyse new photos within
@@ -626,18 +774,23 @@ pub fn sync_once(
     limits: Limits,
     full: bool,
     organise_now: bool,
-    checkpoint: &mut dyn FnMut(&mut Photos),
+    keep: &mut dyn Keep,
 ) -> Result<Report, ApiError> {
     let mut r = Report::default();
     pull(api, map, k, photos, full, &mut r)?;
-    analyse_new(api, analyse, photos, limits, checkpoint, &mut r)?;
+    keep.all(k, photos, map);
+    analyse_new(api, analyse, photos, limits, keep, &mut r)?;
+    if keep.stop() {
+        return Ok(r);
+    }
     if r.photos_waiting == 0 || r.family_changes > 0 || full || organise_now {
         let faces = photos.faces();
         let out = family::organise(&faces, k, settings);
         drop(faces);
-        push(api, map, k, photos, &out, &mut r)?;
+        // Face numbers must be on the disk before anything points to them.
+        keep.all(k, photos, map);
+        r.organised = push(api, map, k, photos, &out, keep, &mut r)?;
         r.questions = out.questions;
-        r.organised = true;
     }
     Ok(r)
 }
@@ -666,10 +819,10 @@ pub fn delete_person(
             .into_iter()
             .filter(|(_, (_, rp))| *rp == rid)
         {
-            api.delete_face(&rf)?;
+            if_there(api.delete_face(&rf))?;
             map.faces.remove(&f);
         }
-        api.delete_person(&rid)?;
+        if_there(api.delete_person(&rid))?;
         map.people.remove(&person);
     }
     let _ = k.delete_person(person);
@@ -680,10 +833,10 @@ pub fn delete_person(
 }
 
 /// Face recognition turned off: removes every person and face ALP created
-/// in Immich. The caller then erases the three files.
+/// in Immich, whatever of it is still there.
 pub fn remove_everything(api: &mut dyn Api, map: &mut Map) -> Result<(), ApiError> {
     for (f, (rf, _)) in map.faces.clone() {
-        api.delete_face(&rf)?;
+        if_there(api.delete_face(&rf))?;
         map.faces.remove(&f);
     }
     for rid in map
@@ -693,7 +846,7 @@ pub fn remove_everything(api: &mut dyn Api, map: &mut Map) -> Result<(), ApiErro
         .cloned()
         .collect::<Vec<_>>()
     {
-        api.delete_person(&rid)?;
+        if_there(api.delete_person(&rid))?;
     }
     *map = Map::default();
     Ok(())
@@ -738,18 +891,21 @@ mod http {
                 &[format!("x-api-key: {}", self.key)],
                 b.as_deref(),
             )
-            .map_err(|e| ApiError(format!("{method} {path}: {e}")))?;
+            .map_err(|e| ApiError::new(format!("{method} {path}: {e}")))?;
             if (200..300).contains(&r.status) {
                 Ok(r)
             } else {
-                Err(ApiError(format!("{method} {path}: answer {}", r.status)))
+                Err(ApiError {
+                    text: format!("{method} {path}: answer {}", r.status),
+                    status: Some(r.status),
+                })
             }
         }
 
         fn json(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, ApiError> {
             let r = self.call(method, path, body)?;
             r.json()
-                .ok_or_else(|| ApiError(format!("{method} {path}: not JSON")))
+                .ok_or_else(|| ApiError::new(format!("{method} {path}: not JSON")))
         }
     }
 
@@ -757,14 +913,14 @@ mod http {
         v.as_str()
             .filter(|s| is_uuid(s))
             .map(str::to_owned)
-            .ok_or_else(|| ApiError("bad id in answer".into()))
+            .ok_or_else(|| ApiError::new("bad id in answer"))
     }
 
     fn need_uuid(s: &str) -> Result<&str, ApiError> {
         if is_uuid(s) {
             Ok(s)
         } else {
-            Err(ApiError("refusing a malformed id".into()))
+            Err(ApiError::new("refusing a malformed id"))
         }
     }
 
@@ -788,6 +944,11 @@ mod http {
                 }
             }
             Ok(out)
+        }
+
+        fn person_name(&mut self, pid: &str) -> Result<String, ApiError> {
+            let v = self.json("GET", &format!("/people/{}", need_uuid(pid)?), None)?;
+            Ok(v["name"].as_str().unwrap_or("").to_owned())
         }
 
         fn create_person(&mut self, name: &str) -> Result<String, ApiError> {
@@ -896,7 +1057,7 @@ mod http {
             v["assets"]
                 .as_u64()
                 .map(|n| n as usize)
-                .ok_or_else(|| ApiError("statistics without a count".into()))
+                .ok_or_else(|| ApiError::new("statistics without a count"))
         }
 
         fn rename_person(&mut self, pid: &str, name: &str) -> Result<(), ApiError> {
@@ -962,13 +1123,42 @@ mod tests {
         people: BTreeMap<String, String>,
         faces: BTreeMap<String, (String, Option<String>, [i64; 4])>,
         assets: Vec<RemoteAsset>,
+        /// Photos without a preview.
+        bare: BTreeSet<String>,
+        /// Writes until the program is killed.
+        dies_after: Option<usize>,
+        /// Deletes this photo after the first page of the list was read.
+        deletes: Option<String>,
         n: u64,
+    }
+
+    fn gone() -> ApiError {
+        ApiError {
+            text: "answer 400".into(),
+            status: Some(400),
+        }
     }
 
     impl Fake {
         fn uuid(&mut self) -> String {
             self.n += 1;
             format!("00000000-0000-4000-8000-{:012x}", self.n)
+        }
+        /// As Immich 3.3.3: no access to a photo that is deleted or in the
+        /// recycle bin, nor to its faces.
+        fn there(&self, asset: &str) -> Result<(), ApiError> {
+            let there = self.assets.iter().any(|a| a.id == asset);
+            there.then_some(()).ok_or_else(gone)
+        }
+        fn wrote(&mut self) -> Result<(), ApiError> {
+            match &mut self.dies_after {
+                Some(0) => Err(ApiError::new("killed")),
+                Some(n) => {
+                    *n -= 1;
+                    Ok(())
+                }
+                None => Ok(()),
+            }
         }
         fn faces_of(&self, person: &str) -> usize {
             self.faces
@@ -980,22 +1170,32 @@ mod tests {
 
     impl Api for Fake {
         fn people(&mut self) -> Result<Vec<RemotePerson>, ApiError> {
+            // Only people with a face on a photo that shows.
             Ok(self
                 .people
                 .iter()
+                .filter(|(id, _)| {
+                    self.faces
+                        .values()
+                        .any(|(a, p, _)| p.as_ref() == Some(*id) && self.there(a).is_ok())
+                })
                 .map(|(id, name)| RemotePerson {
                     id: id.clone(),
                     name: name.clone(),
                 })
                 .collect())
         }
+        fn person_name(&mut self, id: &str) -> Result<String, ApiError> {
+            self.people.get(id).cloned().ok_or_else(gone)
+        }
         fn create_person(&mut self, name: &str) -> Result<String, ApiError> {
+            self.wrote()?;
             let id = self.uuid();
             self.people.insert(id.clone(), name.to_owned());
             Ok(id)
         }
         fn delete_person(&mut self, id: &str) -> Result<(), ApiError> {
-            self.people.remove(id).ok_or(ApiError("no person".into()))?;
+            self.people.remove(id).ok_or(gone())?;
             for f in self.faces.values_mut() {
                 if f.1.as_deref() == Some(id) {
                     f.1 = None;
@@ -1004,6 +1204,7 @@ mod tests {
             Ok(())
         }
         fn faces(&mut self, asset: &str) -> Result<Vec<RemoteFace>, ApiError> {
+            self.there(asset)?;
             Ok(self
                 .faces
                 .iter()
@@ -1025,32 +1226,36 @@ mod tests {
             _: (u32, u32),
             b: [i64; 4],
         ) -> Result<(), ApiError> {
+            self.wrote()?;
+            self.there(asset)?;
             let id = self.uuid();
             self.faces
                 .insert(id, (asset.to_owned(), Some(person.to_owned()), b));
             Ok(())
         }
         fn reassign_face(&mut self, face: &str, person: &str) -> Result<(), ApiError> {
-            self.faces
-                .get_mut(face)
-                .ok_or(ApiError("no face".into()))?
-                .1 = Some(person.to_owned());
+            self.faces.get_mut(face).ok_or(gone())?.1 = Some(person.to_owned());
             Ok(())
         }
         fn delete_face(&mut self, face: &str) -> Result<(), ApiError> {
-            self.faces
-                .remove(face)
-                .map(|_| ())
-                .ok_or(ApiError("no face".into()))
+            let asset = self.faces.get(face).ok_or_else(gone)?.0.clone();
+            self.there(&asset)?;
+            self.faces.remove(face).map(|_| ()).ok_or(gone())
         }
         fn assets(&mut self, page: u32) -> Result<(Vec<RemoteAsset>, Option<u32>), ApiError> {
             // Two per page, to test paging.
             let start = (page as usize - 1) * 2;
             let items: Vec<RemoteAsset> = self.assets.iter().skip(start).take(2).cloned().collect();
             let next = (start + 2 < self.assets.len()).then_some(page + 1);
+            if let Some(gone) = self.deletes.take() {
+                self.assets.retain(|a| a.id != gone);
+            }
             Ok((items, next))
         }
         fn preview(&mut self, asset: &str) -> Result<Vec<u8>, ApiError> {
+            if self.bare.contains(asset) {
+                return Err(gone());
+            }
             Ok(asset.as_bytes().to_vec())
         }
         fn person_asset_count(&mut self, id: &str) -> Result<usize, ApiError> {
@@ -1063,11 +1268,7 @@ mod tests {
             Ok(assets.len())
         }
         fn rename_person(&mut self, id: &str, name: &str) -> Result<(), ApiError> {
-            name.clone_into(
-                self.people
-                    .get_mut(id)
-                    .ok_or(ApiError("no person".into()))?,
-            );
+            name.clone_into(self.people.get_mut(id).ok_or(gone())?);
             Ok(())
         }
     }
@@ -1112,6 +1313,35 @@ mod tests {
         (api, embs)
     }
 
+    struct Nothing;
+    impl Keep for Nothing {}
+
+    /// Counts the saves of the photos; keeps the last map, as the disk does.
+    #[derive(Default)]
+    struct Disk {
+        photos: usize,
+        map: Map,
+        stop_after: Option<usize>,
+        maps: usize,
+    }
+    impl Keep for Disk {
+        fn photos(&mut self, _: &mut Photos) {
+            self.photos += 1;
+        }
+        fn all(&mut self, _: &Knowledge, _: &mut Photos, m: &Map) {
+            self.map = m.clone();
+        }
+        fn map(&mut self, m: &Map, now: bool) {
+            self.maps += 1;
+            if now {
+                self.map = m.clone();
+            }
+        }
+        fn stop(&self) -> bool {
+            self.stop_after.is_some_and(|n| self.maps >= n)
+        }
+    }
+
     fn run(
         api: &mut Fake,
         embs: &BTreeMap<String, Vec<f32>>,
@@ -1119,6 +1349,17 @@ mod tests {
         k: &mut Knowledge,
         p: &mut Photos,
     ) -> Report {
+        try_run(api, embs, map, k, p, &mut Nothing).unwrap()
+    }
+
+    fn try_run(
+        api: &mut Fake,
+        embs: &BTreeMap<String, Vec<f32>>,
+        map: &mut Map,
+        k: &mut Knowledge,
+        p: &mut Photos,
+        keep: &mut dyn Keep,
+    ) -> Result<Report, ApiError> {
         let mut analyse = |b: &[u8]| -> Result<(u32, u32, Vec<Observation>), String> {
             let id = String::from_utf8(b.to_vec()).unwrap();
             Ok((1440, 1080, vec![obs(embs[&id].clone())]))
@@ -1136,9 +1377,118 @@ mod tests {
             },
             false,
             false,
-            &mut |_| {},
+            keep,
         )
-        .unwrap()
+    }
+
+    /// Analysed, and the group named "Dana" in the app.
+    fn with_dana() -> (Fake, BTreeMap<String, Vec<f32>>, Map, Knowledge, Photos) {
+        let (mut api, embs) = setup();
+        let (mut map, mut k, mut p) = (Map::default(), Knowledge::default(), Photos::default());
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        let gid = map.groups.keys().next().unwrap().clone();
+        api.people.insert(gid, "Dana".into());
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert_eq!(map.people.len(), 1);
+        (api, embs, map, k, p)
+    }
+
+    #[test]
+    fn a_deleted_photo_of_a_known_person_stops_nothing() {
+        let (mut api, embs, mut map, mut k, mut p) = with_dana();
+        let binned = api.assets.remove(0);
+        for _ in 0..2 {
+            let r = run(&mut api, &embs, &mut map, &mut k, &mut p);
+            assert!(r.organised);
+        }
+        assert_eq!((p.len(), map.faces.len()), (5, 5));
+        // Out of the recycle bin again: its face is taken over, not doubled.
+        api.assets.insert(0, binned);
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert_eq!((map.faces.len(), api.faces.len()), (6, 6));
+        // And turning off finishes with a photo in the bin.
+        api.assets.remove(0);
+        remove_everything(&mut api, &mut map).unwrap();
+        assert!(api.people.is_empty());
+        assert_eq!(map, Map::default());
+    }
+
+    #[test]
+    fn a_photo_without_a_preview_is_passed_over_and_asked_again() {
+        let (mut api, embs) = setup();
+        let (mut map, mut k, mut p) = (Map::default(), Knowledge::default(), Photos::default());
+        let first = api.assets[0].id.clone();
+        api.bare.insert(first.clone());
+        let r = run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert_eq!((r.analysed, r.no_preview, r.organised), (5, 1, true));
+        api.bare.clear();
+        let r = run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert_eq!((r.analysed, r.no_preview), (1, 0));
+    }
+
+    #[test]
+    fn a_run_that_is_killed_while_writing_leaves_nothing_double() {
+        for writes in 1..7 {
+            let (mut api, embs) = setup();
+            let (mut map, mut k, mut p) = (Map::default(), Knowledge::default(), Photos::default());
+            api.dies_after = Some(writes);
+            let mut disk = Disk::default();
+            assert!(try_run(&mut api, &embs, &mut map, &mut k, &mut p, &mut disk).is_err());
+            // The next start knows only what was on the disk.
+            api.dies_after = None;
+            let mut map = disk.map;
+            run(&mut api, &embs, &mut map, &mut k, &mut p);
+            assert_eq!((api.people.len(), api.faces.len()), (1, 6), "{writes}");
+            assert_eq!(map.faces.len(), 6);
+            remove_everything(&mut api, &mut map).unwrap();
+            assert!(api.people.is_empty() && api.faces.is_empty());
+        }
+    }
+
+    #[test]
+    fn turned_off_while_writing_it_stops_and_knows_what_it_made() {
+        let (mut api, embs) = setup();
+        let (mut map, mut k, mut p) = (Map::default(), Knowledge::default(), Photos::default());
+        let mut disk = Disk {
+            stop_after: Some(3),
+            ..Disk::default()
+        };
+        let r = try_run(&mut api, &embs, &mut map, &mut k, &mut p, &mut disk).unwrap();
+        assert!(!r.organised);
+        assert_eq!((map.faces.len(), api.faces.len()), (2, 2));
+        remove_everything(&mut api, &mut map).unwrap();
+        assert!(api.people.is_empty() && api.faces.is_empty());
+    }
+
+    #[test]
+    fn a_person_whose_photos_are_all_in_the_bin_is_not_forgotten() {
+        let (mut api, embs, mut map, mut k, mut p) = with_dana();
+        let all = std::mem::take(&mut api.assets);
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert_eq!(k.people.values().next().unwrap().name, "Dana");
+        assert_eq!(map.people.len(), 1);
+        api.assets = all;
+        // Deleted in the app: that is forgotten.
+        let gid = map.people.values().next().unwrap().clone();
+        api.delete_person(&gid).unwrap();
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert!(k.people.is_empty());
+    }
+
+    #[test]
+    fn a_photo_deleted_while_the_list_is_read_drops_no_other() {
+        let (mut api, embs, mut map, mut k, mut p) = with_dana();
+        let ids: BTreeSet<FaceId> = map.faces.keys().copied().collect();
+        api.deletes = Some(api.assets[0].id.clone());
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert_eq!(
+            map.faces.len(),
+            6,
+            "the third photo moved to a page read before"
+        );
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert_eq!(map.faces.len(), 5);
+        assert!(map.faces.keys().all(|f| ids.contains(f)), "no new numbers");
     }
 
     #[test]
@@ -1244,7 +1594,7 @@ mod tests {
     fn only_changed_photos_are_analysed_again_and_progress_is_saved() {
         let (mut api, embs) = setup();
         let (mut map, mut k, mut p) = (Map::default(), Knowledge::default(), Photos::default());
-        let mut saves = 0;
+        let mut saves = Disk::default();
         let mut analyse = |b: &[u8]| -> Result<(u32, u32, Vec<Observation>), String> {
             Ok((
                 1440,
@@ -1267,7 +1617,7 @@ mod tests {
             },
             false,
             false,
-            &mut |_| saves += 1,
+            &mut saves,
         )
         .unwrap();
         assert_eq!((r.analysed, r.photos_total, r.photos_waiting), (4, 6, 2));
@@ -1285,7 +1635,7 @@ mod tests {
             },
             false,
             false,
-            &mut |_| saves += 1,
+            &mut saves,
         )
         .unwrap();
         assert_eq!(
@@ -1307,11 +1657,14 @@ mod tests {
             },
             false,
             false,
-            &mut |_| saves += 1,
+            &mut saves,
         )
         .unwrap();
         assert_eq!((r.analysed, r.photos_done), (1, 5));
-        assert_eq!(saves, 0, "fewer than CHECKPOINT_EVERY photos per run here");
+        assert_eq!(
+            saves.photos, 0,
+            "fewer than CHECKPOINT_EVERY photos per run here"
+        );
     }
 
     #[test]

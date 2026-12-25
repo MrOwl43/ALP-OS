@@ -286,16 +286,19 @@ struct State {
     m: immich::Map,
 }
 
+fn load_map() -> Result<immich::Map, String> {
+    match fs::read_to_string(at("immich.txt")) {
+        Ok(t) => immich::Map::decode(&t).map_err(|e| format!("immich.txt: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(immich::Map::default()),
+        Err(e) => Err(format!("immich.txt: {e}")),
+    }
+}
+
 fn load_state() -> Result<State, String> {
-    let m = match fs::read_to_string(at("immich.txt")) {
-        Ok(t) => immich::Map::decode(&t).map_err(|e| e.to_string())?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => immich::Map::default(),
-        Err(e) => return Err(format!("immich.txt: {e}")),
-    };
     Ok(State {
         k: store::load(&at("knowledge.txt")).map_err(|e| e.to_string())?,
         p: photos::load(&at("photos.log")).map_err(|e| e.to_string())?,
-        m,
+        m: load_map()?,
     })
 }
 
@@ -338,6 +341,44 @@ fn mark_answered() -> Result<(), String> {
     Ok(())
 }
 
+/// How often the map is written while a run writes to the photo service.
+const MAP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Saves a run's progress into the face folder.
+struct Progress {
+    map_at: std::time::Instant,
+}
+
+fn told<E: std::fmt::Display>(r: Result<(), E>) {
+    if let Err(e) = r {
+        eprintln!("alp-faces: progress not saved: {e}");
+    }
+}
+
+impl immich::Keep for Progress {
+    fn photos(&mut self, p: &mut photos::Photos) {
+        told(photos::flush(&at("photos.log"), p));
+    }
+
+    fn all(&mut self, k: &alp_faces::family::Knowledge, p: &mut photos::Photos, m: &immich::Map) {
+        told(store::save(&at("knowledge.txt"), k));
+        self.photos(p);
+        self.map(m, true);
+    }
+
+    fn map(&mut self, m: &immich::Map, now: bool) {
+        if now || self.map_at.elapsed() >= MAP_EVERY {
+            told(save_map(m));
+            self.map_at = std::time::Instant::now();
+        }
+    }
+
+    /// `off` takes the mark away first, then waits for this run.
+    fn stop(&self) -> bool {
+        !enabled()
+    }
+}
+
 fn save_state(s: &mut State) -> Result<(), String> {
     store::save(&at("knowledge.txt"), &s.k).map_err(|e| e.to_string())?;
     photos::flush(&at("photos.log"), &mut s.p).map_err(|e| e.to_string())?;
@@ -373,15 +414,29 @@ fn turn_off() -> Result<(), String> {
     // running sync finishes its part before the lock is free.
     let _ = fs::remove_file(at("enabled"));
     let _l = lock()?;
-    let mut s = load_state()?;
-    if !s.m.faces.is_empty() || !s.m.people.is_empty() || !s.m.groups.is_empty() {
-        let r = immich::remove_everything(&mut api()?, &mut s.m);
-        // Keep the map of whatever is still left in the photo service, so
-        // `off` can be run again to finish.
-        save_map(&s.m)?;
-        r.map_err(|e| format!("{e} (run `alp-faces off` again)"))?;
-    }
+    // First what was learned about the family: it goes whatever the photo
+    // service says. The map stays until everything made there is gone too.
     store::erase(&at("knowledge.txt")).map_err(|e| e.to_string())?;
+    erase_files(false)?;
+    match load_map() {
+        Ok(mut m) if m != immich::Map::default() => {
+            let r = immich::remove_everything(&mut api()?, &mut m);
+            // What is still left, so `off` can be run again to finish.
+            save_map(&m)?;
+            r.map_err(|e| format!("{e} (run `alp-faces off` again)"))?;
+        }
+        Ok(_) => {}
+        // Nothing can be found with it any more, today or later.
+        Err(e) => eprintln!("alp-faces: {e}; people made in the gallery may stay there"),
+    }
+    erase_files(true)?;
+    println!("face recognition is off; face data erased");
+    Ok(())
+}
+
+/// Removes the face files and any half-written copy of them; the map of what
+/// was made in the photo service only `with_map`.
+fn erase_files(with_map: bool) -> Result<(), String> {
     // The face files and any half-written copy of them.
     for e in fs::read_dir(dir())
         .map_err(|e| format!("{}: {e}", dir().display()))?
@@ -390,10 +445,10 @@ fn turn_off() -> Result<(), String> {
         let name = e.file_name();
         let name = name.to_string_lossy();
         if name.ends_with(".tmp")
+            || (with_map && name == "immich.txt")
             || [
                 "photos.log",
                 "photos.bin",
-                "immich.txt",
                 "last-full",
                 "questions.txt",
                 "answered",
@@ -404,7 +459,6 @@ fn turn_off() -> Result<(), String> {
             fs::remove_file(e.path()).map_err(|err| format!("{}: {err}", e.path().display()))?;
         }
     }
-    println!("face recognition is off; face data erased");
     Ok(())
 }
 
@@ -438,16 +492,20 @@ fn sync(a: &Args) -> Result<(), String> {
     for (p, _) in apply_pending(&mut s, &mut qs, Some(&mut api), before) {
         inbox_add(&p)?;
     }
+    // On the disk before the long part: they were taken out of the inbox.
+    if answered {
+        save_state(&mut s)?;
+        save_text("questions.txt", &review::encode_questions(&qs))?;
+        mark_answered()?;
+    }
     let mut analyse = |bytes: &[u8]| -> Result<(u32, u32, Vec<model::Observation>), String> {
         let img = image::decode_jpeg(bytes)?;
         let obs = model::analyse(&mut m.det, &mut m.emb, &img, &QualityLimits::default())
             .map_err(|e| e.to_string())?;
         Ok((img.width as u32, img.height as u32, obs))
     };
-    let mut checkpoint = |p: &mut photos::Photos| {
-        if let Err(e) = photos::flush(&at("photos.log"), p) {
-            eprintln!("alp-faces: progress not saved: {e}");
-        }
+    let mut progress = Progress {
+        map_at: std::time::Instant::now(),
     };
     let limits = immich::Limits {
         photos: a.limit,
@@ -468,7 +526,7 @@ fn sync(a: &Args) -> Result<(), String> {
         limits,
         full,
         answered,
-        &mut checkpoint,
+        &mut progress,
     );
     if let Ok(r) = &result
         && r.organised
@@ -502,7 +560,7 @@ fn sync(a: &Args) -> Result<(), String> {
         "{}",
         json!({"photos_total": r.photos_total, "photos_done": r.photos_done,
                "photos_waiting": r.photos_waiting, "organised": r.organised, "analysed": r.analysed,
-               "unreadable": r.unreadable, "family_changes": r.family_changes,
+               "unreadable": r.unreadable, "no_preview": r.no_preview, "family_changes": r.family_changes,
                "created_faces": r.created_faces, "moved_faces": r.moved_faces, "deleted_faces": r.deleted_faces})
     );
     Ok(())

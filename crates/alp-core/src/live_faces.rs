@@ -268,9 +268,9 @@ impl Faces {
             // (`work::UNITS`, alp-faces-sync.service).
             let w = work::begin(Kind::FacesOff);
             systemctl(&["stop", TIMER]);
-            // A running sync stops at once (it saves every 25 photos and
-            // writes atomically; off erases the files anyway).
-            systemctl(&["stop", SERVICE]);
+            // A running sync is not killed: `off` takes the "enabled" mark
+            // away first, the run stops by itself and writes down what it
+            // made in the gallery, and only then `off` removes that.
             // Waits for a place: an answer that runs now ends first.
             let slot = loop {
                 if let Some(s) = Slot::take(&runs) {
