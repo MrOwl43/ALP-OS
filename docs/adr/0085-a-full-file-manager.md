@@ -31,7 +31,7 @@ the image's snapshot), the file manager Ubuntu has. Nothing of our own is writte
 
 T-FILEMAN-01 drives the image's packages, the real alpd, unit, cage and Files with keys, on real file systems in files:
 look, copy, new folder, rename, delete, the lock, closing, a disk pulled out (also the one being changed), alpd ending, and
-what the program can reach. Processor time in two seconds: under 0.5 ms doing nothing, about 5 ms for one key; more than
+what the program can reach. Processor time in two seconds: under 0.5 ms doing nothing, about 10 ms for one key; more than
 2.5 ms counts as use.
 
 Not checked: a real disk pulled out while a copy runs, and large disks.
