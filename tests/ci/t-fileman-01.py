@@ -255,12 +255,15 @@ if not wait(lambda: api("state")[0] == 200, 60):
     sys.exit("FAIL: alpd does not answer: " + P("/out/alpd.log").read_text()[-3000:])
 s, _ = api("file-manager/list", {})
 check("nobody lists the disks without a sign-in", s == 401, s)
-api("console/signin", {"password": PW})
+s, v = api("console/signin", {"password": PW})
+check("the password signs in", s == 200, (s, v))
 _, st = api("state")
 check("the screen offers it", "file_manager" in st["features"])
 
 # --- what it lists.
 _, v = api("file-manager/list", {})
+if "places" not in v:
+    sys.exit(f"FAIL: no list: {v}\n" + P("/out/alpd.log").read_text()[-3000:])
 by = {p["name"] or p["fs"]: p for p in v["places"]}
 print("places:", json.dumps(v))
 check("every disk has its line", set(by) == {"ALP-REPORT", "ALP-Archive", "Windows", "BitLocker", "USB STICK", "linux"}, set(by))
