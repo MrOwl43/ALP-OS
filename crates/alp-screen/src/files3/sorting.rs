@@ -336,13 +336,9 @@ impl FilesUi {
             b.info.add_css_class("warn");
         } else {
             b.info.remove_css_class("warn");
-            b.info_words.set_label(&t.t(if other {
-                "files3.other.none"
-            } else {
-                "files3.phone.info"
-            }));
+            b.info_words.set_label(&t.t("files3.other.none"));
         }
-        b.info.set_visible(on && top && s.reading.is_none());
+        b.info.set_visible(other && top && s.reading.is_none());
         // The bar takes the place of the line and the note under the files,
         // so that the photos keep theirs.
         self.status_row.set_visible(!on);

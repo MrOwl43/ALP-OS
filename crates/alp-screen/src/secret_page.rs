@@ -36,6 +36,9 @@ pub struct SecretUi {
     title: gtk4::Label,
     lead: gtk4::Label,
     note: Rc<style::Note>,
+    /// The loading screen while the folder is made: it stands in for the
+    /// whole form and its buttons (owner 2026-12-25).
+    wait: gtk4::Box,
     view: RefCell<SecretView>,
     show: Cell<Show>,
     /// What to show when the page comes up; else what fits the state.
@@ -111,6 +114,15 @@ impl SecretUi {
         let title = style::text(&ctx.t("secret.title"), &["title-1"], true);
         let lead = style::text(&ctx.t("secret.lead"), &["lead"], true);
         let note = Rc::new(style::Note::new("bad", ""));
+        let wait = col(18);
+        wait.set_visible(false);
+        wait.append(&style::text(&ctx.t("secret.making"), &["title-2"], true));
+        wait.append(
+            &gtk4::Spinner::builder()
+                .spinning(true)
+                .height_request(style::px(48))
+                .build(),
+        );
         let page = col(0);
         page.append(&style::panel_pinned(
             &[
@@ -119,6 +131,7 @@ impl SecretUi {
                 title.upcast_ref(),
                 lead.upcast_ref(),
                 note.root.upcast_ref(),
+                wait.upcast_ref(),
                 list.upcast_ref(),
             ],
             foot.upcast_ref(),
@@ -132,6 +145,7 @@ impl SecretUi {
             title,
             lead,
             note,
+            wait,
             view: RefCell::default(),
             show: Cell::new(Show::State),
             coming: Cell::new(None),
@@ -144,7 +158,9 @@ impl SecretUi {
         // Also when Settings brings it up.
         let w = Rc::downgrade(&me);
         page.connect_map(move |_| {
-            if let Some(me) = w.upgrade() {
+            if let Some(me) = w.upgrade()
+                && !me.wait.get_visible()
+            {
                 me.show.set(me.coming.take().unwrap_or(Show::State));
                 me.draw(true);
             }
@@ -189,6 +205,19 @@ impl SecretUi {
 
     fn visible(&self) -> bool {
         self.ctx.stack.visible_child_name().as_deref() == Some(PAGE)
+    }
+
+    /// The loading screen instead of the form, or the form again.
+    fn waiting(&self, on: bool) {
+        self.wait.set_visible(on);
+        for w in [
+            self.title.upcast_ref::<gtk4::Widget>(),
+            self.lead.upcast_ref(),
+            self.list.upcast_ref(),
+            self.foot.upcast_ref(),
+        ] {
+            w.set_visible(!on);
+        }
     }
 
     fn go(self: &Rc<Self>, s: Show) {
@@ -281,7 +310,9 @@ impl SecretUi {
     ) {
         let me = self.clone();
         self.busy.set(true);
-        self.ctx.post(path, body, move |r| {
+        // Deriving the key takes seconds, and a disk that is busy with the
+        // gallery can take minutes to have it safely.
+        self.ctx.post_slow(path, body, move |r| {
             me.busy.set(false);
             me.ctx.refresh();
             match r {
@@ -314,29 +345,42 @@ impl SecretUi {
             self.list
                 .append(&style::text(&t.t("secret.clearing"), &["dim-label"], false));
         }
-        self.list
-            .append(&style::text(&t.t("secret.first"), &["title-3"], false));
-        self.list
-            .append(&style::text(&t.t("secret.first.sub"), &[], false));
         let label = t.fill("secret.password.new", &[("n", &v.min_password.to_string())]);
         let new = password(&label);
         self.list.append(&style::field(&label, &new));
         let twice = self.field("secret.password.again");
+        // The one thing to know before: a blue mark, a closed lock, the tick.
+        let words = style::text(&t.t("secret.understood"), &[], false);
         let tick = gtk4::CheckButton::builder()
-            .label(t.t("secret.understood"))
+            .child(&words)
+            .valign(gtk4::Align::Center)
             .build();
-        self.list.append(&tick);
-        let know = [
+        let row = gtk4::Box::builder().spacing(style::px(10)).build();
+        for icon in ["alp:important", "alp:lockC"] {
+            row.append(&style::glyph(icon, Tone::Blue, 24));
+        }
+        row.append(&tick);
+        self.list.append(&row);
+        // All else is there for who wants it, folded.
+        let know = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(8))
+            .margin_top(style::px(8))
+            .build();
+        for k in [
             "secret.know.seen",
             traces_key(v.encrypted),
             "secret.know.kinds",
             "secret.know.root",
-        ];
-        self.list
-            .append(&style::text(&t.t("secret.know"), &["title-3"], false));
-        for k in know {
-            self.list.append(&style::text(&t.t(k), &[], false));
+        ] {
+            know.append(&style::text(&t.t(k), &["dim-label"], false));
         }
+        self.list.append(
+            &gtk4::Expander::builder()
+                .label(t.t("secret.know"))
+                .child(&know)
+                .build(),
+        );
         let go = button(&t.t("secret.make"), true);
         self.foot.append(&go);
 
@@ -365,14 +409,17 @@ impl SecretUi {
             let pw = take(&new);
             let _ = take(&twice2);
             go.set_sensitive(false);
-            me.note.say("", &me.ctx.t("secret.making"));
+            me.note.set("");
+            me.waiting(true);
             let (me2, go) = (me.clone(), go.clone());
             me.send(
                 "live/secret/create",
                 json!({"password": pw.as_str()}),
                 move |r| {
+                    me2.waiting(false);
                     go.set_sensitive(true);
-                    if r.is_ok() {
+                    // Whoever went to another page meanwhile stays there.
+                    if r.is_ok() && me2.visible() {
                         (me2.on_open)();
                     }
                 },

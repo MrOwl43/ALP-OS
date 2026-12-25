@@ -739,7 +739,7 @@ impl AdvancedUi {
         let me = self.clone();
         let sure = move |pw: Zeroizing<String>| {
             let me = me.clone();
-            me.ctx.clone().post(
+            me.ctx.clone().post_slow(
                 "live/secret/delete/confirm",
                 json!({"password": pw.as_str()}),
                 move |r| match r {
@@ -774,7 +774,7 @@ impl AdvancedUi {
                 on_cancel: Rc::new(move || c1.back_to("advanced")),
                 on_confirm: Rc::new(move |h| {
                     let c = c2.clone();
-                    c2.post(
+                    c2.post_slow(
                         "live/secret/delete",
                         json!({"confirm": confirm}),
                         move |r| match r {

@@ -98,6 +98,7 @@ health
 help
 home
 idle
+important
 importf
 info
 install

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A banner shown on the lock screen when important changes occur.
+//! Important changes on this archive, told until the person closes them: in
+//! Home's status window, and on the lock page in a window of its own at the
+//! left. Neither moves the tiles (owner 2026-12-25, ADR 0082).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -25,15 +27,9 @@ impl LockAlert {
         // Root container.
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(12))
-            .margin_start(style::px(12))
-            .margin_end(style::px(12))
-            .margin_top(style::px(12))
-            .margin_bottom(style::px(12))
+            .spacing(style::px(6))
+            .css_classes(["status-ask"])
             .build();
-
-        root.add_css_class("card");
-        root.add_css_class("lock-alert");
         root.set_visible(false);
 
         // Header with warning icon and title.
@@ -48,7 +44,9 @@ impl LockAlert {
 
         let title = gtk4::Label::new(Some(&ctx.t("msg.lock.title")));
         title.add_css_class("heading");
-        title.set_halign(gtk4::Align::Start);
+        title.set_xalign(0.0);
+        title.set_wrap(true);
+        title.set_max_width_chars(12);
         header.append(&title);
 
         root.append(&header);
@@ -67,6 +65,23 @@ impl LockAlert {
             rows,
             shown: RefCell::default(),
         })
+    }
+
+    /// The window of the lock page: over the page, so nothing makes room.
+    pub fn on_lock(&self, over: &gtk4::Overlay) {
+        for c in ["status-win", "lock-alert"] {
+            self.root.add_css_class(c);
+        }
+        self.root.set_halign(gtk4::Align::Start);
+        self.root.set_valign(gtk4::Align::Start);
+        self.root.set_width_request(style::px(168));
+        for set in [
+            gtk4::Box::set_margin_start as fn(&gtk4::Box, i32),
+            gtk4::Box::set_margin_top,
+        ] {
+            set(&self.root, style::px(8));
+        }
+        over.add_overlay(&self.root);
     }
 
     /// Return the root widget.
@@ -90,7 +105,7 @@ impl LockAlert {
 
         for m in alerts {
             let hbox = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Horizontal)
+                .orientation(gtk4::Orientation::Vertical)
                 .spacing(style::px(6))
                 .build();
 
@@ -99,6 +114,7 @@ impl LockAlert {
             label.set_hexpand(true);
             label.set_wrap(true);
             label.set_xalign(0.0);
+            label.set_max_width_chars(14);
             hbox.append(&label);
 
             // Close button if the user is signed in.

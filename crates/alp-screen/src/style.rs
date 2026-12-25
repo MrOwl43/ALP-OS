@@ -898,6 +898,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
    Columns (demo 0.35 fpanel, fcrumb, fpane, fcols) */
 .files-panel { background-color: mix(@a_surf, white, 0.12); border: 1px solid alpha(@a_txt, 0.14); border-radius: 16px;
   padding: 10px 14px 8px 14px; box-shadow: 0 4px 16px alpha(black, 0.4); }
+.alp .files-size scale { padding: 0 6px; min-height: 0; }
 .files-crumbs { background-color: @a_surf; border: 1px solid alpha(@a_txt, 0.14); border-radius: 12px; padding: 3px 10px; }
 .files-pane-box { background-color: @a_surf; border-radius: 12px; }
 .files-pane-box.in-cols { border-radius: 0; background-color: @a_surf2; }
@@ -918,6 +919,9 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp .files-col > row:hover { background-color: @a_surf2; }
 .alp .files-col > row:selected { background-color: #3584e4; color: #ffffff; }
 .alp .files-col.up > row:selected { background-color: alpha(#3584e4, 0.35); color: @a_txt; }
+/* The column the arrow keys are in, as in the Finder. */
+.alp .files-col.up:focus-within > row:selected, .alp .files-col.up:focus-within > row:selected .files-ch { background-color: #3584e4; color: #ffffff; }
+.alp .files-keys:focus:focus-visible { outline: none; box-shadow: none; }
 .files-col .files-th { border-radius: 4px; box-shadow: none; background-color: @a_surf2; }
 .alp .files-ch { color: @a_sub; }
 .alp .files-col > row:selected .files-ch { color: #ffffff; }
@@ -1107,6 +1111,11 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
   background-color: alpha(@a_txt, 0.14); color: @a_txt; }
 .alp button.status-item { padding: 6px 4px; border-radius: 8px; background: none; min-height: 0; }
 .alp button.status-item:hover { background-color: alpha(@a_txt, 0.1); }
+.status-ask { padding: 8px; border-radius: 10px; background-color: alpha(@a_txt, 0.08); }
+.status-ask .status-ask-title { font-weight: 700; }
+.status-ask .status-sub { font-size: 0.95em; color: @a_sub; }
+.alp .status-ask button { padding: 4px 8px; min-height: 26px; border-radius: 8px; }
+.status-win.lock-alert { padding: 12px; }
 .status-item .status-sub { font-size: 0.9em; opacity: 0.85; color: @a_sub; font-weight: 400; }
 .status-item .status-bell { color: #f5c211; }
 .status-running { padding-bottom: 8px; border-bottom: 1px solid alpha(@a_txt, 0.14); }

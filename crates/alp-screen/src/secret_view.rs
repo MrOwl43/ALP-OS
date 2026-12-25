@@ -85,7 +85,7 @@ pub fn secret_view(state: &Value) -> SecretView {
             Some("creating" | "opening" | "deleting") => Phase::Working,
             _ => Phase::None,
         },
-        min_password: usize::try_from(n(&s["min_password"])).unwrap_or(0).max(12),
+        min_password: usize::try_from(n(&s["min_password"])).unwrap_or(0).max(9),
         moving: match m["phase"].as_str() {
             Some("running") => Some(Moving::Running {
                 files: n(&m["files"]),
@@ -182,7 +182,6 @@ impl SecretView {
 pub const KEYS: &[&str] = &[
     "secret.title",
     "secret.lead",
-    "secret.first",
     "secret.first.sub",
     "secret.password.own",
     "secret.password.new",
@@ -277,7 +276,7 @@ mod tests {
         assert_eq!(secret_view(&json!({})).phase, Phase::None);
         let v = secret_view(&json!({
             "archive": {"encrypted": true, "state": "open"},
-            "secret": {"phase": "open", "min_password": 12,
+            "secret": {"phase": "open", "min_password": 9,
                 "move": {"phase": "running", "files": 3, "all_files": 9, "returned": 2}}
         }));
         assert_eq!((v.phase, v.returned), (Phase::Open, 2));
@@ -304,14 +303,14 @@ mod tests {
     #[test]
     fn a_form_goes_only_when_it_is_whole() {
         let v = SecretView {
-            min_password: 12,
+            min_password: 9,
             ..SecretView::default()
         };
         let mut f = Form::default();
         assert_eq!(v.needs(&f), Some("secret.need.password"));
-        f.letters = 4;
+        f.letters = 8;
         assert_eq!(v.needs(&f), Some("secret.need.longer"));
-        f.letters = 12;
+        f.letters = 9;
         assert_eq!(v.needs(&f), Some("secret.need.same"));
         f.same = true;
         assert_eq!(v.needs(&f), Some("secret.need.understood"));

@@ -121,6 +121,7 @@ pub const PACK: &[&str] = &[
     "help",
     "home",
     "idle",
+    "important",
     "importf",
     "info",
     "install",

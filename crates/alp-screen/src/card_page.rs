@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The graphics card on the screen (ADR 0060): one row on Home (the note
-//! "A graphics card was found", as the reminders there), and a group in
+//! The graphics card on the screen (ADR 0060): one note in Home's status
+//! window ("A graphics card was found", as the reminders there), and a group in
 //! Settings > Advanced (as Drivers, ADR 0042). What they say is decided in
 //! [`alp_screen::card_view`]; the install page is the driver warning with
 //! the slide. All parts are the demo's.
@@ -14,6 +14,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::{Value, json};
 
+use super::{ask, ask_button};
 use crate::dialogs::{self, Confirm, Ctx, Danger};
 use crate::pages::{confirm, power_off, row};
 use crate::style::{self, Tone};
@@ -115,18 +116,17 @@ fn press(icon: &str, words: &str, classes: &[&str]) -> gtk4::Button {
     b
 }
 
-/// The card's row on Home.
+/// The card's note in Home's status window.
 pub struct CardNote {
-    pub list: gtk4::ListBox,
+    pub list: gtk4::Box,
     ctx: Ctx,
     shown: RefCell<Option<(Home, Card)>>,
 }
 
 impl CardNote {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
-        let list = gtk4::ListBox::builder()
-            .selection_mode(gtk4::SelectionMode::None)
-            .css_classes(["boxed-list"])
+        let list = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
             .visible(false)
             .build();
         list.update_property(&[gtk4::accessible::Property::Label(&ctx.t("card3.title"))]);
@@ -174,7 +174,7 @@ impl CardNote {
         } else {
             Tone::Blue
         };
-        let r = row(&ctx.t(title), &sub, "dialog-information-symbolic", tone);
+        let r = ask(&ctx.t(title), &sub, "dialog-information-symbolic", tone);
         let c = ctx.clone();
         match home {
             Home::Found => {
@@ -183,41 +183,29 @@ impl CardNote {
                 } else {
                     "card3.setup"
                 };
-                let b = press(
-                    "folder-download-symbolic",
-                    &ctx.t(words),
-                    &["suggested-action"],
-                );
+                let b = ask_button(&ctx.t(words), true);
                 let card = card.clone();
                 b.connect_clicked(move |b| install(&c, b, &card, From::Home));
-                r.add_suffix(&b);
-                let no = press("window-close-symbolic", &ctx.t("card3.notnow"), &["flat"]);
+                r.append(&b);
+                let no = ask_button(&ctx.t("card3.notnow"), false);
                 let c = ctx.clone();
                 no.connect_clicked(move |b| send(&c, b, "live/gpu/not-now", json!({})));
-                r.add_suffix(&no);
+                r.append(&no);
             }
             Home::Restart => {
-                let b = press(
-                    "system-reboot-symbolic",
-                    &ctx.t("card3.restart"),
-                    &["suggested-action"],
-                );
+                let b = ask_button(&ctx.t("card3.restart"), true);
                 b.connect_clicked(move |b| restart(&c, b));
-                r.add_suffix(&b);
+                r.append(&b);
             }
             Home::Picture => {
-                let b = press(
-                    "object-select-symbolic",
-                    &ctx.t("card3.home.picture.yes"),
-                    &["suggested-action"],
-                );
+                let b = ask_button(&ctx.t("card3.home.picture.yes"), true);
                 b.connect_clicked(move |b| send(&c, b, "live/gpu/picture-ok", json!({})));
-                r.add_suffix(&b);
+                r.append(&b);
             }
             Home::Broken => {
-                let b = press("go-next-symbolic", &ctx.t("card3.home.open"), &[]);
+                let b = ask_button(&ctx.t("card3.home.open"), false);
                 b.connect_clicked(move |_| back(&c, From::Settings));
-                r.add_suffix(&b);
+                r.append(&b);
             }
         }
         self.list.append(&r);

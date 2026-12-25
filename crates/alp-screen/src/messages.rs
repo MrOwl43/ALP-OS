@@ -7,8 +7,8 @@
 //!   technical text) and, when alpd offers it, "Save report to USB".
 //!   The text of a message comes from the error catalog (the state's own
 //!   words, or alpd's sentence for a key), never made up here.
-//! - Reminders: a step that was skipped in setup stays on home with a
-//!   button that takes the person to the right place in Settings.
+//! - Reminders: a step that was skipped in setup stays in Home's status
+//!   window with a button that takes the person to the right place in Settings.
 
 /// The graphics card's rows, on Home and in Settings.
 #[path = "card_page.rs"]
@@ -404,12 +404,56 @@ impl MessagesUi {
     }
 }
 
-/// Skipped setup steps on home, each with a button ("Set up"). A notice
-/// that only informs also has an X that hides it for good (kept by alpd in
-/// `prefs.home_hide`); a problem's notice has none.
+/// One thing asked of the person, in the status window: words with a mark,
+/// and its buttons below (the window is narrow).
+pub(crate) fn ask(title: &str, sub: &str, icon: &str, tone: Tone) -> gtk4::Box {
+    let words = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(2))
+        .hexpand(true)
+        .build();
+    for (s, class, wide) in [(title, "status-ask-title", 11), (sub, "status-sub", 12)] {
+        if s.is_empty() {
+            continue;
+        }
+        let l = style::text(s, &[class], false);
+        l.set_max_width_chars(wide);
+        words.append(&l);
+    }
+    let head = gtk4::Box::builder().spacing(style::px(6)).build();
+    let mark = style::glyph(icon, tone, 18);
+    mark.set_valign(gtk4::Align::Start);
+    head.append(&mark);
+    head.append(&words);
+    let root = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(style::px(6))
+        .css_classes(["status-ask"])
+        .build();
+    root.append(&head);
+    root
+}
+
+/// A button of [`ask`]: as wide as the window.
+pub(crate) fn ask_button(words: &str, main: bool) -> gtk4::Button {
+    let b = gtk4::Button::builder().label(words).build();
+    if main {
+        b.add_css_class("suggested-action");
+    }
+    if let Some(l) = b.child().and_downcast::<gtk4::Label>() {
+        l.set_wrap(true);
+        l.set_justify(gtk4::Justification::Center);
+    }
+    b
+}
+
+/// Skipped setup steps, each with a button ("Set up"), in the status window:
+/// nothing on Home may move its tiles (owner 2026-12-25, ADR 0082). A notice
+/// that only informs also has "Hide", which hides it for good (kept by alpd
+/// in `prefs.home_hide`); a problem's notice has none.
 pub struct Reminders {
     pub root: gtk4::Box,
-    list: gtk4::ListBox,
+    list: gtk4::Box,
     ctx: Ctx,
     shown: RefCell<Vec<&'static str>>,
     /// `prefs.home_hide` from the last state.
@@ -420,29 +464,19 @@ pub struct Reminders {
 
 impl Reminders {
     pub fn new(ctx: &Ctx) -> Rc<Self> {
-        let list = gtk4::ListBox::builder()
-            .selection_mode(gtk4::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .build();
-        let root = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .visible(false)
-            .build();
+        let column = || {
+            gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(8))
+                .build()
+        };
+        let list = column();
+        list.update_property(&[gtk4::accessible::Property::Label(&ctx.t("errs.needs"))]);
+        let root = column();
+        root.set_visible(false);
         let card = card_page::CardNote::new(ctx);
-        let both = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(12))
-            .build();
-        both.append(&card.list);
-        both.append(&list);
-        // Narrower where the screen is (sp: follows the text size).
-        root.append(
-            &adw::Clamp::builder()
-                .maximum_size(560)
-                .tightening_threshold(560)
-                .child(&both)
-                .build(),
-        );
+        root.append(&card.list);
+        root.append(&list);
         Rc::new(Reminders {
             root,
             list,
@@ -467,50 +501,42 @@ impl Reminders {
         while let Some(c) = self.list.first_child() {
             self.list.remove(&c);
         }
-        self.list
-            .update_property(&[gtk4::accessible::Property::Label(&self.ctx.t("errs.needs"))]);
         let ctx = &self.ctx;
         for (step, key) in steps {
-            let r = adw::ActionRow::builder()
-                .title(gtk4::glib::markup_escape_text(&ctx.t(key)))
-                .build();
             let more = ctx.t(&format!("{key}.d"));
-            if more != format!("{key}.d") {
-                r.set_subtitle(&gtk4::glib::markup_escape_text(&more));
-            }
+            let more = if more == format!("{key}.d") {
+                String::new()
+            } else {
+                more
+            };
             let info = set::note_hideable(step);
-            r.add_prefix(&style::chip(
+            let r = ask(
+                &ctx.t(key),
+                &more,
                 "dialog-information-symbolic",
                 if info { Tone::Blue } else { Tone::Warn },
-                20,
-            ));
-            let b = style::button("go-next-symbolic", &ctx.t("home.rem.do"), &[]);
-            b.set_valign(gtk4::Align::Center);
+            );
+            let b = ask_button(&ctx.t("home.rem.do"), true);
             style::name(&b, &format!("{}: {}", ctx.t(key), ctx.t("home.rem.do")));
             let c = ctx.clone();
             b.connect_clicked(move |_| {
                 c.stack.set_visible_child_name("settings");
                 c.open_cat(place_of(step));
             });
-            r.add_suffix(&b);
+            r.append(&b);
             if info {
-                let x = gtk4::Button::builder()
-                    .icon_name("window-close-symbolic")
-                    .css_classes(["flat", "circular"])
-                    .valign(gtk4::Align::Center)
-                    .tooltip_text(ctx.t("common.hide"))
-                    .build();
+                let x = ask_button(&ctx.t("common.hide"), false);
                 style::name(&x, &format!("{}: {}", ctx.t("common.hide"), ctx.t(key)));
                 let (u, row) = (self.clone(), r.clone());
                 x.connect_clicked(move |_| u.hide(step, &row));
-                r.add_suffix(&x);
+                r.append(&x);
             }
             self.list.append(&r);
         }
     }
 
     /// The X of an information notice: gone now, and kept hidden by alpd.
-    fn hide(self: &Rc<Self>, step: &'static str, row: &adw::ActionRow) {
+    fn hide(self: &Rc<Self>, step: &'static str, row: &gtk4::Box) {
         let cur = self.hidden.borrow().clone();
         let next = set::home_hide_after(&cur, step);
         row.set_visible(false);

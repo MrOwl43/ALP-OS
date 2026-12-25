@@ -11,7 +11,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use alp_screen::files_view::{
-    self, FileItem, FileType, Layout, Place, Query, Shown, Sort, crumbs, folder_key, folder_mark,
+    self, FileItem, FileType, Layout, Place, Query, Shown, Sort, TileSize, crumbs, folder_key,
+    folder_mark, folder_words,
 };
 use alp_screen::import_view::{count, size};
 use alp_screen::secret_view::{Moving, Phase, SecretView};
@@ -28,6 +29,7 @@ use crate::import_page::ImportUi;
 use crate::secret_page::{self, SecretUi};
 use crate::style::{self, Tone};
 
+mod keys;
 mod sorting;
 
 /// The page's name in the stack.
@@ -45,6 +47,15 @@ enum Row {
     /// Its name, the words shown for it, and its small mark.
     Folder(String, String, &'static str),
     File(FileItem),
+}
+
+impl Row {
+    fn name(&self) -> &str {
+        match self {
+            Row::Folder(n, ..) => n,
+            Row::File(f) => &f.name,
+        }
+    }
 }
 
 /// What a folder says under its name, on a phone's page (demo 0.42).
@@ -105,6 +116,9 @@ pub struct FilesUi {
     /// "Hide text": the drop-down boxes show signs (demo 0.35).
     text_btn: gtk4::Button,
     text_off: Cell<bool>,
+    /// The size of the pictures in Icons: its slider, and the row it is in.
+    tiles: gtk4::Scale,
+    size_row: gtk4::Box,
     /// The words of Icons, List and Columns (hidden with the text).
     seg_words: Vec<gtk4::Label>,
     /// The preview pane, in its scroller: beside the files, or at the end
@@ -120,10 +134,16 @@ pub struct FilesUi {
     cols: RefCell<HashMap<String, Vec<Row>>>,
     /// The path the columns were drawn for.
     cols_path: RefCell<Vec<String>>,
-    /// After drawing, the column whose chosen row takes the focus.
-    col_focus: Cell<Option<usize>>,
-    /// A file chosen in an earlier column: chosen again once its folder
-    /// shows.
+    /// The path the rows were drawn for.
+    drawn_path: RefCell<Vec<String>>,
+    /// Their lists, and the column the keys are in.
+    col_views: RefCell<Vec<gtk4::ListView>>,
+    active: Cell<usize>,
+    /// Right was pressed on a folder whose rows are still being read.
+    go_in: Cell<bool>,
+    /// The files were last used with the keys, not with a click.
+    by_keys: Cell<bool>,
+    /// A file or folder to choose once its folder shows.
     pending: RefCell<Option<String>>,
     sort: gtk4::DropDown,
     kind: gtk4::DropDown,
@@ -159,6 +179,10 @@ thread_local! {
     static SMALL_ON: Cell<bool> = const { Cell::new(true) };
     /// "Hide text": no names under the pictures in Icons (demo 0.40).
     static NAMES_OFF: Cell<bool> = const { Cell::new(false) };
+    /// How large the pictures are in Icons.
+    static TILES: Cell<TileSize> = Cell::new(TileSize::load(&TileSize::path(
+        &alp_screen::set::prefs_path(),
+    )));
 }
 
 /// The tile's picture for a photo or video (demo 0.28: Files shows the
@@ -413,6 +437,19 @@ fn words_factory() -> gtk4::SignalListItemFactory {
     f
 }
 
+/// The chosen order in the tool row, short: "Sort: Date".
+fn sort_factory(t: &Ctx) -> gtk4::SignalListItemFactory {
+    let f = gtk4::SignalListItemFactory::new();
+    let words = Sort::ALL.map(|s| t.t(s.label_key()));
+    f.connect_bind(move |_, i| {
+        if let Some(i) = i.downcast_ref::<gtk4::ListItem>() {
+            let w = words.get(i.position() as usize).map_or("", String::as_str);
+            i.set_child(Some(&gtk4::Label::builder().xalign(0.0).label(w).build()));
+        }
+    });
+    f
+}
+
 /// A drop-down's chosen entry as a sign only ("Hide text").
 fn sign_factory(svg: &'static str) -> gtk4::SignalListItemFactory {
     let f = gtk4::SignalListItemFactory::new();
@@ -486,6 +523,7 @@ impl FilesUi {
     pub fn new(ctx: &Ctx, on_back: impl Fn() + 'static) -> Rc<Self> {
         let me = Self::make(ctx, on_back);
         me.wire_sorting();
+        me.wire_keys();
         me
     }
 
@@ -581,7 +619,8 @@ impl FilesUi {
                 .label(ctx.t("files3.info.show"))
                 .css_classes(["flat", "files-tool"])
                 .build();
-            let sort = menu(ctx, "files3.sort", &Sort::ALL.map(|s| ctx.t(s.label_key())));
+            let sort = menu(ctx, "files3.sort", &Sort::ALL.map(|s| ctx.t(s.line_key())));
+            sort.set_factory(Some(&sort_factory(ctx)));
             let mut kinds = vec![ctx.t("files3.types.all")];
             kinds.extend(FileType::ALL.map(|k| ctx.t(k.label_key())));
             let kind = menu(ctx, "files3.types", &kinds);
@@ -667,16 +706,14 @@ impl FilesUi {
                 let (m, counts) = (marking.clone(), counts.clone());
                 f.connect_bind(move |_, i| {
                     let Some(r) = row_of(i) else { return };
-                    // Smaller where photos are chosen (demo 0.42): the words
-                    // above and the bar below them take their room.
-                    let (wide, high) = if m.is_on() { (150, 92) } else { (168, 112) };
+                    let (wide, high) = TILES.get().tile(m.is_on());
                     let (icon, name) = match &r {
                         Row::Folder(_, words, mark) => {
                             let f = gtk4::Box::builder()
                                 .width_request(style::px(wide))
                                 .height_request(style::px(high))
                                 .build();
-                            let sign = folder(mark, 58);
+                            let sign = folder(mark, high * 52 / 100);
                             sign.set_hexpand(true);
                             sign.set_valign(gtk4::Align::Center);
                             f.append(&sign);
@@ -684,7 +721,7 @@ impl FilesUi {
                         }
                         Row::File(x) => {
                             let (id, color) = icon_of(x.kind);
-                            let sign = drawn(id, 44, color).upcast();
+                            let sign = drawn(id, high * 39 / 100, color).upcast();
                             let p = tile_picture(&c, &x.key, x.kind, sign, (wide, high));
                             (p, x.name.clone())
                         }
@@ -739,8 +776,8 @@ impl FilesUi {
                 gtk4::GridView::builder()
                     .model(&picked)
                     .factory(&f)
-                    .min_columns(3)
-                    .max_columns(12)
+                    .min_columns(1)
+                    .max_columns(24)
                     .single_click_activate(false)
                     .tab_behavior(gtk4::ListTabBehavior::Item)
                     .css_classes(["files-grid"])
@@ -872,21 +909,6 @@ impl FilesUi {
                         me.press(n);
                     }
                 };
-                let w = weak.clone();
-                let keys = gtk4::EventControllerKey::new();
-                keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-                keys.connect_key_pressed(move |_, key, _, mods| {
-                    if key == gdk::Key::space
-                        && mods.is_empty()
-                        && let Some(me) = w.upgrade()
-                        && !me.on_a_tick()
-                        && me.preview_picked(false)
-                    {
-                        return glib::Propagation::Stop;
-                    }
-                    glib::Propagation::Proceed
-                });
-                view.add_controller(keys);
                 match at {
                     "grid" => {
                         if let Some(g) = view.downcast_ref::<gtk4::GridView>() {
@@ -976,6 +998,28 @@ impl FilesUi {
             let move_folder = flat("secret.move.folder");
             move_folder.set_halign(gtk4::Align::End);
             move_folder.set_visible(false);
+            // Icons: how large the pictures are (owner, 2026-12-25).
+            let tiles = gtk4::Scale::with_range(
+                gtk4::Orientation::Horizontal,
+                0.0,
+                f64::from(TileSize::MOST),
+                1.0,
+            );
+            tiles.set_width_request(style::px(110));
+            tiles.set_focus_on_click(false);
+            tiles.set_draw_value(false);
+            tiles.set_round_digits(0);
+            tiles.set_value(f64::from(TILES.get().step()));
+            tiles.set_tooltip_text(Some(&ctx.t("files3.size")));
+            style::name(&tiles, &ctx.t("files3.size"));
+            let size_row = gtk4::Box::builder()
+                .spacing(style::px(4))
+                .css_classes(["files-size"])
+                .halign(gtk4::Align::End)
+                .build();
+            size_row.append(&style::glyph("alp:pics", Tone::Grey, 13));
+            size_row.append(&tiles);
+            size_row.append(&style::glyph("alp:pics", Tone::Grey, 20));
             // The crumbs in a box of their own (demo 0.35).
             let crumb_row = gtk4::Box::builder()
                 .spacing(style::px(8))
@@ -984,6 +1028,7 @@ impl FilesUi {
             crumbs.set_hexpand(true);
             crumb_row.append(&crumbs);
             crumb_row.append(&move_folder);
+            crumb_row.append(&size_row);
             let panel = col(6);
             panel.add_css_class("files-panel");
             // "Hide text" in the title row (demo 0.40), always right above
@@ -1104,6 +1149,12 @@ impl FilesUi {
                     me.place_pane();
                 });
                 pane_btn.connect_clicked(move |_| f());
+                let w = weak.clone();
+                tiles.connect_value_changed(move |s| {
+                    if let Some(me) = w.upgrade() {
+                        me.set_tiles(TileSize::new(s.value().round() as u8));
+                    }
+                });
                 let f = go(|me| me.toggle_text());
                 text_btn.connect_clicked(move |_| f());
                 for d in [&sort, &kind, &format] {
@@ -1140,14 +1191,6 @@ impl FilesUi {
                         me.column_picked();
                     }
                 });
-                let keys = gtk4::EventControllerKey::new();
-                keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-                let w = weak.clone();
-                keys.connect_key_pressed(move |_, key, _, _| match w.upgrade() {
-                    Some(me) if me.column_key(None, key) => glib::Propagation::Stop,
-                    _ => glib::Propagation::Proceed,
-                });
-                last_col.add_controller(keys);
             }
             FilesUi {
                 ctx: ctx.clone(),
@@ -1197,8 +1240,14 @@ impl FilesUi {
                 cols_frame,
                 last_col,
                 cols: RefCell::default(),
-                col_focus: Cell::new(None),
+                col_views: RefCell::default(),
+                active: Cell::new(0),
+                go_in: Cell::new(false),
+                by_keys: Cell::new(false),
+                grid,
+                list,
                 cols_path: RefCell::default(),
+                drawn_path: RefCell::default(),
                 pending: RefCell::new(None),
                 sort,
                 kind,
@@ -1220,10 +1269,10 @@ impl FilesUi {
                 ],
                 marking,
                 bar,
+                tiles,
+                size_row,
                 marked_at: RefCell::default(),
                 counts,
-                grid,
-                list,
                 status_row,
             }
         })
@@ -1580,6 +1629,7 @@ impl FilesUi {
         self.icons_btn.set_active(l == Layout::Icons);
         self.list_btn.set_active(l == Layout::List);
         self.cols_btn.set_active(l == Layout::Columns);
+        self.size_row.set_visible(l == Layout::Icons);
         self.place_pane();
         // The top column also lists Files from devices.
         if (was == Layout::Columns) != (l == Layout::Columns) {
@@ -1627,6 +1677,8 @@ impl FilesUi {
         self.pane_scroll
             .set_margin_end(style::px(if cols { 0 } else { 24 }));
         self.pane_scroll.set_propagate_natural_height(!cols);
+        // What is in it must not make it wider: the files keep their room.
+        self.pane_scroll.set_hexpand(false);
         self.pane_scroll
             .set_width_request(style::px(if cols { 222 } else { 254 }));
         if cols {
@@ -1655,6 +1707,8 @@ impl FilesUi {
         ] {
             d.set_factory(Some(&if off {
                 sign_factory(sign)
+            } else if sign == SORT_SIGN {
+                sort_factory(&self.ctx)
             } else {
                 words_factory()
             }));
@@ -1663,8 +1717,23 @@ impl FilesUi {
         for w in &self.seg_words {
             w.set_visible(!off);
         }
-        // The grid's names: its tiles drawn again, the chosen file kept.
         NAMES_OFF.set(off);
+        self.tiles_again();
+    }
+
+    /// The size of the pictures in Icons, kept for the next time.
+    fn set_tiles(&self, size: TileSize) {
+        if TILES.replace(size) == size {
+            return;
+        }
+        if let Err(e) = size.save(&TileSize::path(&alp_screen::set::prefs_path())) {
+            eprintln!("alp-screen: picture size not saved: {}", e.kind());
+        }
+        self.tiles_again();
+    }
+
+    /// The tiles drawn again, the chosen file kept and in sight.
+    fn tiles_again(&self) {
         let (n, at) = (self.rows.n_items(), self.picked.selected());
         let again: Vec<glib::BoxedAnyObject> = (0..n)
             .filter_map(|i| self.row(i))
@@ -1694,7 +1763,10 @@ impl FilesUi {
                     }
                     Some(n) => folder_key(&Query::default(), n)
                         .filter(|_| q.path.len() == 1)
-                        .map_or_else(|| n.clone(), |k| t.t(k)),
+                        .map_or_else(
+                            || folder_words(&q.path[..q.path.len() - 1], n).to_string(),
+                            |k| t.t(k),
+                        ),
                     None if self.inside.get() => t.t("secret.title"),
                     None => t.t("files3.all"),
                 };
@@ -1790,6 +1862,11 @@ impl FilesUi {
     /// The columns before the last (demo 0.35 `fbodyWrap`): each folder of
     /// the path with its own folder chosen; asked of alpd when not known.
     fn draw_columns(self: &Rc<Self>) {
+        let here = self.has_keys();
+        if here {
+            self.hold_keys();
+        }
+        self.col_views.borrow_mut().clear();
         while let Some(c) = self.cols_box.first_child() {
             self.cols_box.remove(&c);
         }
@@ -1806,7 +1883,7 @@ impl FilesUi {
         let q = self.query.borrow().clone();
         self.cols_path.replace(q.path.clone());
         // A search or a filter: the files found, in one column.
-        let flat = !q.search.trim().is_empty() || q.format.is_some() || q.device.is_some();
+        let flat = q.flat();
         let mut views = Vec::new();
         let depth = if flat { 0 } else { q.path.len() };
         for k in 0..depth {
@@ -1852,18 +1929,6 @@ impl FilesUi {
                     }
                 });
             });
-            let keys = gtk4::EventControllerKey::new();
-            keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            let w = Rc::downgrade(self);
-            keys.connect_key_pressed(move |_, key, _, mods| match w.upgrade() {
-                Some(me) if key == gdk::Key::space && mods.is_empty() => {
-                    me.preview_picked(false);
-                    glib::Propagation::Stop
-                }
-                Some(me) if me.column_key(Some(k), key) => glib::Propagation::Stop,
-                _ => glib::Propagation::Proceed,
-            });
-            view.add_controller(keys);
             views.push(view);
         }
         views.push(self.last_col.clone());
@@ -1876,31 +1941,12 @@ impl FilesUi {
                 .build();
             self.cols_box.append(&s);
         }
-        // The newest column in sight, and the focus where it was.
-        let adj = self
-            .cols_box
-            .parent()
-            .and_then(|p| p.parent())
-            .and_downcast::<gtk4::ScrolledWindow>()
-            .map(|s| s.hadjustment());
-        if let Some(a) = adj {
-            glib::idle_add_local_once(move || a.set_value(a.upper()));
-        }
-        if let Some(k) = self.col_focus.take()
-            && let Some(v) = views.get(k.min(views.len() - 1))
-        {
-            let n = v
-                .model()
-                .and_downcast::<gtk4::SingleSelection>()
-                .map_or(gtk4::INVALID_LIST_POSITION, |s| s.selected());
-            let v = v.clone();
-            glib::idle_add_local_once(move || {
-                if n != gtk4::INVALID_LIST_POSITION {
-                    v.scroll_to(n, gtk4::ListScrollFlags::FOCUS, None);
-                } else {
-                    v.grab_focus();
-                }
-            });
+        // The newest column in sight, and the keys where they were.
+        views.pop();
+        self.col_views.replace(views);
+        self.columns_in_sight();
+        if here {
+            self.focus_files_soon();
         }
     }
 
@@ -1936,7 +1982,8 @@ impl FilesUi {
             .folders
             .iter()
             .map(|f| {
-                let words = folder_key(q, f).map_or_else(|| f.clone(), |k| t.t(k));
+                let words = folder_key(q, f)
+                    .map_or_else(|| folder_words(&q.path, f).to_string(), |k| t.t(k));
                 (f.clone(), words, folder_mark(&q.path, f))
             })
             .collect();
@@ -1981,7 +2028,7 @@ impl FilesUi {
                 self.pending.replace(Some(f.name));
             }
         }
-        self.col_focus.set(Some(k));
+        self.active.set(k);
         let mut q = self.query.borrow_mut();
         q.path = path;
         q.search.clear();
@@ -2002,55 +2049,11 @@ impl FilesUi {
                 if let Some(me) = w.upgrade()
                     && me.seq.get() == my
                 {
-                    me.col_focus.set(Some(k));
+                    me.active.set(k);
                     me.query.borrow_mut().enter(&name);
                     me.walk();
                 }
             });
-        }
-    }
-
-    /// Left and right between the columns (demo 0.35 `colMove`); `k`:
-    /// the column, `None` the last. `true`: the key was used.
-    fn column_key(self: &Rc<Self>, k: Option<usize>, key: gdk::Key) -> bool {
-        if self.layout.get() != Layout::Columns {
-            return false;
-        }
-        let depth = self.query.borrow().path.len();
-        let flat = {
-            let q = self.query.borrow();
-            !q.search.trim().is_empty() || q.format.is_some() || q.device.is_some()
-        };
-        let k = if flat { 0 } else { k.unwrap_or(depth) };
-        match key {
-            gdk::Key::Left if k > 0 && !flat => {
-                self.col_focus.set(Some(k - 1));
-                if depth > k {
-                    self.query.borrow_mut().path.truncate(k);
-                    self.pending.replace(None);
-                    self.walk();
-                } else {
-                    self.draw_columns();
-                }
-                true
-            }
-            gdk::Key::Right if k < depth && !flat => {
-                self.col_focus.set(Some(k + 1));
-                if k + 1 == depth && self.picked.selected() == gtk4::INVALID_LIST_POSITION {
-                    if self.rows.n_items() > 0 {
-                        self.picked.set_selected(0);
-                    }
-                    self.last_col.grab_focus();
-                    if self.rows.n_items() > 0 {
-                        self.last_col
-                            .scroll_to(0, gtk4::ListScrollFlags::FOCUS, None);
-                    }
-                } else {
-                    self.draw_columns();
-                }
-                true
-            }
-            _ => false,
         }
     }
 
@@ -2146,6 +2149,10 @@ impl FilesUi {
         let t = &self.ctx.texts;
         let q = self.query.borrow().clone();
         let s = self.shown.borrow().clone();
+        let here = self.has_keys();
+        if here {
+            self.hold_keys();
+        }
         self.draw_menus(&q, &s);
         self.draw_side(&q, &s);
         self.draw_crumbs(&q);
@@ -2161,7 +2168,17 @@ impl FilesUi {
             || self.rows.n_items() == 0
         {
             self.filling.set(true);
+            let mut again = false;
             if from_start {
+                // The same folder read again (the list grows): what was
+                // chosen stays chosen.
+                if *self.drawn_path.borrow() == q.path
+                    && self.pending.borrow().is_none()
+                    && let Some(r) = self.row(self.picked.selected())
+                {
+                    self.pending.replace(Some(r.name().to_string()));
+                    again = true;
+                }
                 self.picked.set_selected(gtk4::INVALID_LIST_POSITION);
                 self.rows.remove_all();
                 let folders: Vec<glib::BoxedAnyObject> = self
@@ -2186,10 +2203,12 @@ impl FilesUi {
             let want = self.pending.take();
             if let Some(name) = want {
                 let at = (0..self.rows.n_items())
-                    .find(|i| matches!(self.row(*i), Some(Row::File(f)) if f.name == name));
+                    .find(|i| self.row(*i).is_some_and(|r| r.name() == name));
                 if let Some(at) = at {
                     self.picked.set_selected(at);
-                    self.col_focus.set(Some(q.path.len()));
+                    if !again {
+                        self.active.set(q.path.len());
+                    }
                 }
             }
             self.filling.set(false);
@@ -2198,6 +2217,11 @@ impl FilesUi {
             }
         } else if from_start && *self.cols_path.borrow() != q.path {
             self.draw_columns();
+        }
+        self.drawn_path.replace(q.path.clone());
+        if self.go_in.take() && self.layout.get() == Layout::Columns {
+            self.active.set(q.path.len());
+            self.first_of_last();
         }
         self.reading.set_visible(s.reading.is_some());
         if let Some(n) = s.reading {
@@ -2246,6 +2270,10 @@ impl FilesUi {
         self.draw_status();
         self.draw_pane();
         self.draw_sorting(&q, &s);
+        if here {
+            // Once the page stands: a list drawn just now has no rows yet.
+            self.focus_files_soon();
+        }
     }
 
     /// The folders of a phone say how much they hold (demo 0.42).

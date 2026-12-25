@@ -263,20 +263,29 @@ impl File {
 pub enum Sort {
     #[default]
     Name,
+    /// Z to A.
+    NameBack,
     /// Newest first.
     Date,
+    /// Oldest first.
+    DateBack,
     Kind,
     /// Largest first.
     Size,
+    /// Smallest first.
+    SizeBack,
 }
 
 impl Sort {
     pub fn from_word(w: &str) -> Option<Self> {
         Some(match w {
             "name" => Self::Name,
+            "name-back" => Self::NameBack,
             "date" => Self::Date,
+            "date-back" => Self::DateBack,
             "kind" => Self::Kind,
             "size" => Self::Size,
+            "size-back" => Self::SizeBack,
             _ => return None,
         })
     }
@@ -290,9 +299,15 @@ impl Sort {
         };
         match self {
             Self::Name => name(),
+            Self::NameBack => name().reverse(),
             Self::Date => b.day.cmp(&a.day).then_with(name),
+            // Without a day: last, both ways.
+            Self::DateBack => (a.day.is_none().cmp(&b.day.is_none()))
+                .then_with(|| a.day.cmp(&b.day))
+                .then_with(name),
             Self::Kind => a.kind.cmp(&b.kind).then_with(name),
             Self::Size => b.size.cmp(&a.size).then_with(name),
+            Self::SizeBack => a.size.cmp(&b.size).then_with(name),
         }
     }
 }
@@ -710,6 +725,20 @@ mod tests {
             }),
             ["img_1.jpg", "IMG_2.jpg", "old.jpg"]
         );
+        // The other way round; alpd knows every word of the screen's menu.
+        let back = |word: &str| {
+            a(&|a| {
+                a.search = "jpg".into();
+                a.sort = Sort::from_word(word).unwrap();
+            })
+        };
+        // The one without a day stays last.
+        assert_eq!(back("date-back"), ["IMG_2.jpg", "img_1.jpg", "old.jpg"]);
+        for (one, other) in [("name", "name-back"), ("size", "size-back")] {
+            let (one, mut other) = (back(one), back(other));
+            other.reverse();
+            assert_eq!(one[0], other[0]);
+        }
         // A search looks below the open folder only.
         let mut below = ask("Imported");
         below.search = "e".into();

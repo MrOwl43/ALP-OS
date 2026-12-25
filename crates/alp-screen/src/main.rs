@@ -164,9 +164,6 @@ struct LockUi {
     tiles: LockTiles,
     /// The live activity graphs (shown when chosen in Settings > Display).
     activity: gtk4::Widget,
-    /// Where the orange "important change" banner goes (filled in build(),
-    /// once the dialog context exists).
-    alert_slot: gtk4::Box,
 }
 
 /// The lock screen's two tiles (demo 0.28, S14: Disks and Phones, from
@@ -392,13 +389,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     let upper = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
-    let alert_slot = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .margin_start(style::px(32))
-        .margin_end(style::px(32))
-        .build();
     upper.append(&top);
-    upper.append(&alert_slot);
     upper.append(&middle);
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -418,7 +409,6 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         error,
         tiles,
         activity: activity.root.clone().upcast(),
-        alert_slot,
     };
     (page, ui)
 }
@@ -435,6 +425,7 @@ fn draw_alerts(ui: &Ui) {
         .collect();
     ui.lock_alert.update(&rows, false);
     ui.home_alert.update(&rows, true);
+    ui.status.sync_asks();
 }
 
 /// Text size, style and screen scale, before any page is built (the main
@@ -517,12 +508,11 @@ fn build(app: &adw::Application) {
     let msgs = messages::MessagesUi::new(&ctx);
     let log = msglog::MsgLogUi::new(&ctx);
     // Orange "important change" rows (flow 0.2.88): shown on the sign-in
-    // page without Close, and on Home with Close (only a signed-in owner
+    // page without Close, and in Home's status window with Close (only a signed-in owner
     // may close them; security review of "replace recovery words").
     let lock_alert = lockalert::LockAlert::new(&ctx);
-    lock.alert_slot.append(lock_alert.widget());
     let home_alert = lockalert::LockAlert::new(&ctx);
-    let (home_scroll, home_room) = home_layout(home_alert.widget(), &reminders.root, &tiles);
+    let (home_scroll, home_room) = home_layout(&tiles);
     let setup_ui = setup::SetupUi::new(
         texts.clone(),
         client.clone(),
@@ -564,6 +554,7 @@ fn build(app: &adw::Application) {
     // Home's photo is the lock screen's too (owner 2026-12-24).
     let wall = display::wallpaper::Wallpaper::new(&ctx);
     let lock_page = wall.behind(&lock_page);
+    lock_alert.on_lock(&lock_page);
     stack.add_named(&lock_page, Some("lock"));
     // Scrolls when the screen is small for the text size (1366 x 768 at
     // 125%: the bottom buttons must stay reachable, UX gate 0.2.89).
@@ -574,6 +565,8 @@ fn build(app: &adw::Application) {
     let behind = wall.behind(&home_scroll);
     behind.set_vexpand(true);
     let status = status_window::StatusWin::new(&texts, &behind, &home_room);
+    status.add_ask(home_alert.widget());
+    status.add_ask(&reminders.root);
     home_bars.append(&behind);
     home_bars.append(&style::foot_bar(lock_btn.upcast_ref()));
     style::settle(&home_bars);
@@ -1717,6 +1710,7 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.set.time.update(&w);
                 ui.set.power.update(&w);
                 ui.reminders.show(&w);
+                ui.status.sync_asks();
                 ui.set.phones.update(&w);
                 ui.set.account.update(&w);
                 ui.set.disk.update(&w);
@@ -2339,15 +2333,11 @@ impl Tile {
     }
 }
 
-/// The home page, right on the wallpaper: the tiles, and above them only
-/// what the person can close. How things are stands in the status window
-/// alone: a panel for it here moved the tiles (owner 2026-12-24). With what
-/// scrolls in it, so that room can be kept free at its sides.
-fn home_layout(
-    alert: &gtk4::Box,
-    reminders: &gtk4::Box,
-    tiles: &home3::Home3,
-) -> (gtk4::ScrolledWindow, adw::Clamp) {
+/// The home page, right on the wallpaper: the tiles and nothing else. Every
+/// message stands in the status window, or in the bottom bar when it cannot
+/// wait: anything here would move the tiles (owner 2026-12-25, ADR 0082).
+/// With what scrolls in it, so that room can be kept free at its sides.
+fn home_layout(tiles: &home3::Home3) -> (gtk4::ScrolledWindow, adw::Clamp) {
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(style::px(12))
@@ -2356,8 +2346,6 @@ fn home_layout(
         .margin_start(style::px(20))
         .margin_end(style::px(20))
         .build();
-    page.append(alert);
-    page.append(reminders);
     page.append(&tiles.tiles);
     page.append(&tiles.info);
     // sp: follows the screen scale by itself (see the lock page).

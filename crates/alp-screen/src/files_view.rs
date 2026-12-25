@@ -106,35 +106,62 @@ pub enum Layout {
     Columns,
 }
 
-/// The sort menu: name (A to Z), date (newest first), kind, size (largest
-/// first). Folders always come first, by name.
+/// The sort menu: name, date and size both ways (owner, 2026-12-25), and
+/// kind. Folders always come first, by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Sort {
     #[default]
     Name,
+    NameBack,
     Date,
-    Kind,
+    DateBack,
     Size,
+    SizeBack,
+    Kind,
 }
 
 impl Sort {
-    pub const ALL: [Sort; 4] = [Sort::Name, Sort::Date, Sort::Kind, Sort::Size];
+    pub const ALL: [Sort; 7] = [
+        Sort::Name,
+        Sort::NameBack,
+        Sort::Date,
+        Sort::DateBack,
+        Sort::Size,
+        Sort::SizeBack,
+        Sort::Kind,
+    ];
+
+    /// Its line in the open menu.
+    pub fn line_key(self) -> &'static str {
+        match self {
+            Sort::Name => "files3.sort.name.up",
+            Sort::NameBack => "files3.sort.name.down",
+            Sort::Date => "files3.sort.date.new",
+            Sort::DateBack => "files3.sort.date.old",
+            Sort::Size => "files3.sort.size.large",
+            Sort::SizeBack => "files3.sort.size.small",
+            Sort::Kind => "files3.sort.kind.line",
+        }
+    }
 
     pub fn label_key(self) -> &'static str {
         match self {
-            Sort::Name => "files3.sort.name",
-            Sort::Date => "files3.sort.date",
+            Sort::Name | Sort::NameBack => "files3.sort.name",
+            Sort::Date | Sort::DateBack => "files3.sort.date",
             Sort::Kind => "files3.sort.kind",
-            Sort::Size => "files3.sort.size",
+            Sort::Size | Sort::SizeBack => "files3.sort.size",
         }
     }
 
     fn word(self) -> &'static str {
         match self {
             Sort::Name => "name",
+            Sort::NameBack => "name-back",
             Sort::Date => "date",
+            Sort::DateBack => "date-back",
             Sort::Kind => "kind",
             Sort::Size => "size",
+            Sort::SizeBack => "size-back",
         }
     }
 }
@@ -157,6 +184,11 @@ pub struct Query {
 }
 
 impl Query {
+    /// The files found, in one list, not the folders.
+    pub fn flat(&self) -> bool {
+        !self.search.trim().is_empty() || self.format.is_some() || self.device.is_some()
+    }
+
     /// Open a folder from the side list, the crumbs or Import. The search
     /// and the filters are cleared, as in the demo.
     pub fn open(&mut self, path: &[String]) {
@@ -803,11 +835,120 @@ impl Hidden {
     }
 }
 
+/// How large the pictures stand in Icons, five steps (owner, 2026-12-25):
+/// width and height of a tile. Kept by the screen itself, next to its other
+/// choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TileSize(u8);
+
+impl Default for TileSize {
+    fn default() -> Self {
+        TileSize(2)
+    }
+}
+
+impl TileSize {
+    pub const MOST: u8 = 4;
+
+    pub fn new(step: u8) -> Self {
+        TileSize(step.min(Self::MOST))
+    }
+
+    pub fn step(self) -> u8 {
+        self.0
+    }
+
+    /// `choosing`: the words above and the bar below the photos take room,
+    /// so the usual size is a little smaller (demo 0.42).
+    pub fn tile(self, choosing: bool) -> (i32, i32) {
+        match self.0 {
+            0 => (112, 75),
+            1 => (140, 93),
+            2 if choosing => (150, 92),
+            2 => (168, 112),
+            3 => (224, 149),
+            _ => (300, 200),
+        }
+    }
+
+    pub fn path(prefs: &std::path::Path) -> std::path::PathBuf {
+        prefs.with_file_name("files-size")
+    }
+
+    pub fn load(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .map_or_else(Self::default, Self::new)
+    }
+
+    /// Best effort, as [`Hidden::save`].
+    pub fn save(self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(path, self.0.to_string())
+    }
+}
+
+/// Where an arrow key goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Left,
+    Right,
+    Up,
+    Down,
+    First,
+    Last,
+}
+
+/// The row a key goes to from row `at` of `n`; `None`: it stays. `cols`:
+/// so many stand beside each other (Icons), 0: they stand in a list, where
+/// left and right lead nowhere. With nothing chosen, the first one.
+pub fn step(n: u32, cols: u32, at: Option<u32>, way: Way) -> Option<u32> {
+    let last = n.checked_sub(1)?;
+    let Some(at) = at.map(|a| a.min(last)) else {
+        return Some(if way == Way::Last { last } else { 0 });
+    };
+    let by = cols.max(1);
+    let to = match way {
+        Way::Left if cols > 0 => at.checked_sub(1)?,
+        Way::Right if cols > 0 => at + 1,
+        Way::Left | Way::Right => return None,
+        Way::Up => at.checked_sub(by)?,
+        // Below is a row that is not full: its last one.
+        Way::Down if at + by > last && at / by < last / by => last,
+        Way::Down => at + by,
+        Way::First => 0,
+        Way::Last => last,
+    };
+    (to <= last && to != at).then_some(to)
+}
+
+/// The words for the folder `name` inside `path`: a day inside its year and
+/// month is only the day (owner 2026-12-25: "31" in 2026 > 10). On the disk
+/// it keeps its whole date, which tells what it is wherever it is copied.
+pub fn folder_words<'a>(path: &[String], name: &'a str) -> &'a str {
+    match path {
+        [.., y, m] if y.len() == 4 && m.len() == 2 => name
+            .strip_prefix(y.as_str())
+            .and_then(|r| r.strip_prefix('-'))
+            .and_then(|r| r.strip_prefix(m.as_str()))
+            .and_then(|r| r.strip_prefix('-'))
+            .filter(|d| d.len() == 2 && d.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or(name),
+        _ => name,
+    }
+}
+
 /// The crumbs above the rows: each open folder with the path it opens
 /// ("Files" itself is the first, with none).
 pub fn crumbs(q: &Query) -> Vec<(String, Vec<String>)> {
     (0..q.path.len())
-        .map(|i| (q.path[i].clone(), q.path[..=i].to_vec()))
+        .map(|i| {
+            let words = folder_words(&q.path[..i], &q.path[i]);
+            (words.to_string(), q.path[..=i].to_vec())
+        })
         .collect()
 }
 
@@ -887,7 +1028,6 @@ pub const KEYS: &[&str] = &[
     "files3.other.info.title.one",
     "files3.other.info",
     "files3.other.none",
-    "files3.phone.info",
     "files3.move.title",
     "files3.move.sub",
     "files3.move.folder",
@@ -924,6 +1064,14 @@ pub const KEYS: &[&str] = &[
     "files3.list",
     "files3.sort",
     "files3.sort.name",
+    "files3.sort.name.up",
+    "files3.sort.name.down",
+    "files3.sort.date.new",
+    "files3.sort.date.old",
+    "files3.sort.size.large",
+    "files3.sort.size.small",
+    "files3.sort.kind.line",
+    "files3.size",
     "files3.sort.date",
     "files3.sort.kind",
     "files3.sort.size",
@@ -1074,6 +1222,44 @@ mod tests {
     }
 
     #[test]
+    fn the_arrows_go_by_rows() {
+        use Way::*;
+        let go = |at, w| step(14, 6, Some(at), w);
+        assert_eq!(go(0, Right), Some(1));
+        assert_eq!(go(1, Left), Some(0));
+        assert_eq!(go(1, Down), Some(7));
+        assert_eq!(go(7, Up), Some(1));
+        assert_eq!(go(3, Up), None, "the first row stays");
+        assert_eq!(go(7, Down), Some(13));
+        assert_eq!(go(10, Down), Some(13), "the row below is shorter");
+        assert_eq!(go(13, Down), None);
+        assert_eq!(go(13, Right), None);
+        assert_eq!(go(4, Last), Some(13));
+        assert_eq!(step(14, 6, None, Down), Some(0));
+        assert_eq!(step(0, 6, None, Down), None);
+        assert_eq!(step(5, 0, Some(2), Down), Some(3));
+        assert_eq!(step(5, 0, Some(2), Right), None);
+    }
+
+    #[test]
+    fn a_day_inside_its_month_is_only_the_day() {
+        let at = |p: &[&str]| p.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let month = at(&["Files from devices", "HERO9 Black", "2026", "10"]);
+        assert_eq!(folder_words(&month, "2026-10-31"), "31");
+        assert_eq!(folder_words(&month, "2026-11-01"), "2026-11-01");
+        assert_eq!(folder_words(&month, "2026-10-31 trip"), "2026-10-31 trip");
+        assert_eq!(folder_words(&at(&["2026"]), "2026-10-31"), "2026-10-31");
+        assert_eq!(folder_words(&[], "10"), "10");
+        let mut path = month;
+        path.push("2026-10-31".into());
+        let q = Query {
+            path: path.clone(),
+            ..Default::default()
+        };
+        assert_eq!(crumbs(&q).last(), Some(&("31".to_string(), path)));
+    }
+
+    #[test]
     fn side_list_and_crumbs() {
         let mut q = Query::default();
         let on = |q: &Query| -> Vec<String> {
@@ -1166,6 +1352,26 @@ mod tests {
             assert!(m.flip(&shot(&n.to_string())));
         }
         assert!(!m.flip(&a) && !m.has("a"));
+    }
+
+    #[test]
+    fn the_size_of_the_pictures_is_kept() {
+        let d = std::env::temp_dir().join(format!("alp-files-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = TileSize::path(&d.join("screen.json"));
+        assert_eq!(TileSize::load(&p), TileSize::default());
+        assert_eq!(TileSize::default().tile(false), (168, 112));
+        TileSize::new(4).save(&p).unwrap();
+        assert_eq!(TileSize::load(&p).step(), 4);
+        for bad in ["", "x", "-1", "900"] {
+            std::fs::write(&p, bad).unwrap();
+            assert_eq!(TileSize::load(&p), TileSize::default(), "{bad}");
+        }
+        std::fs::write(&p, "9").unwrap();
+        assert_eq!(TileSize::load(&p).step(), TileSize::MOST);
+        let wide: Vec<i32> = (0..=4).map(|n| TileSize::new(n).tile(false).0).collect();
+        assert!(wide.windows(2).all(|w| w[0] < w[1]));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -90,6 +90,18 @@ impl Ctx {
         self.run(move |c| c.post(path, &body), then);
     }
 
+    /// [`Ctx::post`] for a step that a busy disk or a slow computer can make
+    /// long: the usual 20 seconds would end in "not answering yet" while
+    /// alpd is still at it.
+    pub fn post_slow(
+        &self,
+        path: &'static str,
+        body: Value,
+        then: impl FnOnce(Result<Value, ApiError>) + 'static,
+    ) {
+        self.run(move |c| c.post_slow(path, &body), then);
+    }
+
     /// A failed action: the line on the page, and a message in the (i) list.
     pub fn fail(&self, e: &ApiError) {
         let text = self.err_text(e);

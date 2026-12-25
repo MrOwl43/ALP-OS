@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The status window on the left of Home (demo 0.36 `bubbleHtml`, owner
 //! approved): half-transparent, the state with its dot ("All good", or what
-//! needs a look: Home says it nowhere else, owner 2026-12-24), what
+//! needs a look: Home says it nowhere else, owner 2026-12-24), what is asked
+//! of the person (a skipped setup step, an important change), what
 //! runs now (ADR 0061), the latest messages, and at the bottom the information items chosen in
 //! Settings > Display, whose numbers change in place every second. The −
 //! button makes it a small round button, with a green dot when something
@@ -44,6 +45,10 @@ pub struct StatusWin {
     /// Switched off in Settings, but opened with the round button.
     peek: Cell<bool>,
     work: WorkLines,
+    /// What is asked of the person (reminders, important changes).
+    asks: gtk4::Box,
+    /// Something is asked.
+    asking: Cell<bool>,
     list: gtk4::Box,
     info: gtk4::Box,
     /// One line per item of [`status_view::ITEMS`].
@@ -120,6 +125,12 @@ impl StatusWin {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(8))
             .build();
+        let asks = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(8))
+            .visible(false)
+            .build();
+        news.append(&asks);
         news.append(&work.root);
         news.append(&list);
         let scroll = style::scroll(&news);
@@ -211,6 +222,8 @@ impl StatusWin {
             warn: Cell::new(false),
             peek: Cell::new(false),
             work,
+            asks,
+            asking: Cell::new(false),
             list,
             info,
             lines,
@@ -245,6 +258,26 @@ impl StatusWin {
         *self.on_notes.borrow_mut() = Some(Rc::new(f));
     }
 
+    /// Puts `w` with what is asked of the person: Home itself has no place
+    /// for a message, it would move the tiles (owner 2026-12-25, ADR 0082).
+    pub fn add_ask(&self, w: &impl IsA<gtk4::Widget>) {
+        self.asks.append(w);
+    }
+
+    /// Something of [`Self::add_ask`] came or went.
+    pub fn sync_asks(&self) {
+        let mut any = false;
+        let mut c = self.asks.first_child();
+        while let Some(w) = c {
+            any |= w.get_visible();
+            c = w.next_sibling();
+        }
+        if self.asking.replace(any) != any {
+            self.asks.set_visible(any);
+            self.place();
+        }
+    }
+
     fn top(&self) -> Option<String> {
         self.drawn.borrow().first().map(|d| d.0.clone())
     }
@@ -269,16 +302,17 @@ impl StatusWin {
     fn place(&self) {
         let on = self.placement.borrow().on;
         let min = self.news.borrow().minimised;
-        // Switched off, a warning still has its button.
+        // Switched off, a warning or a question still has its button.
         let (warn, peek) = (self.warn.get(), self.peek.get());
+        let needs = warn || self.asking.get();
         let (screen, scale) = self.placed.get();
         let room = status_view::room(screen, scale);
         let win = match (on, room.tight) {
             (true, true) => peek,
             (true, false) => !min,
-            (false, _) => warn && peek,
+            (false, _) => needs && peek,
         };
-        let pill = (on || warn) && !win;
+        let pill = (on || needs) && !win;
         self.win.set_visible(win);
         self.pill.set_visible(pill);
         if warn {
@@ -288,7 +322,7 @@ impl StatusWin {
         }
         let top = self.top();
         let fresh = on && self.news.borrow().fresh(top.as_deref());
-        self.pill_dot.set_visible(pill && (warn || fresh));
+        self.pill_dot.set_visible(pill && (needs || fresh));
         let (start, end) = if on { (room.start, room.end) } else { (0, 0) };
         self.pad.set_margin_start(start);
         self.pad.set_margin_end(end);
@@ -335,7 +369,9 @@ impl StatusWin {
                 self.dot.add_css_class("warn");
             } else {
                 self.dot.remove_css_class("warn");
-                self.peek.set(false);
+                if !self.asking.get() {
+                    self.peek.set(false);
+                }
             }
             self.place();
         }
