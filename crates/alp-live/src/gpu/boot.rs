@@ -30,8 +30,13 @@ const SCREEN_WAIT: Duration = Duration::from_secs(15);
 /// Drawn by the processor into plain buffers: NVIDIA's own drawing parts
 /// are not installed for the screen, so nothing may look for them.
 /// The gallery's web view draws its pages the same way (VERIFY on the card).
-const SCREEN_ENV_TEXT: &str =
-    "WLR_RENDERER=pixman\nGSK_RENDERER=cairo\nWEBKIT_DISABLE_DMABUF_RENDERER=1\n";
+///
+/// GTK draws with Mesa's software driver, not with cairo: with cairo (GTK
+/// 4.18, cage 0.2) every screen off and on left 12 MB in alp-screen and 4 MB
+/// in cage at 1920x1080, for good; so it stays level (measured 48 times,
+/// ADR 0060). GTK falls back to cairo by itself where that does not start.
+const SCREEN_ENV_TEXT: &str = "WLR_RENDERER=pixman\nGSK_RENDERER=gl\n\
+     LIBGL_ALWAYS_SOFTWARE=1\nWEBKIT_DISABLE_DMABUF_RENDERER=1\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Load {
@@ -333,6 +338,21 @@ mod tests {
     use crate::gpu::tests::card;
     use std::cell::RefCell;
     use std::path::PathBuf;
+
+    /// With cairo each screen off and on takes memory for good (R14).
+    #[test]
+    fn the_screen_without_a_card_is_not_drawn_with_cairo() {
+        let words: Vec<_> = SCREEN_ENV_TEXT.lines().collect();
+        assert_eq!(
+            words,
+            [
+                "WLR_RENDERER=pixman",
+                "GSK_RENDERER=gl",
+                "LIBGL_ALWAYS_SOFTWARE=1",
+                "WEBKIT_DISABLE_DMABUF_RENDERER=1"
+            ]
+        );
+    }
 
     #[test]
     fn the_report_says_whether_nvidias_driver_is_there() {
