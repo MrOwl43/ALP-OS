@@ -865,6 +865,21 @@ const SCREEN_LOG_ARGS: [&str; 10] = [
     "-q",
 ];
 
+/// Programs the kernel ended because the memory was used up. Such an ending
+/// looks like a crash everywhere else in the log.
+const MEMORY_LOG_ARGS: [&str; 10] = [
+    "-k",
+    "-b",
+    "--no-pager",
+    "-o",
+    "short-iso",
+    "-n",
+    "40",
+    "-g",
+    "Killed process|oom-kill:|Out of memory",
+    "-q",
+];
+
 /// ALPArchive's own units, in start order.
 const BOOT_UNITS: [&str; 16] = [
     "alp-live-protect.service",
@@ -978,6 +993,17 @@ pub fn boot_log_text(now: &str) -> String {
     // their times, so the report shows when and to what size it changes.
     t += "\n== Screen: kernel console and graphics lines (with seconds since start) ==\n";
     t += &out_bounded(10, "journalctl", &SCREEN_LOG_ARGS);
+    t += "\n== Programs ended because the memory was used up (empty: none) ==\n";
+    t += &out_bounded(10, "journalctl", &MEMORY_LOG_ARGS);
+    t += &fs::read_to_string("/proc/meminfo")
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| {
+            ["MemTotal", "MemAvailable", "SwapTotal", "SwapFree"]
+                .iter()
+                .any(|w| l.starts_with(w))
+        })
+        .fold(String::new(), |t, l| t + l + "\n");
     t += "\n== Warnings and errors (whole system) ==\n";
     t += &out_bounded(
         20,
@@ -1553,6 +1579,30 @@ mod tests {
             unit.lines()
                 .any(|l| l == "UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS")
         );
+    }
+
+    /// Which program the kernel ends first when the memory is used up. All had
+    /// the same number, so it took the largest: often the screen.
+    #[test]
+    fn background_work_ends_before_the_gallery_and_the_gallery_before_the_screen() {
+        let score = |unit: &str| -> i32 {
+            unit.lines()
+                .find_map(|l| l.strip_prefix("OOMScoreAdjust="))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        };
+        let screen = score(include_str!(
+            "../../../image/mkosi.profiles/installed/extra/usr/lib/systemd/system/alp-screen.service"
+        ));
+        let alpd = score(include_str!("../../../image/units/alpd.service"));
+        let faces = score(include_str!("../../../image/faces/alp-faces-sync.service"));
+        let ml = score(include_str!("../../../image/ml/alp-ml.service"));
+        let web: i32 = include_str!("../../alp-screen/src/webview.rs")
+            .split_once("OOM_SCORE: &str = \"")
+            .and_then(|(_, r)| r.split('"').next()?.parse().ok())
+            .unwrap();
+        assert!(alpd < screen && screen < 0, "{alpd} {screen}");
+        assert!(0 < web && web < faces && faces < ml, "{web} {faces} {ml}");
     }
 
     #[test]

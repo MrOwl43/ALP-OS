@@ -72,6 +72,9 @@ ExecStartPre=!/bin/sh -c 'for i in $(seq 30); do for c in /dev/dri/card*; do [ -
 ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk LD_PRELOAD=/usr/lib/alp/libalp-scroll.so:/usr/lib/alp/libalp-dialogs.so /usr/bin/cage -d -- /usr/lib/alp/alp-screen
 Restart=always
 RestartSec=3
+# cage and alp-screen stay when the memory is used up. Every program they
+# start gets the same; the gallery raises its own (webproc.rs).
+OOMScoreAdjust=-500
 # No WatchdogSec= (field report 0.3.1): pam_systemd moves alp-screen out
 # of this unit into the logind session scope, and systemd takes
 # WATCHDOG=1 only from the unit's own processes, so every 45 s the screen

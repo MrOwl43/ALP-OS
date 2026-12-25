@@ -147,6 +147,12 @@ pub fn used(said: &str) -> bool {
     said.lines().any(|l| !matches!(l.trim(), "" | ALIVE))
 }
 
+/// How soon the kernel ends a web window when the memory is used up: before
+/// the screen and alpd, after smart search and face recognition. Raising the
+/// own number is always allowed.
+pub const OOM_FILE: &str = "/proc/self/oom_score_adj";
+pub const OOM_SCORE: &str = "500";
+
 /// The most memory one web page may take, in MiB, from the text of
 /// /proc/meminfo: well below the ceiling of the whole screen
 /// (`alp-screen-limits`, the same sums). WebKit then ends the page and the

@@ -40,6 +40,14 @@ for c in libinput_get_event libinput_event_get_device libinput_device_config_scr
         { echo "FAIL: libinput has no $c (scroll direction)" >&2; exit 1; }
 done
 
+# Compressed memory (alp-zram.service): the kernel's module and the programs.
+zram=("$BUILDROOT"/usr/lib/modules/*/kernel/drivers/block/zram/zram.ko*)
+(( ${#zram[@]} >= 1 )) || { echo "FAIL: the kernel has no zram module (compressed memory)" >&2; exit 1; }
+for c in zramctl mkswap swapon awk; do
+    [[ -e $BUILDROOT/usr/sbin/$c || -L $BUILDROOT/usr/sbin/$c || -e $BUILDROOT/usr/bin/$c || -L $BUILDROOT/usr/bin/$c ]] ||
+        { echo "FAIL: $c is missing (compressed memory)" >&2; exit 1; }
+done
+
 # The loading screen (ADR 0075): without one of these the start would be a
 # black screen or lines of text again.
 for f in "$BUILDROOT"/usr/sbin/plymouthd "$BUILDROOT"/usr/bin/plymouth "$lib"/plymouth/{script.so,renderers/drm.so,renderers/frame-buffer.so} \

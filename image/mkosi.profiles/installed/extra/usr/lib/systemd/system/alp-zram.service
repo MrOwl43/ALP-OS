@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=ALP-OS: compressed memory, for when memory runs short
+ConditionVirtualization=!container
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/lib/alp/alp-zram
+TimeoutStartSec=30s
+
+[Install]
+WantedBy=multi-user.target

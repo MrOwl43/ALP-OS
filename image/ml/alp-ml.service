@@ -44,6 +44,9 @@ IOWeight=1
 # roughly 2 GB. These limits fit the medium one, which alp-ml only picks
 # with 7.5 GB or more (ADR 0056 memory floor). VERIFY both figures on a box
 # (the test task, step 5).
+# Ended first when the memory is used up: it starts again by itself, and
+# nothing is lost.
+OOMScoreAdjust=800
 MemoryHigh=2500M
 MemoryMax=3G
 TasksMax=32

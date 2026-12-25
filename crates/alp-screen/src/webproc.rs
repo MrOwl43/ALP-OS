@@ -321,6 +321,11 @@ fn say(word: &str) {
 
 /// `alp-screen --web <kind> [--safe]`: the web window's program.
 pub fn main(kind: Kind, safe: bool) -> glib::ExitCode {
+    // When the memory is used up, this window and its web page end, not the
+    // screen (cage and alp-screen have -500). WebKit's programs inherit it.
+    if let Err(e) = std::fs::write(webview::OOM_FILE, webview::OOM_SCORE) {
+        eprintln!("alp-screen --web: could not offer itself first when memory runs out: {e}");
+    }
     let mut url = String::new();
     let mut session = zeroize::Zeroizing::new(String::new());
     {

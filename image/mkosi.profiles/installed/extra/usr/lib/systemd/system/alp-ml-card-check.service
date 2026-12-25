@@ -18,6 +18,7 @@ RuntimeDirectory=alp-ml
 RuntimeDirectoryPreserve=yes
 TimeoutStartSec=5min
 Nice=10
+OOMScoreAdjust=800
 MemoryHigh=2500M
 MemoryMax=3G
 TasksMax=32

@@ -24,6 +24,9 @@ ProtectHostname=yes
 ExecStart=/usr/bin/alpd
 Restart=always
 RestartSec=2
+# The last one to end when the memory is used up (with systemd and udev): it
+# holds the archive, the phones and the lock.
+OOMScoreAdjust=-900
 TimeoutStopSec=10s
 # Runs as root: it creates and opens the encrypted archive (cryptsetup,
 # losetup, mount) and joins Wi-Fi. It listens on two Unix sockets in

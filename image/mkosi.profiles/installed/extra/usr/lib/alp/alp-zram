@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# alp-zram.service: compressed memory as swap (zram). A computer that runs
+# short of memory then gets slower for a while instead of having a program
+# ended at once. It lives in memory only and is never written to a disk, so
+# nothing secret can stay behind (no backing device is set).
+# Half of the memory, at most 4096 MB. Any failure leaves the computer as it
+# was without it.
+total=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+size=$((${total:-0} / 2))
+[ "$size" -le 4096 ] || size=4096
+if [ "$size" -lt 256 ] || grep -q '^/dev/zram' /proc/swaps; then exit 0; fi
+modprobe zram 2>/dev/null
+dev=$(zramctl --find --size "${size}M" --algorithm zstd 2>/dev/null) ||
+    dev=$(zramctl --find --size "${size}M") || {
+    echo "alp-zram: no compressed memory on this kernel" >&2
+    exit 0
+}
+if mkswap "$dev" >/dev/null && swapon --priority 100 "$dev"; then
+    echo "alp-zram: $size MB of compressed memory on $dev"
+else
+    echo "alp-zram: $dev could not be used" >&2
+    zramctl --reset "$dev"
+fi
+exit 0

@@ -24,6 +24,10 @@ Environment=ALP_FACES_DIR=/var/lib/alp-faces
 # The family account's key, handed over by systemd; the program never
 # reads the index's secrets folder itself.
 LoadCredential=family-key:/var/lib/alp-index/alp/immich/family-api-key
+# A run waits for the next time (15 minutes) while less than 1 GB of memory is
+# free: on a small computer the smart search model may be loaded now. As root,
+# because this sandbox does not see /proc/meminfo.
+ExecCondition=+/usr/bin/awk '/^MemAvailable:/ { ok = ($$2 >= 1000000) } END { exit !ok }' /proc/meminfo
 ExecStart=/usr/bin/alp-faces sync --threads 1 --minutes 30
 TimeoutStartSec=2h
 
@@ -35,6 +39,8 @@ CPUQuota=100%
 IOWeight=1
 # About 0.55 KB a face plus 0.2 KB a photo while a run is open (ADR 0052,
 # large archives): enough for some 1.5 million faces; raise on big boxes.
+# Ended early when the memory is used up; the next run goes on.
+OOMScoreAdjust=700
 MemoryHigh=1G
 MemoryMax=1500M
 
