@@ -380,7 +380,8 @@ picture("copied")
 on = DISKS / "USB STICK"
 check("copy: a file comes from another disk", (on / "boot-log.txt").exists() and (on / "boot-log.txt").read_text() == "started\n",
       os.listdir(on))
-key("-M", "ctrl", "-M", "shift", "n", "-m", "shift", "-m", "ctrl", pause=1.5)
+key("-M", "ctrl", "-M", "shift", "N", "-m", "shift", "-m", "ctrl", pause=1.5)
+picture("new-folder-name")
 key("new folder", "-k", "Return", pause=2)
 picture("new-folder")
 check("a new folder", (on / "new folder").is_dir(), os.listdir(on))
