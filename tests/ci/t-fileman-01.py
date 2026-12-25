@@ -153,6 +153,9 @@ P("/run/systemd/system/screen.service").write_text(
     "Environment=XDG_RUNTIME_DIR=/run/alp-kiosk WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1\n"
     "ExecStart=/usr/bin/cage -- /usr/bin/sleep infinity\n")
 P("/run/systemd/system/alpd.service").write_text("[Service]\nExecStart=/usr/bin/alpd\nStandardError=file:/out/alpd.log\n")
+# Only here: what the program says is kept, to see why something fails.
+P(f"/run/systemd/system/{UNIT}.d").mkdir()
+P(f"/run/systemd/system/{UNIT}.d/test.conf").write_text("[Service]\nStandardError=file:/tmp/files.err\nStandardOutput=file:/tmp/files.err\n")
 run("systemctl", "daemon-reload")
 run("systemctl", "start", "screen.service")
 if not wait(lambda: any(p.is_socket() for p in P("/run/alp-kiosk").glob("wayland-*"))):
@@ -239,16 +242,25 @@ def in_unit(cmd):
                            "sh", "-c", cmd], capture_output=True, text=True)
 
 
+def story():
+    print("--- the program:", P("/tmp/files.err").read_text()[-3000:] if P("/tmp/files.err").exists() else "nothing")
+    print("--- systemd:", run("journalctl", "-n", "40", "--no-pager", check=False))
+    print("--- alpd:", P("/out/alpd.log").read_text()[-3000:], flush=True)
+
+
 def start(body, what):
     s, v = api("file-manager/start", body)
     if not check(f"{what}: it opens", s == 200, (s, v)):
-        print(run("journalctl", "-u", UNIT, "-n", "30", "--no-pager", check=False))
-        print(P("/out/alpd.log").read_text()[-3000:])
+        story()
         sys.exit(1)
     if not check(f"{what}: the program runs", bool(wait(lambda: run("pgrep", "-u", "alp-files", "nautilus", check=False)))):
-        print(run("journalctl", "-n", "40", "--no-pager", check=False))
+        story()
         sys.exit(1)
     time.sleep(6)
+    if not check(f"{what}: it stays open", active() and run("pgrep", "-u", "alp-files", "nautilus", check=False)):
+        picture("gone")
+        story()
+        sys.exit(1)
 
 
 if not wait(lambda: api("state")[0] == 200, 60):
