@@ -297,6 +297,7 @@ mod tests {
         Context {
             delete_os: None,
             destroy_archive: None,
+            ours: alp_hw::inspect::blockdev::Ours::default(),
             boot_disk: Some("sdc"),
             sd_cards: &[],
             limits: Limits {

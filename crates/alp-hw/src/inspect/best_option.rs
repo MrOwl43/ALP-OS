@@ -329,6 +329,7 @@ mod tests {
             },
             delete_os: None,
             destroy_archive: None,
+            ours: Default::default(),
         };
         let list = discover(
             include_str!("../../tests/fixtures/lsblk/windows.json"),

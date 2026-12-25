@@ -4,7 +4,7 @@
 //! can take or the one plain reason it cannot be used.
 //!
 //! Pure functions over the output of
-//! `lsblk --json --bytes --tree --output NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS`
+//! `lsblk --json --bytes --tree --output NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS`
 //! and, for a partition lsblk could not name, `blkid -p -o export`. Nothing
 //! here touches a disk; the caller runs the commands.
 //!
@@ -166,6 +166,8 @@ pub struct Partition {
     pub part_type: PartType,
     /// GPT partition label (`PARTLABEL`); empty when none.
     pub label: String,
+    /// GPT partition UUID (`PARTUUID`), lower case; empty when none.
+    pub partuuid: String,
     /// File system or signature found inside (`FSTYPE`); empty when unknown.
     pub fstype: String,
     /// File system label (`LABEL`); empty when none.
@@ -215,8 +217,11 @@ pub struct Disk {
     pub fstype: String,
     pub fs_label: String,
     pub partitions: Vec<Partition>,
-    /// The disk, a partition or anything opened on top is mounted.
+    /// The disk, a partition or anything opened on top is mounted, or
+    /// something else uses it now ([`Ours`]).
     pub mounted: bool,
+    /// Holds a part of the archive this system has on record ([`Ours`]).
+    pub own_archive: bool,
 }
 
 impl Disk {
@@ -313,6 +318,10 @@ impl Disk {
 }
 
 impl Partition {
+    fn is_uuid(&self, uuid: &str) -> bool {
+        !self.partuuid.is_empty() && self.partuuid.eq_ignore_ascii_case(uuid)
+    }
+
     /// May be looked at read-only: a file system ALP-OS can open, not in
     /// use and not part of a group.
     pub fn may_look(&self) -> bool {
@@ -435,6 +444,7 @@ fn partition(v: &Value) -> Partition {
         size_bytes: bytes(v, "size"),
         part_type: part_type(&text(v, "parttype")),
         label: text(v, "partlabel"),
+        partuuid: text(v, "partuuid").to_ascii_lowercase(),
         fstype: text(v, "fstype"),
         fs_label: text(v, "label"),
         boot_flag: text(v, "partflags").eq_ignore_ascii_case(MBR_BOOT_FLAG),
@@ -476,6 +486,7 @@ fn disk(v: &Value, sd_cards: &[String]) -> Disk {
             .map(partition)
             .collect(),
         mounted: mounted_tree(v),
+        own_archive: false,
         name,
     }
 }
@@ -784,6 +795,19 @@ pub struct Context<'a> {
     /// Only a disk that is nothing but an old archive ([`reopenable`])
     /// becomes usable; every other archive disk stays refused.
     pub destroy_archive: Option<&'a str>,
+    /// What this system itself uses now, which the disk list cannot tell.
+    pub ours: Ours<'a>,
+}
+
+/// The disks this running system holds, and its own archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Ours<'a> {
+    /// `/sys` of the running system ([`super::in_use::busy`]); `None`: only
+    /// the disk list is asked (tests).
+    pub sys: Option<&'a std::path::Path>,
+    /// Partition UUIDs of the archive this system has on record: its disks
+    /// are never destroyed as "an old archive", not even while it is closed.
+    pub archive_parts: &'a [String],
 }
 
 /// What a usable disk can be used for.
@@ -1026,7 +1050,7 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
         return no(Reason::ReadOnly);
     }
     let unfinished = unfinished_install(d) || unfinished_archive(d);
-    let destroy = ctx.destroy_archive == Some(d.name.as_str()) && reopenable(d);
+    let destroy = ctx.destroy_archive == Some(d.name.as_str()) && reopenable(d) && !d.own_archive;
     // Owner 2026-12-12 (tests on real computers): a disk with some other
     // operating system may be erased after the warning screens; Windows or
     // macOS on the computer's own disk is not touched by first setup, and
@@ -1190,6 +1214,19 @@ pub fn discover_looked(
     look: &mut dyn FnMut(&Partition) -> Option<Look>,
 ) -> Result<Vec<Assessed>> {
     let mut disks = parse_lsblk(lsblk_json, ctx.sd_cards)?;
+    for d in &mut disks {
+        d.own_archive = d
+            .partitions
+            .iter()
+            .any(|p| ctx.ours.archive_parts.iter().any(|u| p.is_uuid(u)));
+        // A RAID or LVM disk keeps its own reason (part of a group).
+        let group = is_group_fstype(&d.fstype) || d.partitions.iter().any(is_group_member);
+        d.mounted |= !group
+            && ctx
+                .ours
+                .sys
+                .is_some_and(|sys| super::in_use::busy(sys, &d.name));
+    }
     for d in disks.iter_mut().filter(|d| d.looks_empty()) {
         if !probe(&d.name).is_some_and(|j| d.fill_from_wipefs(&j)) {
             d.fstype = UNREAD.into();
@@ -1232,6 +1269,7 @@ mod tests {
         Context {
             delete_os: None,
             destroy_archive: None,
+            ours: Ours::default(),
             boot_disk: boot,
             sd_cards: &[],
             limits: Limits {
@@ -1528,6 +1566,64 @@ mod tests {
         discover_looked(&j.to_string(), &c, &mut |_| None, &mut |_| None).unwrap()
     }
 
+    /// Two disks of one archive that is open now, as lsblk shows it: the
+    /// mount point stands on the first disk only.
+    fn open_pair(ours: Ours<'_>, destroy: Option<&str>) -> Vec<Assessed> {
+        let disk = |name: &str, uuid: &str, at: serde_json::Value| {
+            serde_json::json!({"name": name, "type": "disk", "size": 4 * TB, "model": "Disk",
+            "tran": "sata", "pttype": "gpt", "children": [{"name": format!("{name}1"),
+                "type": "part", "size": 4 * TB - GB, "partuuid": uuid,
+                "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4", "partlabel": "alp-data",
+                "fstype": "btrfs", "label": "alp-pool", "mountpoints": [at]}]})
+        };
+        let j = serde_json::json!({"blockdevices": [
+            disk("sdb", "AAAA-1", "/run/alp/pool".into()),
+            disk("sdc", "bbbb-2", serde_json::Value::Null),
+            {"name": "sdz", "type": "disk", "size": 32 * GB, "model": "Stick", "tran": "usb"}]});
+        let c = Context {
+            ours,
+            destroy_archive: destroy,
+            ..ctx(Some("sdz"))
+        };
+        discover_looked(&j.to_string(), &c, &mut |_| None, &mut |_| None).unwrap()
+    }
+
+    #[test]
+    fn the_second_disk_of_the_open_archive_is_in_use() {
+        let sys = std::env::temp_dir().join(format!("alp-open-pair-{}", std::process::id()));
+        for d in ["sdb1", "sdc1"] {
+            std::fs::create_dir_all(sys.join("fs/btrfs/8c6d/devices").join(d)).unwrap();
+        }
+        let ours = Ours {
+            sys: Some(&sys),
+            archive_parts: &[],
+        };
+        for destroy in [None, Some("sdc")] {
+            let l = open_pair(ours, destroy);
+            assert_eq!(reason_of(&l, "sdb"), Reason::InUse);
+            assert_eq!(reason_of(&l, "sdc"), Reason::InUse);
+            assert!(!reopenable(&l[1].disk), "not offered as an old archive");
+            assert!(!usable_if_archive_destroyed(&l[1].disk, &ctx(Some("sdz"))));
+        }
+        std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    #[test]
+    fn a_disk_of_this_systems_own_archive_is_never_destroyed() {
+        let parts = ["BBBB-2".to_string()];
+        let ours = Ours {
+            sys: None,
+            archive_parts: &parts,
+        };
+        // Closed: it can be opened again, but not destroyed.
+        let l = open_pair(ours, Some("sdc"));
+        assert_eq!(reason_of(&l, "sdc"), Reason::AlpArchive);
+        assert!(reopenable(&l[1].disk));
+        assert!(!usable_if_archive_destroyed(&l[1].disk, &ctx(Some("sdz"))));
+        // An archive of another computer: as before.
+        usable(&open_pair(Ours::default(), Some("sdc")), "sdc");
+    }
+
     #[test]
     fn an_old_archive_is_usable_only_when_its_own_destroy_was_confirmed() {
         for fs in ["btrfs", "crypto_LUKS"] {
@@ -1730,6 +1826,7 @@ mod tests {
             fs_label: String::new(),
             partitions: vec![],
             mounted: false,
+            own_archive: false,
         };
         assert_eq!((d.kind(), d.long_term()), ("hdd", true));
         d.rotational = false;
@@ -1855,6 +1952,7 @@ mod tests {
             let blank = d.partitions.last().unwrap().clone();
             d.partitions
                 .extend(parts.iter().map(|(label, fstype)| Partition {
+                    partuuid: String::new(),
                     label: (*label).into(),
                     fstype: (*fstype).into(),
                     ..blank.clone()

@@ -615,6 +615,7 @@ mod tests {
             &Context {
                 delete_os: None,
                 destroy_archive: None,
+                ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: boot,
                 sd_cards: &[],
                 limits: limits(),
@@ -656,6 +657,7 @@ mod tests {
         let a = l.iter_mut().find(|a| a.disk.name == "sde").unwrap();
         a.disk.table = "gpt".into();
         a.disk.partitions = vec![Partition {
+            partuuid: String::new(),
             name: "sde1".into(),
             size_bytes: 19_000 * GB,
             part_type: PartType::Gpt("0FC63DAF-8483-4772-8E79-3D69D8477DE4".into()),
@@ -738,6 +740,7 @@ mod tests {
         let mut l = home();
         let sys = l.iter_mut().find(|a| a.disk.name == "sdc").unwrap();
         sys.disk.partitions.push(Partition {
+            partuuid: String::new(),
             name: "sdc8".into(),
             size_bytes: 20 * GB,
             part_type: PartType::Gpt("0FC63DAF-8483-4772-8E79-3D69D8477DE4".into()),
@@ -884,6 +887,7 @@ mod tests {
             &Context {
                 delete_os: Some("nvme0n1"),
                 destroy_archive: None,
+                ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: Some("sdc"),
                 sd_cards: &[],
                 limits: limits(),
@@ -903,6 +907,7 @@ mod tests {
             &Context {
                 delete_os: Some("sdb"),
                 destroy_archive: None,
+                ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: Some("sdc"),
                 sd_cards: &[],
                 limits: limits(),
@@ -1296,6 +1301,7 @@ mod tests {
             let mut l = home();
             let sdd = l.iter_mut().find(|a| a.disk.name == "sdd").unwrap();
             sdd.disk.partitions.push(Partition {
+                partuuid: String::new(),
                 name: "sdd1".into(),
                 size_bytes: GB,
                 part_type: PartType::Unknown,

@@ -29,7 +29,7 @@
 use std::process::ExitCode;
 
 use alp_hw::inspect::blockdev::{
-    Assessed, Context, Limits, Reason, Verdict, discover_looked, reopenable,
+    Assessed, Context, Limits, Ours, Reason, Verdict, discover_looked, reopenable,
 };
 use alp_installer::exec::{
     ContractDigest, ExecConfig, LSBLK_ID_ARGS, LSBLK_LIST_ARGS, execute, parse_identities,
@@ -153,7 +153,7 @@ fn destroy_fits(disks: &[Assessed], data: &[String], disk: &str) -> bool {
     data.iter().any(|d| d == disk)
         && disks
             .iter()
-            .any(|a| a.disk.name == disk && reopenable(&a.disk))
+            .any(|a| a.disk.name == disk && reopenable(&a.disk) && !a.disk.own_archive)
 }
 
 fn fail(code: &str, detail: &str) -> ExitCode {
@@ -184,12 +184,19 @@ fn main() -> ExitCode {
     // The same for the disk whose old archive is destroyed.
     let destroy_archive = confirmed_disk("--destroy-archive");
     let sd_cards = alp_hw::inspect::sd_cards(&alp_hw::inspect::Roots::system().sys);
+    // A disk of this system's own archive is never an "old archive" to
+    // destroy, open or closed.
+    let archive_parts = alp_live::pool::record().map_or_else(Vec::new, |r| r.members);
     let ctx = Context {
         boot_disk: boot.as_deref(),
         sd_cards: &sd_cards,
         limits,
         delete_os: delete_os.as_deref(),
         destroy_archive: destroy_archive.as_deref(),
+        ours: Ours {
+            sys: Some(std::path::Path::new("/sys")),
+            archive_parts: &archive_parts,
+        },
     };
     let mut runner = SystemRunner;
     // Held until the list is made: one run never unmounts another's look, nor
@@ -407,6 +414,7 @@ fn main() -> ExitCode {
     let mut cfg = ExecConfig::image_defaults(boot, sd_cards, limits);
     cfg.delete_os = delete_os.clone();
     cfg.destroy_archive = destroy_archive.clone();
+    cfg.archive_parts.clone_from(&archive_parts);
     cfg.image_version = std::fs::read_to_string("/etc/os-release")
         .ok()
         .and_then(|t| {
@@ -529,6 +537,7 @@ mod tests {
             },
             delete_os: None,
             destroy_archive: Some("sdb"),
+            ours: alp_hw::inspect::blockdev::Ours::default(),
         };
         let l = discover_looked(&j.to_string(), &ctx, &mut |_| None, &mut |_| None).unwrap();
         assert!(destroy_fits(&l, &["sdb".into()], "sdb"));

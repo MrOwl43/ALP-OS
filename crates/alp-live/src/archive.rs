@@ -23,7 +23,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use alp_hw::inspect::{self, gb};
+use alp_hw::inspect::{self, gb, in_use};
 
 use crate::job::{End, RunError, Update};
 
@@ -3878,38 +3878,23 @@ pub fn sfdisk_plan_for(dev: &str, disk_bytes: u64, linux: bool) -> (Vec<String>,
 /// open LUKS mapping, RAID or LVM): an open pool disk shows no mount of its
 /// own, only this (a mirror's second disk included).
 pub fn disk_held(disk: &str) -> bool {
-    let base = Path::new("/sys/block").join(disk);
-    let held = |dir: &Path| fs::read_dir(dir.join("holders")).is_ok_and(|mut r| r.next().is_some());
-    held(&base)
-        || fs::read_dir(&base).is_ok_and(|r| {
-            r.flatten()
-                .any(|e| e.file_name().to_string_lossy().starts_with(disk) && held(&e.path()))
-        })
+    in_use::held(Path::new("/sys"), disk)
 }
 
 /// Something of this disk is mounted (never erase it then).
 pub fn disk_in_use(disk: &str) -> bool {
-    let dev = format!("/dev/{disk}");
-    btrfs_uses(Path::new("/sys/fs/btrfs"), disk)
-        || fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
-            m.lines().any(|l| {
-                l.split(" - ")
-                    .nth(1)
-                    .and_then(|r| r.split_whitespace().nth(1))
-                    .is_some_and(|src| src.starts_with(&dev))
-            })
-        })
+    in_use::in_btrfs(Path::new("/sys"), disk)
+        || fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| mounted_in(&m, disk))
 }
 
-/// Is the disk part of a mounted btrfs? The mount list names only one disk of
-/// several, and a file system can outlive its archive's mount (a bind mount
-/// of the photo service that is still in use).
-fn btrfs_uses(sys: &Path, disk: &str) -> bool {
-    fs::read_dir(sys).is_ok_and(|r| {
-        r.flatten()
-            .filter_map(|fs_dir| fs::read_dir(fs_dir.path().join("devices")).ok())
-            .flat_map(|devs| devs.flatten())
-            .any(|d| d.file_name().to_string_lossy().starts_with(disk))
+/// Does this mount list name the disk or one of its partitions?
+fn mounted_in(mountinfo: &str, disk: &str) -> bool {
+    mountinfo.lines().any(|l| {
+        l.split(" - ")
+            .nth(1)
+            .and_then(|r| r.split_whitespace().nth(1))
+            .and_then(|src| src.strip_prefix("/dev/"))
+            .is_some_and(|src| in_use::is_of_disk(src, disk))
     })
 }
 
@@ -5386,14 +5371,10 @@ mod tests {
     }
 
     #[test]
-    fn every_disk_of_a_mounted_btrfs_is_in_use() {
-        let sys = new_dir("btrfs-sys");
-        for f in ["features", "11-22/devices/sdb1", "11-22/devices/sdc1"] {
-            std::fs::create_dir_all(sys.join(f)).unwrap();
-        }
-        assert!(super::btrfs_uses(&sys, "sdb") && super::btrfs_uses(&sys, "sdc"));
-        assert!(!super::btrfs_uses(&sys, "sda"));
-        assert!(!super::btrfs_uses(&sys.join("none"), "sdb"));
+    fn the_mount_list_is_read_by_whole_disk_names() {
+        let m = "36 35 0:31 / /run/alp/pool rw - btrfs /dev/sdaa1 rw\n";
+        assert!(super::mounted_in(m, "sdaa"));
+        assert!(!super::mounted_in(m, "sda"));
     }
 
     #[test]

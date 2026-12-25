@@ -30,7 +30,15 @@ pub trait Runner {
         args: &[String],
         stdin: Option<&[u8]>,
     ) -> std::io::Result<Output>;
+
+    /// Can the whole disk `dev` be taken for this program alone? The kernel
+    /// says no while a file system, an open encryption or a group uses it or
+    /// one of its partitions. Nothing is written, and it is let go again.
+    fn free(&mut self, dev: &str) -> std::io::Result<()>;
 }
+
+/// `open(2)`: on a block device, refused (`EBUSY`) while the kernel uses it.
+const O_EXCL: i32 = 0o200;
 
 /// The real machine. Used only by the installer binary on the installer
 /// image (and in the VM tests); unit tests use a recording mock.
@@ -65,6 +73,15 @@ impl Runner for SystemRunner {
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
     }
+
+    fn free(&mut self, dev: &str) -> std::io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_EXCL)
+            .open(dev)
+            .map(drop)
+    }
 }
 
 /// Lists the signatures on one whole disk (`wipefs --no-act --json`), for
@@ -89,6 +106,10 @@ mod tests {
             self.0
                 .clone()
                 .ok_or_else(|| std::io::Error::other("cannot start"))
+        }
+
+        fn free(&mut self, _: &str) -> std::io::Result<()> {
+            Ok(())
         }
     }
 

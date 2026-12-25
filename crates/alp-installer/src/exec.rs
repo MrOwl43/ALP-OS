@@ -27,7 +27,7 @@
 use std::collections::BTreeSet;
 
 use alp_core::firstboot::{FirstbootSeed, SEED_FORMAT_VERSION, SeedMember};
-use alp_hw::inspect::blockdev::{Assessed, Context, Limits, PartType, discover_looked};
+use alp_hw::inspect::blockdev::{Assessed, Context, Limits, Ours, PartType, discover_looked};
 use alp_hw::{DiskId, PoolMember, PoolPlan};
 use serde_json::Value;
 
@@ -66,7 +66,7 @@ pub const LSBLK_LIST_ARGS: &[&str] = &[
     "--bytes",
     "--tree",
     "--output",
-    "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS",
+    "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS",
 ];
 /// `lsblk` columns for disk identities (checked on util-linux 2.39.3:
 /// the JSON key is `id-link`).
@@ -117,6 +117,11 @@ pub struct ExecConfig {
     pub delete_os: Option<String>,
     /// The old archive disk confirmed for destroying (`--destroy-archive`).
     pub destroy_archive: Option<String>,
+    /// `/sys` of the running system: which disks are in use now.
+    pub sys_dir: String,
+    /// Partition UUIDs of the archive this system has on record
+    /// (`alp_live::pool::record`).
+    pub archive_parts: Vec<String>,
 }
 
 impl ExecConfig {
@@ -143,6 +148,8 @@ impl ExecConfig {
             confirmed_at: String::new(),
             delete_os: None,
             destroy_archive: None,
+            sys_dir: "/sys".into(),
+            archive_parts: Vec::new(),
         }
     }
 }
@@ -356,6 +363,17 @@ impl Exec<'_> {
         }
     }
 
+    /// Nothing uses the disk at the moment it is erased (a mirror's second
+    /// disk shows no mount point). `sure` is the name it is written by.
+    fn not_in_use(&mut self, name: &str, sure: &str) -> Result<(), ExecError> {
+        if alp_hw::inspect::in_use::busy(std::path::Path::new(&self.cfg.sys_dir), name) {
+            return Err(self.fail(CODE_CHANGED, format!("disk {name} is in use")));
+        }
+        self.runner
+            .free(sure)
+            .map_err(|e| self.fail(CODE_CHANGED, format!("disk {name} is in use: {e}")))
+    }
+
     /// Runs a fixed command; a failure to start or a non-zero exit is
     /// `code`.
     fn run(
@@ -453,6 +471,7 @@ pub fn execute(
                 let now = x.run(CODE_CHANGED, "lsblk", &args, None)?;
                 let now = parse_identities(&now).map_err(|e| x.fail(CODE_CHANGED, e))?;
                 x.same_disk(disk, confirmed, &now)?;
+                x.not_in_use(disk, &sure)?;
                 let model = plan
                     .erases
                     .iter()
@@ -735,6 +754,10 @@ fn disks_now(x: &mut Exec<'_>) -> Result<Vec<Assessed>, ExecError> {
     let ctx = Context {
         delete_os: cfg.delete_os.as_deref(),
         destroy_archive: cfg.destroy_archive.as_deref(),
+        ours: Ours {
+            sys: Some(std::path::Path::new(&cfg.sys_dir)),
+            archive_parts: &cfg.archive_parts,
+        },
         boot_disk: cfg.boot_disk.as_deref(),
         sd_cards: &cfg.sd_cards,
         limits: cfg.limits,
@@ -1053,6 +1076,7 @@ mod tests {
     fn cfg() -> ExecConfig {
         let mut c = ExecConfig::image_defaults(Some("sdc".into()), Vec::new(), limits());
         c.installer_version = "0.2.8".into();
+        c.sys_dir = "/nonexistent".into();
         c.confirmed_at = "2026-11-24T09:30:00Z".into();
         c.image_version = "0.2.8".into();
         c.roothash = Some("abc".into());
@@ -1067,6 +1091,7 @@ mod tests {
             &Context {
                 delete_os: None,
                 destroy_archive: None,
+                ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: Some("sdc"),
                 sd_cards: &[],
                 limits: limits(),
@@ -1141,9 +1166,18 @@ mod tests {
         lock: Option<String>,
         /// A start file marked good (renamed) while the disks are erased.
         renamed: Option<(String, String)>,
+        /// The kernel says this device is in use.
+        busy: Option<&'static str>,
     }
 
     impl Runner for Mock {
+        fn free(&mut self, dev: &str) -> std::io::Result<()> {
+            match self.busy {
+                Some(b) if dev.contains(b) => Err(std::io::ErrorKind::ResourceBusy.into()),
+                _ => Ok(()),
+            }
+        }
+
         fn run(
             &mut self,
             program: &str,
@@ -1569,6 +1603,7 @@ mod tests {
             &Context {
                 delete_os: None,
                 destroy_archive: None,
+                ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: Some("sdc"),
                 sd_cards: &[],
                 limits: limits(),
@@ -1725,6 +1760,7 @@ mod tests {
         let ctx = Context {
             delete_os: Some("nvme0n1"),
             destroy_archive: None,
+            ours: alp_hw::inspect::blockdev::Ours::default(),
             boot_disk: Some("sdc"),
             sd_cards: &[],
             limits: limits(),
@@ -1770,6 +1806,28 @@ mod tests {
         c.delete_os = Some("nvme0n1".into());
         execute(&p, &ids(), &c, &mut m, &TestDigest(true), &mut |_| {}).unwrap();
         assert!(device_args(&m).iter().any(|a| a.contains("nvme0n1")));
+    }
+
+    #[test]
+    fn a_disk_that_something_uses_is_never_erased() {
+        let p = install("sda", &["sde", "sdd"]);
+        let erased = |m: &Mock| m.calls.iter().any(|(p, _, _)| p == "systemd-repart");
+        // The kernel itself says no, right before the disk is written.
+        let mut m = mock();
+        m.busy = Some("DISK_sda");
+        let (r, _) = run_it(&p, &mut m, &TestDigest(true));
+        assert_eq!(r.unwrap_err().code, CODE_CHANGED);
+        assert!(!erased(&m));
+        // Second disk of an open archive: no mount point in the disk list.
+        let sys = std::env::temp_dir().join(format!("alp-inst-sys-{}", std::process::id()));
+        std::fs::create_dir_all(sys.join("fs/btrfs/8c6d/devices/sdd1")).unwrap();
+        let mut c = cfg();
+        c.sys_dir = sys.to_string_lossy().into_owned();
+        let mut m = mock();
+        let r = execute(&p, &ids(), &c, &mut m, &TestDigest(true), &mut |_| {});
+        assert!(r.is_err());
+        assert!(!erased(&m), "refused before anything is written");
+        std::fs::remove_dir_all(&sys).unwrap();
     }
 
     #[test]
@@ -1819,6 +1877,7 @@ mod tests {
             &Context {
                 delete_os: None,
                 destroy_archive: None,
+                ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: Some("sdc"),
                 sd_cards: &[],
                 limits: limits(),
@@ -1893,6 +1952,7 @@ mod tests {
         let ctx = Context {
             delete_os: None,
             destroy_archive: None,
+            ours: alp_hw::inspect::blockdev::Ours::default(),
             boot_disk: Some("sdc"),
             sd_cards: &cards,
             limits: limits(),
@@ -1934,6 +1994,7 @@ mod tests {
         let ctx = Context {
             delete_os: None,
             destroy_archive: None,
+            ours: alp_hw::inspect::blockdev::Ours::default(),
             boot_disk: Some("sdc"),
             sd_cards: &[],
             limits: limits(),

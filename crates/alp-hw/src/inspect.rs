@@ -16,6 +16,7 @@ use crate::{DiskId, DiskInfo, DiskTransport, PartitionInfo};
 pub mod best_option;
 pub mod blockdev;
 pub mod disk_rules;
+pub mod in_use;
 
 /// `SecureBoot` variable in the EFI global variable namespace (UEFI spec,
 /// `EFI_GLOBAL_VARIABLE`), as named by efivarfs.

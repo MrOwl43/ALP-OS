@@ -414,6 +414,10 @@ mod tests {
                 ..Output::default()
             })
         }
+
+        fn free(&mut self, _: &str) -> std::io::Result<()> {
+            Ok(())
+        }
     }
 
     fn part(fstype: &str) -> Partition {
@@ -422,6 +426,7 @@ mod tests {
             size_bytes: 1,
             part_type: PartType::Unknown,
             label: String::new(),
+            partuuid: String::new(),
             fstype: fstype.into(),
             fs_label: String::new(),
             boot_flag: false,
