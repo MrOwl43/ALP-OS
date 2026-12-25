@@ -327,7 +327,10 @@ pub fn mount_dev(mountinfo: &str, at: &str) -> Option<String> {
         .lines()
         .rev()
         .map(|l| l.split_whitespace().collect::<Vec<_>>())
-        .find(|f| f.get(4) == Some(&at))
+        .find(|f| {
+            f.get(4)
+                .is_some_and(|m| crate::immich::unescape_mount(m) == at)
+        })
         .and_then(|f| f.get(2).map(|s| s.to_string()))
 }
 
@@ -1066,6 +1069,12 @@ mod tests {
         assert_eq!(mount_dev(mi, "/run/alp/media/aaa").as_deref(), Some("8:17"));
         assert_eq!(mount_dev(mi, "/run/alp/media/bbb").as_deref(), Some("8:33"));
         assert_eq!(mount_dev(mi, "/run/alp/media/ccc"), None);
+        // The kernel writes a space in a name as an escape.
+        let mi = "36 35 8:18 / /run/alp-files/disks/USB\\040STICK ro - exfat /dev/sdb2 ro\n";
+        assert_eq!(
+            mount_dev(mi, "/run/alp-files/disks/USB STICK").as_deref(),
+            Some("8:18")
+        );
     }
 
     #[test]

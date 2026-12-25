@@ -20,7 +20,16 @@ mapfile -t gone < <("${run[@]}" dpkg-query -W -f '${db:Status-Status} ${Package}
 # would be a part of ALP-OS that needs it.
 needs=$("${run[@]}" dpkg --simulate --force-depends --purge "${gone[@]}" 2>&1 | sed -n 's/^ \([^ :]*\)[^ ]* depends on .*/\1/p' | sort -u | grep -vxE 'nautilus|libgnome-autoar-0-0|libgnome-desktop-4-2t64|libgexiv2-2|libexiv2-28|libtinysparql-3.0-0|libjson-glib-1.0-0|libportal[a-z0-9-]*' | grep -vxF -f <(printf '%s\n' "${gone[@]}") || true)
 [[ -z $needs ]] || fail "these packages need something of drop.list: $needs"
+# The file manager reads the indexer's settings at its start and ends without
+# them, so their description stays, and only that.
+keep=$(mktemp -d)
+trap 'rm -rf "$keep"' EXIT
+schemas=usr/share/glib-2.0/schemas
+cp "$root/$schemas"/org.freedesktop.Tracker3.* "$keep/" || fail "the indexer's settings are not where they were"
 "${run[@]}" dpkg --purge --force-depends "${gone[@]}" >/dev/null 2>&1 || fail "the packages do not go"
+cp "$keep"/* "$root/$schemas/"
+"${run[@]}" /usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas --strict "/$schemas" || fail "its settings do not compile"
+grep -qs org.freedesktop.Tracker3.Miner.Files "$root/$schemas/gschemas.compiled" || fail "the indexer's settings are missing"
 
 [[ -x $root/usr/bin/nautilus ]] || fail "nautilus is missing"
 [[ -x $root/usr/bin/dbus-run-session ]] || fail "dbus-run-session is missing"
