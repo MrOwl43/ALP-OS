@@ -18,7 +18,8 @@ User=alp-files
 Group=alp-files
 SupplementaryGroups=
 # A start alpd did not ask for fails (as for the terminals, ADR 0043).
-ExecStartPre=+/usr/bin/rm /run/alp/files-manager.ok
+# The unit's empty /run holds for this line too, so the ticket is not in /run/alp.
+ExecStartPre=+/usr/bin/rm /run/alp-files/start.ok
 ExecStart=/usr/lib/alp/alp-files
 Restart=no
 RuntimeDirectory=alp-files-home

@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::live_admin_shell::Console;
 
 const UNIT_FILE: &str = "/usr/lib/systemd/system/alp-files.service";
-const TICKET: &str = "/run/alp/files-manager.ok";
+const TICKET: &str = "/run/alp-files/start.ok";
 /// The screen's Wayland socket is in here (alp-screen.service).
 const SCREEN_RUN: &str = "/run/alp-kiosk";
 /// The same socket, where the file manager's user may reach it.
