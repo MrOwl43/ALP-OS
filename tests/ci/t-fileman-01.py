@@ -184,6 +184,12 @@ def picture(name):
         P(f"/out/{shots:02d}-{name}.png").write_bytes(P(f).read_bytes())
 
 
+# A keyboard that stays: without one the window has no keys between two calls.
+subprocess.Popen(["runuser", "-u", "alp-kiosk", "--", "env", "XDG_RUNTIME_DIR=/run/alp-kiosk",
+                  "WAYLAND_DISPLAY=" + next(p for p in P("/run/alp-kiosk").glob("wayland-*") if p.is_socket()).name,
+                  "wtype", "-s", "1800000"])
+
+
 def key(*a, pause=0.8):
     r = screen("wtype", *a)
     if r.returncode:
@@ -227,10 +233,15 @@ def mounts():
 
 
 def ended(why):
+    before = failed
     ok = wait(lambda: not active() and not mounts() and api("state")[1]["file_manager"]["state"] == "off", 25)
     check(f"{why}: it ends and nothing stays mounted", bool(ok), (active(), mounts()))
     who = subprocess.run(["pgrep", "-u", "alp-files"], capture_output=True, text=True).stdout.split()
     check(f"{why}: no program of it is left", not who, who)
+    if failed != before:
+        picture("does-not-end")
+        story()
+        sys.exit(1)
 
 
 def in_unit(cmd):
@@ -310,7 +321,6 @@ picture("usb")
 key("-M", "ctrl", "a", "-m", "ctrl")
 key("-k", "Delete", pause=1.5)
 picture("delete-look-only")
-key("-k", "Return", pause=1.5)
 key("-k", "Escape")
 check("the keys delete nothing on a look-only disk", (DISKS / "USB STICK/one.txt").exists())
 
@@ -329,6 +339,9 @@ a = use()
 for _ in range(3):
     key("-k", "Right", pause=0.3)
 print("three keys (µs):", use() - a)
+key("-k", "Return", pause=2)
+picture("open-a-file")
+key("-k", "Escape")
 check("a few keys are taken for use", use() - a > 20000, use() - a)
 
 # A disk is pulled out, another comes.
@@ -344,6 +357,7 @@ subprocess.run(["umount", "/mnt"])
 s, _ = api("file-manager/start", {})
 check("it opens only once", s == 409, s)
 key("-M", "ctrl", "w", "-m", "ctrl", pause=2)
+picture("closed")
 ended("its window closes")
 
 # --- changes on one disk.

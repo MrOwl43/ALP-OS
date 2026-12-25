@@ -51,4 +51,10 @@ for _ in $(seq 60); do
     sudo docker exec alp-fileman systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded' && break
     sleep 1
 done
-sudo docker exec alp-fileman python3 -I /t.py
+rc=0
+sudo docker exec alp-fileman python3 -I /t.py || rc=$?
+# The pictures in the log too, for who cannot fetch the artifact.
+if [[ ${PICTURES:-} ]]; then
+    for p in "$out"/*.png; do base64 -w 3000 "$p" | sed "s|^|PIC $(basename "$p") |"; done
+fi
+exit $rc
