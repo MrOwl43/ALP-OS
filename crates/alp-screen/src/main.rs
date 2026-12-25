@@ -2215,8 +2215,8 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     let b = pages::shell::frame(
         texts,
         &side,
-        &[heading.upcast_ref(), note.root.upcast_ref()],
-        &pages,
+        &[heading.upcast_ref()],
+        &style::with_messages(&pages, &[note.root.upcast_ref()]),
         move || home.set_visible_child_name("home"),
     );
     let ui = SettingsUi {
@@ -2387,6 +2387,57 @@ impl Tile {
 /// message stands in the status window, or in the bottom bar when it cannot
 /// wait: anything here would move the tiles (owner 2026-12-25, ADR 0082).
 /// With what scrolls in it, so that room can be kept free at its sides.
+/// The owner's rule (ADR 0083), run by the display test in `lockdown.rs`:
+/// messages, warnings and "too hot" come, and no tile moves.
+#[cfg(test)]
+fn no_message_moves_the_tiles(ctx: &dialogs::Ctx, win: &adw::ApplicationWindow, wait: &dyn Fn()) {
+    use alp_screen::set::{Lv, Msg};
+    let tiles = home3::Home3::new(&ctx.texts);
+    let (scroll, room) = home_layout(&tiles);
+    let over = gtk4::Overlay::builder()
+        .child(&scroll)
+        .vexpand(true)
+        .build();
+    let status = status_window::StatusWin::new(&ctx.texts, &over, &room);
+    let alert = lockalert::LockAlert::new(ctx);
+    status.add_ask(alert.widget());
+    let foot = style::foot_bar(gtk4::Button::with_label("Lock").upcast_ref());
+    let heat = heat_note(&ctx.texts);
+    foot.prepend(&heat);
+    let home = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    home.append(&over);
+    home.append(&foot);
+    // A page with a message of its own, as Files and Settings have it.
+    let note = style::Note::new("bad", "");
+    let own = gtk4::Label::new(Some("tile"));
+    let page = style::with_messages(&own, &[note.root.upcast_ref()]);
+    let both = gtk4::Stack::new();
+    both.add_named(&home, Some("home"));
+    both.add_named(&page, Some("page"));
+    win.set_default_size(1366, 768);
+    win.set_content(Some(&both));
+    let at = |w: &gtk4::Widget| w.compute_bounds(&both).map(|r| (r.x(), r.y(), r.width()));
+    wait();
+    let before = (at(tiles.tiles.upcast_ref()), at(foot.upcast_ref()));
+    assert!(before.0.is_some_and(|b| b.2 > 100.0), "{before:?}");
+    let long = "A message with many words that needs more than one line. ".repeat(4);
+    let list = [Msg::new("sv:1", Lv::Bad, &long)];
+    alert.update(&list, true);
+    status.show_msgs(&list, 0);
+    status.sync_asks();
+    heat.set_visible(true);
+    wait();
+    let after = (at(tiles.tiles.upcast_ref()), at(foot.upcast_ref()));
+    assert_eq!(before, after, "a message moved the tiles or the bottom bar");
+    both.set_visible_child_name("page");
+    wait();
+    let before = at(own.upcast_ref());
+    note.set(&long);
+    wait();
+    assert!(note.root.is_mapped());
+    assert_eq!(before, at(own.upcast_ref()), "a message moved the page");
+}
+
 fn home_layout(tiles: &home3::Home3) -> (gtk4::ScrolledWindow, adw::Clamp) {
     let page = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)

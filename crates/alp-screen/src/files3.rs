@@ -1066,16 +1066,16 @@ impl FilesUi {
             smart.button.set_valign(gtk4::Align::End);
             about.append(&smart.button);
             let about_w: gtk4::Widget = about.clone().upcast();
+            let main_over =
+                style::with_messages(&main, &[reading.upcast_ref(), note.root.upcast_ref()]);
             let right = col(8);
             right.set_hexpand(true);
             for w in [
                 panel.upcast_ref::<gtk4::Widget>(),
                 band.upcast_ref(),
                 crumb_row.upcast_ref(),
-                note.root.upcast_ref(),
-                reading.upcast_ref(),
                 bar.info.upcast_ref(),
-                main.upcast_ref(),
+                main_over.upcast_ref(),
                 more.upcast_ref(),
                 bar.act.upcast_ref(),
                 status_row.upcast_ref(),
@@ -1083,7 +1083,7 @@ impl FilesUi {
             ] {
                 right.append(w);
                 // What scrolls has its bar at the right edge of the screen.
-                if *w != *main.upcast_ref::<gtk4::Widget>() {
+                if *w != *main_over.upcast_ref::<gtk4::Widget>() {
                     w.set_margin_end(style::px(24));
                 }
             }

@@ -74,7 +74,7 @@ pub fn frame(
     texts: &Texts,
     side: &gtk4::ScrolledWindow,
     head: &[&gtk4::Widget],
-    pages: &gtk4::Stack,
+    pages: &impl IsA<gtk4::Widget>,
     done: impl Fn() + 'static,
 ) -> gtk4::Box {
     style::wide(side, SIDE);

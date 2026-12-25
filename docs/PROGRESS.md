@@ -5,6 +5,14 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 **Latest (2026-12-24): read `docs/plans/0.3-handoff-0.3.3.md` first** (0.3.3 test builds,
 what the owner still tests, open items), then `docs/plans/0.3-boot-next.md` (next boot steps).
 
+## Rules of the owner for every screen (2026-12-24 and 25)
+
+- **No message moves the tiles** (ADR 0083). A message goes to the status window on Home, floats at the lower edge of any
+  other page (`style::with_messages`), and only a too hot computer or a wrong password at the lock screen uses the bottom
+  bar. The display test (`no_message_moves_the_tiles`) stops the build when a message moves something.
+- Check list for every build: each changed screen as a picture at 1366 x 768, with and without a message; no button whose
+  whole path was not run; the build stops when a file a feature needs is missing.
+
 ## The second developer's work merged (2026-12-24)
 
 - What is in, what waits for a demo and what stays out: `docs/plans/0.3-second-developer-merge.md`.

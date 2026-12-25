@@ -182,6 +182,9 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .footbar label { color: @a_txt; }
 .footbar button.suggested-action label { color: @a_acc_fg; }
 .footbar button.destructive-action label { color: #ffffff; }
+/* A message over the page (`with_messages`). */
+.over { box-shadow: 0 4px 18px rgba(0,0,0,0.38); }
+label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; padding: 8px 14px; }
 /* The bar keeps its height, whatever is told in it (ADR 0083). */
 .footbar .note.in-bar { padding: 6px 12px; }
 .footbar .heat-note label { font-size: 11.5pt; font-weight: 600; }
@@ -2754,6 +2757,35 @@ pub fn scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
         .child(child)
         .vexpand(true)
         .build()
+}
+
+/// `main` with room for messages over its lower edge: they come and go and
+/// nothing under them moves (owner's rule, ADR 0083). A press puts one away.
+pub fn with_messages(main: &impl IsA<gtk4::Widget>, messages: &[&gtk4::Widget]) -> gtk4::Overlay {
+    let over = gtk4::Overlay::builder().child(main).vexpand(true).build();
+    let at = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(px(8))
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::End)
+        .margin_bottom(px(14))
+        .margin_start(px(24))
+        .margin_end(px(24))
+        .build();
+    for m in messages {
+        m.add_css_class("over");
+        let click = gtk4::GestureClick::new();
+        let w = m.downgrade();
+        click.connect_released(move |_, _, _, _| {
+            if let Some(w) = w.upgrade() {
+                w.set_visible(false);
+            }
+        });
+        m.add_controller(click);
+        at.append(*m);
+    }
+    over.add_overlay(&at);
+    over
 }
 
 /// Shows or hides what is typed in a password field ("Show").

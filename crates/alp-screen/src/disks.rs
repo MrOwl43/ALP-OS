@@ -151,8 +151,7 @@ impl DisksUi {
         head.append(&style::text(&ctx.t("disks.title"), &["title-set"], false));
         head.append(&style::text(&ctx.t("disks.sub"), &["disk-sub"], false));
         body.append(&head);
-        body.append(&note.root);
-        body.append(&both);
+        body.append(&style::with_messages(&both, &[note.root.upcast_ref()]));
         pane.append(&style::text(&ctx.t("disks.loading"), &["dim-label"], false));
 
         let sel_now: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(select.clone()));
