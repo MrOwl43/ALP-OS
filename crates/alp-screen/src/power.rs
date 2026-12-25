@@ -13,6 +13,7 @@ use std::sync::{Arc, mpsc};
 
 use alp_screen::api::{ApiError, Client};
 use alp_screen::i18n::Texts;
+use alp_screen::model;
 use gtk4::prelude::*;
 use serde_json::{Value, json};
 
@@ -49,6 +50,8 @@ pub struct PowerUi {
     refused: Cell<bool>,
     /// The request is on its way (a state read meanwhile has no job yet).
     asking: Cell<bool>,
+    /// The screen was not locked at the last state.
+    open: Cell<bool>,
     /// Where Back goes.
     before: RefCell<Option<String>>,
 }
@@ -114,6 +117,7 @@ impl PowerUi {
             active: Cell::new(false),
             refused: Cell::new(false),
             asking: Cell::new(false),
+            open: Cell::new(false),
             before: RefCell::new(None),
         });
         {
@@ -185,6 +189,13 @@ impl PowerUi {
 
     /// Every state: true while this page owns the screen.
     pub fn update(&self, w: &Value) -> bool {
+        let open = model::Screen::from_state(w).open;
+        if self.open.replace(open) && !open && self.refused.replace(false) {
+            // Locked while "it did not work" stood here: the lock page comes
+            // now, not after somebody presses Back.
+            self.active.set(false);
+            *self.before.borrow_mut() = None;
+        }
         match job(w) {
             Some((p, m)) => {
                 if !self.active.replace(true) {
@@ -228,6 +239,27 @@ impl PowerUi {
             .set_visible_child_name(to.as_deref().unwrap_or("home"));
         let _ = self.tx.send(Msg::Refresh);
     }
+}
+
+/// Called by the one test with a display (`lockdown`).
+#[cfg(test)]
+pub(crate) fn a_refusal_makes_room_for_the_lock(ctx: &crate::dialogs::Ctx) {
+    let ui = PowerUi::new(
+        ctx.texts.clone(),
+        ctx.client.clone(),
+        ctx.tx.clone(),
+        &ctx.stack,
+    );
+    let open = json!({"console": {"state": "open"}});
+    ui.update(&open);
+    ui.active.set(true);
+    ui.answer(Err(ApiError::unreachable()));
+    assert!(ui.update(&open), "the words stay while signed in");
+    assert!(
+        !ui.update(&json!({"console": {"state": "locked"}})),
+        "the lock page has to wait"
+    );
+    assert!(!ui.active());
 }
 
 #[cfg(test)]

@@ -346,6 +346,12 @@ impl RemoteUi {
             entering: Cell::new(false),
             saved: RefCell::new((false, String::new())),
         });
+        let me = Rc::downgrade(&ui);
+        ui.remote.connect_unmap(move |_| {
+            if let Some(me) = me.upgrade() {
+                me.left();
+            }
+        });
         ui.remote.connect_active_notify(glib::clone!(
             #[strong]
             ui,
@@ -479,6 +485,19 @@ impl RemoteUi {
         self.relay.set_text(&self.saved.borrow().1);
         self.quiet.set(false);
         self.sync();
+    }
+
+    /// The page is not shown any more (another page, or the lock): the typed
+    /// password goes, and a turning on that was not finished ends.
+    fn left(&self) {
+        if self.entering.get() {
+            self.end_entry();
+            self.reset_remote(self.saved.borrow().0);
+        } else if self.pw.borrow_mut().take().is_some() {
+            self.flow.borrow_mut().reset();
+            self.msg.set("");
+            self.sync();
+        }
     }
 
     /// A wrong address: the message, and after five the switch goes back.

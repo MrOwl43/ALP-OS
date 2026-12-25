@@ -94,8 +94,11 @@ impl Speed {
             }
             // Asked each second while it runs, so the result shows at once.
             glib::timeout_add_seconds_local(1, move || {
-                u.ctx.refresh();
-                if u.running.get() {
+                // Not behind the lock page: `running` stays as it was there
+                // until the next sign-in, and the state would be asked for
+                // each second all night.
+                if u.running.get() && u.ctx.open.get() {
+                    u.ctx.refresh();
                     glib::ControlFlow::Continue
                 } else {
                     glib::ControlFlow::Break

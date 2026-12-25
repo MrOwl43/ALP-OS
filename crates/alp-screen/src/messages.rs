@@ -27,6 +27,16 @@ use serde_json::{Value, json};
 use crate::dialogs::{self, Ctx};
 use crate::style::{self, Tone};
 
+/// See [`MessagesUi::content`].
+#[derive(PartialEq)]
+struct Content {
+    needs: Vec<(&'static str, &'static str, String)>,
+    missing: String,
+    zone: Option<String>,
+    events: bool,
+    list: Vec<Msg>,
+}
+
 pub struct MessagesUi {
     ctx: Ctx,
     state: RefCell<Value>,
@@ -37,6 +47,8 @@ pub struct MessagesUi {
     detail: RefCell<Option<Msg>>,
     /// The line under "Save report".
     saved: RefCell<Option<gtk4::Label>>,
+    /// What the open window shows.
+    drawn: RefCell<Option<Content>>,
 }
 
 /// Where a reminder or a need takes the person: the Settings category.
@@ -63,7 +75,7 @@ impl MessagesUi {
         style::name(&back, &ctx.t("common.back"));
         back.set_visible(false);
         let title = adw::WindowTitle::new(&ctx.t("errs.title"), "");
-        Rc::new(MessagesUi {
+        let ui = Rc::new(MessagesUi {
             ctx: ctx.clone(),
             state: RefCell::new(Value::Null),
             dialog: RefCell::new(None),
@@ -72,13 +84,26 @@ impl MessagesUi {
             title,
             detail: RefCell::new(None),
             saved: RefCell::new(None),
-        })
+            drawn: RefCell::new(None),
+        });
+        // Once, not at each opening: every one more drew the list again.
+        let me = Rc::downgrade(&ui);
+        ui.back.connect_clicked(move |_| {
+            if let Some(me) = me.upgrade() {
+                *me.detail.borrow_mut() = None;
+                me.draw();
+            }
+        });
+        ui
     }
 
     /// Follows the state (for the "Needs you" part and the report button).
+    ///
+    /// Drawn again only when a line of it changed: this comes every two
+    /// seconds, and a new list loses the place, the key focus and a press.
     pub fn update(self: &Rc<Self>, w: &Value) {
         *self.state.borrow_mut() = w.clone();
-        if self.dialog.borrow().is_some() {
+        if self.dialog.borrow().is_some() && *self.drawn.borrow() != Some(self.content()) {
             self.draw();
         }
     }
@@ -132,14 +157,29 @@ impl MessagesUi {
             *me.dialog.borrow_mut() = None;
             *me.detail.borrow_mut() = None;
         });
-        let me = self.clone();
-        self.back.connect_clicked(move |_| {
-            *me.detail.borrow_mut() = None;
-            me.draw();
-        });
         *self.dialog.borrow_mut() = Some(d.clone());
         self.draw();
         d.present(Some(parent));
+    }
+
+    /// All that the window is drawn from.
+    fn content(&self) -> Content {
+        let w = self.state.borrow();
+        Content {
+            needs: if w.is_null() {
+                Vec::new()
+            } else {
+                set::needs_you(&w)
+            },
+            missing: set::missing_disks(&w),
+            zone: dialogs::zone_of(&w),
+            events: set::has(&w, "events"),
+            list: (self.ctx.errs.borrow().window_rows())
+                .into_iter()
+                .take(60)
+                .cloned()
+                .collect(),
+        }
     }
 
     fn zone(&self) -> Option<String> {
@@ -151,6 +191,7 @@ impl MessagesUi {
             self.body.remove(&c);
         }
         *self.saved.borrow_mut() = None;
+        *self.drawn.borrow_mut() = Some(self.content());
         let detail = self.detail.borrow().clone();
         self.back.set_visible(detail.is_some());
         match detail {
@@ -553,6 +594,28 @@ impl Reminders {
             },
         );
     }
+}
+
+/// Called by the one test with a display (`lockdown`).
+#[cfg(test)]
+pub(crate) fn the_same_messages_are_not_drawn_again(ctx: &Ctx, win: &adw::ApplicationWindow) {
+    let ui = MessagesUi::new(ctx);
+    let state = json!({"archive": {"state": "missing", "missing_disks": ["Blue"]}});
+    ui.update(&state);
+    for _ in 0..3 {
+        ui.toggle(win);
+        ui.close();
+    }
+    ui.toggle(win);
+    let first = ui.body.first_child();
+    let mut later = state.clone();
+    later["system"] = json!({"uptime": 1234});
+    ui.update(&later);
+    assert_eq!(ui.body.first_child(), first, "drawn again without a change");
+    later["archive"]["missing_disks"] = json!(["Red"]);
+    ui.update(&later);
+    assert_ne!(ui.body.first_child(), first, "a change is not shown");
+    ui.close();
 }
 
 #[cfg(test)]

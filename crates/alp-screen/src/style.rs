@@ -1174,6 +1174,8 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
 pub type StepJump = Rc<dyn Fn(usize)>;
 
 thread_local! {
+    /// The screen's size when it was last on ([`screen_size`]).
+    static LAST_SIZE: Cell<(i32, i32)> = const { Cell::new((1366, 768)) };
     /// A click on a done step's dot (owner, 2026-12-01): set by main.rs;
     /// `None` (or [`set_steps_open`] false) leaves the dots as pictures.
     static STEP_JUMP: RefCell<Option<(StepJump, String)>> = const { RefCell::new(None) };
@@ -1224,13 +1226,19 @@ pub fn wide(w: &impl IsA<gtk4::Widget>, base: i32) {
 }
 
 /// The screen's width and height in pixels.
+///
+/// A screen that is turned off is no monitor: then the last size holds, or
+/// everything would be laid out for 1366 x 768 and again at each wake.
 pub fn screen_size() -> (i32, i32) {
-    gtk4::gdk::Display::default()
+    let now = gtk4::gdk::Display::default()
         .and_then(|d| d.monitors().item(0))
         .and_downcast::<gtk4::gdk::Monitor>()
-        .map_or((1366, 768), |m| {
-            (m.geometry().width(), m.geometry().height())
-        })
+        .map(|m| (m.geometry().width(), m.geometry().height()))
+        .filter(|s| s.0 > 0 && s.1 > 0);
+    if let Some(s) = now {
+        LAST_SIZE.set(s);
+    }
+    LAST_SIZE.get()
 }
 
 /// Whether a page has room for its picture: at least 740 px of height at

@@ -178,6 +178,10 @@ mod tests {
         run_until(|| std::rc::Rc::strong_count(&held) == 1, 5);
         assert_eq!(std::rc::Rc::strong_count(&held), 1, "password kept: delete");
 
+        crate::messages::the_same_messages_are_not_drawn_again(&ctx, win);
+        crate::dialogs::a_closed_question_is_freed(&ctx, win, &|f| run_until(f, 2));
+        crate::power::a_refusal_makes_room_for_the_lock(&ctx);
+        stack.set_visible_child_name("lock");
         crate::lockalert::the_same_rows_are_not_rebuilt(&ctx);
         crate::termwin::closing_ends_the_pty(&ctx);
         crate::no_message_moves_the_tiles(&ctx, win, &|| run_until(|| false, 1));

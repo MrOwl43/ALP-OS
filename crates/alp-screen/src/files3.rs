@@ -149,6 +149,9 @@ pub struct FilesUi {
     kind: gtk4::DropDown,
     format: gtk4::DropDown,
     search: gtk4::SearchEntry,
+    /// The entry's text as the last list knew it: another text there was
+    /// just typed.
+    search_known: RefCell<String>,
     nothing: gtk4::Label,
     reading: gtk4::Label,
     more: gtk4::Button,
@@ -1167,10 +1170,9 @@ impl FilesUi {
                 }
                 let w = weak.clone();
                 search.connect_search_changed(move |s| {
-                    if let Some(me) = w.upgrade()
-                        && !me.filling.get()
-                        && me.query.borrow().search != s.text().as_str()
-                    {
+                    let Some(me) = w.upgrade() else { return };
+                    *me.search_known.borrow_mut() = s.text().to_string();
+                    if !me.filling.get() && me.query.borrow().search != s.text().as_str() {
                         me.query.borrow_mut().search = s.text().to_string();
                         me.load(true);
                     }
@@ -1253,6 +1255,7 @@ impl FilesUi {
                 kind,
                 format,
                 search,
+                search_known: RefCell::default(),
                 nothing,
                 reading,
                 more,
@@ -2425,9 +2428,13 @@ impl FilesUi {
 
     fn draw_menus(&self, q: &Query, s: &Shown) {
         self.filling.set(true);
-        if self.search.text() != q.search {
+        // Letters typed since the question was asked stay: they are asked
+        // for next (the entry waits 400 ms before it says so).
+        let typed = self.search.text();
+        if typed == self.search_known.borrow().as_str() && typed != q.search {
             self.search.set_text(&q.search);
         }
+        *self.search_known.borrow_mut() = q.search.clone();
         let mut formats = vec![self.ctx.t("files3.formats.all")];
         formats.extend(s.formats.iter().map(|f| f.to_uppercase()));
         let now: Vec<String> = self

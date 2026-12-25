@@ -251,7 +251,15 @@ impl DisplayUi {
                         u2.ctx.note.set("");
                         u2.ctx.refresh();
                     }
-                    Err(e) => u2.ctx.fail(&e),
+                    Err(e) => {
+                        // Back to the time that holds.
+                        let now = u2.last.borrow().as_ref().map(|l| l.0.idle);
+                        let at = u2.idle_values.borrow().iter().position(|v| Some(*v) == now);
+                        if let Some(i) = at {
+                            u2.set_quiet(|| u2.idle.set_selected(i as u32));
+                        }
+                        u2.ctx.fail(&e);
+                    }
                 },
             );
         });
@@ -435,7 +443,11 @@ impl ScreenRows {
                             v2.group.set_visible(!v2.compact);
                             v2.ctx.refresh();
                         }
-                        Err(e) => v2.fail(&e),
+                        Err(e) => {
+                            // Back to the size that holds.
+                            v2.set_quiet(|| v2.choose_scale(v2.scale_now()));
+                            v2.fail(&e);
+                        }
                     },
                 );
             });

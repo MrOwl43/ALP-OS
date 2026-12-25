@@ -1659,9 +1659,11 @@ impl WifiDlg {
             .child(&col)
             .default_widget(&go)
             .build();
-        let d = dialog.clone();
+        let d = dialog.downgrade();
         cancel.connect_clicked(move |_| {
-            d.close();
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
         });
         Rc::new(WifiDlg {
             dialog,

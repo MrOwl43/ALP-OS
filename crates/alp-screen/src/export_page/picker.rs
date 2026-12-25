@@ -720,7 +720,11 @@ impl Picker {
             match r {
                 Ok(v) => me.show(Page::read(&v), from_start),
                 Err(e) => {
-                    me.more.set(false);
+                    // The next scroll asks again: one page that failed is
+                    // not the end of the list.
+                    if from_start {
+                        me.more.set(false);
+                    }
                     if me.rows.n_items() == 0 {
                         me.looks.set_visible_child_name("none");
                     }

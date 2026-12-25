@@ -87,7 +87,13 @@ impl Ctx {
         body: Value,
         then: impl FnOnce(Result<Value, ApiError>) + 'static,
     ) {
-        self.run(move |c| c.post(path, &body), then);
+        // A worker that ends badly is an answer too: the page would say
+        // "One moment" for ever.
+        let guarded = move |c: &Client| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.post(path, &body)))
+                .unwrap_or_else(|_| Err(ApiError::unreachable()))
+        };
+        self.run(guarded, then);
     }
 
     /// [`Ctx::post`] for a step that a busy disk or a slow computer can make
@@ -320,15 +326,29 @@ fn ask_password_with(
             );
         }
     };
-    let send = Rc::new(send);
+    // `send` holds the dialog and its entry, and they hold it: dropped with
+    // the closing, or no dialog of this kind would ever be freed.
+    let send: Rc<dyn Fn()> = Rc::new(send);
+    let send = Rc::new(RefCell::new(Some(send)));
     {
-        let s = send.clone();
-        go.connect_clicked(move |_| s());
-        let s = send.clone();
-        entry.connect_activate(move |_| s());
-        let d = dialog.clone();
+        let press = {
+            let s = send.clone();
+            move || {
+                let f = s.borrow().clone();
+                if let Some(f) = f {
+                    f();
+                }
+            }
+        };
+        let p = press.clone();
+        go.connect_clicked(move |_| p());
+        entry.connect_activate(move |_| press());
+        dialog.connect_closed(move |_| drop(send.take()));
+        let d = dialog.downgrade();
         cancel.connect_clicked(move |_| {
-            d.close();
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
         });
     }
     dialog.present(Some(parent));
@@ -877,4 +897,21 @@ pub fn sub_window(
         out.append(&window);
     }
     out
+}
+
+/// Called by the one test with a display (`lockdown`).
+#[cfg(test)]
+pub(crate) fn a_closed_question_is_freed(
+    ctx: &Ctx,
+    win: &adw::ApplicationWindow,
+    wait: &dyn Fn(&dyn Fn() -> bool),
+) {
+    ask_password(ctx, win, "confirm.remote", |_| {});
+    let d = win.visible_dialog().expect("the question").downgrade();
+    wait(&|| false);
+    if let Some(d) = d.upgrade() {
+        d.close();
+    }
+    wait(&|| d.upgrade().is_none());
+    assert!(d.upgrade().is_none(), "the dialog stays in memory");
 }
