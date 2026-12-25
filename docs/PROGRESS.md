@@ -8,7 +8,7 @@ T-FILEMAN-01), 0086 (keys in Files, system log), and additions to 0057 and 0076.
 are fixed (T-FILEMAN-01 passes again). A real image build still has to prove `trim.sh`. Left: the owner's yes
 for the build. Open: a computer refused to start once; no cause found, its log is asked for.
 
-**Review fixes for 0.3.6 (2026-12-25, branch claude/project-thread-x2wfda):** every finding of the outside code review is fixed or
+**Review fixes for 0.3.6 (2026-12-25, merged):** every finding of the outside code review is fixed or
 its reason to stay is written down (ADR 0087). Only unit tests, the display test and stand-ins ran. Real hardware has to show: the
 screen waking on a laptop and over DisplayPort, a USB disk that hangs or drops out, a full disk, the older MacBook, memory on a
 4 to 8 GB computer, an NVIDIA card. Open: the owner's yes for the new words (one of them, the start stick, is not in the code yet).
