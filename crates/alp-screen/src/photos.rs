@@ -42,6 +42,8 @@ pub struct PhotosUi {
     fell: Cell<bool>,
     /// The size and colours the running window was drawn with.
     look: RefCell<String>,
+    /// The console session the running window was given.
+    session: RefCell<Option<zeroize::Zeroizing<String>>>,
     /// Goes to the Secret folder (set by main.rs).
     on_secret: RefCell<Option<Rc<dyn Fn()>>>,
     on_upload: RefCell<Option<Rc<dyn Fn()>>>,
@@ -102,6 +104,7 @@ impl PhotosUi {
             shown: Cell::new(false),
             fell: Cell::new(false),
             look: RefCell::new(String::new()),
+            session: RefCell::new(None),
             on_secret: RefCell::new(None),
             on_upload: RefCell::new(None),
             on_bar: RefCell::new(None),
@@ -157,7 +160,7 @@ impl PhotosUi {
             dark: style::dark(),
         };
         let tell = |u: &Self| u.child.borrow().as_ref().is_some_and(|c| c.tell(show));
-        if !self.fits(url) || !tell(self) {
+        if !self.fits(url, client) || !tell(self) {
             self.start(url, client);
             if !tell(self) {
                 self.close();
@@ -171,7 +174,7 @@ impl PhotosUi {
     /// Loads the gallery out of sight, so that it is there when it is
     /// opened. Called with every state while the console is signed in.
     pub fn load_early(self: &Rc<Self>, url: &str, client: &Arc<Client>) {
-        if self.shown.get() || self.fell.get() || self.fits(url) {
+        if self.shown.get() || self.fell.get() || self.fits(url, client) {
             return;
         }
         let room =
@@ -184,10 +187,12 @@ impl PhotosUi {
         }
     }
 
-    /// A window for `url` is running, drawn in today's size and colours.
-    fn fits(&self, url: &str) -> bool {
+    /// A window for `url` is running, drawn in today's size and colours, and
+    /// signed in with today's session (it gets that only at its start).
+    fn fits(&self, url: &str, client: &Client) -> bool {
         self.child.borrow().as_ref().is_some_and(WebChild::running)
             && *self.look.borrow() == look()
+            && *self.session.borrow() == client.session()
             && self.last.borrow().as_ref().is_some_and(|l| l.0 == url)
     }
 
@@ -198,6 +203,7 @@ impl PhotosUi {
         *self.last.borrow_mut() = Some((url.to_string(), client.clone()));
         *self.look.borrow_mut() = look();
         let token = client.session();
+        self.session.borrow_mut().clone_from(&token);
         let u = Rc::downgrade(self);
         let child = webproc::start(
             Kind::Gallery,

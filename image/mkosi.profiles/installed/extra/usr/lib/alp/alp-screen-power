@@ -9,41 +9,93 @@
 # "off" writes each screen and its mode to a list in the screen's own runtime
 # folder, so "on" brings back the resolution in use and only what "off"
 # turned off. While that list exists alp-screen ignores the key or click that
-# wakes the screen (nobody could see what it would press).
+# wakes the screen (nobody could see what it would press), and calls "on"
+# itself. So the list goes only when a screen is really on: a monitor may
+# refuse the first time (review 2026-12-25, R1). A second monitor that stays
+# dark beside one that is on waits in `screen-off-late` for the next time.
 set -u
 list=${XDG_RUNTIME_DIR:?}/screen-off
+late=${XDG_RUNTIME_DIR}/screen-off-late
+tries=4
 
-# "<name> <width>x<height>@<hertz>Hz" for every screen that is on.
+# One at a time: swayidle does not wait for the last one to end.
+exec 9>"${XDG_RUNTIME_DIR}/screen-off-lock" || exit 1
+flock -w 30 9 || exit 1
+
+# "<name> <width>x<height>@<hertz>Hz" for every screen that is on, or
+# "<name>" for every one that is off.
 screens() {
-    wlr-randr 2>/dev/null | awk '
-        /^[^ ]/ { name = $1; on = 0 }
+    wlr-randr 2>/dev/null 9>&- | awk -v want="$1" '
+        function done_with() { if (name != "" && !on && want == "dark") print name }
+        /^[^ ]/ { done_with(); name = ($1 ~ /^[A-Za-z0-9_-]+$/) ? $1 : ""; on = 0 }
         /^  Enabled: yes/ { on = 1 }
-        /current/ && on && name ~ /^[A-Za-z0-9_-]+$/ && $1 ~ /^[0-9]+x[0-9]+$/ && $3 ~ /^[0-9.]+$/ {
+        /current/ && on && want == "lit" && name != "" && $1 ~ /^[0-9]+x[0-9]+$/ && $3 ~ /^[0-9.]+$/ {
             print name, $1 "@" $3 "Hz"
-        }'
+        }
+        END { done_with() }'
+}
+
+# Turns on the screens "<name> [<mode>]" of the file $1; keeps in it those
+# that are connected and still dark.
+wake() {
+    left=$1.new
+    : >"$left" || return 1
+    while read -r name mode; do
+        # A monitor that was changed meanwhile may not know the mode: then
+        # its own best one.
+        if [ -n "$mode" ] && wlr-randr --output "$name" --on --mode "$mode" 2>/dev/null 9>&-; then
+            continue
+        fi
+        wlr-randr --output "$name" --on 9>&- || printf '%s %s\n' "$name" "$mode" >>"$left"
+    done <"$1"
+    dark=$(screens dark)
+    : >"$1" || return 1
+    while read -r name mode; do
+        if printf '%s\n' "$dark" | grep -qxF -e "$name"; then
+            printf '%s %s\n' "$name" "$mode" >>"$1"
+        else
+            echo "alp-screen-power: $name is not here any more" >&2
+        fi
+    done <"$left"
+    rm -f "$left"
 }
 
 case ${1:-} in
     off)
-        # Already off: keep the first list.
-        [ -s "$list" ] && exit 0
-        found=$(screens)
+        found=$(screens lit)
         [ -n "$found" ] || exit 0
-        printf '%s\n' "$found" >"$list" || exit 1
-        while read -r name _; do
-            wlr-randr --output "$name" --off || echo "alp-screen-power: $name stayed on" >&2
-        done <"$list"
+        # What is off already stays in the list, with its mode.
+        {
+            printf '%s\n' "$found"
+            cat "$list" "$late" 2>/dev/null
+        } | awk 'NF && !seen[$1]++' >"$list.new" || exit 1
+        mv -f "$list.new" "$list" || exit 1
+        rm -f "$late"
+        printf '%s\n' "$found" | while read -r name _; do
+            wlr-randr --output "$name" --off 9>&- || echo "alp-screen-power: $name stayed on" >&2
+        done
         ;;
     on)
-        [ -e "$list" ] || exit 0
-        while read -r name mode; do
-            # A monitor that was changed meanwhile may not know the mode:
-            # then its own best one. A monitor that is gone is no error.
-            wlr-randr --output "$name" --on --mode "$mode" 2>/dev/null ||
-                wlr-randr --output "$name" --on ||
-                echo "alp-screen-power: $name is not here any more" >&2
-        done <"$list"
-        rm -f "$list"
+        if [ ! -s "$list" ]; then
+            # No list, though every screen is dark: all of them.
+            if [ -n "$(screens lit)" ]; then
+                rm -f "$list"
+                exit 0
+            fi
+            screens dark >"$list" || exit 1
+        fi
+        n=1
+        while wake "$list" && [ -s "$list" ] && [ "$n" -lt "$tries" ]; do
+            n=$((n + 1))
+            sleep 1 9>&-
+        done
+        if [ ! -s "$list" ]; then
+            rm -f "$list"
+        elif [ -n "$(screens lit)" ]; then
+            mv -f "$list" "$late"
+        else
+            echo "alp-screen-power: the screen did not turn on; the next key tries again" >&2
+        fi
         ;;
     *)
         echo "usage: alp-screen-power off|on" >&2

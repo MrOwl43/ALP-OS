@@ -5,7 +5,7 @@
 //! also in the Photos window and while the screen is off; this program does
 //! not get mouse movements then, so it could not wake the screen itself.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
@@ -32,6 +32,7 @@ struct Runner {
 thread_local! {
     /// One per program (the main screen; the web windows start none).
     static RUNNER: RefCell<Runner> = RefCell::new(Runner::default());
+    static LAST_WAKE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// Follows the state: starts, stops or restarts swayidle when the time
@@ -48,10 +49,17 @@ pub fn follow(w: &Value, saver: bool) {
             guard(&win);
             r.guarded = true;
         }
+        let had = r.child.is_some();
         let running = r
             .child
             .as_mut()
             .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        if had && !running {
+            // It ended by itself, maybe while the screen was off: nothing
+            // else would turn it on (the next one never saw it go off).
+            r.child = None;
+            wake();
+        }
         if r.secs == secs && (running || secs == 0) {
             return;
         }
@@ -65,6 +73,8 @@ pub fn follow(w: &Value, saver: bool) {
         if let Some(mut c) = r.child.take() {
             let _ = c.kill();
             let _ = c.wait();
+            // The same: the new one does not know that the screen is off.
+            wake();
         }
         r.secs = secs;
         if secs == 0 || std::env::var_os("WAYLAND_DISPLAY").is_none() {
@@ -88,13 +98,41 @@ fn is_off() -> bool {
         .is_some_and(|d| PathBuf::from(d).join(model::OFF_LIST).exists())
 }
 
+/// Turns the screen on when it is off, without waiting for it. swayidle does
+/// it too; the helper runs one at a time and does nothing when it is on.
+fn wake() {
+    if !is_off() {
+        return;
+    }
+    LAST_WAKE.with(|l| l.set(Some(Instant::now())));
+    std::thread::spawn(|| {
+        if let Err(e) = Command::new(model::HELPER)
+            .arg("on")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()
+        {
+            eprintln!("alp-screen: the screen could not be turned on: {e}");
+        }
+    });
+}
+
+/// Is the screen off? Then this key or click also turns it on.
+fn woke() -> bool {
+    let off = is_off();
+    if off && model::wake_due(LAST_WAKE.with(Cell::get).map(|t| t.elapsed())) {
+        wake();
+    }
+    off
+}
+
 /// The key or click that wakes the screen does nothing else in `win`:
 /// nobody could see what it would have pressed.
 pub fn guard(win: &impl IsA<gtk4::Widget>) {
     let key = gtk4::EventControllerKey::new();
     key.set_propagation_phase(gtk4::PropagationPhase::Capture);
     key.connect_key_pressed(|_, _, _, _| {
-        if is_off() {
+        if woke() {
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed
@@ -104,7 +142,7 @@ pub fn guard(win: &impl IsA<gtk4::Widget>) {
     let click = gtk4::GestureClick::builder().button(0).build();
     click.set_propagation_phase(gtk4::PropagationPhase::Capture);
     click.connect_pressed(|g, _, _, _| {
-        g.set_state(if is_off() {
+        g.set_state(if woke() {
             gtk4::EventSequenceState::Claimed
         } else {
             gtk4::EventSequenceState::Denied
@@ -118,7 +156,7 @@ pub struct OffRow {
     ctx: Ctx,
     pub row: adw::ComboRow,
     last: RefCell<Option<(u64, bool)>>,
-    quiet: std::cell::Cell<bool>,
+    quiet: Cell<bool>,
 }
 
 impl OffRow {
@@ -143,7 +181,7 @@ impl OffRow {
             ctx: ctx.clone(),
             row,
             last: RefCell::new(None),
-            quiet: std::cell::Cell::new(false),
+            quiet: Cell::new(false),
         });
         let v = u.clone();
         u.row.connect_selected_notify(move |r| {

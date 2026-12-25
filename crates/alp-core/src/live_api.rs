@@ -1659,9 +1659,15 @@ impl Live {
 
     /// [`Self::sign_in`]; `again`: the password was asked again by the
     /// session that is signed in now ([`Self::same_session`]), so the
-    /// confirmations it was given stay. Any other sign-in clears them.
+    /// confirmations it was given stay, and so does the session itself: the
+    /// gallery got its cookie once, when it was loaded (review 2026-12-25,
+    /// R4). Any other sign-in, also after a lock, makes a new session.
     fn sign_in_as(&self, mut r: Response, again: bool) -> Response {
-        let token = random_hex();
+        let mut c = lock(&self.console);
+        let token = match c.token.take() {
+            Some(t) if again => t,
+            _ => random_hex(),
+        };
         r.headers.push((
             "Set-Cookie",
             format!(
@@ -1669,7 +1675,6 @@ impl Live {
                 token.as_str()
             ),
         ));
-        let mut c = lock(&self.console);
         c.token = Some(token);
         c.last = Some(Instant::now());
         if !again {
@@ -9494,7 +9499,7 @@ mod tests {
         let c = lock(&l.confirms).issue("sdz-1", "sdz-1".into()).unwrap();
         let second = signin_with(&l, Some(&first));
         assert!(lock(&l.confirms).take("sdz-1", "sdz-1", &c));
-        // Again with the newest cookie (the token changes at every sign-in).
+        // Again with the cookie of that answer.
         let c = lock(&l.confirms).issue("sdz-1", "sdz-1".into()).unwrap();
         signin_with(&l, Some(&second));
         assert!(lock(&l.confirms).take("sdz-1", "sdz-1", &c));
@@ -9503,9 +9508,39 @@ mod tests {
         signin_with(&l, None);
         assert!(!lock(&l.confirms).take("sdz-1", "sdz-1", &c));
         // A session that is not the current one any more: cleared too.
+        assert_eq!(first, second);
         let c = lock(&l.confirms).issue("sdz-1", "sdz-1".into()).unwrap();
         signin_with(&l, Some(&first));
         assert!(!lock(&l.confirms).take("sdz-1", "sdz-1", &c));
+    }
+
+    /// Review 2026-12-25, R4: the gallery gets the session once, when it is
+    /// loaded; a password question (format, delete, Terminal) made a new one,
+    /// and nginx then refused every picture. The session that asks again
+    /// keeps its own; after a lock or from elsewhere there is a new one.
+    #[test]
+    fn a_password_asked_again_keeps_the_session_of_the_loaded_gallery() {
+        let l = live("signin-gallery");
+        // The cookie check of `console_open`, which the gallery gate uses.
+        let gate = |cookie: &str| {
+            let req = Request {
+                headers: vec![("cookie".into(), format!("{COOKIE}={cookie}"))],
+                ..Request::default()
+            };
+            l.same_session(&req)
+        };
+        let gallery = signin_with(&l, None);
+        assert!(gate(&gallery));
+        assert_eq!(signin_with(&l, Some(&gallery)), gallery);
+        assert!(gate(&gallery));
+        // Another sign-in ends it.
+        assert_ne!(signin_with(&l, None), gallery);
+        assert!(!gate(&gallery));
+        // So does a lock: the next sign-in never brings an old one back.
+        let now = signin_with(&l, None);
+        lock(&l.console).token = None;
+        assert_ne!(signin_with(&l, Some(&now)), now);
+        assert!(!gate(&now));
     }
 
     /// Owner report 0.2.92: the photo disk stayed locked after every

@@ -4,6 +4,8 @@
 //! swayidle watches for use, `/usr/lib/alp/alp-screen-power` turns the
 //! screen off and on.
 
+use std::time::Duration;
+
 use serde_json::Value;
 
 use crate::set::has;
@@ -12,6 +14,15 @@ pub const SWAYIDLE: &str = "/usr/bin/swayidle";
 pub const HELPER: &str = "/usr/lib/alp/alp-screen-power";
 /// While this file is in the screen's runtime folder, the screen is off.
 pub const OFF_LIST: &str = "screen-off";
+
+/// While the screen is off every key and click also asks [`HELPER`] to turn
+/// it on, in case swayidle does not (review 2026-12-25, R1); so often.
+pub const WAKE_EVERY: Duration = Duration::from_secs(3);
+
+/// Is another try due, `since` the last one?
+pub fn wake_due(since: Option<Duration>) -> bool {
+    since.is_none_or(|t| t >= WAKE_EVERY)
+}
 
 /// The choices in seconds, as the demo lists them; 0: never.
 pub const CHOICES: [u64; 4] = [300, 600, 1800, 0];
@@ -109,6 +120,13 @@ mod tests {
         w["features"] = json!([]);
         assert_eq!(seconds(&w, false), 0);
         assert_eq!(seconds(&json!({}), false), 0);
+    }
+
+    #[test]
+    fn a_swallowed_key_wakes_the_screen_but_not_with_every_letter() {
+        assert!(wake_due(None));
+        assert!(!wake_due(Some(Duration::from_millis(200))));
+        assert!(wake_due(Some(WAKE_EVERY)));
     }
 
     #[test]
