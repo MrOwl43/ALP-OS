@@ -69,6 +69,6 @@ TemporaryFileSystem=/run:ro /var:ro /home:ro /root:ro /boot:ro /efi:ro /mnt:ro /
 InaccessiblePaths=-/etc/shadow -/etc/shadow- -/etc/gshadow -/etc/gshadow-
 BindPaths=/run/alp-files
 # Which disk has no recycle bin (x-gvfs-notrash).
-BindReadOnlyPaths=-/run/mount
+BindReadOnlyPaths=/run/alp-files/mount:/run/mount
 ReadWritePaths=/run/alp-files/disks
 BindPaths=/run/alp-files-home

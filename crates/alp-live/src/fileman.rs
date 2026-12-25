@@ -28,6 +28,8 @@ pub const DISKS: &str = "/run/alp-files/disks";
 /// What stands at the left of its window: `file://` address and name, GTK's
 /// bookmark lines.
 pub const PLACES: &str = "/run/alp-files/places";
+/// The unit sees this folder as /run/mount: which disk has no recycle bin.
+const MOUNT_WORDS: &str = "/run/alp-files/mount";
 /// `alp-files` (sysusers.d/alp-files.conf of the installed image).
 pub const UID: u32 = 58420;
 pub const UNIT: &str = "alp-files.service";
@@ -254,10 +256,7 @@ fn options(fs_type: &str, change: bool) -> String {
         "ext4" => "noload".into(),
         _ => String::new(),
     };
-    // Deleting asks and then deletes: a bin of its own on the disk would be a
-    // hidden folder that nobody empties. The file manager reads this word in
-    // /run/mount/utab, which its unit lets it see.
-    let mode = if change { "rw,x-gvfs-notrash" } else { "ro" };
+    let mode = if change { "rw" } else { "ro" };
     [mode, base, &rest]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -443,7 +442,33 @@ pub fn open(change: Option<&str>) -> Result<Opened, Fail> {
         return Err(f);
     }
     o.save_places().map_err(failed)?;
+    save_mount_words().map_err(failed)?;
     Ok(o)
+}
+
+/// libmount's own list (`utab`) with "no recycle bin" for the disk that may
+/// be changed: deleting asks and then deletes. A bin of its own on the disk
+/// would be a hidden folder that nobody empties. Written here and not by
+/// `mount`, which adds a number that only fits outside the unit (pure).
+fn mount_words(mountinfo: &str) -> String {
+    let prefix = format!("{DISKS}/");
+    mountinfo
+        .lines()
+        .filter_map(|l| {
+            let (place, disk) = l.split_once(" - ")?;
+            let place: Vec<_> = place.split(' ').collect();
+            let (root, at, opts) = (place.get(3)?, place.get(4)?, place.get(5)?);
+            let from = disk.split(' ').nth(1)?;
+            (at.starts_with(&prefix) && opts.split(',').any(|o| o == "rw"))
+                .then(|| format!("SRC={from} TARGET={at} ROOT={root} OPTS=x-gvfs-notrash\n"))
+        })
+        .collect()
+}
+
+fn save_mount_words() -> Result<(), String> {
+    folder(Path::new(MOUNT_WORDS), 0o755)?;
+    let info = fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+    fs::write(format!("{MOUNT_WORDS}/utab"), mount_words(&info)).map_err(|e| e.to_string())
 }
 
 fn cannot_change(e: &str) -> Fail {
@@ -734,6 +759,18 @@ mod tests {
             places_file(&[d("My disk", false), d("USB", true)], "look only"),
             "file:///run/alp-files/disks/My%20disk My disk (look only)\n\
              file:///run/alp-files/disks/USB USB\n"
+        );
+    }
+
+    #[test]
+    fn only_the_disk_that_may_be_changed_has_no_bin() {
+        let info = "30 2 8:33 / /run/alp-files/disks/USB\\040STICK rw,nosuid shared:9 - exfat /dev/sdc1 rw\n\
+                    31 2 8:17 / /run/alp-files/disks/Windows ro,nosuid shared:8 - ntfs3 /dev/sdb1 ro\n\
+                    32 2 8:3 / /run/alp-files/disks/ALP-REPORT ro,nosuid shared:7 - vfat /dev/sda3 rw\n\
+                    33 2 0:5 / /run rw,nosuid shared:6 - tmpfs tmpfs rw\n";
+        assert_eq!(
+            mount_words(info),
+            "SRC=/dev/sdc1 TARGET=/run/alp-files/disks/USB\\040STICK ROOT=/ OPTS=x-gvfs-notrash\n"
         );
     }
 }
