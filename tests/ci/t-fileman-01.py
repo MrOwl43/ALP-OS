@@ -17,7 +17,11 @@ def check(what, ok, more=""):
 
 
 def run(*a, **k):
-    return subprocess.run([str(x) for x in a], check=k.pop("check", True), capture_output=True, text=True, **k).stdout.strip()
+    must = k.pop("check", True)
+    r = subprocess.run([str(x) for x in a], capture_output=True, text=True, **k)
+    if must and r.returncode:
+        sys.exit(f"FAIL: {a}: {r.stderr.strip()}")
+    return r.stdout.strip()
 
 
 def wait(f, secs=20):
@@ -39,6 +43,10 @@ P("/run/udev/data").mkdir(parents=True, exist_ok=True)
 P("/run/alp").mkdir(exist_ok=True)
 P("/tmp/img").mkdir()
 LOOPS = {}
+# A container has only the loop devices there were when it started.
+for n in range(64):
+    if not P(f"/dev/loop{n}").exists():
+        os.mknod(f"/dev/loop{n}", 0o60660, os.makedev(7, n))
 
 
 def disk(name, usb, parts):
