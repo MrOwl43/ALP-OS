@@ -253,9 +253,9 @@ network_checks "first start"
 
 # Part 3: the stick left in after the install. The computer starts from the
 # installed disk (first in the boot order), but the stick carries the same
-# root partitions, so the root may be read from either. The state (keys,
-# seed) must come from the disk that started (LoaderDevicePartUUID), never
-# from the stick; the stick is attached read-only and must stay unchanged.
+# root partitions. Root (ADR 0088) and state (keys, seed) must come from the
+# disk that started (LoaderDevicePartUUID), never from the stick; the stick is
+# attached read-only and must stay unchanged.
 image_before=$(sha256sum "$image" | cut -d' ' -f1)
 # shellcheck disable=SC2016  # the $(...) must reach the guest literally
 probe3='-/usr/bin/sh -c "test -s /var/lib/alp/firstboot-seed.toml && echo SEED=yes || echo SEED=no"
@@ -274,7 +274,7 @@ echo "$out"
 expect "starts with the stick still in" 'Reached alp-healthy.target'
 expect "the state is the installed disk's, not the stick's" '^STATE-ON-STICK=no'
 expect "the installed seed is used with the stick in" '^SEED=yes'
-grep -q '^ROOT-ON-STICK=yes' <<<"$out" && echo "note: the root was read from the stick (same partitions); the home screen asks to remove it (ALP-BOOT-002)"
+expect "the root is read from the installed disk, not from the stick (ADR 0088)" '^ROOT-ON-STICK=no'
 same "USB stick" "$image" "$image_before"
 network_checks "after the restart"
 lease3=$(grep -E '^LEASE-(ADDRESS|CLIENTID)=' <<<"$out" | tr -d '\r' | sort -u || true)

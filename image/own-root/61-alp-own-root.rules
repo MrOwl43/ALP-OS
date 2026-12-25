@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The system runs from the disk that started (ADR 0088). The start stick and
+# the disk it installed carry the same root partitions, and systemd looks for
+# the root by its partition id: whichever disk came first would be taken. The
+# root partitions of another disk get no link by that id. In the start file
+# and in the system, after 60-persistent-storage.rules has made the links.
+ACTION!="remove", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_PART_ENTRY_TYPE}=="4f68bce3-e8cd-4db1-96e7-fbcaf984b709|2c7357ed-ebd2-46d9-aec1-23d437ec2bf5", ENV{ID_PART_ENTRY_UUID}=="?*", PROGRAM=="/usr/lib/alp/alp-own-root $sys$devpath $env{ID_PART_ENTRY_UUID}", RESULT=="other", SYMLINK-="disk/by-partuuid/$env{ID_PART_ENTRY_UUID}"

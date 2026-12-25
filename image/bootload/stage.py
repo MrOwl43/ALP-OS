@@ -75,7 +75,7 @@ def theme():
     return out
 
 
-def cpio(files):
+def cpio(files, modes={}):
     """The files and their folders as a "newc" archive, owned by root, with
     the build's fixed time."""
     when = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
@@ -85,7 +85,7 @@ def cpio(files):
             path = path.rsplit("/", 1)[0]
             folders.add(path)
     entries = [(p, 0o040755, b"") for p in sorted(folders)]
-    entries += [(p, 0o100644, files[p]) for p in sorted(files)]
+    entries += [(p, 0o100000 | modes.get(p, 0o644), files[p]) for p in sorted(files)]
     entries.append(("TRAILER!!!", 0, b""))
     out = bytearray()
     for i, (name, mode, data) in enumerate(entries, 1):
@@ -97,13 +97,13 @@ def cpio(files):
     return bytes(out)
 
 
-def put(root, files):
+def put(root, files, modes={}):
     for path, data in files.items():
         to = os.path.join(root, path)
         os.makedirs(os.path.dirname(to), exist_ok=True)
         with open(to, "wb") as f:
             f.write(data)
-        os.chmod(to, 0o644)
+        os.chmod(to, modes.get(path, 0o644))
 
 
 def main():

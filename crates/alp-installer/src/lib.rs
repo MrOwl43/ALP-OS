@@ -9,6 +9,7 @@
 
 pub mod capacity;
 pub mod exec;
+pub mod firmware;
 pub mod look;
 pub mod older_mac;
 pub mod plan;

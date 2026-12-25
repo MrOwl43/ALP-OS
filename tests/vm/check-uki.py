@@ -7,7 +7,8 @@
       the word (the kernel itself also contains words like "nomodeset", so
       a plain search of the file proves nothing).
   check-uki.py modules <uki> <module> [<module> ...]
-      The initrd carries each kernel module (basename, '-' and '_' alike).
+      The initrd carries each kernel module (basename, '-' and '_' alike) or
+      file (its whole path without the first '/').
       The initrd is mkosi's concatenation of cpio archives, some zstd
       compressed (microcode raw, base initrd and modules initrd zstd),
       with zero padding between them.
@@ -202,7 +203,8 @@ def main():
     else:
         initrd = b"".join(body for name, body in secs if name == ".initrd")
         have = set()
-        for n in initrd_names(initrd):
+        names = list(initrd_names(initrd))
+        for n in names:
             base = n.rsplit("/", 1)[-1]
             for ext in (".zst", ".xz", ".gz"):
                 base = base.removesuffix(ext)
@@ -210,7 +212,7 @@ def main():
                 have.add(base[:-3].replace("-", "_"))
         print(f"  initrd: {len(have)} kernel modules")
         for m in sys.argv[3:]:
-            if m.replace("-", "_") in have:
+            if m in names or m.replace("-", "_") in have:
                 print(f"  ok: initrd has {m}")
             else:
                 print(f"  FAIL: initrd lacks {m}", file=sys.stderr)

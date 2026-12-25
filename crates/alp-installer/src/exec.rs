@@ -742,6 +742,11 @@ pub fn execute(
                 &owned(&["--part-label", &sure, &(n + 1).to_string(), "esp"]),
                 None,
             )?;
+            // The first restart goes to this disk, also with the stick still
+            // in. The install is finished either way.
+            let sys = std::path::Path::new(&x.cfg.sys_dir);
+            let (order, next) = crate::firmware::start_next(sys, &got[n].partuuid);
+            eprintln!("start entry of {disk}: {order:?}, for the next start: {next:?}");
         }
     }
     x.step = plan.steps.len();

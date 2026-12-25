@@ -1,0 +1,70 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# alp-own-root <partition in /sys> <its partition id>: is this partition with
+# the running system's root on the disk that started? (61-alp-own-root.rules,
+# ADR 0088.) Says "other" only when it certainly is not: exactly one other
+# connected disk holds the start partition. In every other case it says
+# "keep", and the start goes on as without this program.
+# Only bash and udevadm: nothing else is sure to be in the start file.
+set -u
+sys=${ALP_SYS:-/sys}
+proc=${ALP_PROC:-/proc}
+wait=${ALP_WAIT:-8} # seconds; udev itself gives up after 180
+part=$1
+uuid=${2,,}
+
+keep() { echo keep; exit 0; }
+
+part_uuid() { # <partition in /sys>: from the disk itself, never from udev's records
+    local out nl=$'\n'
+    out=$(udevadm test-builtin blkid "$1" 2>/dev/null)
+    [[ $nl$out =~ ${nl}ID_PART_ENTRY_UUID=([0-9A-Fa-f-]+) ]] && echo "${BASH_REMATCH[1],,}"
+}
+
+holds() { # <disk in /sys> <partition id>
+    local p
+    for p in "$1"/*/partition; do
+        [[ -e $p && $(part_uuid "${p%/partition}") == "$2" ]] && return 0
+    done
+    return 1
+}
+
+read -r -a words <"$proc/cmdline" || true
+hash='' esp=''
+for w in "${words[@]}"; do
+    case $w in
+    roothash=*) hash=${w#*=} ;;
+    alp.esp=*) esp=${w#*=} ;;
+    esac
+done
+# Only the running system's own two partitions: their ids are the two halves
+# of its root hash.
+hash=${hash,,}
+((${#hash} == 64)) || keep
+[[ ${uuid//-/} == "${hash:0:32}" || ${uuid//-/} == "${hash:32}" ]] || keep
+
+# What systemd-boot says first, as alp_hw::inspect reads it: four bytes of
+# flags, then UTF-16 text.
+var=$sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+if [[ -r $var ]]; then
+    { said=$(<"$var"); } 2>/dev/null
+    said=${said//[^0-9A-Fa-f-]/}
+    ((${#said} == 36)) && esp=$said
+fi
+esp=${esp,,}
+[[ $esp =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || keep
+
+own=$(cd -P "$part/.." 2>/dev/null && pwd) || keep
+holds "$own" "$esp" && keep
+# The disk that started may show up later than this one.
+SECONDS=0
+while :; do
+    n=0
+    for d in "$sys"/block/*; do
+        d=$(cd -P "$d" 2>/dev/null && pwd) || continue
+        [[ $d == "$own" ]] || ! holds "$d" "$esp" || n=$((n + 1))
+    done
+    ((n == 1)) && { echo other; exit 0; }
+    ((n > 1 || SECONDS >= wait)) && keep
+    sleep 0.1 2>/dev/null
+done

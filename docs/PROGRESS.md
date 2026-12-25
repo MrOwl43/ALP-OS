@@ -13,6 +13,9 @@ its reason to stay is written down (ADR 0087). Only unit tests, the display test
 screen waking on a laptop and over DisplayPort, a USB disk that hangs or drops out, a full disk, the older MacBook, memory on a
 4 to 8 GB computer, an NVIDIA card. Open: the owner's yes for the new words (one of them, the start stick, is not in the code yet).
 
+**An installed system starts from its own disk (2026-12-25, ADR 0088):** the start stick may stay in. Tested with the real udev and
+virtual disks; a real image build and T-INST-01 have to show it in the start file, real computers the firmware part.
+
 **Earlier (2026-12-24): read `docs/plans/0.3-handoff-0.3.3.md` first** (0.3.3 test builds,
 what the owner still tests, open items), then `docs/plans/0.3-boot-next.md` (next boot steps).
 

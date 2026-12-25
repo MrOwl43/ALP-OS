@@ -60,7 +60,8 @@ python3 -I "$here/check-uki.py" profile "$uki_copy" errors-only earlycon=efifb |
 # The initrd finds the root on common disks (image/mkosi.conf
 # KernelInitrdModules=; the start file must stay small for old firmware).
 python3 -I "$here/check-uki.py" modules "$uki_copy" sd_mod usb_storage uas xhci_pci nvme ahci \
-    mmc_block sdhci_pci dm_verity erofs virtio_blk hv_storvsc vmw_pvscsi || exit 1
+    mmc_block sdhci_pci dm_verity erofs virtio_blk hv_storvsc vmw_pvscsi \
+    usr/lib/alp/alp-own-root usr/lib/udev/rules.d/61-alp-own-root.rules || exit 1
 # The "ALP-OS (older Macs)" entry (ADR 0030): the same kernel, initrd and
 # command line as the start file, byte for byte, through initrd=.
 mac_dir=$(mktemp -d)

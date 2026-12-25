@@ -105,6 +105,8 @@ jobs:
       - run: tests/ci/t-bootmenu-01.sh
       # T-UPDFILES-01: only the image that people have becomes an update.
       - run: tests/ci/t-updfiles-01.sh
+      # T-OWNROOT-01: an installed system takes its root from its own disk.
+      - run: tests/ci/t-ownroot-01.sh
       # T-SCROLL-01: the scroll direction, with a stand-in for libinput.
       - run: tests/ci/t-scroll-01.sh
       # T-BOOTLOAD-01: the loading screen in the real Plymouth, in a window.

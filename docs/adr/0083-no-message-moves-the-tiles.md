@@ -14,3 +14,6 @@ Done with it: Home's notices ("Connect a phone", important changes, reminders) a
 the bottom bar of Home and of the lock page; the lock page's wrong password is in its bottom bar.
 
 Checked by `tiles_keep_their_place` (the GTK display test) and by one line in every build's checklist.
+
+Changed on 2026-12-25 (the owner's decision, ADR 0088): "the computer started from the start stick" also stands in the bottom bar, in its
+middle, with an X to close it. The tiles and the bar do not move; the display test checks it.
