@@ -77,7 +77,7 @@ say "photos"
 printf '%s\n' "dog dog - Quality_images_of_dogs" "car car - Quality_images_of_automobiles" \
     "beach beach - Quality_images_of_beaches" "flower flowers - Quality_images_of_flowers" \
     "food food - Quality_images_of_food Pizza" "people people - Quality_images_of_people Portrait_photographs" \
-    "night night - Quality_images_of_night Night_in_cities" "document document - Receipts Invoices Handwritten_documents" >"$w/topics"
+    "night night - Night_photography Fireworks Night" "document document - Receipts Invoices Handwritten_documents" >"$w/topics"
 python3 tools/ml/fetch-public-photos.py out/gallery-photos --per-topic 4 --topics "$w/topics"
 
 say "photo service"
