@@ -155,3 +155,9 @@ decisions, and the screens. **Not checked, because it needs a card or the real p
 - the speed, for a 3050 and for any AMD card.
 
 The test on a real computer is `docs/qa/0.3-graphics-card-tests.md`.
+
+## Addendum 2026-12-25: GTK draws with Mesa's software driver
+
+With `GSK_RENDERER=cairo` each screen off and on left 12 MB in alp-screen and 4 MB in cage at 1920x1080 for good (measured with
+cage 0.2.0 and GTK 4.18.4, 24 times: 136 to 419 MB and 16 to 110 MB). With `GSK_RENDERER=gl LIBGL_ALWAYS_SOFTWARE=1` both stay level
+(48 times). It takes about 130 MB more from the start. "Safe graphics" draws this way already. Not tried with a real card.

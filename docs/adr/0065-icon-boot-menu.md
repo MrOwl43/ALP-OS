@@ -61,3 +61,9 @@
 - At most six entries fit beside each other at 1280 and 1366 pixels, four at 1024; further ones
   come with the arrow keys. rEFInd's own scroll arrows stay hidden: without room for them,
   0.14.2 draws a picture that does not exist.
+
+## Addendum 2026-12-25: which disk, and entries that do not change
+
+- Every entry carries `alp.esp=` (the id of the start partition it is on), because rEFInd starts the kernel files without
+  systemd-boot, which used to tell it (ADR 0087).
+- "Older Macs", "safe graphics" and "show start errors only" keep the version they were written with; updates are refused there.

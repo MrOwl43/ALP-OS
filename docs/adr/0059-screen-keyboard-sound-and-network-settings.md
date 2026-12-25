@@ -166,3 +166,6 @@ Found and settled during the review:
 
 Left as they are: a program that already runs as the screen's user can hear what the screen itself plays; anyone at the
 keyboard can switch the layout, which the keys allow as well.
+
+Changed on 2026-12-25 (ADR 0087): a wake that failed is tried again, any key wakes also when `swayidle` is gone, and the list of dark
+screens goes only when one is really on.
