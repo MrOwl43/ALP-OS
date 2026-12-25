@@ -13,8 +13,9 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/usr/bin/udevadm settle --timeout=30
 ExecStart=/usr/bin/alpctl live archive state-mount
-# T44: a start never waits forever (udev settle 30 s + the mount).
-TimeoutStartSec=90s
+# T44: a start never waits forever (udev settle 30 s, the check of the
+# partition at most 120 s, the mount).
+TimeoutStartSec=200s
 
 [Install]
 WantedBy=sysinit.target

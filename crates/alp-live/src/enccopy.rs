@@ -251,7 +251,11 @@ fn remove_strays(j: &Job, rel: &Path, known: &HashSet<&Path>) -> std::io::Result
 /// called between the two: what was written must come from the disk, not
 /// from memory. `Ok`: the encrypted copy holds every file of the open
 /// archive, byte for byte.
-pub fn run(j: &Job, fresh: &mut dyn FnMut(), say: &mut dyn FnMut(At)) -> Result<(), String> {
+pub fn run(
+    j: &Job,
+    fresh: &mut dyn FnMut() -> Result<(), String>,
+    say: &mut dyn FnMut(At),
+) -> Result<(), String> {
     let named = |f: &Path, e: std::io::Error| format!("{}: {e}", f.display());
     for d in j.dirs {
         let to = j.enc.join(d);
@@ -303,7 +307,7 @@ pub fn run(j: &Job, fresh: &mut dyn FnMut(), say: &mut dyn FnMut(At)) -> Result<
     }
     list.keep()?;
 
-    fresh();
+    fresh()?;
     at = At {
         half: Half::Check,
         files: 0,
@@ -327,6 +331,9 @@ pub fn run(j: &Job, fresh: &mut dyn FnMut(), say: &mut dyn FnMut(At)) -> Result<
             if back(f).ok().as_ref() != Some(&want.sha) {
                 // Once more; a disk that does it twice cannot be trusted.
                 want = copy_one(j, f, &tmp).map_err(|e| named(f, e))?;
+                // What was just written is still in memory, and would match
+                // whatever the disk made of it.
+                fresh()?;
                 if back(f).map_err(|e| named(f, e))? != want.sha {
                     return Err(format!(
                         "{} differs after copying; nothing was deleted",
@@ -385,7 +392,7 @@ mod tests {
                     checked: &checked,
                     owner: None,
                 },
-                &mut || {},
+                &mut || Ok(()),
                 &mut |_| {},
             )?;
             Ok((count(&copied) - before.0, count(&checked) - before.1))
@@ -461,6 +468,36 @@ mod tests {
         fs::write(t.0.join("enc/a/1.jpg"), b"\0\0\0").unwrap();
         assert_eq!(t.run(&["a/1.jpg"]), Ok((0, 1)));
         assert_eq!(t.enc("a/1.jpg").unwrap(), b"one");
+    }
+
+    /// A disk that loses what is written to it: the second look must come
+    /// from the disk too, or the only good copy is deleted later.
+    #[test]
+    fn a_disk_that_does_it_twice_is_not_trusted() {
+        let t = Two::new("twice");
+        t.put("a/1.jpg", b"one");
+        let d = t.0.clone();
+        let go = |fresh: &mut dyn FnMut() -> Result<(), String>| {
+            run(
+                &Job {
+                    plain: &d.join("plain"),
+                    enc: &d.join("enc"),
+                    files: &[PathBuf::from("a/1.jpg")],
+                    dirs: &[PathBuf::from("a")],
+                    copied: &d.join("copied"),
+                    checked: &d.join("checked"),
+                    owner: None,
+                },
+                fresh,
+                &mut |_| {},
+            )
+        };
+        // What memory forgets is replaced by what the disk really holds.
+        let r = go(&mut || fs::write(d.join("enc/a/1.jpg"), b"\0\0\0").map_err(|e| e.to_string()));
+        assert!(r.as_ref().is_err_and(|e| e.contains("differs")), "{r:?}");
+        // Cannot be read from the disk: nothing was checked.
+        assert_eq!(go(&mut || Err("no".into())), Err("no".into()));
+        assert_eq!(fs::read_to_string(d.join("checked")).unwrap().trim(), "");
     }
 
     #[test]

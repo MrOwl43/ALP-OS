@@ -396,6 +396,44 @@ pub fn record() -> Option<Record> {
 /// at each disk anew.
 const BROKEN: &str = "/run/alp/pool-broken";
 
+/// The disk of a one-disk pool as plugged in when the pool was opened
+/// ([`crate::archive::disk_key`]). In RAM, like the plug-in itself.
+const PLUGGED: &str = "/run/alp/pool-opened.disk";
+
+fn note_plugged(rec: &Record) {
+    let keys: Vec<String> = rec.members.iter().filter_map(|u| plugged(u)).collect();
+    if let Err(e) = fs::write(PLUGGED, keys.join("\n")) {
+        eprintln!("ALP-OS: {PLUGGED}: {e}");
+    }
+}
+
+/// The disk with partition `uuid` as plugged in now.
+fn plugged(uuid: &str) -> Option<String> {
+    let disk = disk_of_part(by_partuuid(uuid)?.strip_prefix("/dev/")?)?;
+    Some(crate::archive::disk_key(&disk))
+}
+
+/// The archive's only disk was away for a moment (a loose cable, a USB
+/// reset) and is back, while the archive is still open on what is gone: every
+/// read of it fails, and only opening it again helps. The answer is the disk
+/// as plugged in now. With two disks the archive goes on with the other one,
+/// and the restart is a decision of ADR 0067.
+pub(crate) fn plugged_anew() -> Option<String> {
+    let rec = record()?;
+    if rec.members.len() != 1 || rec.adding.is_some() || rec.lost > 0 || !top_is_there() {
+        return None;
+    }
+    another_plug(
+        &fs::read_to_string(PLUGGED).unwrap_or_default(),
+        plugged(&rec.members[0]),
+    )
+}
+
+/// `now`, unless it is the one the pool was opened with or nobody knows.
+fn another_plug(opened: &str, now: Option<String>) -> Option<String> {
+    now.filter(|n| !opened.trim().is_empty() && opened.trim() != n)
+}
+
 /// Names of the pool's disks that cannot be used now (empty without a
 /// pool): not connected, or connected but not readable at the last open.
 /// Read live from `/dev/disk/by-partuuid`, so a disk plugged back in
@@ -1570,11 +1608,15 @@ fn adopted_record(
 pub fn open() -> Result<Opened, String> {
     let rec = record().ok_or("no pool set up yet")?;
     let _ = fs::remove_file(BROKEN);
-    if !top_is_there() {
+    let anew = !top_is_there();
+    if anew {
         crate::repair::opening();
     }
     crate::poolcheck::opening(&rec);
     let opened = open_recorded(&rec);
+    if anew && opened.is_ok() {
+        note_plugged(&rec);
+    }
     // Not mounted, or only to look: nothing is written to it.
     if !top_is_there() || is_degraded() {
         crate::poolcheck::closed();
@@ -2723,6 +2765,17 @@ mod tests {
 
     /// A restart in between reads the same; an ALP-OS from before sees a
     /// mirror with a disk missing, whose disk that has everything it opens.
+    #[test]
+    fn a_disk_plugged_in_again_is_another_plug() {
+        let now = |s: &str| Some(s.to_string());
+        assert_eq!(another_plug("sdb-7\n", now("sdb-7")), None);
+        assert_eq!(another_plug("sdb-7", None), None);
+        // Opened by an earlier version, or nothing could be written: unknown.
+        assert_eq!(another_plug("", now("sdb-9")), None);
+        assert_eq!(another_plug("sdb-7", now("sdb-9")), now("sdb-9"));
+        assert_eq!(another_plug("sdb-7", now("sdc-9")), now("sdc-9"));
+    }
+
     #[test]
     fn a_replacement_is_in_the_record_and_safe_to_go_back_from() {
         let mut rec = mirror();

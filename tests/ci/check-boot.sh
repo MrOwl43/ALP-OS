@@ -106,6 +106,15 @@ else
     bad "the loading screen's settings are not complete (ADR 0075):$gone"
 fi
 
+# A kernel that stopped starts again by itself, except where a person looks
+# for the fault (review 2026-12-25, R22).
+if grep -qx 'KernelCommandLine=panic=30' "$img/mkosi.conf" &&
+    grep -q '^Cmdline=.*panic=0' "$img/mkosi.uki-profiles/errors-only.conf"; then
+    ok "after a kernel panic the computer starts again"
+else
+    bad "panic=30 is not on the kernel command line, or errors-only.conf does not stop there"
+fi
+
 if grep -qx 'FileSystemSectorSize=512' "$img/repart.d/30-live-report.conf"; then
     ok "ALP-REPORT FAT sector size is 512"
 else

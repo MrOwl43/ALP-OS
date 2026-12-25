@@ -187,6 +187,28 @@ struct ImmichCache {
     kicked: Option<Instant>,
     /// The unpack's last progress (part, bytes done) and when it changed.
     load_moved: Option<((u64, u64), Instant)>,
+    /// How often [`ImmichCache::look_again`] was asked for.
+    asked: u64,
+}
+
+impl ImmichCache {
+    /// Something changed: what is known is old now, also what a refresh that
+    /// is under way (it can take ten seconds) is about to say.
+    fn look_again(&mut self) {
+        self.at = None;
+        self.asked += 1;
+    }
+
+    /// What a refresh that began with a copy of this found out. Older than
+    /// the last change it is dropped, and the next refresh follows at once:
+    /// "Restart gallery" was undone by it.
+    fn answered(&mut self, c: ImmichCache) {
+        if c.asked == self.asked {
+            *self = c;
+        } else {
+            self.kicked = self.kicked.max(c.kicked);
+        }
+    }
 }
 
 /// A busy unpack with no new finished layer for this long is stuck (one
@@ -626,6 +648,8 @@ pub struct Live {
     update: Mutex<UpdateCache>,
     networks: Mutex<Vec<wifi::Network>>,
     immich: Mutex<ImmichCache>,
+    /// Openings of the archive tried again.
+    late: Mutex<Late>,
     tries: Mutex<Tries>,
     /// Wrong tries of the Secret folder's own password.
     secret_tries: Mutex<Tries>,
@@ -1431,6 +1455,7 @@ impl Live {
             update: Mutex::new(UpdateCache::default()),
             networks: Mutex::new(Vec::new()),
             immich: Mutex::new(ImmichCache::default()),
+            late: Mutex::default(),
             tries: Mutex::new(Tries::default()),
             secret_tries: Mutex::new(Tries::default()),
             join_tries: Mutex::new(Tries::default()),
@@ -1694,7 +1719,7 @@ impl Live {
         if ids.is_empty() || ids.len() > 1000 {
             return no(400, "Choose 1 to 1000 photos.");
         }
-        lock(&self.immich).at = None;
+        lock(&self.immich).look_again();
         match immich::trash_assets(&ids) {
             Ok(_) => Response::json(200, &json!({})),
             Err(e) => {
@@ -3003,7 +3028,7 @@ impl Live {
         if !archive::is_open() {
             return Err(not_open());
         }
-        lock(&self.immich).at = None;
+        lock(&self.immich).look_again();
         if empty_trash {
             // Imported files: noted now, erased once the service is done.
             bin_files::look()?;
@@ -3031,7 +3056,7 @@ impl Live {
         if !archive::is_open() {
             return Err(not_open());
         }
-        lock(&self.immich).at = None;
+        lock(&self.immich).look_again();
         immich::restore_assets(&ids)?;
         Ok(Response::json(200, &json!({"restored": ids.len()})))
     }
@@ -4285,7 +4310,7 @@ impl Live {
                 {
                     let mut c = lock(&self.immich);
                     c.starting_since = None;
-                    c.at = None;
+                    c.look_again();
                 }
                 eprintln!("alpd: gallery restart asked on the console");
                 Ok(Response::json(202, &json!({})))
@@ -4300,7 +4325,7 @@ impl Live {
                 .and_then(immich_restore::answer)
                 .map(|()| {
                     // The next state says "bringing back" (or starts empty) at once.
-                    lock(&self.immich).at = None;
+                    lock(&self.immich).look_again();
                     Response::json(200, &json!({}))
                 }),
             "update/check" if post => body(req).and_then(|_| self.update_check()),
@@ -4588,7 +4613,7 @@ impl Live {
                 // Its photo-service sign-ins go too (ADR 0033 §17).
                 phonelogin::phone_removed();
                 immich::sign_out_pairing(&serial);
-                lock(&self.immich).at = None;
+                lock(&self.immich).look_again();
                 told?;
                 Ok(Response::json(200, &json!({})))
             }),
@@ -4604,7 +4629,7 @@ impl Live {
                     phonelogin::phone_removed();
                     immich::remove_device(&id)?;
                     phonelogin::phone_removed();
-                    lock(&self.immich).at = None;
+                    lock(&self.immich).look_again();
                     Ok(Response::json(200, &json!({})))
                 })
             }
@@ -5557,6 +5582,16 @@ impl Live {
                     if missing.is_empty() && pool::open_again_due() {
                         systemctl(&["start", "--no-block", "alp-live-archive.service"]);
                     }
+                    // It took too long, with every disk there: a very large
+                    // archive needs more than the unit's time the first time
+                    // it is read, and less the next. Not for ever.
+                    if opening == Opening::TooLong && missing.is_empty() {
+                        let mut late = lock(&self.late);
+                        if late.again(Instant::now()) {
+                            eprintln!("alpd: opening the archive took too long; trying once more");
+                            systemctl(&["start", "--no-block", ARCHIVE_UNIT]);
+                        }
+                    }
                     let names = pool::disk_names();
                     let why = if opening == Opening::TooLong && missing.is_empty() {
                         OPEN_TOO_LONG.to_string()
@@ -5733,7 +5768,7 @@ impl Live {
             "connected_now": if st == immich::State::Ready { immich::clients_now() } else { vec![] },
         });
         c.at = Some(Instant::now());
-        *lock(&self.immich) = c;
+        lock(&self.immich).answered(c);
     }
 
     /// Immich state and the phone block, as the background refresh left
@@ -6942,7 +6977,7 @@ impl Live {
                 eprintln!("alpd: reset done: {what}");
                 me.recovery.forget();
                 *lock(&me.room) = Room::Enough;
-                lock(&me.immich).at = None;
+                lock(&me.immich).look_again();
                 // The file is gone; what is in memory must not write the
                 // old preferences back before the restart.
                 {
@@ -7234,7 +7269,7 @@ impl Live {
         } else {
             reason
         };
-        lock(&self.immich).at = None;
+        lock(&self.immich).look_again();
         // The certificate nginx sends must name the addresses the phone uses
         // (0.2.5 field report): otherwise no QR, and the screen says why.
         // Checked even while the gallery starts: the QR (the address) is
@@ -7352,7 +7387,7 @@ impl Live {
                 wrong()
             }
             Some(Ok(r)) if r.status != 401 => {
-                lock(&self.immich).at = None;
+                lock(&self.immich).look_again();
                 let cookies = r.headers.iter().filter(|(k, _)| k == "set-cookie");
                 Response {
                     status: r.status,
@@ -8575,6 +8610,26 @@ const OPENING_LIMIT_SECS: u64 = 180;
 
 const OPEN_TOO_LONG: &str = "The archive did not open within 3 minutes, so ALPArchive stopped trying. A disk may be failing or very slow. Restart the server; if this happens again, check the disks.";
 
+/// Tries after an opening that took too long.
+#[derive(Default)]
+struct Late {
+    last: Option<Instant>,
+    tries: u32,
+}
+
+impl Late {
+    /// Once more? Three times at most, each given the unit's whole time.
+    fn again(&mut self, now: Instant) -> bool {
+        let wait = Duration::from_secs(OPENING_LIMIT_SECS + 90);
+        if self.tries >= 3 || self.last.is_some_and(|t| now.duration_since(t) < wait) {
+            return false;
+        }
+        self.last = Some(now);
+        self.tries += 1;
+        true
+    }
+}
+
 /// Is the archive's unit opening the archive now? Asked only while the
 /// index is open and the archive is not (the state's `missing` branch).
 fn archive_opening() -> Opening {
@@ -9303,6 +9358,39 @@ mod rating_tests {
 
 #[cfg(test)]
 mod tests {
+    /// "Restart gallery" pressed while a slow look at the gallery is under
+    /// way: that look is old and does not bring "didn't start" back.
+    #[test]
+    fn an_opening_that_took_too_long_is_tried_three_times() {
+        let (mut late, t) = (Late::default(), Instant::now());
+        let at = |s: u64| t + Duration::from_secs(s);
+        assert!(late.again(at(0)));
+        assert!(!late.again(at(2)));
+        assert!(late.again(at(300)) && late.again(at(600)));
+        assert!(!late.again(at(9000)));
+    }
+
+    #[test]
+    fn an_older_look_does_not_undo_a_restart() {
+        let mut now = ImmichCache {
+            starting_since: Some(Instant::now()),
+            at: Some(Instant::now()),
+            state: json!({"stuck": true}),
+            ..ImmichCache::default()
+        };
+        let slow = now.clone();
+        now.starting_since = None;
+        now.look_again();
+        now.answered(slow);
+        assert!(now.starting_since.is_none() && now.at.is_none());
+        let mut next = now.clone();
+        next.at = Some(Instant::now());
+        next.state = json!({"stuck": false});
+        now.answered(next);
+        assert!(now.at.is_some());
+        assert_eq!(now.state["stuck"], false);
+    }
+
     #[test]
     fn an_unpack_without_progress_goes_idle() {
         let t0 = std::time::Instant::now();

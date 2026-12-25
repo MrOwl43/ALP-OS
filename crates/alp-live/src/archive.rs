@@ -806,7 +806,7 @@ pub fn state_ready() -> Result<(), String> {
     if !want.is_empty() && dev_of(STATE_DIR).as_deref() == Some(want.as_str()) {
         Ok(())
     } else {
-        Err("the stick's own storage is not ready, so nothing can be kept on it. Restart the computer with the stick in; if this stays, write ALP-OS to the stick again".into())
+        Err("the stick's own storage is not ready, so nothing can be kept on it. Restart the computer. If this stays, keep the stick as it is: the keys of your archive are on it. Do not write ALP-OS to it again before you have your recovery words".into())
     }
 }
 
@@ -2371,9 +2371,10 @@ pub fn encrypt_archive(alp_password: &str, say: Progress) -> Result<(), String> 
             owner: Some(ARCHIVE_UID),
         },
         &mut || {
-            // What is compared next comes from the disk, not from memory.
-            let _ = run("sync", &["-f", HOST_MNT]);
-            let _ = fs::write("/proc/sys/vm/drop_caches", "1");
+            // What is compared next comes from the disk, not from memory; if
+            // that cannot be had, nothing was checked and nothing is deleted.
+            run("sync", &["-f", HOST_MNT])?;
+            forget_read()
         },
         &mut |at| {
             if told.is_some_and(|(h, t)| h == at.half && t.elapsed() < Duration::from_secs(1)) {
@@ -3097,13 +3098,48 @@ pub fn settle() -> Result<(), String> {
 /// [`settle`], and what is read next comes from the disks, not from memory.
 pub fn settle_and_forget() -> Result<(), String> {
     settle()?;
-    let _ = fs::write("/proc/sys/vm/drop_caches", "1");
-    Ok(())
+    forget_read()
+}
+
+/// The kernel forgets what it read of files that are safely on the disks.
+fn forget_read() -> Result<(), String> {
+    fs::write("/proc/sys/vm/drop_caches", "1")
+        .map_err(|e| format!("the files cannot be read back from the disk: {e}"))
 }
 
 pub(crate) fn is_mounted(at: &str) -> bool {
     fs::read_to_string("/proc/self/mountinfo")
         .is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
+}
+
+/// Repairs what is safe to repair on ALP-OS's own settings partition, before
+/// it is mounted (`e2fsck -p`: the journal, and faults without a choice).
+/// After power cuts a fault stayed for good, and once it was too big the
+/// partition with the keys did not mount any more. Whatever this says, the
+/// mount is tried: it never makes anything worse. A sound partition takes a
+/// moment and says nothing.
+fn check_state(dev: &str) -> Option<String> {
+    let out = Command::new("timeout")
+        .args(["--signal=TERM", "120", "e2fsck", "-p", dev])
+        .stdin(std::process::Stdio::null())
+        .output();
+    match out {
+        Ok(o) if o.status.code() == Some(0) => None,
+        Ok(o) => Some(format!(
+            "{} ({})",
+            crate::fail::display_safe(
+                format!(
+                    "{} {}",
+                    String::from_utf8_lossy(&o.stdout).trim(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                )
+                .trim(),
+                400
+            ),
+            o.status
+        )),
+        Err(e) => Some(e.to_string()),
+    }
 }
 
 /// Mount the stick's state partition (found on the system disk only).
@@ -3120,6 +3156,9 @@ pub fn state_mount() -> Result<(), String> {
     // By kernel name of the partition found on this stick: by-partuuid
     // could point to another ALP-OS stick (same UUIDs; review S5).
     let dev = format!("/dev/{}", part.name);
+    if let Some(said) = check_state(&dev) {
+        eprintln!("ALP-OS: {STATE_LABEL} was checked: {said}");
+    }
     run(
         "mount",
         &["-t", "ext4", "-o", "nosuid,nodev,noexec", &dev, STATE_DIR],
@@ -4236,6 +4275,27 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
 #[cfg(test)]
 mod tests {
     /// Audit I1: only an encrypted archive brings its gallery back unasked.
+    #[test]
+    fn the_settings_partition_is_repaired_before_the_mount() {
+        let img = std::env::temp_dir().join(format!("alp-state-{}.img", std::process::id()));
+        fs::File::create(&img).unwrap().set_len(8 << 20).unwrap();
+        let at = img.to_str().unwrap();
+        run("mkfs.ext4", &["-q", "-F", at]).unwrap();
+        assert_eq!(check_state(at), None);
+        // What a power cut at a bad moment leaves behind.
+        for set in ["state 2", "free_blocks_count 7"] {
+            run(
+                "debugfs",
+                &["-w", "-R", &format!("set_super_value {set}"), at],
+            )
+            .unwrap();
+        }
+        let said = check_state(at).expect("nothing was repaired");
+        assert!(said.contains("exit status: 1"), "{said}");
+        assert_eq!(check_state(at), None);
+        fs::remove_file(&img).unwrap();
+    }
+
     #[test]
     fn a_pool_that_is_not_encrypted_is_plain() {
         assert!(super::is_plain(Some(false), None));

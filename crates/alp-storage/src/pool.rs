@@ -309,6 +309,10 @@ fn make_fs(plan: &PoolPlan, maps: &[String], mnt: &str, r: &mut dyn Run) -> Resu
         let mut args = owned(&[
             "-L",
             LABEL,
+            // Opening reads one place instead of one per GB of photos: a full
+            // disk of 20 TB took minutes at every start (kernel 6.1 or later).
+            "-O",
+            "block-group-tree",
             "-d",
             plan.data_profile.name(),
             "-m",
@@ -1609,7 +1613,7 @@ mod tests {
                     ok("")
                 }
                 "mkfs.btrfs" => {
-                    for dev in &args[6..] {
+                    for dev in &args[8..] {
                         self.set(dev, "TYPE", "btrfs");
                         self.set(dev, "LABEL", LABEL);
                         self.set(dev, "UUID", "f00d-uuid");
@@ -1700,6 +1704,8 @@ mod tests {
             &owned(&[
                 "-L",
                 "alp-pool",
+                "-O",
+                "block-group-tree",
                 "-d",
                 "raid1",
                 "-m",
@@ -1725,7 +1731,7 @@ mod tests {
         let mut m = Mock::default();
         create(&plan(1), &devs(1), &key(), MNT, &mut m).unwrap();
         let mkfs = m.ran("mkfs.btrfs");
-        assert_eq!(&mkfs[0][2..6], &owned(&["-d", "single", "-m", "dup"])[..]);
+        assert_eq!(&mkfs[0][4..8], &owned(&["-d", "single", "-m", "dup"])[..]);
     }
 
     #[test]
@@ -2083,6 +2089,8 @@ mod tests {
             &owned(&[
                 "-L",
                 "alp-pool",
+                "-O",
+                "block-group-tree",
                 "-d",
                 "raid1",
                 "-m",

@@ -1149,6 +1149,39 @@ fn uptime_secs() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
+/// Openings asked for while no disk joins or leaves.
+#[derive(Default)]
+struct Once {
+    plug: Option<String>,
+    owed: Option<Instant>,
+}
+
+static ONCE: Mutex<Once> = Mutex::new(Once {
+    plug: None,
+    owed: None,
+});
+
+impl Once {
+    /// Once for each time the disk is plugged in.
+    fn plug(&mut self, key: String) -> bool {
+        if self.plug.as_ref() == Some(&key) {
+            return false;
+        }
+        eprintln!("alpd: the archive's disk was away and is back ({key})");
+        self.plug = Some(key);
+        true
+    }
+
+    /// Once an hour.
+    fn owed(&mut self, now: Instant) -> bool {
+        if self.owed.is_some_and(|t| now.duration_since(t) < AGAIN) {
+            return false;
+        }
+        self.owed = Some(now);
+        true
+    }
+}
+
 /// Called by alpd every [`EVERY`]. `working`: something of ours uses the
 /// disks (a job, an import, switching off). Returns true when the archive
 /// has to be opened again ([`reopen`]).
@@ -1161,7 +1194,16 @@ pub fn tick(working: bool) -> bool {
     let Some(a) = rec.adding.clone() else {
         forget(&mut guard, Work::done);
         let degraded = pool::top_is_there() && !pool::opened_full();
-        return !working && owes_opening(&rec, degraded);
+        if working {
+            return false;
+        }
+        // Each at most once: what did not help then does not help 20 seconds
+        // later, and every try stops the photo service.
+        if let Some(key) = pool::plugged_anew() {
+            return ONCE.lock().is_ok_and(|mut o| o.plug(key));
+        }
+        return owes_opening(&rec, degraded)
+            && ONCE.lock().is_ok_and(|mut o| o.owed(Instant::now()));
     };
     if guard
         .as_ref()
@@ -1738,6 +1780,18 @@ mod tests {
 
     /// The first disk missed something, or nobody knows: the new one stays,
     /// and the copy is not called whole.
+    #[test]
+    fn an_archive_is_opened_again_once_for_each_reason() {
+        let mut o = Once::default();
+        assert!(o.plug("sdc-9".into()));
+        assert!(!o.plug("sdc-9".into()));
+        assert!(o.plug("sdc-11".into()));
+        let t = Instant::now();
+        assert!(o.owed(t));
+        assert!(!o.owed(t + Duration::from_secs(20)));
+        assert!(o.owed(t + AGAIN));
+    }
+
     #[test]
     fn nothing_ends_before_the_first_disk_has_everything() {
         assert_eq!(allowed(true, false), Ok(()));
