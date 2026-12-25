@@ -998,9 +998,11 @@ pub mod setup {
     /// While the password is saved ([`PwAnswers::saving`]), a state read
     /// that still says `Password` (not saved yet) or `Where` (saved, the
     /// disk answer not applied yet) keeps the "please wait" page: the
-    /// answers given stay, nothing is asked twice.
+    /// answers given stay, nothing is asked twice. An archive that could not
+    /// be made ends the wait: the Where page says why. (It can fail between
+    /// two state reads, so that no read ever showed it running.)
     pub fn saving_holds(step: &Step) -> bool {
-        matches!(step, Step::Password | Step::Where { .. })
+        matches!(step, Step::Password | Step::Where { failed: None, .. })
     }
 
     /// Where the screen's `password/setup` request is, for
@@ -3470,6 +3472,15 @@ mod tests {
             skipped: vec![],
             locked: true
         }));
+        // The archive could not be made, and no read saw it running: the
+        // wait ends with the reason, never a wait without an end (0.3.5).
+        let mut bad = w.clone();
+        bad["lock"] = json!({"state": "open", "protection": "none"});
+        bad["archive"]["job"] = json!({"id": "archive.create", "state": "failed",
+            "error": {"message": "The disk is read-only."}});
+        let s = step_with(&bad, true).unwrap();
+        assert!(matches!(&s, Step::Where { failed: Some(e), .. } if e == "The disk is read-only."));
+        assert!(!saving_holds(&s));
         // Once alpd moves on, the wait ends.
         assert!(!saving_holds(&Step::Phone));
         assert!(!saving_holds(&Step::Recovery));

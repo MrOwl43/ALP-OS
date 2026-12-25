@@ -1071,6 +1071,7 @@ impl SetupUi {
         let protect_spin = gtk4::Spinner::new();
         let protect_wait = gtk4::Box::builder()
             .spacing(style::px(12))
+            .halign(gtk4::Align::Center)
             .visible(false)
             .build();
         protect_wait.append(&protect_spin);
