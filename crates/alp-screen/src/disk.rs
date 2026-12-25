@@ -103,7 +103,6 @@ impl DiskUi {
         let health = health::DiskHealth::new(ctx);
         health.follow(&page);
         card.append(&health.root);
-        card.append(&check.line);
 
         // "Check disk now" opens the Disks page on it (alpd's
         // `disks/check` and `disks/eject`; behind the password).
@@ -112,7 +111,7 @@ impl DiskUi {
         rename.set_visible(false);
         let acts = gtk4::Box::builder().build();
         style::wrap(&acts, 6);
-        for b in [&disks_btn, &check.go, &check.stop, &rename] {
+        for b in [&disks_btn, &rename] {
             acts.append(b);
         }
         card.append(&acts);
@@ -123,6 +122,7 @@ impl DiskUi {
         top.add(&problem.root);
         top.add(&card);
         page.add(&top);
+        page.add(&check.root);
         // A second hard disk: how far copying to it is, or the way to add it.
         let second = add_disk::AddDisk::new(ctx);
         page.add(&second.joining);

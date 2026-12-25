@@ -132,7 +132,7 @@ systemctl mask --runtime alp-immich.service alp-immich-images.service
 signin '$pw'
 opened
 owed CUT
-echo "M2-WHY \$(key unclean_stop)"
+echo "M2-ALONE \$(st | grep -oE '"check":\{[^}]*' | grep -oE '"state":"[a-z]*"')"
 compare
 owed COMPARED
 systemctl stop alp-live-archive.service
@@ -149,7 +149,8 @@ sums
 GUEST
 run 2 "$disk1 $disk2" "$guest" 1500
 expect "2: the archive opens" '^M2-FILES yes' "$out"
-expect "2: a compare is owed after the power cut" '^M2-OWED-CUT (new|begun)' "$out"
+expect "2: the power cut is noted" '^M2-OWED-CUT new' "$out"
+expect "2: and no check begins by itself (ADR 0082)" '^M2-ALONE "state":"none"' "$out"
 expect "2: and is owed no more when it is done" '^M2-OWED-COMPARED none' "$out"
 expect "2: closed as it should be" '^M2-CLOSED closed' "$out"
 expect "2: and nothing is owed after that" '^M2-OWED-CLEAN none' "$out"

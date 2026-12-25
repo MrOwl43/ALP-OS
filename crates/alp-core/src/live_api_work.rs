@@ -114,7 +114,9 @@ fn of_copy(v: &Value, look: Option<Kind>, copy: Kind) -> Vec<Line> {
 fn of_check(v: &Value) -> Option<Line> {
     let state = match v["state"].as_str()? {
         "running" => State::Running,
-        "paused" => State::Waiting(Wait::Quiet),
+        // Stopped, and only a press goes on: nothing is at work.
+        "paused" if v["goes_on"] == true => State::Waiting(Wait::Quiet),
+        "paused" => return None,
         // Damage it found is told by the usual alert.
         _ => State::Done,
     };
@@ -423,8 +425,12 @@ mod tests {
     fn the_check_waits_for_quiet() {
         let l = |s: &str| of_check(&json!({"state": s, "percent": 12, "lost": 0})).unwrap();
         assert_eq!(l("running").state, State::Running);
-        assert_eq!(l("paused").state, State::Waiting(Wait::Quiet));
-        assert_eq!(l("paused").percent, Some(12));
+        let paused = |on: bool| of_check(&json!({"state": "paused", "percent": 12, "goes_on": on}));
+        let waits = paused(true).unwrap();
+        assert_eq!(waits.state, State::Waiting(Wait::Quiet));
+        assert_eq!(waits.percent, Some(12));
+        // Only a press goes on with it: nothing is at work.
+        assert_eq!(paused(false), None);
         assert_eq!(l("none").state, State::Done);
         assert_eq!(of_check(&Value::Null), None);
     }

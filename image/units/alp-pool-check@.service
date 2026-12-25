@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# The monthly damage check of the photo disks (crates/alp-live/src/poolcheck.rs).
-# alpd starts it while the computer is idle: @start from the beginning,
+# The check of all files for damage (crates/alp-live/src/poolcheck.rs).
+# alpd starts it when the person asked for it (ADR 0082), or when a copy to a
+# mirror's disk has to be completed: @start from the beginning,
 # @resume from where the last one stopped. Never enabled by itself.
 # Its own unit, so a restart of alpd leaves it alone. Bound to the archive:
 # the pool cannot be unmounted under a check, so closing the archive (and
-# switching off) ends the check first; it goes on another time.
+# switching off) ends the check first; its place is kept.
 [Unit]
 Description=ALP-OS: check the photo disks for damage (%i)
 BindsTo=alp-live-archive.service

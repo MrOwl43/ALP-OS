@@ -3,9 +3,10 @@
 //! block, compares it with its checksum and repairs it from the second copy
 //! where there is one.
 //!
-//! On tens of terabytes it takes days, so it is never one run that has to
-//! finish: it works only while the computer is idle, stops when it is not,
-//! and goes on from where it stopped, also after a restart. This module
+//! It never begins by itself (owner's rule, ADR 0082): the person asks for it,
+//! or a copy of the archive needs it to be whole. On tens of terabytes it
+//! takes days, so it is never one run that has to finish: it stops for other
+//! work and goes on from where it stopped. This module
 //! reads `btrfs scrub status` and decides; it starts nothing itself (the
 //! unit `alp-pool-check@.service` does, so that a restart of alpd leaves it
 //! alone and closing the archive ends it first).
@@ -164,13 +165,6 @@ pub fn missed_writes(text: &str) -> u64 {
         .sum()
 }
 
-/// [`missed_writes`] of the pool at `mnt`; `None` when it cannot be read.
-pub fn device_errors(mnt: &str, r: &mut dyn Run) -> Option<u64> {
-    let args = ["device", "stats", mnt].map(String::from);
-    let out = r.run("btrfs", &args, None);
-    out.ok.then(|| missed_writes(&out.stdout))
-}
-
 /// What to do now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -190,36 +184,25 @@ pub struct Facts {
     pub status: Status,
     /// A check was started and its end is not noted yet.
     pub open: bool,
-    /// When the last finished check ended (seconds since 1970).
-    pub last: Option<u64>,
-    /// A disk missed writes since then: check now, not next month, so the
-    /// good copy repairs it while there still is one.
-    pub missed: bool,
-    pub now: u64,
-    pub every_days: u32,
-    /// Nothing else worked for a while: a check may begin or go on.
+    /// The person asked for it, or a second copy is not whole without it.
+    /// Nothing begins or goes on otherwise.
+    pub wanted: bool,
+    /// It need not wait for other work: a check may begin or go on.
     pub idle: bool,
     /// Something else works now: a running check has to stop.
     pub busy: bool,
 }
 
-const DAY: u64 = 24 * 3600;
-
-/// Is a new check due? A last check in the future (the clock was wrong
-/// then) counts as none.
-pub fn due(last: Option<u64>, now: u64, every_days: u32) -> bool {
-    last.is_none_or(|t| t > now + DAY || now.saturating_sub(t) >= u64::from(every_days) * DAY)
-}
-
 pub fn next(f: Facts) -> Step {
+    let may = f.wanted && f.idle;
     match f.status.phase {
         Phase::Running if f.busy => Step::Stop,
         Phase::Running => Step::Wait,
         Phase::Finished if f.open => Step::Note,
-        Phase::Stopped if f.open && f.idle => Step::Resume,
+        Phase::Stopped if f.open && may => Step::Resume,
         // Started, but its notes are gone: from the beginning.
-        Phase::Never if f.open && f.idle => Step::Start,
-        _ if !f.open && f.idle && (f.missed || due(f.last, f.now, f.every_days)) => Step::Start,
+        Phase::Never if f.open && may => Step::Start,
+        _ if !f.open && may => Step::Start,
         _ => Step::Wait,
     }
 }
@@ -296,47 +279,34 @@ Rate:             55555555/s\nError summary:    csum=5\n  Corrected:      3\n\
                 doubtful: false,
             },
             open: false,
-            last: Some(1_000 * DAY),
-            missed: false,
-            now: 1_010 * DAY,
-            every_days: 30,
+            wanted: true,
             idle: true,
             busy: false,
         }
     }
 
+    /// Owner's rule (ADR 0082): no check by itself, however long ago the last
+    /// one was, and none that was stopped goes on.
     #[test]
-    fn once_a_month_and_only_when_idle() {
+    fn nothing_begins_that_nobody_asked_for() {
+        for open in [false, true] {
+            for phase in [Phase::Never, Phase::Stopped, Phase::Finished] {
+                let f = Facts {
+                    open,
+                    wanted: false,
+                    ..facts(phase)
+                };
+                let step = next(f);
+                assert!(!matches!(step, Step::Start | Step::Resume), "{phase:?}");
+            }
+        }
         let f = facts(Phase::Finished);
-        assert_eq!(next(f), Step::Wait);
-        let f = Facts {
-            now: 1_030 * DAY,
-            ..f
-        };
         assert_eq!(next(f), Step::Start);
         assert_eq!(next(Facts { idle: false, ..f }), Step::Wait);
-        // Never checked, or a date the clock got wrong.
-        assert_eq!(
-            next(Facts {
-                last: None,
-                ..facts(Phase::Never)
-            }),
-            Step::Start
-        );
-        assert!(due(Some(2_000 * DAY), 1_000 * DAY, 30));
-        assert!(!due(Some(1_000 * DAY + 60), 1_000 * DAY, 30));
     }
 
     #[test]
-    fn a_disk_that_dropped_out_is_checked_at_once() {
-        let f = facts(Phase::Finished);
-        assert_eq!(next(Facts { missed: true, ..f }), Step::Start);
-        let busy = Facts {
-            missed: true,
-            idle: false,
-            ..f
-        };
-        assert_eq!(next(busy), Step::Wait);
+    fn missed_writes_are_counted() {
         let text = "[/dev/mapper/alp-pool-0].write_io_errs    0\n\
 [/dev/mapper/alp-pool-0].read_io_errs     9\n[/dev/mapper/alp-pool-0].flush_io_errs    0\n\
 [/dev/mapper/alp-pool-1].write_io_errs    12\n[/dev/mapper/alp-pool-1].flush_io_errs    3\n\

@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The monthly damage check of the photo disks (spec block 4, ADR 0028:
-//! built for tens of terabytes): when it runs, where its place is kept and
-//! what it found. What `btrfs` says is read in [`alp_storage::scrub`].
+//! The check of all files for damage (spec block 4, ADR 0028: built for tens
+//! of terabytes): when it runs, where its place is kept and what it found.
+//! What `btrfs` says is read in [`alp_storage::scrub`].
 //!
-//! Owner's rule: work that nobody waits for runs only while the computer is
-//! idle. A check of a full archive takes hours to days, so it is stopped
-//! for anything else and goes on later from the same place. `btrfs` keeps
-//! that place in [`BTRFS_NOTES`], which a restart empties, so it is copied
-//! to the state partition and put back before the check goes on.
+//! Owner's rule (ADR 0082): it never begins by itself, not every month, not
+//! while nobody uses the computer and not after a power cut. The person
+//! starts it in Settings and can stop it there. It makes way for our own work
+//! on the disks and goes on after it. After a restart it stands still until
+//! the person presses again, and then goes on from the same place. `btrfs`
+//! keeps that place in [`BTRFS_NOTES`], which a restart empties, so it is
+//! copied to the state partition and put back before the check goes on.
 //!
-//! The same check compares both disks of a mirror after an unclean stop (a
-//! power cut, a crash, an empty battery): what was being written then may be
-//! on one of them only, and nothing else ever looks ([`opening`]). It begins
-//! at the next quiet moment, not at the month's end.
+//! An unclean stop (a power cut, a crash, an empty battery) is only noted
+//! ([`opening`]): what was being written then may be on one disk of a mirror
+//! only, so the next check the person asks for reads from the beginning.
 //!
-//! And it copies to a mirror's disk what that missed while it was away
-//! ([`crate::repair`]). That one waits for nobody but our own work.
+//! Two jobs that are no check but a copy use the same program, and go on by
+//! themselves: what a mirror's disk missed while it was away is copied to it
+//! ([`crate::repair`]), and a copy to a second disk that missed something is
+//! completed ([`crate::diskadd`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -87,8 +90,6 @@ struct Notes {
     last: Option<u64>,
     repaired: u64,
     lost: u64,
-    /// Writes the disks had missed by then ([`scrub::missed_writes`]).
-    missed: u64,
     /// Writes that did not arrive ([`crate::repair::writes`]) when the open
     /// check began.
     writes: u64,
@@ -104,7 +105,6 @@ impl Notes {
                 "last" => n.last = value.parse().ok(),
                 "repaired" => n.repaired = value.parse().unwrap_or(0),
                 "lost" => n.lost = value.parse().unwrap_or(0),
-                "missed" => n.missed = value.parse().unwrap_or(0),
                 "writes" => n.writes = value.parse().unwrap_or(0),
                 _ => {}
             }
@@ -124,12 +124,11 @@ impl Notes {
             .last
             .map_or_else(String::new, |t| format!("last={t}\n"));
         format!(
-            "pool={}\nopen={}\n{last}repaired={}\nlost={}\nmissed={}\nwrites={}\n",
+            "pool={}\nopen={}\n{last}repaired={}\nlost={}\nwrites={}\n",
             self.pool,
             u8::from(self.open),
             self.repaired,
             self.lost,
-            self.missed,
             self.writes
         )
     }
@@ -196,10 +195,12 @@ struct Watch {
     percent: Option<u8>,
     running: bool,
     notes: Notes,
-    /// The person stopped it: it does not go on by itself for [`HELD`].
+    /// The person stopped it: a copy that is owed waits for [`HELD`].
     held: Option<Instant>,
     /// It runs once more, because the end of the last run was doubtful.
     again: bool,
+    /// Asked for, or a copy that is owed.
+    goes_on: bool,
 }
 
 /// What the state says of it, without waiting for `btrfs`.
@@ -209,8 +210,8 @@ struct Shown {
     percent: Option<u8>,
     notes: Notes,
     held: bool,
-    /// Both disks are compared after an unclean stop.
-    unclean: bool,
+    /// Stopped now, and goes on without a press.
+    goes_on: bool,
 }
 
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
@@ -219,9 +220,8 @@ static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 /// The person stopped the check; [`tick`] takes note of it.
 static STOPPED: AtomicBool = AtomicBool::new(false);
 static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
-/// The person asked for a check now ("Check all files for damage"): it does
-/// not wait for an idle computer or the month's end. A restart forgets it;
-/// the check then goes on as the monthly one does.
+/// The person asked for a check ("Check my files"): it does not wait for an
+/// idle computer. A restart forgets it, and the check then stands still.
 static ASKED: AtomicBool = AtomicBool::new(false);
 
 fn open<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -294,14 +294,14 @@ fn stands_back(rec: &pool::Record, repairing: bool) -> bool {
     waits_for_copy(rec) && !repairing
 }
 
-/// Before a second disk joins: a check that runs keeps its place and goes on
-/// some day after the copy.
+/// Before a second disk joins: a check that runs keeps its place, for the
+/// next press.
 pub(crate) fn give_way() {
     ASKED.store(false, Ordering::Relaxed);
     stop();
 }
 
-/// The person has enough of it: it goes on by itself some other day.
+/// The person has enough of it. A press goes on from the same place.
 pub fn ask_stop() {
     ASKED.store(false, Ordering::Relaxed);
     STOPPED.store(true, Ordering::Relaxed);
@@ -360,19 +360,19 @@ pub(crate) fn systemctl(args: &[&str]) -> bool {
 
 /// Called by alpd's watch after every [`wait`]. `working`: something of ours uses the
 /// disks (a job, a restore, an encryption, switching off).
-pub fn tick(working: bool, every_days: u32) {
-    look(working, every_days);
+pub fn tick(working: bool) {
+    look(working);
     let shown = watch().as_ref().map(|w| Shown {
         running: w.running,
         percent: w.percent,
         notes: w.notes.clone(),
         held: w.held.is_some_and(|t| t.elapsed() < HELD),
-        unclean: owed().is_some(),
+        goes_on: w.goes_on,
     });
     *open(&SHOWN) = shown;
 }
 
-fn look(working: bool, every_days: u32) {
+fn look(working: bool) {
     let Some(rec) = pool::record() else {
         *watch() = None;
         return;
@@ -418,7 +418,17 @@ fn look(working: bool, every_days: u32) {
     }
     // A repair noted before 0.3 owes one without saying so.
     let unclean = owed().or_else(|| repairing.then(|| "new".into()));
+    let first = w.before.is_none();
+    let copy = repairing || recheck;
     if unclean.as_deref() == Some("new") {
+        w.goes_on = copy || ASKED.load(Ordering::Relaxed);
+        if !w.goes_on {
+            // Nothing half done is worth going on with: files were written
+            // behind it. The next check starts afresh.
+            (w.running, w.percent) = (false, None);
+            w.notes.open = false;
+            return;
+        }
         // One that still runs reads on behind what has to be read again.
         stop();
         if let Err(e) = from_the_start(&mut w.notes, &here, Path::new(PLACE), Path::new(MARKS)) {
@@ -463,18 +473,17 @@ fn look(working: bool, every_days: u32) {
     }
     let held = w.held.is_some_and(|t| t.elapsed() < HELD);
 
-    let missed = scrub::device_errors(TOP_MNT, &mut System).unwrap_or(w.notes.missed);
-    // The counters were set to zero (a repair): count from there.
-    w.notes.missed = w.notes.missed.min(missed);
+    // It ran on while alpd was started again: somebody asked for it.
+    if first && !copy && status.phase == Phase::Running {
+        ASKED.store(true, Ordering::Relaxed);
+    }
     let asked = ASKED.load(Ordering::Relaxed);
+    w.goes_on = asked || (copy && !held);
     let step = scrub::next(facts(
         Facts {
             status,
             open: w.notes.open,
-            last: w.notes.last,
-            missed: recheck || unclean.is_some() || missed > w.notes.missed,
-            now: events::now(),
-            every_days,
+            wanted: asked || copy,
             idle: !held
                 && w.idle >= IDLE_LOOKS
                 && w.started.is_none_or(|t| t.elapsed() >= START_AGAIN),
@@ -522,8 +531,9 @@ fn look(working: bool, every_days: u32) {
             w.notes.repaired = status.repaired;
             w.notes.lost = status.lost;
             let whole = !repairing || crate::repair::finish(status.lost, w.notes.writes);
-            let zero = whole && settle_counters(&rec);
-            w.notes.missed = if zero { 0 } else { missed };
+            if whole {
+                settle_counters(&rec);
+            }
             w.percent = None;
             if keep(&w.notes) && whole {
                 // It worked, however short: the next one need not wait.
@@ -562,9 +572,6 @@ fn facts(f: Facts, asked: bool, working: bool, since_start: Option<Duration>) ->
         return f;
     }
     Facts {
-        // A new one, whenever the last one was.
-        last: if f.open { f.last } else { None },
-        every_days: f.every_days.max(1),
         // One that does not begin is tried again, but not all the time.
         idle: !working && since_start.is_none_or(|t| t >= 2 * EVERY),
         busy: working,
@@ -574,13 +581,17 @@ fn facts(f: Facts, asked: bool, working: bool, since_start: Option<Duration>) ->
 
 /// After a check of a mirror: what it put right counts as errors, which
 /// would be taken for a disk that dropped out ([`crate::repair::look`]).
-/// Writes that did not arrive meanwhile are noted first. True: all zero.
-fn settle_counters(rec: &pool::Record) -> bool {
+/// Writes that did not arrive meanwhile are noted first.
+fn settle_counters(rec: &pool::Record) {
     if rec.can_lose() == 0 {
-        return false;
+        return;
     }
     crate::repair::look();
-    !crate::repair::noted() && grow::clear_errors(TOP_MNT, &mut System).is_ok()
+    if !crate::repair::noted()
+        && let Err(e) = grow::clear_errors(TOP_MNT, &mut System)
+    {
+        eprintln!("alpd: damage check: the counters were not cleared: {e}");
+    }
 }
 
 /// Is a check of the pool `uuid` begun and its end not noted yet, or owed
@@ -793,10 +804,10 @@ pub fn json() -> Value {
         Some(w) => json!({
             "state": if w.running { "running" } else if w.notes.open { "paused" } else { "none" },
             "asked": ASKED.load(Ordering::Relaxed),
-            // The person stopped it: not again by itself for a day.
+            // The person stopped it.
             "held": w.held,
-            // Why it runs, or is about to: the archive was not closed.
-            "unclean_stop": w.unclean,
+            // Paused for other work; otherwise only a press goes on with it.
+            "goes_on": w.goes_on,
             "percent": w.percent,
             "last": w.notes.last,
             "repaired": w.notes.repaired,
@@ -810,8 +821,8 @@ mod tests {
     use super::*;
 
     /// The check after a copy that missed something begins without waiting
-    /// for the month's end, from the beginning; stopped by the person, it
-    /// waits like any other and is not forgotten.
+    /// for a press, from the beginning; stopped by the person, it waits a day
+    /// and is not forgotten.
     #[test]
     fn a_check_owed_after_a_copy_begins_but_a_stop_holds_it() {
         let owed = |idle: bool| Facts {
@@ -824,10 +835,7 @@ mod tests {
                 doubtful: false,
             },
             open: false,
-            last: Some(1_000_000),
-            missed: true,
-            now: 1_000_060,
-            every_days: 30,
+            wanted: true,
             idle,
             busy: false,
         };
@@ -878,7 +886,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
-    /// The monthly check was half way when the power went off (or a disk
+    /// A check was half way when the power went off (or a disk
     /// dropped out). What is wrong may be in the half it has read, so it must
     /// not go on from its place, in this alpd or after a restart.
     /// The system disk takes nothing when it should be noted (full, or a
@@ -938,10 +946,7 @@ mod tests {
                         doubtful: false,
                     },
                     open: n.open,
-                    last: n.last,
-                    missed: true,
-                    now: 1_000_060,
-                    every_days: 30,
+                    wanted: true,
                     idle: true,
                     busy: false,
                 };
@@ -1025,10 +1030,7 @@ mod tests {
         let f = |open, busy| Facts {
             status: done,
             open,
-            last: Some(1000),
-            missed: false,
-            now: 2000,
-            every_days: 30,
+            wanted: true,
             idle: false,
             busy,
         };
@@ -1052,7 +1054,6 @@ mod tests {
             last: Some(1_700_000_000),
             repaired: 3,
             lost: 1,
-            missed: 7,
             writes: 35,
         };
         assert_eq!(Notes::read(&n.text(), "aa"), n);

@@ -50,6 +50,7 @@ mod secret_page;
 mod setup;
 mod status_window;
 mod style;
+mod syslog;
 mod termwin;
 mod topbar;
 mod webproc;
@@ -96,6 +97,8 @@ enum Msg {
     ErrorsChanged,
     /// Open the activity log (from the messages window or Settings > Advanced).
     OpenLog,
+    /// The system log (Settings > Advanced).
+    OpenSysLog,
 }
 
 struct Ui {
@@ -139,6 +142,7 @@ struct Ui {
     saver: Rc<saver::SaverUi>,
     msgs: Rc<messages::MessagesUi>,
     log: Rc<msglog::MsgLogUi>,
+    syslog: Rc<syslog::SysLogUi>,
     lock_alert: Rc<lockalert::LockAlert>,
     home_alert: Rc<lockalert::LockAlert>,
     reminders: Rc<messages::Reminders>,
@@ -507,6 +511,7 @@ fn build(app: &adw::Application) {
     let reminders = messages::Reminders::new(&ctx);
     let msgs = messages::MessagesUi::new(&ctx);
     let log = msglog::MsgLogUi::new(&ctx);
+    let syslog = syslog::SysLogUi::new(&ctx);
     // Orange "important change" rows (flow 0.2.88): shown on the sign-in
     // page without Close, and in Home's status window with Close (only a signed-in owner
     // may close them; security review of "replace recovery words").
@@ -643,6 +648,7 @@ fn build(app: &adw::Application) {
         saver,
         msgs,
         log,
+        syslog,
         lock_alert,
         home_alert,
         reminders,
@@ -1802,6 +1808,10 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::OpenLog => {
             ui.msgs.close();
             ui.log.open(&ui.stack);
+        }
+        Msg::OpenSysLog => {
+            ui.msgs.close();
+            ui.syslog.open();
         }
         Msg::Refresh => {
             let (c, tx) = (ui.client.clone(), ui.tx.clone());

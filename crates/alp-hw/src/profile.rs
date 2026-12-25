@@ -27,6 +27,4 @@ pub struct HardwareProfile {
     pub snapshots: SnapshotPolicy,
     /// Raise `ALP-STO-003` below this much free space, in percent.
     pub capacity_low_percent: u8,
-    /// Days between scheduled scrubs (spec block 4: monthly).
-    pub scrub_interval_days: u32,
 }

@@ -82,7 +82,7 @@ kinds! {
     OpenArchive = "open_archive",
     /// An archive that was open is being encrypted.
     Encrypt = "encrypt",
-    /// The monthly check for damaged files.
+    /// The check of all files for damage.
     DamageCheck = "damage_check",
     /// ALP-OS is being installed on a disk.
     Install = "install",

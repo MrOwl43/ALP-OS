@@ -1119,14 +1119,13 @@ the archive's disk; allowed file systems only).
   archive is open, also on the lock screen (as is the photo; choosing one needs the sign-in): `{kind: "photo" | "folder", photos, change}` or `null`; `change` is another number after every choice.
   Never a file of the Secret folder: a photo that moves there later is no choice any more before its original is deleted,
   and a folder gives no photos while files are moving (`null`; `409 secret.move_busy` for a new choice).
-- **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the monthly damage check of the
-  photo disks (ADR 0028) begins now and does not wait for an idle computer; only alpd's own work on the disks comes first.
+- **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the check of all files
+  begins, or goes on from where it was stopped. It never begins by itself (ADR 0082); only alpd's own work on the disks comes first.
   `409 archive.not_open`, `409 check.degraded`, `409 check.repairing` (a mirror's disk still has to be put right,
-  ADR 0067), `409 check.copying`. `POST archive/check/stop {}` → 200: it keeps its place, and does not go on
-  by itself for a day (`held`). Both only wake the watch; no request looks at the disks. `state.archive.check`:
-  `{state: "none" | "running" | "paused", asked, held, unclean_stop, percent, last, repaired, lost}`. `unclean_stop`: a
-  two-disk archive was not closed (a power cut), so both disks are compared at the next quiet moment (ADR 0067); true
-  until that is finished.
+  ADR 0067), `409 check.copying`. `POST archive/check/stop {}` → 200: it keeps its place (`held`)
+  and goes on only when it is asked for again. Both only wake the watch; no request looks at the disks. `state.archive.check`:
+  `{state: "none" | "running" | "paused", asked, held, goes_on, percent, last, repaired, lost}`. `goes_on`: paused
+  for other work only, no press needed. After a power cut the next check reads from the beginning.
 - **Single files (feature `pick_files`, demo 0.28 Finder and Gallery).** The screen never gets every name of a large
   archive. `files/list` with `flat: true` answers without folders; each file then has an `id` (16 hex digits), its
   `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:
@@ -1705,7 +1704,7 @@ the computer usually helps.").
   - Immich paused (`space.full`);
   - the computer too hot (`system.too_hot`, now, ALP-HW-110; `state.system.too_hot`);
   - the archive disk's own SMART check: `archive.disk_wear` (action), `archive.disk_failing` (critical, ALP-STO-117). A disk that does not answer keeps what it said last; one that is not connected raises neither until it is back.
-  - the monthly damage check of the photo disks (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy. No check runs while a disk of the mirror still has to be put right after it came back (ADR 0067); asking for one answers `check.repairing`.
+  - the check of all files, started by the person (`archive.check`: `state` `running`, `paused` or `none`, `percent`, `last`, `repaired`, `lost`; `null` without a pool): `archive.damaged` (now, ALP-STO-127) while the last check found damage without a good copy. No check runs while a disk of the mirror still has to be put right after it came back (ADR 0067); asking for one answers `check.repairing`.
   - `archive.safety` (0.3, ADR 0055): `{"disks": "one_disk" | "mirror" | "all_space", "repairs": bool}`; `repairs`: damage is put right from a second copy. `null` without a pool.
   - `archive.adding` (0.3, ADR 0058), `null` unless a second disk is joining or leaving: `{"state", "why", "percent", "bytes_done", "bytes_total", "seconds_left", "disk", "first", "can_leave"}`. `state`: `starting`, `copying`, `paused` (`why`: `busy`, `work`), `reopening`, `closed`, `away`, `trouble` (`why`: `new_disk`, `no_room`, `damaged`, `other`), `checking` (`why`: `held` when the person stopped it), `repairing` (the first disk missed files that only the new one has; `why`: `null` while they are copied back, `away` when a disk has to be connected first, `failed`: `retry` tries again; `can_leave` is `false`), `leaving` (with any of these `why`). `disk`: the new one; `first`: the one with the full copy. `safety.disks` stays `one_disk` until it is done.
   - `archive.add_disk_refused`: why no disk can be added now (`folder`, `adding`, `two_disks`, `look_only`, `not_open`, `connected_again`, `older_copy`, `copy_unknown`), `null` when it can.

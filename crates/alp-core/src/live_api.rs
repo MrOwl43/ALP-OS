@@ -858,6 +858,8 @@ fn status_for(key: &str) -> u16 {
         "prefs.invalid" | "setup.invalid" | "archive.name" => 422,
         "display.busy" | "display.no_pending" => 409,
         "clock.synced" | "clock.no_zone" => 409,
+        "log.none" | "log.no_drive" => 404,
+        "log.read" => 500,
         "clock.sync" | "clock.not_set" => 500,
         "display.not_found" => 404,
         "display.unavailable" => 503,
@@ -3480,8 +3482,8 @@ impl Live {
         Ok(Response::json(200, &json!({"confirm": token})))
     }
 
-    /// Background: the monthly damage check of the photo disks, only while
-    /// nothing else works ([`poolcheck`]).
+    /// Background: carries out the check of all files that the person asked
+    /// for ([`poolcheck`]). None begins by itself (ADR 0082).
     fn watch_pool_check(self: &Arc<Self>) {
         if !self.require_index {
             return;
@@ -3496,10 +3498,7 @@ impl Live {
     }
 
     fn pool_check_look(&self) {
-        poolcheck::tick(
-            self.archive_busy() || immich_restore::working() || Self::copying(),
-            live::pool_check_days(),
-        );
+        poolcheck::tick(self.archive_busy() || immich_restore::working() || Self::copying());
     }
 
     pub fn watch_space(self: &Arc<Self>) {
@@ -4082,6 +4081,12 @@ impl Live {
                 .and_then(|()| self.archive_test_old(req)),
             "disks" if get => Ok(Response::json(200, &disks::list_json())),
             "events" if get => Ok(Response::json(200, &events::recent_json())),
+            // The system's own log, to read on the screen (owner, 2026-12-25).
+            "log/system" if get => system_log(req),
+            // The same as a file on ALP-OS's own report drive.
+            "report/save" if post => body(req)
+                .and_then(|_| alp_live::live::save_boot_log().map_err(|e| log_fail(&e)))
+                .map(|()| Response::json(200, &json!({}))),
             // "Save log to USB": the screen's messages as a text file.
             "log/save" if post => body(req).and_then(|b| {
                 let zone = lock(&self.prefs).time_zone.clone();
@@ -4507,6 +4512,8 @@ impl Live {
             | "disks"
             | "events"
             | "log/save"
+            | "log/system"
+            | "report/save"
             | "disks/eject"
             | "prefs"
             | "settings/earlier"
@@ -8032,6 +8039,7 @@ const FEATURES: &[&str] = &[
     "disks",
     "events",
     "log_save",
+    "system_log",
     "disk_check",
     "disk_eject",
     "disk_rename",
@@ -8101,6 +8109,38 @@ fn features() -> Vec<&'static str> {
         f.push("smart_search");
     }
     f
+}
+
+/// `GET log/system?start=0..4`: the text of this start's log (0) or an
+/// earlier one's, for a signed-in console.
+fn system_log(req: &Request) -> Result<Response, Fail> {
+    let start = match live_media::query_param(&req.query, "start") {
+        None => 0,
+        Some(s) => s
+            .parse::<u8>()
+            .ok()
+            .filter(|n| *n <= alp_live::live::EARLIER_STARTS)
+            .ok_or_else(|| Fail::new("request.json", "\"start\" is not a start."))?,
+    };
+    let text = alp_live::live::system_log(start).map_err(|e| log_fail(&e))?;
+    Ok(Response::json(200, &json!({"start": start, "text": text})))
+}
+
+fn log_fail(e: &str) -> Fail {
+    match e {
+        alp_live::live::NO_LOG => Fail::new("log.none", "There is no log of that start."),
+        alp_live::live::NO_REPORT_DRIVE => Fail::new(
+            "log.no_drive",
+            "This disk has no report drive, so only the log of this start can be read.",
+        ),
+        e => {
+            eprintln!("alpd: log: {e}");
+            Fail::new(
+                "log.read",
+                "The report drive could not be used. Please try again.",
+            )
+        }
+    }
 }
 
 fn not_open() -> Fail {
@@ -9692,6 +9732,29 @@ mod tests {
         let f = l.state(true)["features"].clone();
         assert!(f.as_array().unwrap().contains(&json!("gallery_session")));
         assert_eq!(l.state(true)["immich"]["gallery_url"], Value::Null);
+    }
+
+    /// The system log: only for a signed-in console, only the starts kept.
+    #[test]
+    fn the_system_log_is_read_signed_in_and_only_the_starts_kept() {
+        let l = live("system-log");
+        let ask = |method: &str, path: &str, q: &str| {
+            l.handle(&Request {
+                method: method.into(),
+                path: format!("{PREFIX}{path}"),
+                query: q.into(),
+                body: b"{}".to_vec().into(),
+                ..Request::default()
+            })
+        };
+        assert_eq!(ask("GET", "log/system", "start=5").status, 400);
+        assert_eq!(ask("GET", "log/system", "start=x").status, 400);
+        assert_eq!(ask("POST", "log/system", "").status, 405);
+        assert_eq!(ask("GET", "report/save", "").status, 405);
+        // No report drive on the test machine: it says so.
+        assert_eq!(ask("GET", "log/system", "start=1").status, 404);
+        assert_eq!(ask("POST", "report/save", "").status, 404);
+        assert!(features().contains(&"system_log"));
     }
 
     /// The gallery's Delete (owner, 2026-12-23): only DELETE, never "for

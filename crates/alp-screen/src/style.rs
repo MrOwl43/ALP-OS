@@ -899,6 +899,13 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .files-panel { background-color: mix(@a_surf, white, 0.12); border: 1px solid alpha(@a_txt, 0.14); border-radius: 16px;
   padding: 10px 14px 8px 14px; box-shadow: 0 4px 16px alpha(black, 0.4); }
 .alp .files-size scale { padding: 0 6px; min-height: 0; }
+.alp .syslog-tools dropdown > button row { min-height: 0; padding: 0; }
+.alp .syslog-tools dropdown > button { min-height: 24px; padding: 0 10px; font-size: 10.5pt; }
+.syslog { background-color: @a_surf; border-radius: 12px; }
+.alp .syslog > row { min-height: 0; padding: 1px 14px; }
+.syslog-line { font-family: monospace; font-size: 11.5pt; }
+.syslog-line.bad { color: @a_crt; font-weight: 600; }
+.syslog-title { font-size: 13pt; font-weight: 700; padding-top: 10px; }
 .files-crumbs { background-color: @a_surf; border: 1px solid alpha(@a_txt, 0.14); border-radius: 12px; padding: 3px 10px; }
 .files-pane-box { background-color: @a_surf; border-radius: 12px; }
 .files-pane-box.in-cols { border-radius: 0; background-color: @a_surf2; }

@@ -251,6 +251,21 @@ impl AdvancedUi {
         log_row.add_suffix(&log_btn);
         log_row.set_activatable_widget(Some(&log_btn));
         system.add(&log_row);
+        // Behind the screen (owner, 2026-12-25): to photograph a fault.
+        let sys_row = row(
+            &ctx.t("syslog.title"),
+            &ctx.t("syslog.d"),
+            "alp:chip",
+            Tone::Grey,
+        );
+        let sys_btn = open(ctx.t("set.open"));
+        let tx = ctx.tx.clone();
+        sys_btn.connect_clicked(move |_| {
+            let _ = tx.send(crate::Msg::OpenSysLog);
+        });
+        sys_row.add_suffix(&sys_btn);
+        sys_row.set_activatable_widget(Some(&sys_btn));
+        system.add(&sys_row);
         page.add(&tools);
         page.add(&system);
 

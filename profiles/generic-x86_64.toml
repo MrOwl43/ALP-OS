@@ -12,7 +12,6 @@ min_system_disk_bytes = 32_000_000_000
 min_single_disk_bytes = 64_000_000_000
 
 capacity_low_percent = 10
-scrub_interval_days = 30
 
 [backends]
 boot = "UefiSystemdBoot"

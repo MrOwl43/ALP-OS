@@ -60,11 +60,12 @@ last 5 s without a note (open point below). So both disks are compared after it.
 - `/var/lib/alp/pool-open` is written, synced with its folder, before a mirror is mounted, and removed when it was
   closed. Still there at the next open: `/var/lib/alp/pool-unclean` is written. Opening with a disk missing writes nothing to the
   pool, so it leaves no `pool-open`; `pool-unclean` waits for both disks.
+- **Changed by ADR 0082:** the compare no longer begins by itself; the next check the person asks for reads from the
+  beginning. The repair of a disk that dropped out still goes on by itself.
 - The compare is the damage check (`poolcheck`, `alp-pool-check@.service`): one `btrfs scrub` that repairs from the good
   copy, begun at the next quiet moment, at idle priority, stopped for other work and "Stop", resumed over restarts.
 - Any number of unclean stops is one compare. One that comes while it runs starts it over: files were written behind it.
 - A repair is the same check, so one run settles both. Not beside a second disk's copying. What it puts right makes no repair note, only a write that did not arrive does.
-- The page "Check all files for damage" says why it runs (`archive.check.unclean_stop`).
 - Not seen: an unclean stop of an archive that is then opened on another computer (restore), where nothing knows of it.
 
 If `pool-unclean` cannot be written (system disk full), it is kept in `/run/alp`, and `pool-open` stays until it is written.

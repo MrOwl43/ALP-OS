@@ -12,7 +12,7 @@
   if (p.get("shot")) document.write('<img src="/__slow" alt="" hidden>');   // QA only: delays the load event so a headless screenshot waits for the screen
   const sl = (ms) => new Promise((r) => setTimeout(r, fast ? 30 : ms));
   const GB = 1e9;
-  const ALL_FEATURES = ["setup_progress", "recovery_commit", "password_change", "events", "gallery_session", "media_import", "natural_scrolling", "media_files", "terminal", "disks", "disk_check", "disk_eject", "status_levels", "prefs", "restore_ask", "display_modes", "idle_lock_pref", "clock", "connection_check", "clock_sync", "clock_base", "lock_hide", "update", "network_settings"];
+  const ALL_FEATURES = ["setup_progress", "recovery_commit", "password_change", "events", "system_log", "archive_check", "gallery_session", "media_import", "natural_scrolling", "media_files", "terminal", "disks", "disk_check", "disk_eject", "status_levels", "prefs", "restore_ask", "display_modes", "idle_lock_pref", "clock", "connection_check", "clock_sync", "clock_base", "lock_hide", "update", "network_settings"];
   const FEATURES = p.get("features") === "none" ? [] : p.get("features") ? p.get("features").split(",") : ALL_FEATURES;
   let failOnce = p.get("fail");
   const E = (key, message, status, extra) => new ApiError(key, message, null, status || 400, extra);
@@ -360,6 +360,16 @@
         case "GET live/disks": await sl(300); return { disks: mockDisks() };
         case "POST live/disks/eject": await sl(300); ejected.add(body.disk_id); return {};
         case "POST live/disks/check": await sl(200); W.archive.job = { id: "disk.check", state: "done", percent: 100, message: "No errors found on this disk." }; return { job: W.archive.job };
+        case "GET live/log/system": await sl(300); return { start: 0, text: [
+          "ALPArchive boot log, 2026-12-25 02:16 UTC (updated every minute)", "", "== Version ==", "0.3.6", "", "== Up for ==", "131.52 402.10", "",
+          "== Failed units ==", "alp-ml.service loaded failed failed", "", "== Messages of ALPArchive units ==",
+          "2026-12-25T02:14:07+0000 alp-os alpd[812]: alpd: the archive is open", "2026-12-25T02:14:31+0000 alp-os alpd[812]: alpd: smart search: Done",
+          "2026-12-25T02:14:33+0000 alp-os nginx[1204]: 127.0.0.1 \"GET (other)\" 502 157 0.000 upstream=502",
+          "2026-12-25T02:14:33+0000 alp-os nginx[1204]: connect() failed (111: Connection refused) while connecting to upstream",
+          ...Array.from({ length: 24 }, (_, i) => "2026-12-25T02:14:" + (34 + (i >> 1)) + "+0000 alp-os alpd[812]: alpd: photo service: starting (" + (i + 1) + ")"),
+          "2026-12-25T02:14:52+0000 alp-os immich-server[2210]: Immich Server is listening on http://[::1]:2283", "",
+          "== Warnings and errors (whole system) ==", "2026-12-25T02:13:58+0000 alp-os kernel: usb 2-1: device descriptor read/64, error -110",
+          "2026-12-25T02:14:02+0000 alp-os kernel: i915 0000:00:02.0: [drm] *ERROR* CPU pipe A FIFO underrun"].join("\n") + "\n" };
         case "POST live/report/save": await sl(500); return { file: "alp-report-20261103.txt" };
         case "POST live/disks/format/estimate": await sl(400);
           if (body.disk_id !== "sdc-12") throw E("disk.refused", "This disk is part of this computer or of ALPArchive, so it cannot be formatted here.", 422, {});

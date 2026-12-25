@@ -160,6 +160,11 @@ impl Client {
         self.call("GET", path, None)
     }
 
+    /// A GET that may take long (the system log asks many programs).
+    pub fn get_slow(&self, path: &str) -> Result<Value, ApiError> {
+        self.call_within("GET", path, None, SLOW_TIMEOUT)
+    }
+
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
         self.call("POST", path, Some(body))
     }

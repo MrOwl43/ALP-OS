@@ -31,18 +31,6 @@ pub fn capacity_low_percent() -> u64 {
         .unwrap_or(10)
 }
 
-/// `scrub_interval_days` from the hardware profile (default 30, at least a
-/// week: a check of a full archive can take days).
-pub fn pool_check_days() -> u32 {
-    fs::read_to_string(PROFILE)
-        .ok()
-        .and_then(|s| s.parse::<toml::Table>().ok())
-        .and_then(|t| t.get("scrub_interval_days")?.as_integer())
-        .and_then(|v| u32::try_from(v).ok())
-        .unwrap_or(30)
-        .max(7)
-}
-
 /// The hardware check for the API: report and checks against the profile.
 pub fn hardware() -> Result<(HwReport, Vec<Check>), String> {
     let min = fs::read_to_string(PROFILE)
@@ -674,7 +662,7 @@ fn save_as(r: &HwReport, name: &str, text: &str) -> Result<(), String> {
 }
 
 /// `on_report_drive` when the stick has no ALP-REPORT drive.
-const NO_REPORT_DRIVE: &str = "report drive not found";
+pub const NO_REPORT_DRIVE: &str = "report drive not found";
 
 /// `dir` is a mount point (`/proc/self/mountinfo`, field 5).
 fn is_mountpoint(dir: &str) -> bool {
@@ -1031,24 +1019,7 @@ pub fn term_logs_clear() {
 /// opens there). The first write comes early (alp-live-bootlog-early, T44),
 /// so even a start that hangs before the timer leaves its own log.
 pub fn boot_log() -> i32 {
-    let r = inspect::inspect(&inspect::Roots::system());
-    let now = now_utc();
-    let text = boot_log_text(&now).replace('\n', "\r\n");
-    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-    let res = on_report_drive(&r, |dir| {
-        let id = dir.join(BOOT_LOG_ID);
-        let log = dir.join(BOOT_LOG);
-        if fs::read_to_string(&id).unwrap_or_default().trim() != boot.trim() {
-            rotate_boot_logs(dir)?;
-            fs::write(&id, boot.trim()).map_err(|e| e.to_string())?;
-        }
-        let tmp = dir.join("boot-log.tmp");
-        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &log).map_err(|e| e.to_string())
-    });
-    match res {
+    match save_boot_log() {
         Ok(()) => 0,
         // An installed system or another stick: nothing to do, not a failure.
         Err(e) if e == NO_REPORT_DRIVE => {
@@ -1062,8 +1033,87 @@ pub fn boot_log() -> i32 {
     }
 }
 
+/// How many earlier starts the report drive keeps.
+pub const EARLIER_STARTS: u8 = BOOT_LOG_OLDER.len() as u8 + 1;
+
+/// The log of a start as people get to read it (Settings > Advanced > System
+/// log): this one (`start` 0) as it is now, or an earlier one from the
+/// report drive.
+pub fn system_log(start: u8) -> Result<String, String> {
+    if start == 0 {
+        return Ok(boot_log_text(&now_utc()));
+    }
+    let name = *boot_log_names().get(start as usize).ok_or(NO_LOG)?;
+    let mut text = String::new();
+    on_report_drive(&inspect::inspect(&inspect::Roots::system()), |dir| {
+        text = read_log(&dir.join(name))?;
+        Ok(())
+    })?;
+    Ok(text)
+}
+
+/// There is no log of that start (the drive is new, or it hung too early).
+pub const NO_LOG: &str = "no log of that start";
+/// More of a log is not read: a damaged drive may say anything.
+const LOG_MOST: u64 = 2 * 1024 * 1024;
+
+fn read_log(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let f = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(NO_LOG.into()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut raw = Vec::new();
+    f.take(LOG_MOST)
+        .read_to_end(&mut raw)
+        .map_err(|e| e.to_string())?;
+    // Written by an older version, perhaps: the same lines are left out.
+    Ok(for_others(
+        &String::from_utf8_lossy(&raw).replace("\r\n", "\n"),
+    ))
+}
+
+/// Writes this start's log to the report drive now.
+pub fn save_boot_log() -> Result<(), String> {
+    let r = inspect::inspect(&inspect::Roots::system());
+    let now = now_utc();
+    let text = boot_log_text(&now).replace('\n', "\r\n");
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    on_report_drive(&r, |dir| {
+        let id = dir.join(BOOT_LOG_ID);
+        let log = dir.join(BOOT_LOG);
+        if fs::read_to_string(&id).unwrap_or_default().trim() != boot.trim() {
+            rotate_boot_logs(dir)?;
+            fs::write(&id, boot.trim()).map_err(|e| e.to_string())?;
+        }
+        let tmp = dir.join("boot-log.tmp");
+        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &log).map_err(|e| e.to_string())
+    })
+}
+
 #[cfg(test)]
 mod boot_log_tests {
+    #[test]
+    fn an_earlier_log_is_read_without_the_secret_folder() {
+        let d = std::env::temp_dir().join(format!("alp-syslog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("boot-log-previous.txt");
+        assert_eq!(super::read_log(&p), Err(super::NO_LOG.into()));
+        std::fs::write(&p, b"a\r\nalpd: the Secret folder was opened\r\nb\xff\r\n").unwrap();
+        assert_eq!(super::read_log(&p).unwrap(), "a\nb\u{fffd}\n");
+        assert_eq!(
+            super::boot_log_names().len(),
+            super::EARLIER_STARTS as usize + 1
+        );
+        assert_eq!(super::system_log(200), Err(super::NO_LOG.into()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn nothing_of_the_secret_folder_is_given_away() {
         let t = "a\n12:00 alpd: the Secret folder was opened\n\
