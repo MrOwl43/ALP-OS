@@ -330,20 +330,22 @@ fn root_is_twice(disks: &[DiskInfo], root: &str) -> bool {
         .any(|d| roots_of(d).iter().any(|u| ours.contains(u)))
 }
 
-/// The EFI system partition the computer started from: what systemd-boot
-/// says, else the word `alp.esp=` on the command line. The start menu's
-/// "older Macs", "safe graphics" and "start errors" entries start the kernel
-/// without systemd-boot; the image build and the installer write that word
-/// for the disk the entry is on.
+/// The EFI system partition the computer started from: the word `alp.esp=` on
+/// the command line, else what systemd-boot says. The start menu's "older
+/// Macs", "safe graphics" and "start errors" entries start the kernel without
+/// systemd-boot; the image build and the installer write that word for the
+/// disk the entry is on. It comes first: the variable may be from an earlier
+/// start, and systemd-boot does not replace one that is there. The start
+/// file's `alp-own-root` reads both in the same order (ADR 0088).
 fn started_partuuid(roots: &Roots) -> Option<String> {
-    boot_partuuid(&roots.sys).or_else(|| {
-        read(&roots.proc.join("cmdline"))?
-            .split_whitespace()
+    let word = read(&roots.proc.join("cmdline")).and_then(|c| {
+        c.split_whitespace()
             .filter_map(|w| w.strip_prefix("alp.esp="))
             .next_back()
             .filter(|u| u.len() == 36)
             .map(str::to_ascii_lowercase)
-    })
+    });
+    word.or_else(|| boot_partuuid(&roots.sys))
 }
 
 /// The word on the command line of every start menu entry that starts the
@@ -1101,6 +1103,18 @@ mod tests {
         let r = inspect(&t.roots(Some(253 << 8)));
         assert_eq!(started(&r), ["nvme0n1"]);
         assert!(r.root_elsewhere && !r.start_unclear);
+        // A variable from an earlier start does not overrule the word.
+        let mut var = vec![7u8, 0, 0, 0];
+        for u in "0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F0\0".encode_utf16() {
+            var.extend(u.to_le_bytes());
+        }
+        let file = format!("sys/firmware/efi/efivars/{LOADER_DEVICE_VAR}");
+        t.file(&file, var);
+        assert_eq!(
+            started_partuuid(&t.roots(None)).as_deref(),
+            Some("0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9")
+        );
+        t.file(&file, "");
         // No word, one disk with the running system: nothing to doubt.
         t.file("proc/cmdline", "quiet\n");
         let r = inspect(&t.roots(Some(253 << 8)));

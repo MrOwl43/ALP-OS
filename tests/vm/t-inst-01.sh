@@ -84,7 +84,8 @@ args+=" -drive if=none,id=win,format=raw,file=$windows -device virtio-blk-pci,dr
 probe='-/usr/bin/sh -c "test -x /usr/bin/alp-installer && echo INSTALLER=yes || echo INSTALLER=no"
 -/usr/bin/alp-installer list
 -/usr/bin/sh -c "t=$(basename $(readlink -f /dev/disk/by-id/virtio-ALPTARGET01)); /usr/bin/alp-installer install --system $t --confirm-erase $t --confirm-token 0000000000000000000000000000000000000000000000000000000000000000 | sed s/^RESULT/STALE-RESULT/"
--/usr/bin/sh -c "t=$(basename $(readlink -f /dev/disk/by-id/virtio-ALPTARGET01)); tok=$(/usr/bin/alp-installer plan --system $t | grep -o confirm_token.:.[0-9a-f]* | cut -c17-); /usr/bin/alp-installer install --system $t --confirm-erase $t --confirm-token $tok"'
+-/usr/bin/sh -c "t=$(basename $(readlink -f /dev/disk/by-id/virtio-ALPTARGET01)); tok=$(/usr/bin/alp-installer plan --system $t | grep -o confirm_token.:.[0-9a-f]* | cut -c17-); /usr/bin/alp-installer install --system $t --confirm-erase $t --confirm-token $tok"
+-/usr/bin/sh -c "cd /sys/firmware/efi/efivars; echo BOOT-NEXT=$(od -An -tx1 -j4 -N2 BootNext-*) BOOT-FIRST=$(od -An -tx1 -j4 -N2 BootOrder-*)"'
 
 status=0
 out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=10 ALP_QEMU_ARGS="$args" \
@@ -119,6 +120,8 @@ if grep -q '^RESULT ALP-INST-407' <<<"$out"; then
 fi
 expect "a plan not confirmed is refused before writing" '^STALE-RESULT ALP-INST-401'
 expect "installer finished" '^RESULT ok'
+expect "the firmware has the new disk first" '^start entry of vd[a-z]+: First, for the next start: Ok'
+expect "the next start is named, and it is that entry" '^BOOT-NEXT= ?([0-9a-f]{2} [0-9a-f]{2}) BOOT-FIRST= ?\1'
 expect "progress reached the end" '^PROGRESS 100 .*install\.done'
 
 if python3 -I - "$target" <<'PY'
@@ -260,7 +263,7 @@ image_before=$(sha256sum "$image" | cut -d' ' -f1)
 # shellcheck disable=SC2016  # the $(...) must reach the guest literally
 probe3='-/usr/bin/sh -c "test -s /var/lib/alp/firstboot-seed.toml && echo SEED=yes || echo SEED=no"
 -/usr/bin/sh -c "s=$(readlink -f /dev/disk/by-id/virtio-ALPSTICK01); d=$(lsblk -ndo PKNAME $(findmnt -no SOURCE /var/lib/alp)); test /dev/$d = $s && echo STATE-ON-STICK=yes || echo STATE-ON-STICK=no"
--/usr/bin/sh -c "s=$(basename $(readlink -f /dev/disk/by-id/virtio-ALPSTICK01)); lsblk -rnso NAME /dev/mapper/root | grep -qx $s && echo ROOT-ON-STICK=yes || echo ROOT-ON-STICK=no"
+-/usr/bin/sh -c "d=$(lsblk -rnso NAME,TYPE /dev/mapper/root | sed -n s/.disk.*//p | head -1); echo ROOT-DISK=$(cat /sys/block/$d/serial)"
 -/usr/bin/sh -c "bootctl status 2>/dev/null | grep -i partition | sed s/^/BOOT-FROM=/; lsblk -rno NAME,PARTUUID,PARTLABEL | sed s/^/PARTS=/"'
 probe3+=$'\n'"$netprobe"
 # The stick sits on the last PCI slot, so fresh firmware starts the installed
@@ -274,7 +277,7 @@ echo "$out"
 expect "starts with the stick still in" 'Reached alp-healthy.target'
 expect "the state is the installed disk's, not the stick's" '^STATE-ON-STICK=no'
 expect "the installed seed is used with the stick in" '^SEED=yes'
-expect "the root is read from the installed disk, not from the stick (ADR 0088)" '^ROOT-ON-STICK=no'
+expect "the root is read from the installed disk, not from the stick (ADR 0088)" '^ROOT-DISK=ALPTARGET01'
 same "USB stick" "$image" "$image_before"
 network_checks "after the restart"
 lease3=$(grep -E '^LEASE-(ADDRESS|CLIENTID)=' <<<"$out" | tr -d '\r' | sort -u || true)
@@ -292,6 +295,20 @@ if [[ -n $mid2 && $mid2 == "$mid3" ]]; then
 else
     echo "FAIL: the machine ID changed across the restart (${mid2:-none} then ${mid3:-none}, hashes)" >&2; fail=1
 fi
+
+# Part 4: the other way round. The computer starts from the stick with the
+# installed disk connected: the root must be the stick's (ADR 0088).
+# shellcheck disable=SC2016  # the $(...) must reach the guest literally
+probe4='-/usr/bin/sh -c "d=$(lsblk -rnso NAME,TYPE /dev/mapper/root | sed -n s/.disk.*//p | head -1); echo ROOT-DISK=$(cat /sys/block/$d/serial)"'
+target_before=$(sha256sum "$target" | cut -d' ' -f1)
+args4="-drive if=none,id=tgt,format=raw,readonly=on,file=$target -device virtio-blk-pci,drive=tgt,serial=ALPTARGET01,addr=0x1e"
+status=0
+out=$(ALP_DISK_SERIAL=ALPSTICK01 ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe4" ALP_PROBE_DELAY=5 ALP_QEMU_ARGS="$args4" \
+    "$here/run-vm.sh" "$image" 600) || status=$?
+echo "$out"
+(( status == 0 )) || { echo "FAIL: T-INST-01 (start from the stick with the installed disk connected failed)" >&2; exit 1; }
+expect "started from the stick, the root is the stick's" '^ROOT-DISK=ALPSTICK01'
+same "installed disk" "$target" "$target_before"
 
 (( fail == 0 )) || { echo "FAIL: T-INST-01" >&2; exit 1; }
 echo "PASS: T-INST-01"

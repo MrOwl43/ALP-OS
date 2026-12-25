@@ -58,7 +58,7 @@ is "nothing says what started: all as before" keep sdb/sdb2
 echo "roothash=$hash alp.esp=${own^^} initrd=x" >"$tmp/proc/cmdline"
 is "the word on the command line counts (older Macs, safe graphics)" other sdb/sdb2
 says "$stick"
-is "systemd-boot counts more than that word" keep sdb/sdb2
+is "that word counts more than an old variable" other sdb/sdb2
 says 1234
 is "a broken variable: the word on the command line" other sdb/sdb2
 echo "roothash=$hash alp.esp=1234" >"$tmp/proc/cmdline"
@@ -67,6 +67,17 @@ echo "quiet" >"$tmp/proc/cmdline"; says "$own"
 is "no root hash: all as before" keep sdb/sdb2
 new; disk sdb sdb "$stick"; says "$own"
 is "the disk that started never shows up: all as before" keep sdb/sdb2
+# An old variable, or another system's: its disk has no ALP-OS root, and the
+# stick has the only one. The answer comes at once, not after the wait.
+other_os() { new; disk sda sda "$own"; echo cccccccc-cccc-4ccc-8ccc-cccccccccccc | tee "$tmp/sys/devices/sda/sda2/id" >"$tmp/sys/devices/sda/sda3/id"; disk sdb sdb "$stick"; says "$own"; }
+other_os
+SECONDS=0
+WAIT=20 is "an old variable names a disk without this root: the stick keeps its own" keep sdb/sdb2
+if ((SECONDS > 5)); then echo "FAIL: it waited for nothing" >&2; fail=1; fi
+echo "roothash=$hash alp.esp=$stick" >"$tmp/proc/cmdline"
+is "the same, and the command line names the stick" keep sdb/sdb2
+echo "roothash=$hash alp.esp=$own" >"$tmp/proc/cmdline"
+is "the same, and the command line names that disk" keep sdb/sdb2
 new; disk sda sda "$own"; disk sdb sdb "$stick"; disk sdc sdc "$own"; says "$own"
 is "two disks hold the start partition: all as before" keep sdb/sdb2
 new; disk sdb sdb "$stick"; says "$own"
@@ -91,16 +102,20 @@ for at in "$tmp/root" "$tmp/initrd"; do
         echo "FAIL: the rule or its program is not in ${at##*/}" >&2; fail=1
     fi
 done
+# ALP_NEED_UDEV=1: leaving this part out is a failure. CI's own computer has
+# an older systemd and a udev of its own, so it runs by hand (ADR 0088).
 # The real udev, with two virtual disks: the rule is read, the link goes to
 # the disk that started, also when both are triggered again.
 udevd=/usr/lib/systemd/systemd-udevd
 if [[ $(id -u) == 0 && -x $udevd ]] && (($(udevadm --version) >= 257)) && ! pgrep -x systemd-udevd >/dev/null; then
     export SYSTEMD_IGNORE_CHROOT=1
-    loops=() pid=
+    loops=() pid='' had=''
+    if [[ -e /usr/lib/alp/alp-own-root ]]; then had=1; else install -D "$prog" /usr/lib/alp/alp-own-root; fi
     clean() {
         mountpoint -q /proc/cmdline && umount /proc/cmdline
         for l in "${loops[@]}"; do losetup -d "$l"; done
         if [[ -n $pid ]]; then kill "$pid"; fi
+        [[ -n $had ]] || rm -f /usr/lib/alp/alp-own-root
         rm -f /run/udev/rules.d/61-alp-own-root.rules "/dev/disk/by-partuuid/$data"
         rm -rf "$tmp"
     }
@@ -112,7 +127,7 @@ if [[ $(id -u) == 0 && -x $udevd ]] && (($(udevadm --version) >= 257)) && ! pgre
     }
     make_disk "$tmp/own.img" "$own"
     make_disk "$tmp/stick.img" "$stick"
-    install -D "$prog" /usr/lib/alp/alp-own-root
+    cmp "$prog" /usr/lib/alp/alp-own-root
     install -D -m 0644 image/own-root/61-alp-own-root.rules /run/udev/rules.d/61-alp-own-root.rules
     "$udevd" >"$tmp/udevd.log" 2>&1 & pid=$!
     for _ in $(seq 50); do udevadm control --ping --timeout=5 2>/dev/null && break; sleep 0.1; done
@@ -142,8 +157,11 @@ if [[ $(id -u) == 0 && -x $udevd ]] && (($(udevadm --version) >= 257)) && ! pgre
         loops=()
         udevadm settle --timeout=20
     done
+elif [[ -n ${ALP_NEED_UDEV-} ]]; then
+    echo "FAIL: the part with the real udev needs root, systemd 257 and no other udev" >&2; fail=1
 else
+    without=" (without the real udev)"
     echo "note: the part with the real udev was left out (needs root, systemd 257 and no other udev)"
 fi
 ((fail == 0)) || { echo "FAIL: T-OWNROOT-01" >&2; exit 1; }
-echo "PASS: T-OWNROOT-01"
+echo "PASS: T-OWNROOT-01${without-}"

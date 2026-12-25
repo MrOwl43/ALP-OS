@@ -14,9 +14,11 @@ stick before every other entry.
 
 1. **Root from the disk that started.** `61-alp-own-root.rules` and `alp-own-root` (image/own-root) are in the start file, as a small
    initrd of their own, and in the system. A root partition on another disk than the start partition that was used
-   (`LoaderDevicePartUUID`, else `alp.esp=`) gets no link by its id. This holds for both directions: the stick does not take the
+   (`alp.esp=`, else `LoaderDevicePartUUID`) gets no link by its id, when that disk has the same root. This holds for both directions: the stick does not take the
    disk's root either.
-2. **Every doubt changes nothing.** No known start partition, no root hash, the start partition on no disk after 8 seconds or on two
+   The word on the command line comes first: the variable may be from an earlier start (rEFInd can store it for good, and
+   systemd-boot leaves one that is there). alp_hw::inspect reads both in the same order.
+2. **Every doubt changes nothing.** The start partition on a disk without this root (an old variable; at once), no known start partition, no root hash, the start partition on no disk after 8 seconds or on two
    disks, or a failing program: the links are as before. A rule that hides too much would be a computer that does not start.
 3. **The table is read from the disk itself** (`udevadm test-builtin blkid`): udev's records of the other partitions may not be
    there yet. The program needs only bash and udevadm, which are sure to be in the start file.
@@ -34,10 +36,17 @@ by them, and updates write them the same way.
 ## Tests
 
 - T-OWNROOT-01: the program with stand-in disks (NVMe, eMMC, USB; every doubt; the right disk later than the other), the copy for the
-  start file, and with systemd 257 as root the real udev with two virtual disks, also when they are triggered again.
-- T-INST-01 part 3 (VM): with the stick left in, the root must come from the installed disk. T-BOOT-01: both files are in the start
+  start file. With the real udev (systemd 257, root) and two virtual disks, also when they are triggered again, it runs by hand only:
+  CI's computer has an older systemd and a udev of its own. `ALP_NEED_UDEV=1` makes leaving that part out a failure.
+- T-INST-01 part 3 (VM): with the stick left in, the root must come from the installed disk; part 4 is the
+  other way round, and part 1 checks `BootNext`. T-BOOT-01: both files are in the start
   file; the other start entries carry the same initrd byte for byte (checked there too).
 - `alp-installer` unit tests for the firmware's entries.
+
+## Known limits
+
+The 8 seconds count between looks, not inside one: a disk that hangs while its table is read holds this one up until udev gives up,
+and then the links are as before. With the start partition on no disk both root partitions wait, at the same time.
 
 ## Only real computers can show
 

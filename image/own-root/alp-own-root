@@ -3,7 +3,7 @@
 # alp-own-root <partition in /sys> <its partition id>: is this partition with
 # the running system's root on the disk that started? (61-alp-own-root.rules,
 # ADR 0088.) Says "other" only when it certainly is not: exactly one other
-# connected disk holds the start partition. In every other case it says
+# connected disk holds the start partition, and this same root as well. In every other case it says
 # "keep", and the start goes on as without this program.
 # Only bash and udevadm: nothing else is sure to be in the start file.
 set -u
@@ -21,12 +21,15 @@ part_uuid() { # <partition in /sys>: from the disk itself, never from udev's rec
     [[ $nl$out =~ ${nl}ID_PART_ENTRY_UUID=([0-9A-Fa-f-]+) ]] && echo "${BASH_REMATCH[1],,}"
 }
 
-holds() { # <disk in /sys> <partition id>
-    local p
+look() { # <disk in /sys>: sets start and root, whether it has these partitions
+    local p u
+    start='' root=''
     for p in "$1"/*/partition; do
-        [[ -e $p && $(part_uuid "${p%/partition}") == "$2" ]] && return 0
+        [[ -e $p ]] || continue
+        u=$(part_uuid "${p%/partition}")
+        [[ $u == "$esp" ]] && start=1
+        [[ $u == "$uuid" ]] && root=1
     done
-    return 1
 }
 
 read -r -a words <"$proc/cmdline" || true
@@ -43,26 +46,40 @@ hash=${hash,,}
 ((${#hash} == 64)) || keep
 [[ ${uuid//-/} == "${hash:0:32}" || ${uuid//-/} == "${hash:32}" ]] || keep
 
-# What systemd-boot says first, as alp_hw::inspect reads it: four bytes of
-# flags, then UTF-16 text.
-var=$sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
-if [[ -r $var ]]; then
-    { said=$(<"$var"); } 2>/dev/null
-    said=${said//[^0-9A-Fa-f-]/}
-    ((${#said} == 36)) && esp=$said
-fi
+is_id() { [[ $1 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; }
+
+# The word on the command line first: it belongs to the entry that started.
+# The firmware's variable may be from an earlier start (rEFInd can keep it for
+# good, and systemd-boot leaves one that is there). Read as
+# alp_hw::inspect does: four bytes of flags, then UTF-16 text.
 esp=${esp,,}
-[[ $esp =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || keep
+if ! is_id "$esp"; then
+    var=$sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+    [[ -r $var ]] || keep
+    { esp=$(<"$var"); } 2>/dev/null
+    esp=${esp//[^0-9A-Fa-f-]/}
+    esp=${esp,,}
+    is_id "$esp" || keep
+fi
 
 own=$(cd -P "$part/.." 2>/dev/null && pwd) || keep
-holds "$own" "$esp" && keep
+look "$own"
+[[ -n $start ]] && keep
 # The disk that started may show up later than this one.
 SECONDS=0
 while :; do
     n=0
     for d in "$sys"/block/*; do
         d=$(cd -P "$d" 2>/dev/null && pwd) || continue
-        [[ $d == "$own" ]] || ! holds "$d" "$esp" || n=$((n + 1))
+        [[ $d == "$own" ]] && continue
+        look "$d"
+        [[ -n $start ]] || continue
+        # Its partitions may be appearing right now: look once more.
+        [[ -n $root ]] || { sleep 0.5 2>/dev/null; look "$d"; }
+        # That disk has no such root: the variable is an old one, or the
+        # system is not whole there. This one may be the only root there is.
+        [[ -n $root ]] || keep
+        n=$((n + 1))
     done
     ((n == 1)) && { echo other; exit 0; }
     ((n > 1 || SECONDS >= wait)) && keep
