@@ -249,6 +249,8 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends musl-tools
+      # exFAT and NTFS are not in the runner's small set of kernel modules.
+      - run: sudo apt-get install -y -q --no-install-recommends "linux-modules-extra-$(uname -r)" || true
       - run: rustup target add x86_64-unknown-linux-musl
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p alp-core
       - run: tests/ci/t-fileman-01.sh

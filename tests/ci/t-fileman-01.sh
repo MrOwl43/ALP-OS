@@ -44,7 +44,8 @@ COPY t-fileman-01.py /t.py
 CMD ["/sbin/init"]
 D
 sudo docker build -q -t alp-fileman "$w" || sudo docker build -t alp-fileman "$w"
-for m in vfat exfat ntfs3 ext4 loop; do sudo modprobe "$m" 2>/dev/null || true; done
+for m in vfat exfat ntfs3 ext4 loop; do sudo modprobe "$m" || true; done
+grep -qw exfat /proc/filesystems || { echo "FAIL: the test computer has no exFAT" >&2; exit 1; }
 sudo docker run -d --name alp-fileman --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec -v "$out:/out" alp-fileman >/dev/null
 for _ in $(seq 60); do
     sudo docker exec alp-fileman systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded' && break
