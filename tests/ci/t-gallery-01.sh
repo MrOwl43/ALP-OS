@@ -187,6 +187,9 @@ sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 
 sudo cp /var/lib/alp-index/alp/tls/server.crt /var/lib/alp-index/alp/tls/ca.crt
 sudo cp -r image/extra/usr/share/alp/immich/. /usr/share/alp/immich/
 sudo cp image/extra/etc/nginx/* /etc/nginx/
+# Only the port's address differs here: some runners have a program of their
+# own on 127.0.0.2:443, and nginx cannot take 443 on every address then.
+sudo sed -i 's/listen 443 ssl;/listen 127.0.0.1:443 ssl;/' /etc/nginx/nginx.conf
 # alpd's stand-in: the key for the gate, and yes to "move to the trash".
 # shellcheck disable=SC2024  # the log is ours
 sudo python3 -I - "$K" "$L" >"$w/alpd.log" 2>&1 <<'PY' &
