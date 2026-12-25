@@ -3066,6 +3066,23 @@ fn encrypted_on_top() -> Result<(), String> {
     }
 }
 
+/// `FILES_MNT` is right on a disk's own file system: a file that was synced
+/// there is on the disk, and the whole disk need not be written out for it.
+fn no_layer_on_top(mountinfo: &str) -> bool {
+    top_fstype(mountinfo, FILES_MNT).is_some_and(|t| !t.starts_with("fuse"))
+}
+
+/// What was made new and already synced file by file is on the disks: with
+/// a layer such as gocryptfs in between, only [`settle`] does that. Without
+/// one it is done already; a whole disk that the gallery is busy with takes
+/// minutes to settle (owner report 0.3.5).
+pub fn settle_synced() -> Result<(), String> {
+    if fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| no_layer_on_top(&m)) {
+        return Ok(());
+    }
+    settle()
+}
+
 /// Everything that was written to the archive is on its disks, also what
 /// gocryptfs writes for itself and never syncs.
 pub fn settle() -> Result<(), String> {
@@ -4279,6 +4296,10 @@ mod tests {
             top_fstype(enc, FILES_MNT).as_deref(),
             Some("fuse.gocryptfs")
         );
+        // Only a disk's own file system may skip writing the whole disk out.
+        assert!(super::no_layer_on_top(bind));
+        assert!(!super::no_layer_on_top(enc));
+        assert!(!super::no_layer_on_top(""), "not known: the careful way");
         // An open bind left on top hides the encrypted folder.
         assert_eq!(
             top_fstype(&format!("{enc}{bind}"), FILES_MNT).as_deref(),

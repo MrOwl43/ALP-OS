@@ -49,11 +49,40 @@ const SCRYPTN: u8 = 18;
 /// Closed after so long without use.
 pub const IDLE: Duration = Duration::from_secs(300);
 /// A password of its own: whoever took the disk away can guess without end.
-pub const MIN_PASSWORD: usize = 12;
+/// 9: the owner's choice (2026-12-25); scrypt makes every guess slow.
+pub const MIN_PASSWORD: usize = 9;
 /// The longest wait for readers when it must close now.
 const LET_GO: Duration = Duration::from_secs(20);
 
 type Settle = fn() -> std::io::Result<()>;
+
+/// [`archive::settle_synced`] for [`Settle`].
+fn settle_synced() -> std::io::Result<()> {
+    archive::settle_synced().map_err(std::io::Error::other)
+}
+
+fn sync(at: &Path) -> std::io::Result<()> {
+    fs::File::open(at)?.sync_all()
+}
+
+/// What gocryptfs has just made in its folder `data` is on the disk: what is
+/// in it, and each new folder's own small file, which it never syncs.
+fn sync_fresh(data: &Path) -> std::io::Result<()> {
+    for f in fs::read_dir(data)? {
+        let at = f?.path();
+        match sync(&at.join("gocryptfs.diriv")) {
+            // A file, or a folder of ours.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            r => r?,
+        }
+        sync(&at)?;
+    }
+    sync(data)
+}
 
 /// The folder on the disk.
 #[derive(Debug, Clone)]
@@ -232,13 +261,11 @@ impl Folder {
             ));
         }
         fs::copy(new.conf(), new.spare()).map_err(io)?;
-        for f in fs::read_dir(&new.at).map_err(io)?.flatten() {
-            fs::File::open(f.path())
-                .and_then(|f| f.sync_all())
-                .map_err(io)?;
+        for f in fs::read_dir(&new.at).map_err(io)? {
+            sync(&f.map_err(io)?.path()).map_err(io)?;
         }
-        vault::sync_dir(&new.data()).map_err(Error::Failed)?;
-        vault::sync_dir(&new.at).map_err(Error::Failed)?;
+        sync_fresh(&new.data()).map_err(io)?;
+        sync(&new.at).map_err(io)?;
         settle().map_err(io)?;
         fs::rename(&new.at, &real.at).map_err(io)?;
         vault::sync_dir(files).map_err(Error::Failed)?;
@@ -753,7 +780,9 @@ fn mount(password: &str, look_only: bool) -> Result<(), Error> {
         }
     }
     if new {
-        res = res.and_then(|()| importjob::settle());
+        res = res
+            .and_then(|()| sync_fresh(&f.data()))
+            .and_then(|()| settle_synced());
     } else if let Err(e) = import::mend_lists(&notes(), &catalog()) {
         eprintln!("alpd: secret folder: its lists: {}", e.kind());
     }
@@ -840,7 +869,7 @@ pub fn create(password: &str, by: Option<String>) -> Result<(), Fail> {
         Fail::new("secret.not_made", "The Secret folder could not be made.")
     };
     let root = Path::new(archive::FILES_MNT);
-    let f = Folder::make(root, password, importjob::settle).map_err(not_made)?;
+    let f = Folder::make(root, password, settle_synced).map_err(not_made)?;
     // Opened with the password as the person typed it, before anything can
     // go in: a folder that does not open is no folder.
     if let Err(e) = mount(password, false) {
@@ -1175,11 +1204,36 @@ mod tests {
     const PW: &str = "a long password";
 
     #[test]
+    fn a_password_of_nine_characters_is_enough() {
+        assert_eq!(
+            check_new("12345678").unwrap_err().key,
+            "secret.password_short"
+        );
+        // Characters, not bytes.
+        assert!(check_new("ééééééééé").is_ok());
+        assert!(check_new("éééééééé").is_err());
+    }
+
+    #[test]
     fn a_password_of_its_own_is_long() {
-        assert!(check_new("elevenchars").is_err());
+        assert!(check_new("eight ch").is_err());
         assert!(check_new("twelve chars").is_ok());
         assert!(check_new("ΒΓκξ τΒΑε αζΓ").is_ok(), "letters, not bytes");
         assert!(check_new("twelve chars\nand a line").is_err());
+    }
+
+    #[test]
+    fn new_folders_of_gocryptfs_are_synced_with_their_own_file() {
+        let d = dir("fresh");
+        fs::create_dir_all(d.join("a")).unwrap();
+        fs::write(d.join("a/gocryptfs.diriv"), "x").unwrap();
+        fs::create_dir_all(d.join("b")).unwrap();
+        fs::write(d.join("gocryptfs.diriv"), "x").unwrap();
+        sync_fresh(&d).unwrap();
+        assert!(
+            sync_fresh(&d.join("none")).is_err(),
+            "nothing is passed over"
+        );
     }
 
     #[test]

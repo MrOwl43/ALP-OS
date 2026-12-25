@@ -21,7 +21,7 @@ only. The gallery's window on this computer has a button that opens the same fol
    with its files, keeps Btrfs' checksums and works on exFAT and NTFS. Its cost: the number, the rough sizes and the dates of
    the files can be seen on the disk. The page says so.
 2. **One key, one way in.** A new random master key for every folder, wrapped by the folder's own password (`password.conf`,
-   scrypt 2^18, at least 12 characters, not the ALP-OS Password). The person chooses it at the first opening and ticks that they
+   scrypt 2^18, at least 9 characters (12 until 2026-12-25; owner), not the ALP-OS Password). The person chooses it at the first opening and ticks that they
    know what losing it means. There is no other wrapper: not the ALP-OS Password, not the recovery words, no reset. Nothing about
    the key is in the index, a log or the settings backup. Changing the ALP-OS Password does not touch the folder.
    The key file is kept twice (`password.spare`): those few bytes are all that stands between the person and every file in it.
