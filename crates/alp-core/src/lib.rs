@@ -20,6 +20,7 @@ pub mod live_install;
 pub mod live_media;
 pub mod live_ml;
 pub mod live_pty;
+mod live_room;
 pub mod live_secret;
 pub mod live_target;
 pub mod live_terminal;

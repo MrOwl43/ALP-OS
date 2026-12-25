@@ -1438,7 +1438,7 @@ pub fn usage(at: &str) -> Option<(u64, u64)> {
     Some((it.next()?, it.next()?))
 }
 
-/// Room that stays free: with less, the photo service is paused. 2 %, at
+/// Room that stays free: with less, no new photos are taken. 2 %, at
 /// least 512 MiB.
 pub fn reserve(size: u64) -> u64 {
     (size / 50).max(512 << 20)
@@ -1446,7 +1446,7 @@ pub fn reserve(size: u64) -> u64 {
 
 /// Space level for warnings (owner: the index must never run full):
 /// `ok`, `low` (below `low_percent`) or `full` (below the reserve, where
-/// uploads are paused).
+/// uploads are refused).
 pub fn space_level(size: u64, free: u64, low_percent: u64) -> &'static str {
     let reserve = reserve(size);
     if free < reserve {

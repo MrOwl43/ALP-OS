@@ -1324,7 +1324,11 @@ pub fn warnings(w: &Value) -> Vec<(Lv, &'static str)> {
         a["space"].as_str().unwrap_or("ok"),
         w["index"]["space"].as_str().unwrap_or("ok"),
     ];
-    if space.contains(&"full") || w["immich"]["state"].as_str() == Some("paused") {
+    // `space.full`: uploads stay refused until there is clearly more room.
+    if space.contains(&"full")
+        || w["immich"]["state"].as_str() == Some("paused")
+        || w["immich"]["error"]["key"].as_str() == Some("space.full")
+    {
         out.push((Lv::Bad, "status.bad.full"));
     } else if space.contains(&"low") {
         out.push((Lv::Warn, "status.warn.lowspace"));
@@ -1636,6 +1640,19 @@ mod tests {
         assert_eq!((most(640), most(1024), most(1280)), (1.0, 1.5, 1.75));
         assert_eq!((most(1366), most(1920)), (2.0, 2.0));
         assert_eq!(scale_index(Some(0.5)), 0);
+    }
+
+    #[test]
+    fn refused_photos_are_told_while_the_gallery_goes_on() {
+        let full = |immich| {
+            warnings(&json!({"archive": {"state": "open", "space": "low"}, "immich": immich}))
+                .iter()
+                .any(|(_, k)| *k == "status.bad.full")
+        };
+        assert!(full(
+            json!({"state": "ready", "error": {"key": "space.full"}})
+        ));
+        assert!(!full(json!({"state": "ready", "error": null})));
     }
 
     #[test]

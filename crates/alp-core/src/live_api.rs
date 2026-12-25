@@ -28,6 +28,7 @@ use crate::live_files;
 use crate::live_install;
 use crate::live_media;
 use crate::live_ml;
+use crate::live_room::{self, Room, UploadPause};
 use crate::live_secret;
 use crate::live_target;
 use crate::live_terminal;
@@ -241,6 +242,26 @@ impl FamilySync {
 /// Starting this long (or failed): the gallery is "not starting" and the
 /// screen offers Restart gallery (UX strategy 0.2.89).
 const GALLERY_STUCK_SECS: u64 = 600;
+
+/// The `immich` block when there is little room: new photos are refused
+/// while the gallery goes on, or the photo service is stopped (`paused`).
+fn with_room(mut immich: Value, room: Room) -> Value {
+    if room == Room::Enough {
+        return immich;
+    }
+    let full = fail_json(&Fail::new(
+        "space.full",
+        "There is no room left, so new photos are not saved for now. Make room or use a bigger disk.",
+    ));
+    if room == Room::Stopped {
+        return json!({"state": "paused", "error": full});
+    }
+    // Its own fault is told first.
+    if immich["error"].is_null() {
+        immich["error"] = full;
+    }
+    immich
+}
 
 /// Why no phone can be paired now (owner's 0.2.95 test: a phone paired
 /// before the photo service was up and never got its password): pairing
@@ -611,7 +632,10 @@ pub struct Live {
     /// Wrong chain codes (owner decision 2026-10-24: joins are rate-limited).
     join_tries: Mutex<Tries>,
     /// Immich stopped because the index or the archive is full.
-    paused: Mutex<bool>,
+    /// How much room there is ([`live_room`]): refused uploads, or the photo
+    /// service stopped.
+    room: Mutex<Room>,
+    upload_pause: UploadPause,
     low_percent: u64,
     /// Archive, phone and chain calls need the unlocked index, and most
     /// calls a signed-in console (false only in unit tests).
@@ -1077,7 +1101,7 @@ fn archive_set_up() -> bool {
 /// The unit that opens Live's archive (and the installed system's pool).
 const ARCHIVE_UNIT: &str = "alp-live-archive.service";
 
-fn systemctl(args: &[&str]) {
+pub(crate) fn systemctl(args: &[&str]) {
     let _ = Command::new("systemctl").args(args).status();
 }
 
@@ -1409,7 +1433,8 @@ impl Live {
             tries: Mutex::new(Tries::default()),
             secret_tries: Mutex::new(Tries::default()),
             join_tries: Mutex::new(Tries::default()),
-            paused: Mutex::new(false),
+            room: Mutex::default(),
+            upload_pause: UploadPause::default(),
             low_percent: live::capacity_low_percent(),
             require_index: true,
             console: Mutex::new(Console::default()),
@@ -3619,25 +3644,36 @@ impl Live {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             loop {
+                me.room_look();
                 std::thread::sleep(Duration::from_secs(30));
-                if !index::is_open() || !archive::is_open() {
-                    continue;
-                }
-                let full = [index::MNT, archive::FILES_MNT].iter().any(|m| {
-                    index::usage(m).is_some_and(|(size, free)| {
-                        index::space_level(size, free, me.low_percent) == "full"
-                    })
-                });
-                let mut paused = lock(&me.paused);
-                if full && !*paused {
-                    eprintln!("alpd: no room left; pausing Immich");
-                    systemctl(&["stop", immich::UNIT]);
-                    *paused = true;
-                } else if !full && *paused && me.start_photos_if_idle() {
-                    *paused = false;
-                }
             }
         });
+    }
+
+    /// How much room is left now, and what follows from it. No lock is held
+    /// while the photo service stops (up to 90 s).
+    fn room_look(&self) -> Room {
+        let before = *lock(&self.room);
+        if !index::is_open() || !archive::is_open() {
+            return before;
+        }
+        let of = [index::MNT, archive::FILES_MNT];
+        let Some(now) = live_room::worst(before, of.iter().filter_map(|m| index::usage(m))) else {
+            return before;
+        };
+        *lock(&self.room) = now;
+        if now != before {
+            eprintln!("alpd: room on the disks: {before:?} -> {now:?}");
+        }
+        self.upload_pause.full(now != Room::Enough);
+        // At every look: others may have started it since.
+        if now == Room::Stopped && !immich::unit_inactive() {
+            systemctl(&["stop", immich::UNIT]);
+        } else if before == Room::Stopped && now != Room::Stopped && !self.start_photos_if_idle() {
+            // Something owns the archive: tried again at the next look.
+            *lock(&self.room) = Room::Stopped;
+        }
+        now
     }
 
     /// T54: the archive disk's health (SMART, every 5 minutes) and the
@@ -3647,7 +3683,6 @@ impl Live {
     pub fn watch_status(self: &Arc<Self>) {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
-            let mut paused_uploads = false;
             let mut n = 0u32;
             let mut health = disks::ArchiveHealth::default();
             loop {
@@ -3661,21 +3696,7 @@ impl Live {
                     }
                 }
                 n = n.wrapping_add(1);
-                let critical = me.critical();
-                if critical != paused_uploads {
-                    eprintln!(
-                        "alpd: status {}: phone uploads {}",
-                        if critical {
-                            "critical"
-                        } else {
-                            "no longer critical"
-                        },
-                        if critical { "paused" } else { "allowed again" }
-                    );
-                    if uploads_pause(critical) {
-                        paused_uploads = critical;
-                    }
-                }
+                me.upload_pause.critical(me.critical());
             }
         });
     }
@@ -3822,7 +3843,7 @@ impl Live {
 
     /// [`gallery_wait`] for this computer, now.
     fn gallery_wait_now(&self) -> Option<Fail> {
-        let paused = *lock(&self.paused);
+        let paused = *lock(&self.room) != Room::Enough;
         let ready = immich::family_ready();
         let refused = lock(&self.family.last_error).is_some();
         gallery_wait(paused, &lock(&self.immich).state, ready, refused)
@@ -5394,10 +5415,7 @@ impl Live {
             // Installed system (ADR 0028): "waiting" until the first start
             // made the pool from the installer's choices, then "made".
             "pool": if pool::record().is_some() { "made" } else if pool::seed_choose() { "choose" } else if pool::seed_reopen() { "reopen" } else if pool::seed_waiting() { "waiting" } else { "none" },
-            "immich": if *lock(&self.paused) {
-                json!({"state": "paused", "error": fail_json(&Fail::new("space.full",
-                    "There is no room left, so new photos are not saved for now. Make room or use a bigger disk."))})
-            } else { immich_state },
+            "immich": with_room(immich_state, *lock(&self.room)),
             "phone": phone,
             "chain": match self.chain.get() {
                 Some(c) => json!({"state": "member", "chain_id": c.chain_id, "role": c.role, "since": c.since}),
@@ -5617,7 +5635,7 @@ impl Live {
                 && since.elapsed() > Duration::from_secs(20)
                 && c.kicked
                     .is_none_or(|k| k.elapsed() > Duration::from_secs(60))
-                && !*lock(&self.paused)
+                && *lock(&self.room) != Room::Stopped
                 && immich::unit_inactive()
                 && self.start_photos_if_idle()
             {
@@ -6922,7 +6940,7 @@ impl Live {
             if res.is_ok() {
                 eprintln!("alpd: reset done: {what}");
                 me.recovery.forget();
-                *lock(&me.paused) = false;
+                *lock(&me.room) = Room::Enough;
                 lock(&me.immich).at = None;
                 // The file is gone; what is in memory must not write the
                 // old preferences back before the restart.
@@ -7140,7 +7158,7 @@ impl Live {
         }
         let ports = live::ports();
         let (address, urls, unusable) = phone_addresses(&ports);
-        let paused = *lock(&self.paused);
+        let paused = *lock(&self.room) != Room::Enough;
         let st = if paused {
             immich::State::Off
         } else {
@@ -8844,26 +8862,6 @@ fn status_of(alerts: &[Value]) -> Value {
         .unwrap_or_else(|| json!({"level": "ok", "key": null, "message": null, "code": null}))
 }
 
-/// Pause (or allow again) phone uploads through nginx: a map file it reads
-/// (`$alp_critical`), then a reload. True when done.
-fn uploads_pause(on: bool) -> bool {
-    const MAP: &str = "/run/alp/critical-map.conf";
-    let written = if on {
-        std::fs::write(MAP, "\"~.\" 1;\n")
-    } else {
-        match std::fs::remove_file(MAP) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
-    };
-    if let Err(e) = written {
-        eprintln!("alpd: upload pause file: {}", e.kind());
-        return false;
-    }
-    systemctl(&["reload", "nginx.service"]);
-    true
-}
-
 /// What a locked console gets. Names are always shortened; what the
 /// person chose to hide on the lock screen (`prefs.lock_hide`) is not sent
 /// at all, and `console.hidden` says which items those are so the screen
@@ -9158,7 +9156,7 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -11883,6 +11881,20 @@ mod tests {
         assert_eq!(temperature_c(&t), Some(51));
         assert_eq!(temperature_c(&t.join("none")), None);
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_full_archive_says_so_and_the_gallery_goes_on() {
+        let up = json!({"state": "ready", "error": null});
+        assert_eq!(with_room(up.clone(), Room::Enough), up);
+        // Deleting needs the photo service, so it is not called paused.
+        let v = with_room(up.clone(), Room::NoUploads);
+        assert_eq!(v["state"], "ready");
+        assert_eq!(v["error"]["key"], "space.full");
+        assert_eq!(with_room(up, Room::Stopped)["state"], "paused");
+        // Its own fault is not hidden behind the full disk.
+        let bad = json!({"state": "failed", "error": {"key": "immich.failed"}});
+        assert_eq!(with_room(bad.clone(), Room::NoUploads), bad);
     }
 
     #[test]
