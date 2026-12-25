@@ -2193,9 +2193,8 @@ fn bind_password_locked(pw: &str, must_open_index: bool) -> Result<(), String> {
 
 /// SHA-256 of a file, read in 1 MiB blocks (hex).
 fn file_sha256(path: &Path) -> std::io::Result<String> {
-    use bitcoin_hashes::{Hash, HashEngine, sha256};
     let mut f = fs::File::open(path)?;
-    let mut e = sha256::HashEngine::default();
+    let mut e = crate::fasthash::Sha256::default();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = f.read(&mut buf)?;
@@ -2204,7 +2203,7 @@ fn file_sha256(path: &Path) -> std::io::Result<String> {
         }
         e.input(&buf[..n]);
     }
-    Ok(sha256::Hash::from_engine(e).to_string())
+    Ok(e.finish())
 }
 
 /// Every regular file under `root` (paths relative to it), folders first

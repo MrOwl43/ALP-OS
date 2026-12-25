@@ -9696,6 +9696,22 @@ mod tests {
         );
     }
 
+    /// Not a check: how long one `GET state` takes (the screen asks every
+    /// 2 s). Run by hand: `cargo test -p alp-core --lib --release
+    /// state_poll_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn state_poll_cost() {
+        let l = live("poll-cost");
+        let _ = l.state(true);
+        let n = 200;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(l.state(true));
+        }
+        eprintln!("state(): {:?} per call", t.elapsed() / n);
+    }
+
     /// Owner's 0.2.95 test: no pairing code while the photo service is
     /// still starting; the pairing pages say so and ask again.
     #[test]

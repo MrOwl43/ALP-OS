@@ -25,6 +25,9 @@ qrcodegen.workspace = true
 bip39.workspace = true
 # SHA-256 checksum of the 8-word chain code.
 bitcoin_hashes.workspace = true
+# Fast SHA-256 and SHA-1 of copied files.
+sha2.workspace = true
+sha1.workspace = true
 # Wipes the chain words from memory after use.
 zeroize.workspace = true
 
