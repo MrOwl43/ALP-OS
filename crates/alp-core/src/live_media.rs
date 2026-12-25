@@ -20,13 +20,14 @@
 //!   failure.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use alp_live::fail::Fail;
 use alp_live::{logsave, media};
 use serde_json::{Value, json};
 
+use crate::board::Board;
 use crate::console::{Request, Response};
 
 /// Most bytes one answer carries. A larger file is read in ranges.
@@ -41,6 +42,8 @@ pub const TEXT_MAX: u64 = 256 << 10;
 /// How long `state.media` reuses its last look (the list runs `blkid` on
 /// every external partition; the screen polls the state every second).
 const LIST_TTL: Duration = Duration::from_secs(5);
+/// And how long the state waits for a new one.
+const LIST_WAIT: Duration = Duration::from_secs(2);
 
 /// The content type for a file name, from its extension only, or `None`
 /// for every kind of file the screen does not preview (svg and html never).
@@ -93,23 +96,20 @@ fn media_id(b: &Value) -> Result<String, Fail> {
 }
 
 /// The last look of [`state`].
-static LAST: Mutex<Option<(Instant, Value)>> = Mutex::new(None);
-
-fn last() -> std::sync::MutexGuard<'static, Option<(Instant, Value)>> {
-    LAST.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+static LAST: LazyLock<Arc<Board<Value>>> = LazyLock::new(Arc::default);
 
 /// `state.media`: the external partitions with their id and verdict
 /// (`refused` is the reason a disk is not opened, shown as text only).
+/// Another thread asks the disks: one that hangs on reading, or that takes
+/// long to open, must not hold the whole state (review 2026-12-25, R3). The
+/// list is then the last one.
 pub fn state() -> Value {
-    let mut g = last();
-    if let Some((at, v)) = g.as_ref()
-        && at.elapsed() < LIST_TTL
-    {
-        return v.clone();
-    }
-    let v: Value = match media::list() {
+    LAST.ask(LIST_TTL, LIST_WAIT, look)
+        .map_or_else(|| json!([]), |c| Value::clone(&c.value))
+}
+
+fn look() -> Value {
+    match media::list() {
         Ok(list) => list
             .iter()
             .map(|m| {
@@ -122,15 +122,13 @@ pub fn state() -> Value {
             eprintln!("alpd: media list: {}", f.key);
             json!([])
         }
-    };
-    *g = Some((Instant::now(), v.clone()));
-    v
+    }
 }
 
 /// The next `state` looks again (after open and eject, so "mounted" and
 /// the ids are current).
 fn forget_state() {
-    *last() = None;
+    LAST.forget();
 }
 
 /// `POST media/open {media}`: mount the disk read-only.

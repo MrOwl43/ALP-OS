@@ -19,6 +19,7 @@ use alp_live::{
 };
 use serde_json::{Value, json};
 
+use crate::board::Board;
 use crate::console::{Body, Request, Response};
 use crate::live_admin_shell;
 use crate::live_faces;
@@ -326,6 +327,8 @@ const RECOVERY_COMMIT_TRIES: u8 = 5;
 /// A recovery code made by `recovery/create`, waiting for `recovery/commit`.
 struct PendingRecovery {
     made: Instant,
+    /// When it was asked for; making it can take minutes.
+    asked: Instant,
     words: zeroize::Zeroizing<Vec<String>>,
     /// The positions (1 to 15) the user must type back, chosen here.
     ask: [usize; 3],
@@ -483,12 +486,12 @@ impl KeptSettings {
         };
         eprintln!("alpd: phones paired before can connect again");
         if let Some(relay) = back.remote.filter(|_| live_tunnel::available()) {
-            let mut p = lock(&self.prefs);
-            let mut next = p.clone();
+            let _write = lock(&PREFS_WRITE);
+            let mut next = lock(&self.prefs).clone();
             next.remote_access = true;
             next.remote_relay = relay;
             match next.save_to(&self.file) {
-                Ok(()) => *p = next,
+                Ok(()) => *lock(&self.prefs) = next,
                 Err(e) => eprintln!("alpd: remote access stays off: {e}"),
             }
         }
@@ -509,14 +512,15 @@ impl KeptSettings {
 
     fn take_back(&self, kept: &Value) -> Result<(), String> {
         let next = {
-            let mut p = lock(&self.prefs);
-            let mut next = p.clone();
+            let _write = lock(&PREFS_WRITE);
+            let now = lock(&self.prefs).clone();
+            let mut next = now.clone();
             next.take_back(kept);
-            if next == *p {
+            if next == now {
                 return Ok(());
             }
             next.save_to(&self.file)?;
-            *p = next.clone();
+            *lock(&self.prefs) = next.clone();
             next
         };
         if next.reboot.is_some() {
@@ -614,10 +618,17 @@ pub struct Live {
     require_index: bool,
     console: Mutex<Console>,
     /// Has the open archive a recovery key? (cached: `luksDump` per poll.)
-    recovery: Mutex<Option<(Instant, bool)>>,
+    recovery: Arc<Board<bool>>,
+    /// The state answers, for a locked and for a signed-in screen: looked
+    /// up by one thread each, never by the request itself ([`Board`]).
+    states: [Arc<Board<Whole>>; 2],
     /// A new recovery code shown but not yet confirmed (T42): its words
     /// live only here, so a restart forgets it and the old code stays.
     pending_recovery: Mutex<Option<PendingRecovery>>,
+    /// Held while a recovery code is made, kept or thrown away: that writes
+    /// each disk's key slots, and the state must not wait for it as it would
+    /// for `pending_recovery` (review 2026-12-25, R13). Taken first.
+    recovery_work: Mutex<()>,
     /// The last pending code ran out of time (thrown away on a state poll),
     /// so a late check says so instead of "no new code is waiting".
     recovery_expired: AtomicBool,
@@ -678,6 +689,22 @@ pub struct Live {
     keyboard: keyboard::Keyboard,
     /// The volume and where the sound plays (ADR 0059).
     speakers: speakers::Speakers,
+}
+
+/// Held while the settings are changed and written to the stick; `prefs`
+/// itself only for a moment. Every request looks at them, and a slow stick
+/// takes its time (review 2026-12-25, R16). Taken before `prefs`.
+static PREFS_WRITE: Mutex<()> = Mutex::new(());
+
+/// How long a request waits for the disks and services behind the state.
+/// Under the 20 s after which the screen gives up and asks again.
+const STATE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 8 });
+
+/// What [`Live::whole`] looked up.
+struct Whole {
+    v: Value,
+    /// The console session the Secret folder's part is for.
+    by: Option<zeroize::Zeroizing<String>>,
 }
 
 /// A screen mode change waiting for `display/mode/keep`.
@@ -847,7 +874,7 @@ fn status_for(key: &str) -> u16 {
         "secret.password_short" | "secret.password_letters" | "secret.password_same" => 422,
         "secret.failed" | "secret.not_made" | "secret.not_deleted" | "secret.not_removed" => 500,
         "archive.forget" | "format.confirm_stale" | "archive.critical" => 409,
-        "immich.starting" => 503,
+        "immich.starting" | "state.slow" => 503,
         "locked" | "index.exists" | "state.not_ready" => 409,
         "password.wrong" | "recovery.wrong" | "disk.locked" | "password.words_wrong" => 403,
         "password.change_none"
@@ -1386,8 +1413,10 @@ impl Live {
             low_percent: live::capacity_low_percent(),
             require_index: true,
             console: Mutex::new(Console::default()),
-            recovery: Mutex::new(None),
+            recovery: Arc::default(),
+            states: [Arc::default(), Arc::default()],
             pending_recovery: Mutex::new(None),
+            recovery_work: Mutex::new(()),
             recovery_expired: AtomicBool::new(false),
             confirms: Mutex::new(format::Confirms::default()),
             require_reset_confirm: true,
@@ -1600,7 +1629,7 @@ impl Live {
     /// Restore; deleting for good (`force`) is refused: only the password
     /// empties the trash. Answers in the photo service's own shape, which
     /// the page shows as it is.
-    fn gallery_trash(&self, req: &Request) -> Response {
+    fn gallery_trash(self: &Arc<Self>, req: &Request) -> Response {
         let no = |status: u16, message: &str| {
             Response::json(status, &json!({"message": message, "statusCode": status}))
         };
@@ -1610,7 +1639,7 @@ impl Live {
         if self.require_index && !index::is_open() {
             return no(423, "The archive is closed.");
         }
-        if self.critical() {
+        if self.critical_now() {
             return no(
                 409,
                 "The backup is at risk. Fix the problem shown first; until then nothing is deleted.",
@@ -2021,8 +2050,8 @@ impl Live {
         if on && live_tunnel::relay().is_none() {
             return Err(live_tunnel::no_relay());
         }
-        let mut p = lock(&self.prefs);
-        let mut next = p.clone();
+        let write = lock(&PREFS_WRITE);
+        let mut next = lock(&self.prefs).clone();
         next.remote_access = on;
         if let Some(r) = new_relay {
             next.remote_relay = r;
@@ -2039,8 +2068,8 @@ impl Live {
             eprintln!("alpd: prefs not saved: {e}");
             Fail::new("internal", "The setting was not saved. Please try again.")
         })?;
-        *p = next;
-        drop(p);
+        *lock(&self.prefs) = next;
+        drop(write);
         if on {
             // A new relay reaches a running tunnel through a restart.
             live_tunnel::start()?;
@@ -2465,7 +2494,7 @@ impl Live {
             ));
         }
         let replace = b.get("replace").and_then(Value::as_bool) == Some(true);
-        let mut pending = lock(&self.pending_recovery);
+        let _work = lock(&self.recovery_work);
         if !replace && (self.rec.has)() {
             return Err(Fail::new(
                 "recovery.exists",
@@ -2474,7 +2503,7 @@ impl Live {
         }
         self.recovery_expired.store(false, Ordering::SeqCst);
         // A code shown earlier and never confirmed is forgotten first.
-        if pending.take().is_some() {
+        if lock(&self.pending_recovery).take().is_some() {
             (self.rec.cancel)();
         }
         let replaces = (self.rec.has)();
@@ -2488,8 +2517,9 @@ impl Live {
             (start.elapsed() - checked).as_secs()
         );
         let ask = recovery_positions()?;
-        *pending = Some(PendingRecovery {
+        *lock(&self.pending_recovery) = Some(PendingRecovery {
             made: Instant::now(),
+            asked: start,
             words: zeroize::Zeroizing::new(code.words().to_vec()),
             ask,
             tries: 0,
@@ -2621,6 +2651,7 @@ impl Live {
             .get("words")
             .and_then(Value::as_object)
             .ok_or_else(|| Fail::new("request.json", "\"words\" must be an object."))?;
+        let _work = lock(&self.recovery_work);
         let mut pending = lock(&self.pending_recovery);
         let Some(p) = pending.as_mut() else {
             if self.recovery_expired.swap(false, Ordering::SeqCst) {
@@ -2633,6 +2664,7 @@ impl Live {
         };
         if p.made.elapsed() > RECOVERY_PENDING_FOR && !p.confirmed {
             *pending = None;
+            drop(pending);
             (self.rec.cancel)();
             return Err(recovery_expired());
         }
@@ -2648,6 +2680,7 @@ impl Live {
             p.tries += 1;
             if p.tries >= RECOVERY_COMMIT_TRIES {
                 *pending = None;
+                drop(pending);
                 (self.rec.cancel)();
                 return Err(Fail::new(
                     "recovery.commit_gone",
@@ -2659,6 +2692,9 @@ impl Live {
                 "These words do not match the new code. Please check them against what you wrote down.",
             ));
         }
+        let (words, replaces, again) = (p.words.clone(), p.replaces, p.confirmed);
+        // Nobody else changes it now: that takes `recovery_work` first.
+        drop(pending);
         // The words' check (ADR 0054) goes first and comes back for the new
         // words, so it never belongs to words that no longer open.
         (self.rec.check_drop)().map_err(|e| recovery_fail(&e))?;
@@ -2668,13 +2704,15 @@ impl Live {
         {
             return Err(recovery_fail(e));
         }
-        if let Err(e) = (self.rec.check_write)(&p.words) {
+        if let Err(e) = (self.rec.check_write)(&words) {
             // Without it a password change asks for all the words.
             eprintln!("alpd: the words' check was not kept: {e}");
         }
-        let again = std::mem::replace(&mut p.confirmed, true);
-        *lock(&self.recovery) = None;
-        if !again && p.replaces {
+        if let Some(p) = lock(&self.pending_recovery).as_mut() {
+            p.confirmed = true;
+        }
+        self.recovery.forget();
+        if !again && replaces {
             // The date only, never the words (the (i) log reads the journal).
             eprintln!("alpd: recovery code replaced");
             // In the event log too, so the owner sees when the words changed
@@ -2693,26 +2731,55 @@ impl Live {
         // The old code is not removed yet: kept waiting, so that asking
         // again finishes it.
         done.map_err(|e| recovery_fail(&e))?;
-        *pending = None;
+        *lock(&self.pending_recovery) = None;
         Ok(Response::json(200, &json!({})))
     }
 
     /// `POST recovery/cancel`: forget a new code that was not confirmed.
     fn recovery_cancel(&self) -> Response {
-        if lock(&self.pending_recovery).take().is_some() {
+        let _work = lock(&self.recovery_work);
+        let was = lock(&self.pending_recovery).take();
+        if was.is_some() {
             (self.rec.cancel)();
         }
         Response::json(200, &json!({}))
     }
 
+    /// The same when the screen is locked, which must not wait for the
+    /// disks: a code being made or kept now is looked at when that is done.
+    fn recovery_locked(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        let locked = Instant::now();
+        // The words are gone from memory at once where nothing runs.
+        let forget = move || {
+            let _work = lock(&me.recovery_work);
+            let mut p = lock(&me.pending_recovery);
+            // One made after the next sign-in is not touched.
+            if p.as_ref().is_some_and(|p| p.asked <= locked) {
+                *p = None;
+                drop(p);
+                (me.rec.cancel)();
+            }
+        };
+        if self.recovery_work.try_lock().is_ok() {
+            forget();
+        } else {
+            std::thread::spawn(forget);
+        }
+    }
+
     /// A pending code older than its time is thrown away (checked on every
-    /// state poll).
+    /// state poll; not while one is being made or kept).
     fn expire_pending_recovery(&self) {
+        let Ok(_work) = self.recovery_work.try_lock() else {
+            return;
+        };
         let mut p = lock(&self.pending_recovery);
         if p.as_ref()
             .is_some_and(|p| p.made.elapsed() > RECOVERY_PENDING_FOR)
             && !p.take().is_some_and(|p| p.confirmed)
         {
+            drop(p);
             (self.rec.cancel)();
             self.recovery_expired.store(true, Ordering::SeqCst);
         }
@@ -2869,17 +2936,18 @@ impl Live {
         Ok(Response::json(200, &json!({"opens": ok})))
     }
 
+    /// It asks the archive's disk, so another thread does (review R3); what
+    /// it said last stands for 10 s, and longer while the disk hangs.
     fn has_recovery(&self) -> bool {
         self.expire_pending_recovery();
-        let mut c = lock(&self.recovery);
-        if let Some((t, v)) = *c
-            && t.elapsed() < Duration::from_secs(10)
-        {
-            return v;
-        }
-        let v = (self.rec.has)();
-        *c = Some((Instant::now(), v));
-        v
+        self.recovery
+            .ask(
+                Duration::from_secs(10),
+                Duration::from_secs(3),
+                self.rec.has,
+            )
+            // Not known: no word that the recovery code is missing.
+            .is_none_or(|c| *c.value)
     }
 
     fn gallery(&self, req: &Request, empty_trash: bool) -> Result<Response, Fail> {
@@ -3353,7 +3421,7 @@ impl Live {
 
     /// `POST secret/create {password}`: the folder's own new password. There
     /// is no other way in (owner, 2026-12-22).
-    fn secret_create(&self, req: &Request) -> Result<Response, Fail> {
+    fn secret_create(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let pw = password_field(req)?;
         no_maintenance()?;
         self.import_may()?;
@@ -3612,19 +3680,32 @@ impl Live {
         });
     }
 
-    /// Is the status critical right now (from alpd's own checks)?
+    /// Is the status critical right now (from alpd's own checks)? For the
+    /// threads that watch: it looks itself, however long that takes.
     fn critical(&self) -> bool {
-        let v = self.full_state();
-        alerts(&v, *lock(&self.archive_health))
+        self.critical_in(&self.full_state())
+    }
+
+    fn critical_in(&self, v: &Value) -> bool {
+        alerts(v, *lock(&self.archive_health))
             .iter()
             .any(|a| a["level"] == "critical")
+    }
+
+    /// The same for a request. While the disks do not answer, what they said
+    /// last counts; when they never did, nothing is deleted.
+    fn critical_now(self: &Arc<Self>) -> bool {
+        let me = Arc::clone(self);
+        self.states[0]
+            .ask(Duration::ZERO, STATE_WAIT, move || me.whole(false))
+            .is_none_or(|c| self.critical_in(&c.value.v))
     }
 
     /// Refuse what would change the archive while it is at risk (R6:
     /// formatting another disk, recovery, export, Files and check stay
     /// allowed).
-    fn not_critical(&self) -> Result<(), Fail> {
-        if self.critical() {
+    fn not_critical(self: &Arc<Self>) -> Result<(), Fail> {
+        if self.critical_now() {
             return Err(Fail::new(
                 "archive.critical",
                 "The backup is at risk. Fix the problem shown first; until then nothing is deleted or added.",
@@ -3636,7 +3717,7 @@ impl Live {
     /// `POST media/import/look {media, folders?, into?}`: what is on the disk
     /// (or in these folders, each a list of names) that the archive lacks.
     /// `into: "secret"`: that the open Secret folder lacks, for it.
-    fn import_look(&self, req: &Request) -> Result<Response, Fail> {
+    fn import_look(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let media = field(&b, "media")?
             .as_str()
@@ -3668,7 +3749,7 @@ impl Live {
     /// `POST media/import/start {folders?}` or `{picked}`: copy what the last
     /// look found, all of it, or only those of `state.import.folders` (by
     /// number), or the files chosen one by one.
-    fn import_start(&self, req: &Request) -> Result<Response, Fail> {
+    fn import_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let picked = match b.get("folders") {
             _ if !b["picked"].is_null() => Choice::Files(live_files::import_picked(&b["picked"])?),
@@ -3696,7 +3777,7 @@ impl Live {
 
     /// Nothing is added to an archive at risk, or while something else owns
     /// it (an encryption, a repair, switching off).
-    fn import_may(&self) -> Result<(), Fail> {
+    fn import_may(self: &Arc<Self>) -> Result<(), Fail> {
         self.need_open()?;
         self.not_critical()?;
         if self.archive_busy() {
@@ -3972,10 +4053,7 @@ impl Live {
             return err(&Fail::new("console.locked", "Sign in first."));
         }
         let r: Result<Response, Fail> = match route {
-            "state" if get => Ok(Response::json(
-                200,
-                &self.state(self.console_open(req, false)),
-            )),
+            "state" if get => self.state_answer(self.console_open(req, false)),
             "console/signin" if post => self.signin(req),
             "console/lock" if post => body(req).map(|_| {
                 *lock(&self.console) = Console::default();
@@ -3993,7 +4071,7 @@ impl Live {
                 live_faces::Faces::live().forget_review();
                 // Words shown on the screen are wiped there; the code
                 // they belong to must not be confirmed by someone else.
-                let _ = self.recovery_cancel();
+                self.recovery_locked();
                 Response::json(200, &json!({}))
             }),
             "console/tty2" if post => body(req).and_then(|_| show_maintenance_login()),
@@ -4706,11 +4784,62 @@ impl Live {
         r.unwrap_or_else(|f| err(&f))
     }
 
+    /// `GET state`. The disks and services are asked by the board's thread:
+    /// one that hangs costs this request [`STATE_WAIT`] once, and then the
+    /// last answer goes out with its age (`stale_seconds`).
+    fn state_answer(self: &Arc<Self>, open: bool) -> Result<Response, Fail> {
+        let me = Arc::clone(self);
+        let c = self.states[usize::from(open)]
+            .ask(Duration::ZERO, STATE_WAIT, move || me.whole(open))
+            .ok_or_else(|| {
+                Fail::new(
+                    "state.slow",
+                    "ALP-OS is still looking at the disks. Please wait a moment.",
+                )
+            })?;
+        let mut v = self.state_view(&c.value, open);
+        if let Some(old) = c.old {
+            v["stale_seconds"] = old.as_secs().into();
+        }
+        Ok(Response::json(200, &v))
+    }
+
+    #[cfg(test)]
     fn state(&self, open: bool) -> Value {
+        self.state_view(&self.whole(open), open)
+    }
+
+    /// Everything of the state that has to be looked up. `open`: also what
+    /// only a signed-in screen is told.
+    fn whole(&self, open: bool) -> Whole {
         let mut v = self.full_state();
         v["setup"]["place"] = setup_place(&v).into();
         v["system"]["temperature_c"] = temperature_c(Path::new("/sys")).into();
         v["system"]["too_hot"] = crate::live_heat::too_hot().into();
+        let by = if open { self.console_session() } else { None };
+        if open {
+            // External disks for Files (stage F).
+            v["media"] = live_media::state();
+            v["import"] = importjob::json();
+            v["export"] = export::json();
+            v["secret"] = secret::json(by.as_deref());
+            // What runs in the background (ADR 0061).
+            v["work"] = self.work_json(&v["immich"]);
+        } else {
+            v["media"] = json!([]);
+            for k in ["import", "export", "secret", "work"] {
+                v[k] = Value::Null;
+            }
+        }
+        Whole {
+            v,
+            by: by.map(zeroize::Zeroizing::new),
+        }
+    }
+
+    /// The state as this screen may see it now.
+    fn state_view(&self, w: &Whole, open: bool) -> Value {
+        let mut v = w.v.clone();
         if !open {
             // Before the alerts: some name a disk.
             mask_disks(&mut v["archive"]);
@@ -4720,33 +4849,20 @@ impl Live {
         v["alerts"] = Value::Array(list);
         if !open {
             locked_view(&mut v, &lock(&self.prefs).lock_hide);
-        }
-        // External disks for Files (stage F): only for a signed-in console.
-        v["media"] = if open { live_media::state() } else { json!([]) };
-        if !open {
             // It names the monitor.
             v["sound"] = Value::Null;
             v["speed_test"] = Value::Null;
         }
-        // It names the disk, so only for a signed-in console too.
-        v["import"] = if open { importjob::json() } else { Value::Null };
-        v["export"] = if open { export::json() } else { Value::Null };
-        v["secret"] = if open && !crate::console::on_tcp() {
-            secret::json(self.console_session().as_deref())
-        } else {
-            Value::Null
-        };
+        // Only for the session it was looked up for, on the screen's socket.
+        if crate::console::on_tcp()
+            || self.console_session().as_deref() != w.by.as_ref().map(|b| b.as_str())
+        {
+            v["secret"] = Value::Null;
+        }
         if v["secret"]["phase"] != "open" {
             live_secret::hide(&mut v["import"]);
             live_secret::hide(&mut v["export"]);
         }
-        // What runs in the background (ADR 0061): nothing of it is told to
-        // a locked screen.
-        v["work"] = if open {
-            self.work_json(&v["immich"])
-        } else {
-            Value::Null
-        };
         v
     }
 
@@ -4888,8 +5004,9 @@ impl Live {
                 "The clock is already set from the internet.",
             ));
         }
-        let mut p = lock(&self.prefs);
-        let zone = p.time_zone.clone();
+        let _write = lock(&PREFS_WRITE);
+        let mut next = lock(&self.prefs).clone();
+        let zone = next.time_zone.clone();
         if local && zone.is_none() {
             return Err(Fail::new("clock.no_zone", "Choose a time zone first."));
         }
@@ -4900,7 +5017,6 @@ impl Live {
                 "The clock could not be changed. Please try again.",
             )
         })?;
-        let mut next = p.clone();
         next.clock_local = local;
         if self.require_index && archive::state_ready().is_err() {
             // The clock is right for now; only the answer is not kept.
@@ -4908,10 +5024,11 @@ impl Live {
         } else if let Err(e) = next.save_to(&self.prefs_file) {
             eprintln!("alpd: prefs not saved: {e}");
         }
-        *p = next;
+        let prefs = next.json();
+        *lock(&self.prefs) = next;
         Ok(Response::json(
             200,
-            &json!({"clock": clock_json(), "prefs": p.json()}),
+            &json!({"clock": clock_json(), "prefs": prefs}),
         ))
     }
 
@@ -4919,8 +5036,8 @@ impl Live {
     /// whole set. Kept on the stick, so it needs the stick's own storage.
     fn prefs_set(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
-        let mut p = lock(&self.prefs);
-        let mut next = p.clone();
+        let write = lock(&PREFS_WRITE);
+        let mut next = lock(&self.prefs).clone();
         next.apply(&b).map_err(|m| Fail::new("prefs.invalid", m))?;
         if self.require_index {
             archive::state_ready().map_err(|e| {
@@ -4934,10 +5051,10 @@ impl Live {
             eprintln!("alpd: prefs not saved: {e}");
             Fail::new("internal", "The setting was not saved. Please try again.")
         })?;
-        *p = next;
-        alp_live::scroll::apply(p.natural_scrolling);
-        let answer = p.json();
-        drop(p);
+        alp_live::scroll::apply(next.natural_scrolling);
+        let answer = next.json();
+        *lock(&self.prefs) = next;
+        drop(write);
         if b.get("reboot_schedule").is_some() || b.get("time_zone").is_some() {
             self.apply_reboot_schedule();
         }
@@ -5070,15 +5187,16 @@ impl Live {
             let _ = std::fs::remove_file(display::PENDING);
         }
         let screen = display::screen().and_then(|s| s.edid).map(|e| e.identity);
-        let mut p = lock(&self.prefs);
-        let mut next = p.clone();
+        let _write = lock(&PREFS_WRITE);
+        let now = lock(&self.prefs).clone();
+        let mut next = now.clone();
         next.mode = screen.map(|s| (d.new, s));
-        if next != *p {
+        if next != now {
             if let Err(e) = next.save_to(&self.prefs_file) {
                 // The mode stays for now; it is only not kept for next time.
                 eprintln!("alpd: kept screen mode not saved: {e}");
             }
-            *p = next;
+            *lock(&self.prefs) = next;
         }
         Ok(Response::json(200, &json!({})))
     }
@@ -6803,12 +6921,15 @@ impl Live {
             let restart = restart_after_reset(&res, me.require_index);
             if res.is_ok() {
                 eprintln!("alpd: reset done: {what}");
-                *lock(&me.recovery) = None;
+                me.recovery.forget();
                 *lock(&me.paused) = false;
                 lock(&me.immich).at = None;
                 // The file is gone; what is in memory must not write the
                 // old preferences back before the restart.
-                *lock(&me.prefs) = prefs::Prefs::default();
+                {
+                    let _write = lock(&PREFS_WRITE);
+                    *lock(&me.prefs) = prefs::Prefs::default();
+                }
                 let mut message = format!("Done: {what}.");
                 if restart {
                     // Still `running` meanwhile, so the screen and the web
@@ -9514,6 +9635,43 @@ mod tests {
         assert!(!lock(&l.confirms).take("sdz-1", "sdz-1", &c));
     }
 
+    /// Review 2026-12-25, R3: a disk that hangs in the state answer. The
+    /// first question waits its time, the next ones get the last answer at
+    /// once, and it is one thread that hangs, not one for each question.
+    #[test]
+    fn a_hanging_disk_does_not_pile_up_state_questions() {
+        static HANG: Mutex<()> = Mutex::new(());
+        use std::sync::atomic::AtomicU8;
+        static ASKED: AtomicU8 = AtomicU8::new(0);
+        fn hangs() -> bool {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            let _wait = lock(&HANG);
+            true
+        }
+        let l = live("state-hangs");
+        assert_eq!(call(&l, "GET", "state", "").1["stale_seconds"], Value::Null);
+        // The state's own thread stands still from now on.
+        let hang = lock(&HANG);
+        let me = Arc::clone(&l);
+        l.states[1].ask(Duration::ZERO, Duration::from_millis(1), move || {
+            hangs();
+            me.whole(true)
+        });
+        let (status, _) = call(&l, "GET", "state", "");
+        assert_eq!(status, 200);
+        let t = Instant::now();
+        for _ in 0..20 {
+            let (status, v) = call(&l, "GET", "state", "");
+            assert_eq!((status, &v["api"]), (200, &json!(1)));
+            assert!(v["stale_seconds"].is_u64());
+        }
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert_eq!(ASKED.load(Ordering::SeqCst), 1);
+        drop(hang);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(call(&l, "GET", "state", "").1["stale_seconds"], Value::Null);
+    }
+
     /// Review 2026-12-25, R4: the gallery gets the session once, when it is
     /// loaded; a password question (format, delete, Terminal) made a new one,
     /// and nginx then refused every picture. The session that asks again
@@ -10650,6 +10808,62 @@ mod tests {
             key(&call(&l, "POST", "recovery/commit", &right)).1,
             Some("recovery.no_pending")
         );
+    }
+
+    /// Review 2026-12-25, R13: writing the disks' key slots took the lock
+    /// that the state answer needs, so the screen stood still meanwhile.
+    #[test]
+    fn making_a_recovery_code_holds_up_neither_the_state_nor_the_lock() {
+        static DISK: Mutex<()> = Mutex::new(());
+        static AT_DISK: AtomicU8 = AtomicU8::new(0);
+        static CANCELS: AtomicU8 = AtomicU8::new(0);
+        let l = Arc::new(Live {
+            rec: RecoveryStore {
+                has: || false,
+                bind: |_| {
+                    AT_DISK.store(1, Ordering::SeqCst);
+                    let _slow = lock(&DISK);
+                    Ok(())
+                },
+                commit: || Ok(()),
+                cancel: || {
+                    CANCELS.fetch_add(1, Ordering::SeqCst);
+                },
+                check_drop: || Ok(()),
+                check_write: |_| Ok(()),
+            },
+            ..Arc::try_unwrap(live("rslow")).ok().unwrap()
+        });
+        let disk = lock(&DISK);
+        let l2 = Arc::clone(&l);
+        let make = std::thread::spawn(move || {
+            call(
+                &l2,
+                "POST",
+                "recovery/create",
+                r#"{"password": "right password"}"#,
+            )
+            .0
+        });
+        while AT_DISK.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (s, v) = call(&l, "GET", "state", "");
+        assert_eq!((s, &v["stale_seconds"]), (200, &Value::Null));
+        let t = Instant::now();
+        assert_eq!(call(&l, "POST", "console/lock", "{}").0, 200);
+        assert!(t.elapsed() < Duration::from_secs(2));
+        drop(disk);
+        assert_eq!(make.join().unwrap(), 200);
+        // The lock came while it was made: nobody can confirm it now.
+        for _ in 0..200 {
+            if CANCELS.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(CANCELS.load(Ordering::SeqCst), 1);
+        assert!(lock(&l.pending_recovery).is_none());
     }
 
     #[test]

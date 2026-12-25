@@ -19,7 +19,7 @@ use alp_live::fail::Fail;
 use alp_live::sound::{self, Output, Sound};
 use serde_json::{Value, json};
 
-use super::{Live, body, lock};
+use super::{Live, PREFS_WRITE, body, lock};
 use crate::console::{Request, Response};
 
 /// The sound system (replaced in unit tests).
@@ -127,15 +127,16 @@ impl Live {
                 s.volume = Some(v);
             }
         }
-        let mut p = lock(&self.prefs);
-        let mut next = p.clone();
+        let _write = lock(&PREFS_WRITE);
+        let now = lock(&self.prefs).clone();
+        let mut next = now.clone();
         if let Some(o) = output {
             next.sound_output = Some(o.id.clone());
         }
         if let Some(v) = volume {
             next.volume = v;
         }
-        if next.volume != p.volume || next.sound_output != p.sound_output {
+        if next != now {
             // It plays so already; a stick that cannot be written now only
             // means that the next start does not know it.
             if self.require_index && archive::state_ready().is_err() {
@@ -143,7 +144,7 @@ impl Live {
             } else if let Err(e) = next.save_to(&self.prefs_file) {
                 eprintln!("alpd: prefs not saved: {e}");
             }
-            *p = next;
+            *lock(&self.prefs) = next;
         }
         Ok(Response::json(200, &json!({})))
     }

@@ -362,6 +362,12 @@ pub struct Port {
 pub fn ports() -> Vec<Port> {
     let net = Path::new("/sys/class/net");
     let mut out = Vec::new();
+    // Asked once for all of them: the state asks every 2 seconds.
+    let all = Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "scope", "global"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
     for name in fs::read_dir(net)
         .into_iter()
         .flatten()
@@ -374,11 +380,7 @@ pub fn ports() -> Vec<Port> {
         }
         let wifi = dir.join("wireless").exists() || dir.join("phy80211").exists();
         let carrier = fs::read_to_string(dir.join("carrier")).is_ok_and(|c| c.trim() == "1");
-        let address = Command::new("ip")
-            .args(["-4", "-o", "addr", "show", "dev", &name, "scope", "global"])
-            .output()
-            .ok()
-            .and_then(|o| parse_ip_addr(&String::from_utf8_lossy(&o.stdout)));
+        let address = address_of(&all, &name);
         out.push(Port {
             name,
             wifi,
@@ -388,6 +390,18 @@ pub fn ports() -> Vec<Port> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// The first address of the port `name` in `ip -4 -o addr show` output
+/// (`2: eth0    inet 192.168.1.5/24 …`; a VLAN is named `eth0.5@eth0`).
+fn address_of(out: &str, name: &str) -> Option<String> {
+    out.lines()
+        .find(|l| {
+            l.split_whitespace()
+                .nth(1)
+                .is_some_and(|n| n.split('@').next() == Some(name))
+        })
+        .and_then(parse_ip_addr)
 }
 
 /// First address in `ip -4 -o addr show` output.
@@ -1551,6 +1565,20 @@ mod tests {
             file_name("A/B:C*?", "2026-01-02 03:04 UTC"),
             "hw-A-B-C-20260102-0304.txt"
         );
+    }
+
+    #[test]
+    fn each_port_gets_its_own_address_from_one_question() {
+        let out = "2: eth0    inet 192.168.1.5/24 brd 192.168.1.255 scope global dynamic eth0\\       valid_lft 1sec\n\
+                   2: eth0    inet 192.168.1.6/24 scope global secondary eth0\n\
+                   3: eth01    inet 10.0.0.7/8 scope global eth01\n\
+                   4: wlan0@if9    inet 192.168.1.8/24 scope global wlan0\n";
+        let a = |n: &str| address_of(out, n);
+        assert_eq!(a("eth0").as_deref(), Some("192.168.1.5"));
+        assert_eq!(a("eth01").as_deref(), Some("10.0.0.7"));
+        assert_eq!(a("wlan0").as_deref(), Some("192.168.1.8"));
+        assert_eq!(a("eth1"), None);
+        assert_eq!(address_of("", "eth0"), None);
     }
 
     #[test]

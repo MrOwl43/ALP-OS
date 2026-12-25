@@ -13,11 +13,11 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::os::unix::net::UnixListener;
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
@@ -202,6 +202,13 @@ pub fn phone_allows(path: &str) -> bool {
     })
 }
 
+/// Questions answered at the same time on one socket. The screen asks a few,
+/// the gallery's page asks for many small pictures at once.
+const MOST_OPEN: usize = 200;
+const ACCEPT_PAUSE: Duration = Duration::from_millis(200);
+const READ_WITHIN: Duration = Duration::from_secs(10);
+const WRITE_WITHIN: Duration = Duration::from_secs(30);
+
 pub type Handler = dyn Fn(&Request) -> Response + Send + Sync;
 
 pub struct Server {
@@ -211,26 +218,76 @@ pub struct Server {
 
 impl Server {
     /// Accept connections forever on the development TCP port.
-    pub fn run(self: Arc<Self>, listener: TcpListener) {
-        for s in listener.incoming().flatten() {
-            let me = Arc::clone(&self);
-            std::thread::spawn(move || {
-                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-                let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
-                me.connection(s, Surface::Tcp);
-            });
-        }
+    pub fn run(self: Arc<Self>, listener: TcpListener) -> ! {
+        self.accept(
+            || listener.accept().map(|(s, _)| s),
+            |s: &TcpStream| {
+                let _ = s.set_read_timeout(Some(READ_WITHIN));
+                let _ = s.set_write_timeout(Some(WRITE_WITHIN));
+            },
+            Surface::Tcp,
+        )
     }
 
     /// Accept connections forever on a Unix socket.
-    pub fn run_unix(self: Arc<Self>, listener: UnixListener, surface: Surface) {
-        for s in listener.incoming().flatten() {
-            let me = Arc::clone(&self);
-            std::thread::spawn(move || {
-                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-                let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
+    pub fn run_unix(self: Arc<Self>, listener: UnixListener, surface: Surface) -> ! {
+        self.accept(
+            || listener.accept().map(|(s, _)| s),
+            |s: &UnixStream| {
+                let _ = s.set_read_timeout(Some(READ_WITHIN));
+                let _ = s.set_write_timeout(Some(WRITE_WITHIN));
+            },
+            surface,
+        )
+    }
+
+    /// One thread for each connection, at most [`MOST_OPEN`] on one socket:
+    /// questions that hang must not take the ones that would be answered
+    /// with them (review 2026-12-25, R3).
+    fn accept<S: Read + Write + Send + 'static>(
+        self: Arc<Self>,
+        next: impl Fn() -> std::io::Result<S>,
+        limits: impl Fn(&S),
+        surface: Surface,
+    ) -> ! {
+        let open = Arc::new(());
+        let mut told: Option<Instant> = None;
+        // Said at most once a minute: the log is not to grow by it.
+        let mut say = |what: &str| {
+            if told.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                eprintln!("alpd: {surface:?}: {what}");
+                told = Some(Instant::now());
+            }
+        };
+        loop {
+            let mut s = match next() {
+                Ok(s) => s,
+                Err(e) => {
+                    // No file handle left, for one: at once again would
+                    // only keep a whole processor core busy.
+                    say(&format!("no connection taken: {e}"));
+                    std::thread::sleep(ACCEPT_PAUSE);
+                    continue;
+                }
+            };
+            limits(&s);
+            if Arc::strong_count(&open) > MOST_OPEN {
+                say("too many open questions; new ones are refused");
+                let _ = write_response(
+                    &mut s,
+                    &Response::error(503, "request.busy", "Too busy. Please try again."),
+                );
+                continue;
+            }
+            let (me, held) = (Arc::clone(&self), Arc::clone(&open));
+            let r = std::thread::Builder::new().spawn(move || {
+                let _held = held;
                 me.connection(s, surface);
             });
+            if let Err(e) = r {
+                say(&format!("no thread for a question: {e}"));
+                std::thread::sleep(ACCEPT_PAUSE);
+            }
         }
     }
 
@@ -524,6 +581,82 @@ mod tests {
     }
 
     use super::*;
+
+    /// Review 2026-12-25, R3: questions that hang take only so many
+    /// threads; the next one is told so at once, and when they end it goes
+    /// on as before.
+    #[test]
+    fn hanging_questions_are_counted_and_the_rest_refused() {
+        let at = std::env::temp_dir().join(format!("alpd-most-{}", std::process::id()));
+        let _ = fs::remove_file(&at);
+        let listener = UnixListener::bind(&at).unwrap();
+        let (go, may_go) = std::sync::mpsc::channel::<()>();
+        let may_go = std::sync::Mutex::new(may_go);
+        let s = Arc::new(Server {
+            ui_dir: PathBuf::new(),
+            api: Box::new(move |r: &Request| {
+                if r.path.ends_with("/hang") {
+                    let _ = may_go.lock().unwrap().recv();
+                }
+                Response::json(200, &serde_json::json!({}))
+            }),
+        });
+        std::thread::spawn(move || s.run_unix(listener, Surface::Console));
+        let ask = |path: &str| {
+            let mut c = UnixStream::connect(&at).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            let _ = write!(
+                c,
+                "GET /api/v1/{path} HTTP/1.1\r\nHost: 127.0.0.1:8411\r\n\r\n"
+            );
+            c
+        };
+        let status = |mut c: UnixStream| {
+            let mut t = String::new();
+            let _ = c.read_to_string(&mut t);
+            t.split(' ').nth(1).unwrap_or_default().to_string()
+        };
+        let hanging: Vec<_> = (0..MOST_OPEN).map(|_| ask("hang")).collect();
+        assert_eq!(status(ask("ok")), "503");
+        drop(go);
+        for c in hanging {
+            assert_eq!(status(c), "200");
+        }
+        // The last threads may still be ending.
+        let mut last = String::new();
+        for _ in 0..50 {
+            last = status(ask("ok"));
+            if last == "200" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(last, "200");
+        let _ = fs::remove_file(&at);
+    }
+
+    /// No file handle left: the same error again at once, for as long as it
+    /// lasts (7.7 million times in a second, review 2026-12-25).
+    #[test]
+    fn an_error_while_taking_connections_is_not_tried_without_a_pause() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let n = Arc::new(AtomicU32::new(0));
+        let n2 = Arc::clone(&n);
+        let s = Arc::new(server(Path::new("/nonexistent")));
+        std::thread::spawn(move || {
+            s.accept(
+                || -> std::io::Result<UnixStream> {
+                    n2.fetch_add(1, Ordering::SeqCst);
+                    Err(std::io::Error::from_raw_os_error(24))
+                },
+                |_| (),
+                Surface::Phone,
+            )
+        });
+        std::thread::sleep(ACCEPT_PAUSE * 3);
+        let n = n.load(Ordering::SeqCst);
+        assert!((1..10).contains(&n), "{n}");
+    }
 
     fn server(dir: &Path) -> Server {
         Server {

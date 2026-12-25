@@ -14,7 +14,7 @@ use alp_live::backlight;
 use alp_live::fail::Fail;
 use serde_json::json;
 
-use super::{Live, body, field, lock};
+use super::{Live, PREFS_WRITE, body, field, lock};
 use crate::console::{Request, Response};
 
 /// The kernel's brightness control (replaced in unit tests).
@@ -56,9 +56,9 @@ impl Live {
             eprintln!("alpd: brightness not set: {e}");
             Fail::new("display.failed", "The screen did not take this setting.")
         })?;
-        let mut p = lock(&self.prefs);
-        if p.brightness != Some(percent) {
-            let mut next = p.clone();
+        let _write = lock(&PREFS_WRITE);
+        let mut next = lock(&self.prefs).clone();
+        if next.brightness != Some(percent) {
             next.brightness = Some(percent);
             // The screen has it already; a stick that cannot be written now
             // only means that the next start does not know it.
@@ -67,7 +67,7 @@ impl Live {
             } else if let Err(e) = next.save_to(&self.prefs_file) {
                 eprintln!("alpd: prefs not saved: {e}");
             }
-            *p = next;
+            *lock(&self.prefs) = next;
         }
         Ok(Response::json(200, &json!({ "brightness": percent })))
     }

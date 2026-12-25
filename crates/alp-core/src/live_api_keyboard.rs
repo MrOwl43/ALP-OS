@@ -25,7 +25,7 @@ use alp_live::keyboard::{self, Settings};
 use alp_live::{archive, index};
 use serde_json::{Value, json};
 
-use super::{Live, body, lock, password_field};
+use super::{Live, PREFS_WRITE, body, lock, password_field};
 use crate::console::{Request, Response};
 
 /// How long a change waits for the password.
@@ -151,11 +151,11 @@ impl Live {
         if self.require_index {
             archive::state_ready().map_err(not_saved)?;
         }
-        let mut p = lock(&self.prefs);
-        let mut next = p.clone();
+        let _write = lock(&PREFS_WRITE);
+        let mut next = lock(&self.prefs).clone();
         next.keyboard = s.clone();
         next.save_to(&self.prefs_file).map_err(not_saved)?;
-        *p = next;
+        *lock(&self.prefs) = next;
         Ok(())
     }
 

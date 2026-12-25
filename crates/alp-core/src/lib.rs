@@ -7,6 +7,7 @@
 /// No secret in a log (ADR 0062), for the installer too.
 pub use alp_live::hide;
 
+mod board;
 pub mod console;
 pub mod firstboot;
 pub mod live_admin_shell;

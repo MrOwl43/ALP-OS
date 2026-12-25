@@ -939,10 +939,12 @@ fn open_nofollow(p: &Path, dir: bool) -> std::io::Result<fs::File> {
         .open(p)
 }
 
+/// Long enough for a sleeping hard disk to wake up and be mounted.
+const DISK_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
-    let o = Command::new(cmd)
-        .args(args)
-        .output()
+    // The media lock is held: a disk that hangs must not hold it for ever.
+    let o = crate::within::output(Command::new(cmd).args(args), DISK_WITHIN)
         .map_err(|e| format!("{cmd}: {e}"))?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
