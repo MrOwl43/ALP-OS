@@ -276,6 +276,7 @@
  "key.warning": "The key of your archive is kept, locked, on this USB stick. If the stick is lost, only your recovery code (next step) can reopen the archive.",
  "status.phones.n": "{n} paired",
  "status.last": "Last backup: {when}",
+ "status.hot.bar": "This computer is too hot. Turn it off and let it cool down.",
  "status.bad.hot": "This computer is too hot. Turn it off and let it cool down, and keep its air openings free. If it happens again, have the fan cleaned.",
  "status.bad.full": "The backup is full, so new photos are paused. Free some space or plug in a bigger disk.",
  "status.bad.gallery": "The gallery stopped. Restarting the computer usually helps.",

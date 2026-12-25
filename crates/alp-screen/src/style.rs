@@ -182,6 +182,9 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .footbar label { color: @a_txt; }
 .footbar button.suggested-action label { color: @a_acc_fg; }
 .footbar button.destructive-action label { color: #ffffff; }
+/* The bar keeps its height, whatever is told in it (ADR 0083). */
+.footbar .note.in-bar { padding: 6px 12px; }
+.footbar .heat-note label { font-size: 11.5pt; font-weight: 600; }
 .footbar .error { color: @a_crt; }
 .footbar .dim-label { color: @a_sub; font-size: 11pt; font-weight: normal; }
 .footbar .dim-label.strong { color: @a_txt; font-weight: 600; }

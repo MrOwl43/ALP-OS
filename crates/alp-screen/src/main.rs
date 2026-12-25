@@ -143,6 +143,8 @@ struct Ui {
     msgs: Rc<messages::MessagesUi>,
     log: Rc<msglog::MsgLogUi>,
     syslog: Rc<syslog::SysLogUi>,
+    /// Home's "too hot" in the bottom bar.
+    home_heat: gtk4::Box,
     lock_alert: Rc<lockalert::LockAlert>,
     home_alert: Rc<lockalert::LockAlert>,
     reminders: Rc<messages::Reminders>,
@@ -165,6 +167,7 @@ struct LockUi {
     password: gtk4::PasswordEntry,
     sign_in: gtk4::Button,
     error: style::Note,
+    heat: gtk4::Box,
     tiles: LockTiles,
     /// The live activity graphs (shown when chosen in Settings > Display).
     activity: gtk4::Widget,
@@ -386,7 +389,6 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         .margin_top(style::px(12))
         .css_classes(["login"])
         .build();
-    bottom.append(&error.root);
     bottom.append(&bar);
 
     // The facts scroll when the screen is small; the sign-in stays in view.
@@ -400,8 +402,15 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         .build();
     page.append(&style::scroll(&upper));
     page.append(&bottom);
-    // The bottom bar of every page, with nothing to press here.
-    page.append(&style::foot_bar(gtk4::Box::default().upcast_ref()));
+    // The bottom bar of every page, with nothing to press here. A wrong
+    // password is told in it: a note above the field moved the whole page
+    // (ADR 0083).
+    let foot = style::foot_bar(gtk4::Box::default().upcast_ref());
+    error.root.add_css_class("in-bar");
+    let heat = heat_note(texts);
+    foot.prepend(&error.root);
+    foot.prepend(&heat);
+    page.append(&foot);
     page.add_css_class("lock-page");
     let ui = LockUi {
         clock,
@@ -411,10 +420,29 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         password,
         sign_in,
         error,
+        heat,
         tiles,
         activity: activity.root.clone().upcast(),
     };
     (page, ui)
+}
+
+/// "This computer is too hot" for the bottom bar, the one message urgent
+/// enough for it (owner's rule, ADR 0083). The bar keeps its height.
+fn heat_note(texts: &Texts) -> gtk4::Box {
+    let b = gtk4::Box::builder()
+        .spacing(style::px(10))
+        .valign(gtk4::Align::Center)
+        .css_classes(["heat-note"])
+        .visible(false)
+        .build();
+    b.append(&style::glyph(model::HEAT_ICON, Tone::Warn, 26));
+    let l = style::text(&texts.t("status.hot.bar"), &[], false);
+    // In one line where there is room, and in two at most.
+    l.set_natural_wrap_mode(gtk4::NaturalWrapMode::None);
+    l.set_max_width_chars(70);
+    b.append(&l);
+    b
 }
 
 /// Draw the orange banners from the message list. The rows are copied
@@ -573,7 +601,10 @@ fn build(app: &adw::Application) {
     status.add_ask(home_alert.widget());
     status.add_ask(&reminders.root);
     home_bars.append(&behind);
-    home_bars.append(&style::foot_bar(lock_btn.upcast_ref()));
+    let home_foot = style::foot_bar(lock_btn.upcast_ref());
+    let home_heat = heat_note(&texts);
+    home_foot.prepend(&home_heat);
+    home_bars.append(&home_foot);
     style::settle(&home_bars);
     stack.add_named(&home_bars, Some("home"));
     stack.add_named(&settings_page, Some("settings"));
@@ -649,6 +680,7 @@ fn build(app: &adw::Application) {
         msgs,
         log,
         syslog,
+        home_heat,
         lock_alert,
         home_alert,
         reminders,
@@ -1576,6 +1608,9 @@ fn handle(ui: &Ui, m: Msg) {
             // given stay; laptop report 0.2.93).
             if model::setup::holds_signed_out(&w, ui.setup.pw_save()) {
                 return;
+            }
+            for h in [&ui.home_heat, &ui.lock.heat] {
+                h.set_visible(w["system"]["too_hot"] == true);
             }
             let s = Screen::from_state(&w);
             *ui.last_bar.borrow_mut() = Some(model::bar::Bar::from_state(&w));

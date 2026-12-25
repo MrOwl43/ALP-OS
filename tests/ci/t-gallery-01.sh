@@ -185,8 +185,6 @@ whole() { # <model>
     echo "ok: similar to car-000 -> $(tr '\n' ' ' <<<"$like")"
     echo "memory: $(systemctl show -p MemoryPeak --value alp-ml.service)"
 }
-podman exec immich-server sh -c 'cat $(find / -name "search.repository.js" -not -path "/proc/*" | head -1)' | grep -n -A45 -i 'searchSmart' | head -90
-podman exec immich-server sh -c 'cat $(find / -name "search.service.js" -not -path "/proc/*" | head -1)' | grep -n -A40 'async searchSmart' | head -60
 whole "$SMALL" false
 settings "$MEDIUM"
 server "$MEDIUM"
