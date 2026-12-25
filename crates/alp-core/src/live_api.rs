@@ -8883,7 +8883,7 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
         v.push(alert(
             "system.start_stick_in",
             "action",
-            "The ALP-OS USB stick is still connected. Remove it, then restart the server so it starts from its own disk.",
+            "The computer started from the ALP-OS USB stick. Shut down the computer, take out the stick, then turn the computer on again.",
             Some("ALP-BOOT-002"),
         ));
     }
@@ -12036,6 +12036,9 @@ mod tests {
         let st = json!({"hardware": {"root_elsewhere": true}});
         let a = alerts(&st, None);
         assert_eq!(a[0]["code"], "ALP-BOOT-002");
+        // The system runs from the stick: pulling it now would stop it.
+        let said = a[0]["message"].as_str().unwrap();
+        assert!(said.find("Shut down").unwrap() < said.find("take out").unwrap());
         assert!(alerts(&json!({"hardware": {"root_elsewhere": false}}), None).is_empty());
     }
 
