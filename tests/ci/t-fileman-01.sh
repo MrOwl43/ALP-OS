@@ -29,7 +29,7 @@ snapshot=$(sed -n 's/^Snapshot=//p' "$root/image/mkosi.conf")
 cat >"$w/Dockerfile" <<D
 FROM debian:trixie AS base
 RUN rm -f /etc/apt/sources.list.d/* && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$snapshot trixie main" >/etc/apt/sources.list
-RUN echo 'Acquire::Retries "8";' >/etc/apt/apt.conf.d/9retry && apt-get update -q
+RUN echo 'Acquire::Retries "8";' >/etc/apt/apt.conf.d/9retry && printf 'Package: *\nPin: origin snapshot.debian.org\nPin-Priority: 1001\n' >/etc/apt/preferences.d/snapshot && apt-get update -q && apt-get -y -q --allow-downgrades dist-upgrade
 FROM base AS dialogs
 RUN apt-get install -y -q --no-install-recommends --allow-downgrades gcc libc6-dev pkg-config libwlroots-0.18-dev
 COPY alp-dialogs.c /
