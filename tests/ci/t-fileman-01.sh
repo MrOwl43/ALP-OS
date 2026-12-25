@@ -25,6 +25,8 @@ cp -r "$root/image/fileman" "$w/fileman"
 cp -r "$root/image/mkosi.profiles/installed/extra/usr/lib" "$w/extra-lib"
 cp "$bin/alpd" "$w/usr/bin/"
 cp "$root/tests/ci/t-fileman-01.py" "$w/"
+docker run --rm debian:trixie bash -c 'sed -i "s/^Types: deb$/Types: deb deb-src/" /etc/apt/sources.list.d/debian.sources; apt-get update -q >/dev/null; apt-get install -y -q dpkg-dev >/dev/null 2>&1; cd /tmp; apt-get source -q cage 2>&1 | tail -3; cd cage-*; ls debian/patches; for f in xdg_shell.c view.c; do echo "SRC== $f"; sed "s/^/SRC/" $f; done; apt-cache depends cage'
+exit 1
 snapshot=$(sed -n 's/^Snapshot=//p' "$root/image/mkosi.conf")
 cat >"$w/Dockerfile" <<D
 FROM debian:trixie

@@ -156,8 +156,6 @@ P("/run/systemd/system/alpd.service").write_text("[Service]\nExecStart=/usr/bin/
 # Only here: what the program says is kept, to see why something fails.
 P(f"/run/systemd/system/{UNIT}.d").mkdir()
 P(f"/run/systemd/system/{UNIT}.d/test.conf").write_text("[Service]\nStandardError=file:/tmp/files.err\nStandardOutput=file:/tmp/files.err\n")
-q = P("/usr/lib/alp/alp-files")
-q.write_text(q.read_text().replace("GDK_BACKEND=", "WAYLAND_DEBUG=client GDK_BACKEND="))
 run("systemctl", "daemon-reload")
 run("systemctl", "start", "screen.service")
 if not wait(lambda: any(p.is_socket() for p in P("/run/alp-kiosk").glob("wayland-*"))):
@@ -392,13 +390,8 @@ key("-M", "ctrl", "a", "-m", "ctrl", pause=0.3)
 key("renamed", "-k", "Return", pause=2)
 picture("renamed")
 check("rename", (on / "renamed").is_dir(), os.listdir(on))
-mark = P("/tmp/files.err").stat().st_size
-key("-k", "Delete", pause=3)
+key("-k", "Delete", pause=2)
 picture("delete-asks")
-lines = P("/tmp/files.err").read_text()[mark:].splitlines()
-print("DEBUG", len(lines))
-print("\n".join([l for l in lines if re.search("xdg|toplevel|surface|keyboard|dialog|WARN|CRIT|rror", l) and not re.search("damage|frame|motion", l)][:90]))
-print(run("ps", "-eLo", "user,pid,comm,wchan:30,stat", check=False)[-1500:])
 print("no bin on:", in_unit("cat /run/mount/utab").stdout)
 check("delete asks first", (on / "renamed").exists())
 key("-k", "Return", pause=2)
