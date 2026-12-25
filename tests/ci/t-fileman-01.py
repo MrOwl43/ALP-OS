@@ -334,15 +334,15 @@ for _ in range(10):
     time.sleep(2)
     ticks.append(use() - a)
 print("processor time in 2 s of doing nothing (µs):", ticks)
-check("doing nothing is not taken for use", max(ticks) < 20000, ticks)
+check("doing nothing is not taken for use", max(ticks) < 1250, ticks)
 a = use()
-for _ in range(3):
-    key("-k", "Right", pause=0.3)
-print("three keys (µs):", use() - a)
+key("-k", "Right", pause=1.5)
+one = use() - a
+print("one key (µs):", one)
 key("-k", "Return", pause=2)
 picture("open-a-file")
 key("-k", "Escape")
-check("a few keys are taken for use", use() - a > 20000, use() - a)
+check("one key is taken for use", one > 2500, one)
 
 # A disk is pulled out, another comes.
 P("/sys/block/sdt").unlink()

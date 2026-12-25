@@ -33,8 +33,9 @@ const CPU: &str = "/sys/fs/cgroup/system.slice/alp-files.service/cpu.stat";
 const START_SECS: u64 = 20;
 const LOOK: Duration = Duration::from_secs(2);
 /// Processor time in one look that says somebody uses it, or that it copies.
-/// Doing nothing it takes under a tenth of this (measured, ADR 0085).
-const USED_MICROS: u64 = 20_000;
+/// Doing nothing it takes under a fifth of this, one key more (T-FILEMAN-01
+/// measures both; ADR 0085).
+const USED_MICROS: u64 = 2_500;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static TURN: Mutex<()> = Mutex::new(());
