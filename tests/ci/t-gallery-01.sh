@@ -75,7 +75,9 @@ fi
 
 say "photos"
 printf '%s\n' "dog dog - Quality_images_of_dogs" "car car - Quality_images_of_automobiles" \
-    "beach beach - Quality_images_of_beaches" "flower flowers - Quality_images_of_flowers" >"$w/topics"
+    "beach beach - Quality_images_of_beaches" "flower flowers - Quality_images_of_flowers" \
+    "food food - Quality_images_of_food Pizza" "people people - Quality_images_of_people Portrait_photographs" \
+    "night night - Quality_images_of_night Night_in_cities" "document document - Receipts Invoices Handwritten_documents" >"$w/topics"
 python3 tools/ml/fetch-public-photos.py out/gallery-photos --per-topic 4 --topics "$w/topics"
 
 say "photo service"
@@ -149,6 +151,16 @@ search() { # <what> <topic>  the first three must be of the topic
     [[ $(grep -c "^$2-" <<<"$got") -ge 3 ]] || bad "search $1 found: $(tr '\n' ' ' <<<"$got")"
     echo "ok: $1 -> $(tr '\n' ' ' <<<"$got")"
 }
+# How far each photo is from what was typed, as the photo service's database
+# says it: a search has no end of its own and returns every photo, so what
+# does not fit has to be told from the distance.
+far() { # <model>
+    local q v
+    for q in car dog beach flowers food people night document "a receipt" "red car" elephant airplane guitar snow wedding baby cat boat xqzt; do
+        v=$(sudo curl -s -m 60 -F "entries={\"clip\":{\"textual\":{\"modelName\":\"$1\"}}}" -F "text=$q" http://127.0.0.1:3003/predict | jq -r .clip)
+        echo "far $q: $(podman exec -i immich-postgres psql -At -U postgres immich <<<"select string_agg(n || ' ' || round(d::numeric, 3), ', ') from (select a.\"originalFileName\" n, s.embedding <=> '$v' d from smart_search s join asset a on a.id = s.\"assetId\" order by d limit 14) x")"
+    done
+}
 whole() { # <model>
     say "$1"
     idle
@@ -161,6 +173,7 @@ whole() { # <model>
     search '{"query":"car","size":10}' car
     search '{"query":"dog","size":10}' dog
     search '{"query":"beach","size":10}' beach
+    far "$1"
     local id
     id=$(j "${fam[@]}" -d '{"originalFileName":"car-000.jpg"}' $A/search/metadata | jq -r '.assets.items[0].id')
     # The photo itself first; a street looks like a beach too, so the other
@@ -172,6 +185,8 @@ whole() { # <model>
     echo "ok: similar to car-000 -> $(tr '\n' ' ' <<<"$like")"
     echo "memory: $(systemctl show -p MemoryPeak --value alp-ml.service)"
 }
+podman exec immich-server sh -c 'cat $(find / -name "search.repository.js" -not -path "/proc/*" | head -1)' | grep -n -A45 -i 'searchSmart' | head -90
+podman exec immich-server sh -c 'cat $(find / -name "search.service.js" -not -path "/proc/*" | head -1)' | grep -n -A40 'async searchSmart' | head -60
 whole "$SMALL" false
 settings "$MEDIUM"
 server "$MEDIUM"
