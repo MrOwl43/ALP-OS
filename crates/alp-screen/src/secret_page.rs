@@ -458,7 +458,9 @@ impl SecretUi {
                 move |r| {
                     go.set_sensitive(true);
                     match r {
-                        Ok(_) => (me2.on_open)(),
+                        // Whoever went to another page meanwhile stays there.
+                        Ok(_) if me2.visible() => (me2.on_open)(),
+                        Ok(_) => {}
                         Err(_) => {
                             e.grab_focus();
                         }

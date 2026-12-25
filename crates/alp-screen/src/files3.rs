@@ -2669,6 +2669,10 @@ impl FilesUi {
     /// The recycle bin instead of the files (demo 0.38): the tools, the
     /// path and the line under the files are hidden meanwhile.
     fn open_bin(self: &Rc<Self>) {
+        // Also called by late answers: never over the lock page.
+        if !self.ctx.open.get() {
+            return;
+        }
         self.leave_secret();
         self.seq.set(self.seq.get() + 1);
         self.in_bin.set(true);

@@ -17,6 +17,10 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use serde_json::{Value, json};
 
+#[cfg(test)]
+#[path = "pairing_tests.rs"]
+pub(crate) mod tests;
+
 use crate::Msg;
 use crate::style::{self, Tone};
 
@@ -25,7 +29,8 @@ pub(crate) type Cells = Rc<RefCell<Option<(usize, Vec<bool>)>>>;
 
 pub enum PairMsg {
     Opened(Result<Value, ApiError>),
-    Answered(Result<Value, ApiError>),
+    /// The request with this id was approved (`true`) or refused.
+    Answered(String, bool, Result<Value, ApiError>),
     /// `phone/pair`: what the free photo app (Immich) needs to connect.
     Immich(Result<Value, ApiError>),
     /// After an approval: this phone's own password to type in the app.
@@ -94,8 +99,13 @@ pub struct PairUi {
     back_to: RefCell<String>,
     /// Requests the user answered: not shown again while alpd catches up.
     answered: RefCell<Vec<String>>,
-    /// The last answer was an approval (then the phone password shows).
-    approved_last: Cell<bool>,
+    /// The answered request alpd is still busy with: its page stays.
+    asking: RefCell<Option<String>>,
+    /// Signed in: nothing of a phone shows over the lock page.
+    open: Rc<Cell<bool>>,
+    /// Opens (`true`) and closes the pairing window, one after the other: a
+    /// close never overtakes the open before it.
+    window: mpsc::Sender<bool>,
     pw_code: gtk4::Label,
     /// On the "Phone connected" page: the password box, and the line that
     /// replaces it when the photo service cannot give a password yet.
@@ -120,6 +130,7 @@ impl PairUi {
         client: Arc<Client>,
         tx: mpsc::Sender<Msg>,
         stack: &gtk4::Stack,
+        open: Rc<Cell<bool>>,
     ) -> Rc<Self> {
         let t = |k: &str| texts.t(k);
 
@@ -328,6 +339,7 @@ impl PairUi {
         ));
         stack.add_named(&pp, Some("pair-password"));
 
+        let window = window_worker(client.clone(), tx.clone());
         let ui = Rc::new(PairUi {
             texts,
             client,
@@ -350,7 +362,9 @@ impl PairUi {
             current: RefCell::new(None),
             back_to: RefCell::new("home".into()),
             answered: RefCell::new(Vec::new()),
-            approved_last: Cell::new(false),
+            asking: RefCell::new(None),
+            open,
+            window,
             pw_code,
             pw_box,
             pw_wait,
@@ -420,7 +434,7 @@ impl PairUi {
         self.qr_note.set_label("");
         self.again.set_visible(false);
         self.stack.set_visible_child_name("pair-qr");
-        self.call(|c| PairMsg::Opened(c.post("live/pair/open", &json!({}))));
+        let _ = self.window.send(true);
     }
 
     fn stop_tick(&self) {
@@ -433,20 +447,24 @@ impl PairUi {
     fn close_qr(&self) {
         self.stop_tick();
         *self.cells.borrow_mut() = None;
-        let c = self.client.clone();
-        std::thread::spawn(move || {
-            let _ = c.post("live/pair/close", &json!({}));
-        });
+        let _ = self.window.send(false);
     }
 
     fn answer(self: &Rc<Self>, path: &'static str) {
         let Some(p) = self.current.borrow().clone() else {
             return;
         };
+        // One answer at a time: a second press while alpd is busy is none.
+        if self.asking.borrow().is_some() {
+            return;
+        }
         self.answered.borrow_mut().push(p.id.clone());
-        self.approved_last.set(path == "live/pair/approve");
+        *self.asking.borrow_mut() = Some(p.id.clone());
         let id = p.id;
-        self.call(move |c| PairMsg::Answered(c.post(path, &json!({ "id": id }))));
+        self.call(move |c| {
+            let r = c.post(path, &json!({ "id": id }));
+            PairMsg::Answered(id, path == "live/pair/approve", r)
+        });
     }
 
     /// The catalog's text, else alpd's words; never a raw key.
@@ -456,7 +474,12 @@ impl PairUi {
 
     pub fn handle(self: &Rc<Self>, m: PairMsg) {
         match m {
+            // Left (or locked) before the code came: nobody sees it.
+            PairMsg::Opened(Ok(_)) if !self.on_qr() => {
+                let _ = self.window.send(false);
+            }
             PairMsg::Opened(Ok(w)) => {
+                self.stop_tick();
                 let uri = w["uri"].as_str().unwrap_or_default();
                 let cells = pairing::qr(uri);
                 if cells.is_none() {
@@ -489,7 +512,7 @@ impl PairUi {
             PairMsg::Opened(Err(e)) if pairing::waits(&e.key) => {
                 // The gallery is not up yet: say so and ask again, so the
                 // code shows by itself as soon as it can.
-                if self.stack.visible_child_name().as_deref() != Some("pair-qr") {
+                if !self.on_qr() {
                     return;
                 }
                 self.left.set_label(&self.err(e));
@@ -497,8 +520,8 @@ impl PairUi {
                 let u = self.clone();
                 let id = glib::timeout_add_seconds_local_once(3, move || {
                     u.tick.borrow_mut().take();
-                    if u.stack.visible_child_name().as_deref() == Some("pair-qr") {
-                        u.call(|c| PairMsg::Opened(c.post("live/pair/open", &json!({}))));
+                    if u.on_qr() {
+                        let _ = u.window.send(true);
                     }
                 });
                 *self.tick.borrow_mut() = Some(id);
@@ -508,15 +531,19 @@ impl PairUi {
                 self.qr_note.set_label(&self.err(e));
                 self.again.set_visible(true);
             }
-            PairMsg::Answered(Ok(v)) => {
+            PairMsg::Answered(id, approved, Ok(v)) => {
+                self.asking.borrow_mut().take_if(|a| *a == id);
                 self.leave_approve();
-                if self.approved_last.get() {
+                // Nobody is there to read the phone's password.
+                if approved && self.open.get() {
                     let body = json!({ "serial": v["device"]["serial"] });
                     self.call(move |c| {
                         PairMsg::PhonePassword(c.post_slow("live/phone/pair", &body))
                     });
                 }
             }
+            // It came after the lock: never over the lock page.
+            PairMsg::PhonePassword(_) if !self.open.get() => {}
             PairMsg::PhonePassword(r) => {
                 // The password shows only when alpd has the phone
                 // password. Without it the page says why (the photo service
@@ -554,7 +581,11 @@ impl PairUi {
                 }
                 self.stack.set_visible_child_name("pair-password");
             }
-            PairMsg::Answered(Err(e)) => {
+            PairMsg::Answered(id, _, Err(e)) => {
+                // Not answered after all: the phone still waits, and its page
+                // stays with the reason.
+                self.asking.borrow_mut().take_if(|a| *a == id);
+                self.answered.borrow_mut().retain(|a| *a != id);
                 self.approve_note.set_label(&self.err(e));
                 self.slide.rearm();
             }
@@ -589,6 +620,10 @@ impl PairUi {
             .find(|p| !self.answered.borrow().contains(&p.id))
             .cloned();
         let shown = self.current.borrow().clone();
+        // alpd is still busy with the answer to the phone shown.
+        if shown.is_some() && shown.as_ref().map(|p| &p.id) == self.asking.borrow().as_ref() {
+            return;
+        }
         match (shown, next) {
             (Some(a), Some(b)) if a.id == b.id => {}
             (_, Some(p)) => {
@@ -637,7 +672,12 @@ impl PairUi {
         }
         self.im.stop();
         self.im.wipe();
+        self.pw_code.set_label("");
         *self.current.borrow_mut() = None;
+    }
+
+    fn on_qr(&self) -> bool {
+        self.open.get() && self.stack.visible_child_name().as_deref() == Some("pair-qr")
     }
 
     /// The free photo app's way: which app, the certificate once, then
@@ -782,6 +822,22 @@ impl PairUi {
             old.remove();
         }
     }
+}
+
+/// Carries out [`PairUi::window`]'s orders in their order.
+fn window_worker(c: Arc<Client>, tx: mpsc::Sender<Msg>) -> mpsc::Sender<bool> {
+    let (order, orders) = mpsc::channel();
+    std::thread::spawn(move || {
+        for open in orders {
+            if open {
+                let r = c.post("live/pair/open", &json!({}));
+                let _ = tx.send(Msg::Pair(PairMsg::Opened(r)));
+            } else {
+                let _ = c.post("live/pair/close", &json!({}));
+            }
+        }
+    });
+    order
 }
 
 /// The free photo app's pages (one stack page, "pair-immich", with steps).

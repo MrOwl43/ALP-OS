@@ -571,7 +571,13 @@ fn build(app: &adw::Application) {
         &stack,
         setup_ui.setup_pw.clone(),
     );
-    let pair = pairing::PairUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    let pair = pairing::PairUi::new(
+        texts.clone(),
+        client.clone(),
+        tx.clone(),
+        &stack,
+        ctx.open.clone(),
+    );
     {
         let p = pair.clone();
         set.phones.connect_phone.connect_clicked(move |_| p.open());

@@ -276,7 +276,13 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
         &stack,
         setup.setup_pw.clone(),
     );
-    let pair = crate::pairing::PairUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    let pair = crate::pairing::PairUi::new(
+        texts.clone(),
+        client.clone(),
+        tx.clone(),
+        &stack,
+        ctx.open.clone(),
+    );
     let start = crate::welcome::StartUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
     start.set_ctx(ctx.clone());
     win.present();

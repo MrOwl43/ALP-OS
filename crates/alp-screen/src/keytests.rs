@@ -33,6 +33,7 @@ fn press(w: &gtk4::Widget, key: gtk4::gdk::Key, code: u32) {
 pub fn run(ctx: &Ctx, win: &libadwaita::ApplicationWindow) {
     only_a_full_hold_of_enter_confirms(ctx, win);
     a_page_without_focus_gets_a_safe_one(win);
+    crate::pairing::tests::run(ctx);
     crate::keywalk::the_whole_setup_by_keyboard(ctx);
 }
 
