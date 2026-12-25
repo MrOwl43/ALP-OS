@@ -61,7 +61,8 @@ source).
    thumbnailGeneration`, `videoConversion`, `force: true`: the restored database still lists
    the old files, so "only the missing ones" finds nothing); they were in
    the old index. On a large gallery this runs for hours in the
-   background; the photos open meanwhile.
+   background; the photos open meanwhile. Changed by ADR 0081: only the
+   missing ones when they are on the archive's own disk.
 
 ## Consequences
 

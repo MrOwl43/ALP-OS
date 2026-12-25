@@ -1087,6 +1087,37 @@ fn start_unpack() {
     systemctl(&["start", "--no-block", immich::IMAGES_UNIT]);
 }
 
+/// How long after setup's password the photo service's images wait for an
+/// archive that nobody opens or makes ("Later").
+const UNPACK_WAIT: Duration = Duration::from_secs(90);
+
+/// After setup's password: the archive first, then the images (ADR 0081).
+/// The archive was picked before the password, so it opens next; the unpack
+/// writes 2.5 GB, and everything else read from the same stick waits for it.
+/// An archive on a disk of its own also keeps the images there, often
+/// unpacked already.
+fn unpack_after_archive(live: &Arc<Live>) {
+    let live = Arc::clone(live);
+    std::thread::spawn(move || {
+        let since = Instant::now();
+        // Closed again (Start over, power off): nothing to unpack for.
+        while index::is_open() {
+            let busy = Job::running(&lock(&live.archive_job))
+                || live_install::running()
+                || pool::seed_waiting();
+            if unpack_now(archive::is_open(), busy, since.elapsed()) {
+                return start_unpack();
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
+/// `busy`: an archive is being made or opened, or will be (a seed waits).
+fn unpack_now(archive_open: bool, busy: bool, since: Duration) -> bool {
+    !busy && (archive_open || since >= UNPACK_WAIT)
+}
+
 /// Seconds the photo service may take to stop at shutdown (its database
 /// gets a clean stop in a few seconds; a slow USB disk needs more).
 const IMMICH_STOP_SECS: u64 = 35;
@@ -3696,7 +3727,7 @@ impl Live {
         }
     }
 
-    fn password_setup(&self, req: &Request) -> Result<Response, Fail> {
+    fn password_setup(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let r = self.password_set_up(req)?;
         keep_new_name(&*body(req)?);
         Ok(r)
@@ -3727,7 +3758,7 @@ impl Live {
         Ok(Response::json(200, &json!({"name": name})))
     }
 
-    fn password_set_up(&self, req: &Request) -> Result<Response, Fail> {
+    fn password_set_up(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         new_name(&b, "archive_name")?;
         // One setup at a time, and never while a reset is still erasing the
@@ -3777,7 +3808,7 @@ impl Live {
                 eprintln!("alpd: {s}")
             })?;
             systemctl(&["start", "alp-live-index.service"]);
-            start_unpack();
+            unpack_after_archive(self);
             match &pw {
                 Some(p) => {
                     self.main_password_typed(p);
@@ -3797,7 +3828,7 @@ impl Live {
         index::check_password(&pw)?;
         index::setup(&pw, &mut |s| eprintln!("alpd: {s}"))?;
         systemctl(&["start", "alp-live-index.service"]);
-        start_unpack();
+        unpack_after_archive(self);
         self.main_password_typed(&pw);
         if let Err(e) = admin::set_password(&pw) {
             eprintln!("alpd: maintenance login not set: {e}");
@@ -9021,6 +9052,18 @@ fn sync_after_reopen(pw: &str) {
 #[cfg(test)]
 mod rating_tests {
     use super::*;
+
+    #[test]
+    fn the_images_wait_for_the_archive_after_setups_password() {
+        let s = Duration::from_secs;
+        // The old archive is being opened, however long it takes.
+        assert!(!unpack_now(false, true, s(1000)));
+        assert!(!unpack_now(true, true, s(5)));
+        // Open; or nobody opens one ("Later").
+        assert!(unpack_now(true, false, s(5)));
+        assert!(!unpack_now(false, false, s(5)));
+        assert!(unpack_now(false, false, UNPACK_WAIT));
+    }
 
     #[test]
     fn the_rating_goes_out_as_keys() {

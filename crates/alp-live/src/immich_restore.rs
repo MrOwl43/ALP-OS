@@ -67,6 +67,37 @@ fn mark_path() -> PathBuf {
     Path::new(SECRETS).join("restore-pending")
 }
 
+/// Beside the marker while the archive's disk already has the small pictures
+/// of the gallery that comes back.
+fn pictures_path() -> PathBuf {
+    Path::new(SECRETS).join("restore-has-pictures")
+}
+
+/// Does `data` (Immich's `/data`) hold small pictures? Immich's own marker
+/// file does not count.
+fn has_pictures(data: &Path) -> bool {
+    fs::read_dir(data.join("thumbs")).is_ok_and(|d| {
+        d.flatten().any(|e| {
+            e.file_type().is_ok_and(|t| t.is_dir())
+                && fs::read_dir(e.path()).is_ok_and(|mut i| i.next().is_some())
+        })
+    })
+}
+
+/// Noted before the photo service starts, so that pictures it makes later do
+/// not count. In a folder archive they were in the lost index.
+fn note_pictures() -> Result<(), Fail> {
+    if crate::pool::record().is_some() && has_pictures(&Path::new(immich::DATA).join("data")) {
+        return immich::write_secret(&pictures_path(), "1\n");
+    }
+    match fs::remove_file(pictures_path()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(immich::failed(format!("the gallery's pictures: {e}")))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The number of photos and videos at the last backup that is on the disk.
 fn count_path() -> PathBuf {
     Path::new(SECRETS).join("backup-count")
@@ -268,6 +299,7 @@ pub fn mark_if_backup() -> Result<(), Fail> {
     } else {
         ""
     };
+    note_pictures()?;
     immich::write_secret(&mark_path(), &format!("{name}\n{ask}"))?;
     eprintln!("ALP-OS Live: gallery: a backup is on the disk; it will be put back");
     Ok(())
@@ -542,7 +574,9 @@ fn end(auth: &str) {
 }
 
 /// The restored gallery's owner gets a new random password, alpd its key;
-/// then the small pictures (they were in the old index) are made again.
+/// then the small pictures are made again: all of them when they were in the
+/// old index, only the missing ones when they are on the archive's own disk
+/// (ADR 0081: all of them keep a computer busy for hours).
 fn adopt() -> Result<(), Fail> {
     let password = immich::admin_password()?;
     reset_admin_password(&password)?;
@@ -557,6 +591,7 @@ fn adopt() -> Result<(), Fail> {
     let auth = immich::api_key_header(&key?);
     // The brought back database may know fewer imports than the folders hold.
     immich::note_imports();
+    let all = !pictures_path().exists();
     for queue in ["thumbnailGeneration", "videoConversion"] {
         let r = immich::call(
             "PUT",
@@ -565,7 +600,7 @@ fn adopt() -> Result<(), Fail> {
             &format!("/jobs/{queue}"),
             &auth,
             // All of them: the database still lists the old files.
-            Some(&json!({"command": "start", "force": true})),
+            Some(&json!({"command": "start", "force": all})),
         );
         if !r.is_ok_and(|r| (200..300).contains(&r.status)) {
             eprintln!("alpd: gallery: {queue} not started; Immich does it at night");
@@ -961,6 +996,19 @@ mod tests {
         std::os::unix::fs::symlink(dir.join(name), dir.join(linked)).unwrap();
         assert!(!copy_backup(&dir, &kept, linked));
         assert!(!copy_backup(&dir, &kept, "../x"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_real_small_pictures_count() {
+        let dir = std::env::temp_dir().join(format!("alp-restore-pics-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!has_pictures(&dir));
+        fs::create_dir_all(dir.join("thumbs/owner")).unwrap();
+        fs::write(dir.join("thumbs/.immich"), "1").unwrap();
+        assert!(!has_pictures(&dir), "no picture in it");
+        fs::create_dir_all(dir.join("thumbs/owner/ab")).unwrap();
+        assert!(has_pictures(&dir));
         let _ = fs::remove_dir_all(&dir);
     }
 
