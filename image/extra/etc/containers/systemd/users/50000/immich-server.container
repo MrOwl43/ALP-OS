@@ -38,6 +38,9 @@ Environment=IMMICH_CONFIG_FILE=/config/immich.json IMMICH_TRUSTED_PROXIES=127.0.
 # to /run by `alpctl live immich prepare`; alpd rewrites the copy when smart
 # search is turned on or off (ADR 0056, crates/alp-core/src/live_ml.rs).
 Volume=/run/alp/immich/immich.json:/config/immich.json:ro
+# A search ends where photos no longer fit what was typed (ADR 0084).
+Volume=/usr/share/alp/immich/alp-search-cut.mjs:/usr/src/app/server/dist/alp-search-cut.mjs:ro
+Environment=NODE_OPTIONS=--import=/usr/src/app/server/dist/alp-search-cut.mjs
 Volume=/var/lib/immich/data:/data
 Volume=/run/alp/immich/originals/upload:/data/upload
 Volume=/run/alp/immich/originals/library:/data/library

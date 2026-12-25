@@ -26,6 +26,9 @@ pub struct Spec {
     pub dir: &'static str,
     /// Side of the square picture input.
     pub side: usize,
+    /// How near a photo has to be to what was typed (`search`), chosen on 160
+    /// public photos of 16 topics with `tools/ml/search-cut.py` (ADR 0084).
+    pub fits: f32,
     /// Numbers per embedding; must match the photo service's table.
     pub dims: usize,
     pub vision: ModelInfo,
@@ -74,6 +77,7 @@ pub const SMALL: Spec = Spec {
     immich_name: "ViT-B-16-SigLIP2__webli",
     dir: "siglip2-base-224",
     side: 224,
+    fits: 0.030,
     dims: 768,
     vision: ModelInfo {
         name: "SigLIP2 base patch16 224, picture side, uint8",
@@ -116,6 +120,7 @@ pub const MEDIUM: Spec = Spec {
     immich_name: "ViT-L-16-SigLIP2-256__webli",
     dir: "siglip2-large-256",
     side: 256,
+    fits: 0.036,
     dims: 1024,
     vision: ModelInfo {
         name: "SigLIP2 large patch16 256, picture side, uint8",

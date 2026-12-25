@@ -22,6 +22,7 @@ pub mod models;
 pub mod picture;
 pub mod prompt;
 pub mod protocol;
+pub mod search;
 pub mod server;
 pub mod switch;
 pub mod tokenizer;

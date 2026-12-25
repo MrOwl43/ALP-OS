@@ -407,6 +407,11 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     // (ADR 0083).
     let foot = style::foot_bar(gtk4::Box::default().upcast_ref());
     error.root.add_css_class("in-bar");
+    error.root.set_valign(gtk4::Align::Center);
+    error
+        .label
+        .set_natural_wrap_mode(gtk4::NaturalWrapMode::None);
+    error.label.set_max_width_chars(60);
     let heat = heat_note(texts);
     foot.prepend(&error.root);
     foot.prepend(&heat);

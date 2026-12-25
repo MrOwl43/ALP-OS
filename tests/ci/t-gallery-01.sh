@@ -79,10 +79,12 @@ printf '%s\n' "people people - Quality_images_of_people Portrait_photographs" "n
     "document document - Receipts Invoices Handwritten_documents" "boat boat - Quality_images_of_boats Quality_images_of_ships Boats" \
     "airplane airplane - Quality_images_of_aircraft Airplanes" "wedding wedding - Weddings Brides" "baby baby - Babies Infants" "guitar guitar - Guitars Acoustic_guitars" >>"$w/topics"
 python3 tools/ml/fetch-public-photos.py out/cut-photos --per-topic 10 --topics "$w/topics" || true
-sudo python3 tools/ml/search-cut.py out/cut-photos "$SMALL"
+MORE_SEARCHES=$(python3 -c 'print("|".join(["\u05db\u05dc\u05d1","\u05d7\u05ea\u05d5\u05dc","\u05de\u05db\u05d5\u05e0\u05d9\u05ea","\u05d7\u05d5\u05e3","\u05d4\u05e8\u05d9\u05dd","\u05e4\u05e8\u05d7\u05d9\u05dd","\u05d0\u05d5\u05db\u05dc","\u05e9\u05dc\u05d2","\u05d0\u05e0\u05e9\u05d9\u05dd","\u05dc\u05d9\u05dc\u05d4","\u05de\u05e1\u05de\u05da","\u05e1\u05d9\u05e8\u05d4","\u05de\u05d8\u05d5\u05e1","\u05d7\u05ea\u05d5\u05e0\u05d4","\u05ea\u05d9\u05e0\u05d5\u05e7","\u05d2\u05d9\u05d8\u05e8\u05d4","\u05e4\u05d9\u05dc"]))')
+export MORE_SEARCHES
+sudo -E python3 tools/ml/search-cut.py out/cut-photos "$SMALL"
 server "$MEDIUM"
-sudo python3 tools/ml/search-cut.py out/cut-photos "$MEDIUM"
-bad "measured only"
+sudo -E python3 tools/ml/search-cut.py out/cut-photos "$MEDIUM"
+server "$SMALL"
 say "photos"
 printf '%s\n' "dog dog - Quality_images_of_dogs" "car car - Quality_images_of_automobiles" \
     "beach beach - Quality_images_of_beaches" "flower flowers - Quality_images_of_flowers" \
@@ -102,9 +104,12 @@ podman run -d --pod immich --name immich-postgres -e POSTGRES_USER=postgres -e P
     -e POSTGRES_INITDB_ARGS=--data-checksums -v "$w/pg:/var/lib/postgresql/data" "$(lock immich-postgres)" >/dev/null
 podman run -d --pod immich --name immich-valkey -v "$w/vk:/data" "$(lock immich-valkey)" >/dev/null
 for _ in $(seq 60); do podman exec immich-postgres pg_isready -h 127.0.0.1 -d immich -U postgres >/dev/null 2>&1 && break; sleep 1; done
+cut_at=$(sed -n 's/^Environment=NODE_OPTIONS=--import=//p' image/extra/etc/containers/systemd/users/50000/immich-server.container)
+grep -q "^Volume=.*alp-search-cut.mjs:$cut_at:ro$" image/extra/etc/containers/systemd/users/50000/immich-server.container || bad "the search's end is not there"
 podman run -d --pod immich --name immich-server --restart on-failure -e DB_HOSTNAME=127.0.0.1 -e DB_USERNAME=postgres -e DB_PASSWORD=test \
     -e DB_DATABASE_NAME=immich -e REDIS_HOSTNAME=127.0.0.1 -e IMMICH_CONFIG_FILE=/config/immich.json -e NO_COLOR=true \
-    -e IMMICH_TRUSTED_PROXIES=127.0.0.1 -v "$w/immich.json:/config/immich.json:ro" -v "$w/data:/data" "$(lock immich-server)" >/dev/null
+    -e IMMICH_TRUSTED_PROXIES=127.0.0.1 -v "$w/immich.json:/config/immich.json:ro" \
+    -v "$PWD/image/extra/usr/share/alp/immich/alp-search-cut.mjs:$cut_at:ro" -e "NODE_OPTIONS=--import=$cut_at" -v "$w/data:/data" "$(lock immich-server)" >/dev/null
 A=http://127.0.0.1:2283/api
 ready() {
     for _ in $(seq 180); do
@@ -117,6 +122,7 @@ ready
 [[ $(podman exec immich-server curl -s -m 5 http://127.0.0.1:3003/ping) == pong ]] ||
     bad "the photo service's pod does not reach the model server"
 echo "ok: the photo service reaches the model server"
+if podman logs immich-server 2>&1 | grep alp-search-cut; then bad "the search's end does not fit this photo service"; fi
 
 j() { curl -s -m 120 -H 'Content-Type: application/json' "$@"; }
 j -d '{"email":"a@test.local","password":"test-only-1","name":"a"}' $A/auth/admin-sign-up >/dev/null
@@ -161,15 +167,13 @@ search() { # <what> <topic>  the first three must be of the topic
     [[ $(grep -c "^$2-" <<<"$got") -ge 3 ]] || bad "search $1 found: $(tr '\n' ' ' <<<"$got")"
     echo "ok: $1 -> $(tr '\n' ' ' <<<"$got")"
 }
-# How far each photo is from what was typed, as the photo service's database
-# says it: a search has no end of its own and returns every photo, so what
-# does not fit has to be told from the distance.
-far() { # <model>
-    local q v
-    for q in car dog beach flowers food people night document "a receipt" "red car" elephant airplane guitar snow wedding baby cat boat xqzt; do
-        v=$(sudo curl -s -m 60 -F "entries={\"clip\":{\"textual\":{\"modelName\":\"$1\"}}}" -F "text=$q" http://127.0.0.1:3003/predict | jq -r .clip)
-        echo "far $q: $(podman exec -i immich-postgres psql -At -U postgres immich <<<"select string_agg(n || ' ' || round(d::numeric, 3), ', ') from (select a.\"originalFileName\" n, s.embedding <=> '$v' d from smart_search s join asset a on a.id = s.\"assetId\" order by d limit 14) x")"
-    done
+# A search ends where photos no longer fit (ADR 0084): the photo service alone
+# returns all of them, whatever is typed.
+ends() { # <search> <at most>
+    local got
+    got=$(j "${fam[@]}" -d "{\"query\":\"$1\",\"size\":100}" $A/search/smart | jq -r '.assets | "\(.items | length) \(.nextPage)"')
+    [[ ${got% *} =~ ^[0-9]+$ && ${got% *} -le $2 && ${got#* } == null ]] || bad "search \"$1\" returns $got of $n photos"
+    echo "ok: search \"$1\" returns ${got% *} of $n photos"
 }
 whole() { # <model>
     say "$1"
@@ -183,14 +187,17 @@ whole() { # <model>
     search '{"query":"car","size":10}' car
     search '{"query":"dog","size":10}' dog
     search '{"query":"beach","size":10}' beach
-    far "$1"
+    ends car 10
+    ends dog 10
+    ends elephant 2
+    ends guitar 2
     local id
     id=$(j "${fam[@]}" -d '{"originalFileName":"car-000.jpg"}' $A/search/metadata | jq -r '.assets.items[0].id')
-    # The photo itself first; a street looks like a beach too, so the other
-    # cars need only be near the top.
+    # The photo itself first; a street by night or by the sea is like it too, so
+    # the other cars need only be among the ten. Never cut.
     local like
     like=$(j "${fam[@]}" -d "{\"queryAssetId\":\"$id\",\"size\":10}" $A/search/smart | jq -r '.assets.items[].originalFileName')
-    [[ $(head -1 <<<"$like") == car-000.* && $(head -5 <<<"$like" | grep -c '^car-') -ge 2 ]] ||
+    [[ $(head -1 <<<"$like") == car-000.* && $(wc -l <<<"$like") == 10 && $(grep -c '^car-' <<<"$like") -ge 3 ]] ||
         bad "similar photos: $(tr '\n' ' ' <<<"$like")"
     echo "ok: similar to car-000 -> $(tr '\n' ' ' <<<"$like")"
     echo "memory: $(systemctl show -p MemoryPeak --value alp-ml.service)"

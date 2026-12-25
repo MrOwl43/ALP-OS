@@ -3,11 +3,8 @@
 //! ("a photo of a dog"), which can make a one-word search less ambiguous:
 //! in some languages one word for "mountains" also means "lifted".
 //!
-//! Off unless `alp-ml serve --photo-prompt` is given; whether it helps is
-//! measured by `tools/ml/search-check.py` (ADR 0056). Only the text sent to
-//! the model changes; nothing is stored or written to a log.
-
-use crate::protocol::{Engine, EngineError};
+//! Every search goes through it ([`crate::search`]; measured, ADR 0084). Only
+//! the text sent to the model changes; nothing is stored or written to a log.
 
 /// Searches longer than this many words are left as they are.
 pub const MAX_WORDS: usize = 4;
@@ -45,25 +42,6 @@ pub fn wrap(text: &str) -> String {
     text.to_string()
 }
 
-/// An engine that wraps every search text with [`wrap`] first.
-pub struct Prompted<E>(pub E);
-
-impl<E: Engine> Engine for Prompted<E> {
-    fn image(
-        &mut self,
-        model: &str,
-        bytes: &[u8],
-    ) -> Result<(Vec<f32>, usize, usize), EngineError> {
-        self.0.image(model, bytes)
-    }
-    fn text(&mut self, model: &str, text: &str) -> Result<Vec<f32>, EngineError> {
-        self.0.text(model, &wrap(text))
-    }
-    fn unload_idle(&mut self) {
-        self.0.unload_idle();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,26 +64,5 @@ mod tests {
         assert_eq!(wrap("תמונה של חתול"), "תמונה של חתול");
         assert_eq!(wrap("Straße"), "Straße");
         assert_eq!(wrap("   "), "   ");
-    }
-
-    #[test]
-    fn the_engine_sees_the_caption() {
-        struct Echo(String);
-        impl Engine for Echo {
-            fn image(
-                &mut self,
-                _: &str,
-                _: &[u8],
-            ) -> Result<(Vec<f32>, usize, usize), EngineError> {
-                Ok((vec![], 0, 0))
-            }
-            fn text(&mut self, _: &str, t: &str) -> Result<Vec<f32>, EngineError> {
-                self.0 = t.to_string();
-                Ok(vec![1.0])
-            }
-        }
-        let mut p = Prompted(Echo(String::new()));
-        p.text("m", "שלג").unwrap();
-        assert_eq!(p.0.0, "תמונה של שלג");
     }
 }

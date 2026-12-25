@@ -4,7 +4,7 @@
 //! alp-ml serve [--listen ADDR] [--models DIR] [--runtime LIB] [--threads N]
 //!              [--idle-minutes N] [--model NAME | --rating N]
 //!              [--memory-bytes N]
-//!              [--card-models DIR] [--card-status FILE] [--photo-prompt]
+//!              [--card-models DIR] [--card-status FILE]
 //! alp-ml card-check --card-models DIR [--runtime LIB] [--models DIR]
 //!              [--threads N] [--rating N] [--memory-bytes N]
 //! alp-ml check [--models DIR] [--rating N]
@@ -45,8 +45,6 @@ struct Args {
     runtime: String,
     threads: usize,
     idle_minutes: u64,
-    /// Wrap short searches in "a photo of ..." (alp_ml::prompt).
-    photo_prompt: bool,
     rating: Option<u8>,
     model: Option<Spec>,
     memory: Option<u64>,
@@ -70,7 +68,6 @@ fn parse() -> Result<Args, String> {
         runtime: alp_faces::onnx::DEFAULT_RUNTIME.to_string(),
         threads: 2,
         idle_minutes: 10,
-        photo_prompt: false,
         rating: None,
         model: None,
         memory: None,
@@ -86,7 +83,6 @@ fn parse() -> Result<Args, String> {
             "--models" => a.models = PathBuf::from(val("--models")?),
             "--runtime" => a.runtime = val("--runtime")?,
             "--threads" => a.threads = val("--threads")?.parse().map_err(|_| "bad --threads")?,
-            "--photo-prompt" => a.photo_prompt = true,
             "--idle-minutes" => {
                 a.idle_minutes = val("--idle-minutes")?
                     .parse()
@@ -200,11 +196,7 @@ fn run(a: &Args) -> Result<(), String> {
             if let Some(dir) = &a.card_models {
                 use_card(&mut onnx, dir, a.card_status.as_deref());
             }
-            let e: server::Shared = if a.photo_prompt {
-                Arc::new(Mutex::new(alp_ml::prompt::Prompted(onnx)))
-            } else {
-                Arc::new(Mutex::new(onnx))
-            };
+            let e: server::Shared = Arc::new(Mutex::new(alp_ml::search::Search::new(onnx, spec)));
             let tidy = e.clone();
             std::thread::spawn(move || {
                 loop {

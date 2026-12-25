@@ -7,7 +7,7 @@ For every photo in <photos>/<topic>/*.jpg it asks for the picture's numbers;
 for every query in topics.txt (English and right-to-left) it asks for the text's
 numbers, ranks all photos by closeness and counts how many of the top 5 are
 from the right topic, once as typed and once wrapped in a caption ("a photo
-of ..." or --second-caption, as `alp-ml serve --photo-prompt` does). Prints one
+of ..." or --second-caption, as `alp-ml serve` does with every short search). Prints one
 line per query, the averages, and how long one photo took.
 
 Standard library only. Usage (alp-ml must already be serving):

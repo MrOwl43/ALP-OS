@@ -44,6 +44,7 @@ fn runs_stand_in_models_through_onnx_runtime() {
         immich_name: "fake",
         dir: "fake",
         side: 32,
+        fits: 0.03,
         dims: 8,
         vision: pin(&models, "vision.onnx"),
         text: pin(&models, "text.onnx"),
