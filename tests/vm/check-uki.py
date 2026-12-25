@@ -155,14 +155,17 @@ def older_macs(secs, entry_path, kernel_path, initrd_path):
         key, _, value = line.partition(" ")
         keys.setdefault(key, []).append(value.strip())
     words = " ".join(keys.get("options", [])).split()
+    # The one word of its own: which ESP this start came from.
+    esp = [w for w in words if w.startswith("alp.esp=")]
     results = [
         (eff.get(".linux") and open(kernel_path, "rb").read() == eff[".linux"],
          "kernel equals the UKI's .linux section"),
         (eff.get(".initrd") and open(initrd_path, "rb").read() == want_initrd,
          "initrd equals the UKI's .initrd section" + (" (after .ucode)" if ucode else "")),
         (keys.get("efi") == [MAC_KERNEL], f"entry starts {MAC_KERNEL} as an EFI program"),
-        (words == want_words + [f"initrd={MAC_INITRD}"] and len(want_words) > 0,
-         "options = the UKI's command line + initrd=" + MAC_INITRD),
+        (words == want_words + esp + [f"initrd={MAC_INITRD}"] and len(want_words) > 0,
+         "options = the UKI's command line + alp.esp= + initrd=" + MAC_INITRD),
+        (len(esp) == 1 and len(esp[0]) == 44, "options name the ESP they are on"),
         (any(w.startswith("roothash=") for w in words), "options carry the dm-verity roothash"),
         (not {"linux", "initrd", "sort-key"} & keys.keys(),
          "no linux/initrd/sort-key key (no LoadFile2 initrd; listed after the UKI)"),

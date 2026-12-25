@@ -101,6 +101,11 @@ pub struct HwReport {
     /// computer started from: the start stick is still in after the install
     /// (both carry the same root partitions). Remove it and restart.
     pub root_elsewhere: bool,
+    /// Several connected disks fit the disk that started equally well (two
+    /// copies of one stick, or a start that left no trace of its disk while
+    /// two disks hold the running system). `is_system_disk` is then a guess:
+    /// good enough to show, never to erase by.
+    pub start_unclear: bool,
     /// The whole disk behind the root filesystem, when found. Usually the
     /// disk that started; with `root_elsewhere` it is the other one, and it
     /// is just as busy: never offered for eject or format (0.2.87 report).
@@ -118,16 +123,30 @@ pub fn inspect(roots: &Roots) -> HwReport {
     // after an install with the stick still in, both have the same root
     // partitions and udev may take either, but the state partition (keys,
     // records) must come from the disk that started.
-    let started = boot_partuuid(&roots.sys).and_then(|u| {
+    let with_part = |u: &str| -> Vec<String> {
         disks
             .iter()
-            .find(|d| {
+            .filter(|d| {
                 d.partitions
                     .iter()
-                    .any(|p| p.partition_uuid.eq_ignore_ascii_case(&u))
+                    .any(|p| p.partition_uuid.eq_ignore_ascii_case(u))
             })
             .map(|d| d.id.0.clone())
-    });
+            .collect()
+    };
+    let fits = started_partuuid(roots).map_or_else(Vec::new, |u| with_part(&u));
+    // Of several, the one behind root: it is in use for certain.
+    let started = fits
+        .iter()
+        .find(|d| root_disk.as_ref() == Some(d))
+        .or(fits.first())
+        .cloned();
+    let start_unclear = match fits.len() {
+        0 => root_disk
+            .as_deref()
+            .is_some_and(|r| root_is_twice(&disks, r)),
+        n => n > 1,
+    };
     let root_elsewhere = matches!((&started, &root_disk), (Some(s), Some(r)) if s != r);
     if let Some(s) = &started {
         for d in &mut disks {
@@ -144,6 +163,7 @@ pub fn inspect(roots: &Roots) -> HwReport {
             .and_then(|v| v.parse().ok()),
         disks,
         root_elsewhere,
+        start_unclear,
         root_disk,
         nics: nics(&roots.sys),
         gpus: gpus(&roots.sys),
@@ -285,6 +305,45 @@ fn secure_boot(sys: &Path) -> Option<bool> {
     // efivarfs: 4 attribute bytes, then the value.
     let raw = fs::read(sys.join("firmware/efi/efivars").join(SECURE_BOOT_VAR)).ok()?;
     raw.get(4).map(|v| *v == 1)
+}
+
+/// GPT type of a root partition for x86-64 (Discoverable Partitions
+/// Specification), as `disk_rules` knows it too.
+const ROOT_TYPE: &str = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709";
+
+/// Another disk holds a root partition with the same partition UUID as one
+/// on `root`: the installer copies the running system with its UUIDs.
+fn root_is_twice(disks: &[DiskInfo], root: &str) -> bool {
+    let roots_of = |d: &DiskInfo| -> Vec<String> {
+        d.partitions
+            .iter()
+            .filter(|p| p.type_uuid.eq_ignore_ascii_case(ROOT_TYPE) && !p.partition_uuid.is_empty())
+            .map(|p| p.partition_uuid.to_ascii_lowercase())
+            .collect()
+    };
+    let Some(ours) = disks.iter().find(|d| d.id.0 == root).map(roots_of) else {
+        return false;
+    };
+    disks
+        .iter()
+        .filter(|d| d.id.0 != root)
+        .any(|d| roots_of(d).iter().any(|u| ours.contains(u)))
+}
+
+/// The EFI system partition the computer started from: what systemd-boot
+/// says, else the word `alp.esp=` on the command line. The start menu's
+/// "older Macs", "safe graphics" and "start errors" entries start the kernel
+/// without systemd-boot; the image build and the installer write that word
+/// for the disk the entry is on.
+fn started_partuuid(roots: &Roots) -> Option<String> {
+    boot_partuuid(&roots.sys).or_else(|| {
+        read(&roots.proc.join("cmdline"))?
+            .split_whitespace()
+            .filter_map(|w| w.strip_prefix("alp.esp="))
+            .next_back()
+            .filter(|u| u.len() == 36)
+            .map(str::to_ascii_lowercase)
+    })
 }
 
 /// `LoaderDevicePartUUID` in lower case, `None` without systemd-boot.
@@ -995,6 +1054,62 @@ mod tests {
         );
         let r = inspect(&t.roots(Some(253 << 8)));
         assert!(r.disks[1].is_system_disk && !r.root_elsewhere);
+    }
+
+    /// The start menu's "older Macs", "safe graphics" and "start errors"
+    /// entries leave no variable: their command line names the disk.
+    #[test]
+    fn a_start_without_the_variable_names_its_disk_on_the_command_line() {
+        let t = laptop();
+        let root = "0f1e2d3c-4b5a-4978-8695-000000000001";
+        let nv = "sys/devices/pci0/nvme/nvme0/nvme0n1";
+        for (n, dev, uuid, kind) in [
+            (1, "259:1", "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9", "esp"),
+            (2, "259:2", root, "root"),
+        ] {
+            t.file(&format!("{nv}/nvme0n1p{n}/partition"), format!("{n}\n"));
+            t.file(&format!("{nv}/nvme0n1p{n}/dev"), format!("{dev}\n"));
+            let kind = if kind == "root" { ROOT_TYPE } else { "x" };
+            t.file(
+                &format!("udev/b{dev}"),
+                format!("E:ID_PART_ENTRY_UUID={uuid}\nE:ID_PART_ENTRY_TYPE={kind}\n"),
+            );
+        }
+        let started = |r: &HwReport| -> Vec<String> {
+            r.disks
+                .iter()
+                .filter(|d| d.is_system_disk)
+                .map(|d| d.id.0.clone())
+                .collect()
+        };
+        // The word names the internal disk; root came from the stick.
+        t.file(
+            "proc/cmdline",
+            "quiet alp.esp=0F1E2D3C-4B5A-4978-8695-A4B3C2D1E0F9 initrd=x\n",
+        );
+        let r = inspect(&t.roots(Some(253 << 8)));
+        assert_eq!(started(&r), ["nvme0n1"]);
+        assert!(r.root_elsewhere && !r.start_unclear);
+        // No word, one disk with the running system: nothing to doubt.
+        t.file("proc/cmdline", "quiet\n");
+        let r = inspect(&t.roots(Some(253 << 8)));
+        assert_eq!(started(&r), ["sda"]);
+        assert!(!r.start_unclear);
+        // No word and the same system on both: a guess, and said so.
+        t.file(
+            "udev/b8:1",
+            format!("E:ID_PART_ENTRY_UUID={root}\nE:ID_PART_ENTRY_TYPE={ROOT_TYPE}\n"),
+        );
+        let r = inspect(&t.roots(Some(253 << 8)));
+        assert!(r.start_unclear);
+        // A broken word counts as none.
+        t.file("proc/cmdline", "alp.esp=1234\n");
+        assert!(inspect(&t.roots(Some(253 << 8))).start_unclear);
+        // Two copies of one stick: the one in use, and said to be a guess.
+        t.file("proc/cmdline", format!("alp.esp={root}\n"));
+        let r = inspect(&t.roots(Some(253 << 8)));
+        assert_eq!(started(&r), ["sda"]);
+        assert!(r.start_unclear && !r.root_elsewhere);
     }
 
     #[test]

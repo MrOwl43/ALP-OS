@@ -232,7 +232,8 @@ def main():
     )
     if len(raws) != 1:
         fail(f"expected one disk image in {outdir}, found {len(raws)}")
-    esp = f"{raws[0]}@@{om.esp_offset(raws[0])}"
+    offset, esp_uuid = om.esp_part(raws[0])
+    esp = f"{raws[0]}@@{offset}"
     have = om.mtools("mdir", "-b", "-i", esp, "::/EFI/systemd", capture=True).lower()
     if "systemd-bootx64.efi" not in have:
         fail("systemd-boot is not in EFI/systemd")
@@ -253,7 +254,8 @@ def main():
                 print(f"boot-menu: {name} {len(body)} {body[:60]!r}" if name in (".profile", ".cmdline")
                       else f"boot-menu: {name} {len(body)}")
             fail(f"the start file ({len(data)} bytes) has no {', '.join(sorted(missing))} entry")
-        menu = conf(cmd_default, extra)
+        menu = conf(om.started_from(cmd_default, esp_uuid),
+                    {k: om.started_from(v, esp_uuid) for k, v in extra.items()})
         check_art("".join(menu.values()))
         for name, text in menu.items():
             with open(os.path.join(tmp, name), "w") as f:

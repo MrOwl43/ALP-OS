@@ -62,9 +62,10 @@ image safe-graphics:nomodeset errors-only:loglevel=3
 build
 mkdir "$tmp/esp"
 mcopy -s -n -Q -i "$tmp/out/a.raw@@1048576" ::/ "$tmp/esp"
-python3 -I - "$tmp/esp" <<'PY'
+python3 -I - "$tmp/esp" "$(sfdisk --part-uuid "$tmp/out/a.raw" 1 | tr A-F a-f)" <<'PY'
 import os, re, struct, sys
-root = sys.argv[1]
+root, uuid = sys.argv[1:]
+assert len(uuid) == 36, uuid
 def there(p):
     p = os.path.join(root, *p.strip("\\").split("\\"))
     assert os.path.isfile(p), f"{p} is not on the boot partition"
@@ -91,9 +92,13 @@ for title, icon, loader, options, _ in entries:
     if loader.endswith("linux.efi"):
         there(options.split("initrd=")[1])
         assert options.count("roothash=abc") == 1
-want = {"ALP-OS": "", "ALP-OS (older Macs)": "console=tty0 roothash=abc splash initrd",
-        "ALP-OS (safe graphics)": "console=tty0 roothash=abc nomodeset initrd",
-        "ALP-OS (show start errors only)": "console=tty0 roothash=abc loglevel=3 initrd"}
+# These start without systemd-boot, so the command line says which disk it was.
+esp = f"alp.esp={uuid}"
+want = {"ALP-OS": "", "ALP-OS (older Macs)": f"console=tty0 roothash=abc splash {esp} initrd",
+        "ALP-OS (safe graphics)": f"console=tty0 roothash=abc nomodeset {esp} initrd",
+        "ALP-OS (show start errors only)": f"console=tty0 roothash=abc loglevel=3 {esp} initrd"}
+mac = open(there(r"\loader\entries\alp-os-older-macs.conf")).read()
+assert f"\noptions console=tty0 roothash=abc splash {esp} initrd=" in mac, mac
 for title, _, _, options, _ in entries:
     assert options.split("=\\")[0] == want[title], (title, options)
 # The menu's white stays up to the loading screen (ADR 0075); the two

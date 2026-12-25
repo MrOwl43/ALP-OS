@@ -56,12 +56,12 @@ fn limits() -> Result<Limits, String> {
     })
 }
 
-fn boot_disk() -> Option<String> {
-    alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system())
-        .disks
-        .into_iter()
-        .find(|d| d.is_system_disk)
-        .map(|d| d.id.0)
+/// The disk this computer started from, and whether another connected disk
+/// fits just as well.
+fn boot_disk() -> (Option<String>, bool) {
+    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+    let disk = r.disks.into_iter().find(|d| d.is_system_disk);
+    (disk.map(|d| d.id.0), r.start_unclear)
 }
 
 fn lsblk(r: &mut SystemRunner, args: &[&str]) -> Result<String, String> {
@@ -169,7 +169,7 @@ fn main() -> ExitCode {
         Ok(l) => l,
         Err(e) => return fail("ALP-INST-400", &e),
     };
-    let boot = boot_disk();
+    let (boot, boot_unclear) = boot_disk();
     // The disk with Windows or macOS that the person confirmed in the
     // delete wizard (0.3): read before the discovery, which uses it.
     // The loop below checks that it stood once, as an option of its own;
@@ -337,6 +337,14 @@ fn main() -> ExitCode {
             );
         }
     };
+    // An install erases a disk and copies from the one that started: never
+    // while it is a guess which one that is.
+    if boot_unclear && matches!(path, StartPath::InstallTo { .. }) {
+        return fail(
+            alp_installer::exec::CODE_UNCLEAR,
+            "two disks with the same ALP-OS are connected: leave only the one you start from connected",
+        );
+    }
     if path == StartPath::FirstStart
         && let Err(e) = archive_still_to_choose()
     {

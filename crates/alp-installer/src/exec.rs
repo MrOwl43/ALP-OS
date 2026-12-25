@@ -47,6 +47,9 @@ pub const CODE_PARTITION: &str = "ALP-INST-404";
 pub const CODE_COPY: &str = "ALP-INST-405";
 /// The start stick lacks what the install copies; nothing was erased.
 pub const CODE_STICK: &str = "ALP-INST-411";
+/// Two connected disks hold the running system and nothing says which one
+/// started; nothing was erased.
+pub const CODE_UNCLEAR: &str = "ALP-INST-412";
 /// How long to wait for an update action on the start stick (marking a
 /// start good, a check) to end; as long as marking a start good waits.
 const UPDATE_WAIT: std::time::Duration = std::time::Duration::from_secs(240);

@@ -22,7 +22,8 @@ It reads the one UKI on the image's ESP and writes, on the same ESP:
                                registers no LoadFile2 initrd for it (systemd
                                v257 src/boot/boot.c, initrd_prepare() and
                                initrd_register()); `options` is the default
-                               profile's command line plus `initrd=`.
+                               profile's command line plus `alp.esp=` (the partition
+                               UUID of this ESP) and `initrd=`.
 
 The entry has no sort-key, so systemd-boot lists it after the UKI entries
 (which get IMAGE_ID as sort key) and never picks it as the default.
@@ -48,8 +49,9 @@ def fail(msg):
     sys.exit(f"older-macs: {msg}")
 
 
-def esp_offset(image):
-    """Byte offset of the image's one ESP (GPT, 512 or 4096 byte sectors)."""
+def esp_part(image):
+    """(byte offset, partition UUID) of the image's one ESP (GPT, 512 or 4096
+    byte sectors)."""
     with open(image, "rb") as f:
         for ss in (512, 4096):
             f.seek(ss)
@@ -63,11 +65,21 @@ def esp_offset(image):
             for i in range(count):
                 e = table[i * size:(i + 1) * size]
                 if uuid.UUID(bytes_le=e[:16]) == ESP_TYPE:
-                    found.append(struct.unpack_from("<Q", e, 32)[0] * ss)
+                    found.append((struct.unpack_from("<Q", e, 32)[0] * ss,
+                                  str(uuid.UUID(bytes_le=e[16:32]))))
             if len(found) != 1:
                 fail(f"expected one ESP in {image}, found {len(found)}")
             return found[0]
     fail(f"{image} has no GPT")
+
+
+def started_from(cmdline, esp_uuid):
+    """The command line with the disk it starts from: a start that does not
+    go through systemd-boot (rEFInd's kernel entries) sets no
+    LoaderDevicePartUUID, and alp_hw::inspect then reads this word."""
+    if any(w.startswith("alp.esp=") for w in cmdline.split()):
+        fail("the start file's command line already has alp.esp=")
+    return f"{cmdline} alp.esp={esp_uuid}"
 
 
 def sections(data):
@@ -165,7 +177,8 @@ def main():
     if len(raws) != 1:
         fail(f"expected one disk image in {outdir}, found {len(raws)}")
     image = raws[0]
-    esp = f"{image}@@{esp_offset(image)}"
+    offset, esp_uuid = esp_part(image)
+    esp = f"{image}@@{offset}"
     ukis = [l.strip() for l in mtools("mdir", "-b", "-i", esp, "::/EFI/Linux", capture=True).splitlines()
             if l.strip().lower().endswith(".efi")]
     if len(ukis) != 1:
@@ -179,7 +192,7 @@ def main():
         files = {
             "linux.efi": kernel,
             "initrd": initrd,
-            "entry.conf": entry_text(cmdline).encode(),
+            "entry.conf": entry_text(started_from(cmdline, esp_uuid)).encode(),
         }
         for name, body in files.items():
             with open(os.path.join(tmp, name), "wb") as f:

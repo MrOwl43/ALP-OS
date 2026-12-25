@@ -151,6 +151,7 @@ mod tests {
                 disk(DiskTransport::Sata, !ssd, false),
             ],
             root_elsewhere: false,
+            start_unclear: false,
             root_disk: None,
             nics: vec![],
             gpus: vec![],
