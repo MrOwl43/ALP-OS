@@ -723,8 +723,9 @@ impl FilesUi {
                     b.append(&l);
                     match &r {
                         Row::Folder(n, ..) => {
-                            if let Some(words) = counts.borrow().get(n) {
-                                b.append(&style::text(words, &["dim-label"], true));
+                            let words = counts.borrow().get(n).cloned();
+                            if let Some(words) = words {
+                                b.append(&style::text(&words, &["dim-label"], true));
                             }
                         }
                         Row::File(x) if !x.tags.is_empty() => {

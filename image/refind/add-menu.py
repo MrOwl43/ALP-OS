@@ -246,7 +246,10 @@ def main():
         extra = profiles(data)
         missing = {"safe-graphics", "errors-only"} - set(extra)
         if missing:
-            fail(f"the start file has no {', '.join(sorted(missing))} entry")
+            for name, body in om.sections(data):
+                print(f"boot-menu: {name} {len(body)} {body[:60]!r}" if name in (".profile", ".cmdline")
+                      else f"boot-menu: {name} {len(body)}")
+            fail(f"the start file ({len(data)} bytes) has no {', '.join(sorted(missing))} entry")
         menu = conf(cmd_default, extra)
         check_art("".join(menu.values()))
         for name, text in menu.items():

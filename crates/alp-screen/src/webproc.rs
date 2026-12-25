@@ -312,7 +312,8 @@ pub fn main(kind: Kind, safe: bool) -> glib::ExitCode {
         .build();
     let once = Rc::new(RefCell::new(Some((url, session, rx))));
     app.connect_activate(move |app| {
-        if let Some((url, session, rx)) = once.borrow_mut().take() {
+        let first = once.borrow_mut().take();
+        if let Some((url, session, rx)) = first {
             build(app, kind, safe, &url, session.as_deref(), rx);
         }
     });
