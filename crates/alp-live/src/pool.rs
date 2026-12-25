@@ -2394,10 +2394,25 @@ pub fn reset_plan(
                 .into(),
         );
     }
-    let ours = |u: &str| rec.members.iter().any(|m| m.eq_ignore_ascii_case(u));
+    let mut members: Vec<(&String, String)> = rec
+        .members
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m, rec.name(i)))
+        .collect();
+    // A disk that is leaving is no member any more, but it still holds the
+    // photos until that is done.
+    let leaves = rec
+        .adding
+        .as_ref()
+        .filter(|a| a.step == AddStep::Leave)
+        .filter(|a| !members.iter().any(|(m, _)| m.eq_ignore_ascii_case(&a.part)));
+    if let Some(a) = leaves {
+        members.push((&a.part, a.name.clone()));
+    }
+    let ours = |u: &str| members.iter().any(|(m, _)| m.eq_ignore_ascii_case(u));
     let mut plan: Vec<MemberAt> = Vec::new();
-    for (i, member) in rec.members.iter().enumerate() {
-        let name = rec.name(i);
+    for (member, name) in members.iter().map(|(m, n)| (*m, n.clone())) {
         let found: Vec<&crate::archive::Part> = parts
             .iter()
             .filter(|p| !p.partuuid.is_empty() && p.partuuid.eq_ignore_ascii_case(member))
@@ -2946,6 +2961,29 @@ mod tests {
         assert!(matches!(&plan[0], MemberAt::Erase { disk, .. } if disk == "sdb"));
         assert_eq!(
             plan[1],
+            MemberAt::Missing {
+                name: "SanDisk (31 GB)".into()
+            }
+        );
+        // A disk on its way out still holds the photos.
+        let going = Record {
+            members: vec!["aa".into()],
+            names: vec!["WDC (500 GB)".into()],
+            adding: Some(Adding {
+                part: "bb".into(),
+                name: "SanDisk (31 GB)".into(),
+                step: AddStep::Leave,
+                missed: false,
+                replaces: None,
+                out: true,
+            }),
+            ..mirror()
+        };
+        let both = reset_plan(&going, &parts, &key, &none).unwrap();
+        assert!(matches!(&both[1], MemberAt::Erase { disk, .. } if disk == "sdc"));
+        let one = reset_plan(&going, &parts[..2], &key, &none).unwrap();
+        assert_eq!(
+            one[1],
             MemberAt::Missing {
                 name: "SanDisk (31 GB)".into()
             }

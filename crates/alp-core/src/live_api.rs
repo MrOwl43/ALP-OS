@@ -87,6 +87,8 @@ struct Job {
     moved: Instant,
     /// Set by `archive/cancel`; the job stops at its next check.
     cancel: Arc<AtomicBool>,
+    /// Goes on to its end: Stop is not offered.
+    whole: bool,
 }
 
 impl Job {
@@ -105,7 +107,14 @@ impl Job {
             started: Instant::now(),
             moved: Instant::now(),
             cancel: Arc::new(AtomicBool::new(false)),
+            whole: false,
         }
+    }
+
+    /// Stop does something at this point.
+    fn can_stop(&self) -> bool {
+        !self.whole
+            && (self.id == "archive.create" || (self.id == "disk.format" && self.step == "erasing"))
     }
 
     /// Still working (also while stopping after a cancel).
@@ -148,9 +157,7 @@ impl Job {
                "bytes_per_second": self.bytes_per_second, "seconds_left": self.seconds_left,
                "seconds_running": self.started.elapsed().as_secs(),
                "seconds_since_progress": self.moved.elapsed().as_secs(),
-               "can_cancel": self.state == "running"
-                   && (self.id == "archive.create"
-                       || (self.id == "disk.format" && self.step == "erasing")),
+               "can_cancel": self.state == "running" && self.can_stop(),
                "error": self.error.as_ref().map(fail_json)})
     }
 
@@ -427,6 +434,21 @@ const SYSTEM_PASSWORD_CHANGE: PasswordChange = PasswordChange {
     apply: apply_password_change,
 };
 
+/// `m`, or `None` when it is not free within `wait`.
+fn lock_within<T>(m: &Mutex<T>, wait: Duration) -> Option<std::sync::MutexGuard<'_, T>> {
+    let start = Instant::now();
+    loop {
+        match m.try_lock() {
+            Ok(g) => return Some(g),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if start.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+    }
+}
+
 /// Held by a password change and by a sign-in's key work (ADR 0054).
 static PASSWORD_CHANGE: Mutex<()> = Mutex::new(());
 
@@ -442,10 +464,11 @@ const CHANGE_POSITIONS_FOR: Duration = Duration::from_secs(30 * 60);
 fn apply_password_change(new: &str, current: Option<&str>) -> Result<(), Fail> {
     // One change at a time, never next to a sign-in's key work; a second
     // change waits for nobody: it is refused.
-    let _change = match PASSWORD_CHANGE.try_lock() {
-        Ok(g) => g,
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
+    // After a sign-in that work takes a few seconds, and somebody may go
+    // straight to this page: those are waited for.
+    let _change = match lock_within(&PASSWORD_CHANGE, Duration::from_secs(8)) {
+        Some(g) => g,
+        None => {
             return Err(Fail::new(
                 "password.change_busy",
                 "The password is being changed already. Please wait a moment.",
@@ -5949,12 +5972,14 @@ impl Live {
                 return Err(f);
             }
         }
-        let job = Job::start(
+        let mut job = Job::start(
             "archive.create",
             "preparing",
             "Preparing your disks…",
             Some(0),
         );
+        // `pool::create` never asks whether to stop.
+        job.whole = true;
         {
             let mut j = lock(&self.archive_job);
             if Job::running(&j) {
@@ -7024,11 +7049,7 @@ impl Live {
     fn archive_cancel(&self) -> Result<Response, Fail> {
         let mut g = lock(&self.archive_job);
         match g.as_mut() {
-            Some(j)
-                if j.state == "running"
-                    && (j.id == "archive.create"
-                        || (j.id == "disk.format" && j.step == "erasing")) =>
-            {
+            Some(j) if j.state == "running" && j.can_stop() => {
                 j.cancel.store(true, Ordering::Relaxed);
                 j.state = "cancelling";
                 j.message = "Stopping…".into();
@@ -7040,7 +7061,7 @@ impl Live {
             }
             Some(j) if j.state == "running" => Err(Fail::new(
                 "archive.busy",
-                if j.id == "disk.prepare" {
+                if j.id == "disk.prepare" || j.whole {
                     "Preparing a disk cannot be stopped; it takes about a minute."
                 } else if j.id == "disk.format" {
                     "Only the overwrite of a secure format can be stopped; this part takes about a minute."
@@ -7523,6 +7544,13 @@ impl Live {
             return Some(Fail::new(
                 "encrypt.running",
                 "ALPArchive is being encrypted. Shut down the system when it is done, or the next start goes on with it.",
+            ));
+        }
+        // Half a system on the new disk starts nothing.
+        if live_install::running() || live_target::active() {
+            return Some(Fail::new(
+                "install.busy",
+                "ALP-OS is being installed. Shut down the system when it is finished.",
             ));
         }
         // A version half written is only thrown away, but the person
@@ -9358,6 +9386,23 @@ mod rating_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stop_is_offered_only_where_it_stops_something() {
+        let mut j = Job::start("archive.create", "preparing", "", Some(0));
+        assert_eq!(j.json()["can_cancel"], true);
+        j.whole = true;
+        assert_eq!(j.json()["can_cancel"], false);
+    }
+
+    #[test]
+    fn a_lock_is_waited_for_but_not_for_ever() {
+        let m = Mutex::new(());
+        let held = lock(&m);
+        assert!(lock_within(&m, Duration::from_millis(250)).is_none());
+        drop(held);
+        assert!(lock_within(&m, Duration::ZERO).is_some());
+    }
+
     /// "Restart gallery" pressed while a slow look at the gallery is under
     /// way: that look is old and does not bring "didn't start" back.
     #[test]

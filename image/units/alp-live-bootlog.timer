@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The boot log (alp-live-bootlog.service): 40 s after the start, then every
-# minute while the computer runs (T29).
+# minute (T29). After a quarter of an hour the program itself writes only when
+# something failed, and once an hour: a stick wears out.
 [Unit]
 Description=ALP-OS Live: save the boot log on the stick every minute
 DefaultDependencies=no

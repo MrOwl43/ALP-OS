@@ -27,7 +27,9 @@ const HOSTS: [&str; 2] = ["127.0.0.1:8411", "localhost:8411"];
 const MAX_HEAD: usize = 16 << 10;
 /// Bytes read at once.
 const CHUNK: usize = 4096;
-pub const MAX_BODY: usize = 64 << 10;
+/// Room for a selection of files with 3000 left out (`alp_live::pick`), at
+/// up to 40 bytes each: at 64 KiB such a one was refused.
+pub const MAX_BODY: usize = 160 << 10;
 /// `frame-src`: only the gallery proxy (nginx on 8412, `immich.gallery_url`)
 /// and the Terminal (ttyd, feature `terminal`) on loopback, shown under
 /// the console's own top bar in the kiosk. Never the photo service's own

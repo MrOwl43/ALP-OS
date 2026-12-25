@@ -193,9 +193,29 @@ pub fn configured() -> Option<String> {
 }
 
 fn set_config(key: &str, value: toml::Value) -> Result<(), String> {
-    let mut t = config().unwrap_or_default();
-    t.insert(key.into(), value);
-    write_atomic(&config_path(), &t.to_string())
+    change_config(&config_path(), |t| {
+        t.insert(key.into(), value);
+    })
+}
+
+/// Changes the settings in `at`, one change at a time. Only a file that is
+/// not there counts as empty: one that cannot be read keeps what it says, or
+/// one failed read would leave the new line alone in it, and the next start
+/// would not find its index.
+fn change_config(at: &Path, change: impl FnOnce(&mut toml::Table)) -> Result<(), String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut t: toml::Table = match fs::read_to_string(at) {
+        Ok(s) => s
+            .parse()
+            .map_err(|_| format!("{}: not readable; it was not changed", at.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+        Err(e) => return Err(format!("{}: {e}; it was not changed", at.display())),
+    };
+    change(&mut t);
+    write_atomic(at, &t.to_string())
 }
 
 /// Protection levels (ADR 0016), kept in the plain config: `none` (no
@@ -360,16 +380,12 @@ pub fn encrypt_step() -> Option<String> {
 }
 
 pub fn set_encrypt_step(step: Option<&str>) -> Result<(), String> {
-    let mut t = config().unwrap_or_default();
-    match step {
-        Some(s) => {
-            t.insert("encrypt".into(), s.into());
-        }
-        None => {
-            t.remove("encrypt");
-        }
-    }
-    write_atomic(&config_path(), &t.to_string())
+    change_config(&config_path(), |t| {
+        match step {
+            Some(s) => t.insert("encrypt".into(), s.into()),
+            None => t.remove("encrypt"),
+        };
+    })
 }
 
 /// Encrypt later is running in this process (ADR 0018): unlock, the TPM
@@ -534,10 +550,10 @@ pub fn encrypt_in_place(password: &str, say: &mut dyn FnMut(&str)) -> Result<(),
     }
     run("btrfs", &["filesystem", "resize", "max", MNT])?;
     // The encrypted level from now on: the plain level's secrets go.
-    let mut t = config().unwrap_or_default();
-    t.remove("protection");
-    t.insert("tpm".into(), false.into());
-    write_atomic(&config_path(), &t.to_string())?;
+    change_config(&config_path(), |t| {
+        t.remove("protection");
+        t.insert("tpm".into(), false.into());
+    })?;
     clear_plain_cache();
     let _ = fs::remove_file(console_hash_path());
     let _ = fs::remove_file(phone_password_path());
@@ -2090,6 +2106,32 @@ pub fn cli(args: &[&str]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{UnlockStep, marked_esp, take_opening, unlock_steps};
+
+    #[test]
+    fn settings_that_cannot_be_read_are_not_replaced() {
+        let d = std::env::temp_dir().join(format!("alp-indexconf-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let at = d.join("index.toml");
+        let put = |k: &'static str| {
+            change_config(&at, move |t| {
+                t.insert(k.into(), "x".into());
+            })
+        };
+        let _ = fs::remove_file(&at);
+        put("partuuid").unwrap();
+        put("level").unwrap();
+        let text = fs::read_to_string(&at).unwrap();
+        assert!(
+            text.contains("partuuid") && text.contains("level"),
+            "{text}"
+        );
+        for bad in [&b"partuuid = \"a"[..], &b"\xff\xfe"[..]] {
+            fs::write(&at, bad).unwrap();
+            assert!(put("encrypt").is_err());
+            assert_eq!(fs::read(&at).unwrap(), bad);
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn little_unwritten_data_may_wait_for_the_index_only() {

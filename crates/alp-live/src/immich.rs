@@ -2728,12 +2728,9 @@ pub fn show_imports() -> Result<(), Fail> {
     };
     let auth = api_key_header(&k);
     let owner = family_id(&k)?.ok_or_else(|| failed("the gallery is not set up yet"))?;
-    let list = call("GET", "/libraries", &auth, None)?;
-    let found = list
-        .json()
-        .and_then(|v| imports_library(&v, &owner))
-        .filter(|_| list.status == 200);
-    let id = match found {
+    // An error here is not "there is none": a second library over the same
+    // folders shows every imported photo twice.
+    let id = match imports_library_id()? {
         Some(id) => id,
         None => {
             let r = call(

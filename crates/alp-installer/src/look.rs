@@ -15,6 +15,7 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use alp_hw::inspect::blockdev::{Look, Partition};
 
@@ -41,8 +42,10 @@ pub fn look(r: &mut dyn Runner, p: &Partition) -> Option<Look> {
 }
 
 /// The lock every installer run holds while it cleans up and looks, so
-/// one run never unmounts another's look (review of ADR 0064). Blocks
-/// until it is free; `None` if it cannot be taken (then do not look).
+/// one run never unmounts another's look (review of ADR 0064). Waits for
+/// [`LOCK_WAIT`] at most; `None` if it cannot be taken (then do not look):
+/// a run that hangs in a dying disk keeps it, and every later list of the
+/// disks waited for ever.
 pub fn lock() -> Option<fs::File> {
     let f = fs::OpenOptions::new()
         .create(true)
@@ -50,8 +53,22 @@ pub fn lock() -> Option<fs::File> {
         .write(true)
         .open(format!("{LOOK_DIR}.lock"))
         .ok()?;
-    f.lock().ok()?;
-    Some(f)
+    locked(f, LOCK_WAIT)
+}
+
+const LOCK_WAIT: Duration = Duration::from_secs(60);
+
+fn locked(f: fs::File, wait: Duration) -> Option<fs::File> {
+    let start = Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Some(f),
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Unmounts what an earlier, interrupted look left behind (run once per
@@ -319,6 +336,17 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_look_that_hangs_does_not_keep_the_next_one_for_ever() {
+        let at = std::env::temp_dir().join(format!("alp-looklock-{}", std::process::id()));
+        let open = || fs::File::create(&at).unwrap();
+        let first = locked(open(), Duration::ZERO).unwrap();
+        assert!(locked(open(), Duration::from_millis(300)).is_none());
+        drop(first);
+        assert!(locked(open(), Duration::ZERO).is_some());
+        fs::remove_file(&at).unwrap();
     }
 
     #[test]

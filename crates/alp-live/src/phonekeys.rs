@@ -47,7 +47,7 @@ const MADE: [&str; 4] = ["server.crt", "server.key", "identity.json", "tunnel.js
 const MAX: usize = 1 << 20;
 
 /// What the caller still has to set.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Back {
     /// The relay, when remote access was on.
     pub remote: Option<String>,
@@ -124,7 +124,10 @@ fn take_back_in(dir: &Path, kept: &Value) -> Result<Option<Back>, String> {
         remote: relay.filter(|_| kept["remote"] == true),
     };
     // Cut after the last file and before this was noted.
-    if read(dir, "kid.key").is_some_and(|k| k.as_str() == texts["kid.key"]) {
+    // The list of phones comes last, so a cut before it leaves it out.
+    if read(dir, "kid.key").is_some_and(|k| k.as_str() == texts["kid.key"])
+        && (dir.join(DEVICES).is_file() || !texts.contains_key(DEVICES))
+    {
         return Ok(Some(back));
     }
     if pairing::devices_in(dir).iter().any(|d| !d.revoked) {
@@ -326,8 +329,13 @@ mod tests {
         }
         // Again, cut before it was noted: the same answer, nothing changes.
         b.put("server.crt", "made anew");
-        assert_eq!(take_back_in(&b.0, &a.kept()), Ok(Some(back)));
+        assert_eq!(take_back_in(&b.0, &a.kept()), Ok(Some(back.clone())));
         assert_eq!(b.text("server.crt").unwrap(), "made anew");
+        // Cut after the keys and before the list of phones, which is last.
+        let list = fs::read(b.0.join(DEVICES)).unwrap();
+        fs::remove_file(b.0.join(DEVICES)).unwrap();
+        assert_eq!(take_back_in(&b.0, &a.kept()), Ok(Some(back)));
+        assert_eq!(fs::read(b.0.join(DEVICES)).unwrap(), list);
         // On a system without any keys yet.
         let c = Dir::new("c");
         assert!(kept_in(&c.0, false).is_none());

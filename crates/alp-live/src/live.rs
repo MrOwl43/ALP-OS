@@ -313,7 +313,14 @@ pub fn screen() -> i32 {
             let _ = std::io::stdout().flush();
             last = net;
         }
-        if let Ok(line) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        let line = rx.recv_timeout(std::time::Duration::from_secs(2));
+        if line == Err(std::sync::mpsc::RecvTimeoutError::Disconnected) {
+            // The keyboard's line ended: this would go round without a
+            // pause, and no key would do anything. The unit starts it again.
+            eprintln!("ALP-OS: the text screen has no keyboard any more; it starts again");
+            return 1;
+        }
+        if let Ok(line) = line {
             match line.trim() {
                 "w" | "W" if crate::wifi::device().is_some() => {
                     crate::wifi::setup(&mut || rx.recv().unwrap_or_default())
@@ -933,7 +940,9 @@ fn without_descriptions(log: &str) -> String {
 /// without query strings, and lines about the Secret folder are left out
 /// ([`for_others`]).
 pub fn boot_log_text(now: &str) -> String {
-    let mut t = format!("ALPArchive boot log, {now} (updated every minute)\n\n== Version ==\n");
+    let mut t = format!(
+        "ALPArchive boot log, {now} (updated every minute at first, then every hour and when a program fails)\n\n== Version ==\n"
+    );
     t += &fs::read_to_string("/usr/lib/alp/build").unwrap_or_else(|_| "(unknown)\n".into());
     t += "\n== Up for ==\n";
     t += &fs::read_to_string("/proc/uptime").unwrap_or_default();
@@ -1078,6 +1087,29 @@ pub fn term_logs_clear() {
     let _ = fs::remove_dir_all(TERM_LOGS_DIR);
 }
 
+/// What had failed when the boot log was last saved (in RAM).
+const BOOT_LOG_SAVED: &str = "/run/alp/bootlog.saved";
+
+/// Which units failed, and how often each of ours started again.
+fn failures() -> String {
+    let failed = names_only(&out_bounded(
+        10,
+        "systemctl",
+        &["--failed", "--no-pager", "--plain", "--no-legend"],
+    ));
+    let mut args = vec!["show", "-p", "NRestarts"];
+    args.extend(BOOT_UNITS);
+    failed + &out_bounded(10, "systemctl", &args)
+}
+
+/// Is it time to write the boot log to the stick? Its timer asks every
+/// minute. A start that hangs needs every minute; after a quarter of an hour
+/// it is written when something new failed (`same` false) and once an hour:
+/// a USB stick does not take 1440 writes a day for years.
+fn boot_log_due(up: Option<u64>, saved: Option<u64>, same: bool) -> bool {
+    up.is_none_or(|u| u < 15 * 60) || !same || saved.is_none_or(|s| s >= 59 * 60)
+}
+
 /// `alpctl live bootlog`: write the boot log to the ALP-REPORT drive. The
 /// first write of a new boot moves the earlier logs one place older
 /// (`boot-log-previous.txt`, then `boot-log-2.txt` to `-4.txt`), so a start
@@ -1085,7 +1117,23 @@ pub fn term_logs_clear() {
 /// opens there). The first write comes early (alp-live-bootlog-early, T44),
 /// so even a start that hangs before the timer leaves its own log.
 pub fn boot_log() -> i32 {
-    match save_boot_log() {
+    let state = failures();
+    let up = fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|u| u.split('.').next()?.parse::<u64>().ok());
+    let saved = fs::metadata(BOOT_LOG_SAVED)
+        .and_then(|m| m.modified())
+        .ok()
+        .map(|t| t.elapsed().unwrap_or_default().as_secs());
+    let same = fs::read_to_string(BOOT_LOG_SAVED).is_ok_and(|s| s == state);
+    if !boot_log_due(up, saved, same) {
+        return 0;
+    }
+    let done = save_boot_log();
+    if done.is_ok() {
+        let _ = fs::write(BOOT_LOG_SAVED, state);
+    }
+    match done {
         Ok(()) => 0,
         // An installed system or another stick: nothing to do, not a failure.
         Err(e) if e == NO_REPORT_DRIVE => {
@@ -1143,6 +1191,8 @@ fn read_log(path: &Path) -> Result<String, String> {
 /// Writes this start's log to the report drive now.
 pub fn save_boot_log() -> Result<(), String> {
     let r = inspect::inspect(&inspect::Roots::system());
+    // Asked first: the text takes seconds to gather.
+    report_part_in(&r).ok_or(NO_REPORT_DRIVE)?;
     let now = now_utc();
     let text = boot_log_text(&now).replace('\n', "\r\n");
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
@@ -1163,6 +1213,17 @@ pub fn save_boot_log() -> Result<(), String> {
 
 #[cfg(test)]
 mod boot_log_tests {
+    #[test]
+    fn the_stick_is_not_written_every_minute_for_ever() {
+        let due = super::boot_log_due;
+        assert!(due(Some(40), None, false));
+        assert!(due(Some(800), Some(60), true));
+        assert!(!due(Some(5000), Some(60), true));
+        assert!(due(Some(5000), Some(60), false));
+        assert!(due(Some(5000), Some(3590), true));
+        assert!(due(None, Some(60), true));
+    }
+
     #[test]
     fn an_earlier_log_is_read_without_the_secret_folder() {
         let d = std::env::temp_dir().join(format!("alp-syslog-{}", std::process::id()));

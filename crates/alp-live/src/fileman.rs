@@ -127,6 +127,10 @@ fn archive_disks(parts: &[Part]) -> Vec<String> {
 
 /// Everything the page lists now. Nothing is mounted for it.
 pub fn list() -> Vec<Place> {
+    list_with(&archive::partitions())
+}
+
+fn list_with(parts: &[Part]) -> Vec<Place> {
     let mut out = Vec::new();
     if let Some((_, size)) = live::report_part() {
         out.push(Place {
@@ -150,8 +154,7 @@ pub fn list() -> Vec<Place> {
             look_only: Some("archive"),
         });
     }
-    let parts = archive::partitions();
-    out.extend(places_of(&parts, &archive_disks(&parts)));
+    out.extend(places_of(parts, &archive_disks(parts)));
     out
 }
 
@@ -643,12 +646,13 @@ impl Opened {
     /// Disks that were pulled out go, new ones come. True: the disk that was
     /// changed is gone.
     pub fn refresh(&mut self) -> bool {
-        let list = list();
-        // Fail closed as `partitions`: nothing found is not "all gone".
+        // Fail closed as `partitions`: nothing found is not "all gone". One
+        // look for both: two could differ, and all disks went.
         let parts = archive::partitions();
         if parts.is_empty() && self.disks.iter().any(|d| !fixed(&d.id) && still_there(d)) {
             return false;
         }
+        let list = list_with(&parts);
         let mut lost = false;
         let (stay, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.disks)
             .into_iter()

@@ -739,9 +739,23 @@ fn kept_count() -> Option<u64> {
 }
 
 /// Is a new backup due: the gallery holds something, and not what it held
-/// at the last backup?
-pub fn backup_due(now: u64, kept: Option<u64>) -> bool {
-    now > 0 && kept != Some(now)
+/// at the last backup? Albums, names and favourites change no number, so
+/// also once a day: a computer that is off at night never makes the photo
+/// service's own backup of 02:00.
+pub fn backup_due(now: u64, kept: Option<u64>, age: Option<Duration>) -> bool {
+    now > 0 && (kept != Some(now) || age.is_none_or(|a| a > BACKUP_AGE))
+}
+
+/// Older than this the newest backup is made anew.
+const BACKUP_AGE: Duration = Duration::from_secs(25 * 3600);
+
+/// How old the newest backup in `dir` is; `None`: there is none. A date in
+/// the future (the clock was wrong) counts as new.
+fn backup_age(dir: &Path) -> Option<Duration> {
+    let at = fs::metadata(dir.join(newest_backup(dir)?))
+        .and_then(|m| m.modified())
+        .ok()?;
+    Some(at.elapsed().unwrap_or_default())
 }
 
 /// How long to wait after a backup that took `took`: at least
@@ -896,7 +910,7 @@ pub fn backup_tick() {
     let Some(n) = count(&auth) else { return };
     let still = asked().seen.replace(n) == Some(n);
     if still
-        && backup_due(n, kept_count())
+        && backup_due(n, kept_count(), backup_age(&backups_dir()))
         && let Some(ask) = ask_backup(&auth, n)
     {
         eprintln!("alpd: gallery: backup of the gallery's database asked for");
@@ -915,7 +929,8 @@ pub fn backup_now(wait: Duration) -> bool {
     let Some(key) = kept_key() else { return true };
     let auth = immich::api_key_header(&key);
     let Some(n) = count(&auth) else { return true };
-    if !backup_due(n, kept_count()) {
+    // Turning off waits only for what is new, not for the daily one.
+    if !backup_due(n, kept_count(), Some(Duration::ZERO)) {
         return true;
     }
     // One that is already running for this same gallery is waited for.
@@ -1189,10 +1204,14 @@ mod tests {
 
     #[test]
     fn a_backup_is_due_only_after_the_gallery_changed() {
-        assert!(!backup_due(0, None));
-        assert!(backup_due(5, None));
-        assert!(backup_due(5, Some(4)));
-        assert!(!backup_due(5, Some(5)));
+        assert!(!backup_due(0, None, Some(Duration::ZERO)));
+        assert!(backup_due(5, None, Some(Duration::ZERO)));
+        assert!(backup_due(5, Some(4), Some(Duration::ZERO)));
+        assert!(!backup_due(5, Some(5), Some(Duration::ZERO)));
+        // Nothing counted, but the backup is of yesterday, or gone.
+        assert!(backup_due(5, Some(5), Some(Duration::from_secs(26 * 3600))));
+        assert!(backup_due(5, Some(5), None));
+        assert!(!backup_due(0, Some(0), None));
     }
 
     #[test]
@@ -1321,17 +1340,20 @@ mod tests {
 
         // --------------------------------------------------------------------
         // backup_due
-        assert!(!super::backup_due(0, None), "now 0 should be false");
         assert!(
-            super::backup_due(5, None),
+            !super::backup_due(0, None, Some(Duration::ZERO)),
+            "now 0 should be false"
+        );
+        assert!(
+            super::backup_due(5, None, Some(Duration::ZERO)),
             "now >0 and kept None should be true"
         );
         assert!(
-            super::backup_due(10, Some(5)),
+            super::backup_due(10, Some(5), Some(Duration::ZERO)),
             "kept different from now should be true"
         );
         assert!(
-            !super::backup_due(7, Some(7)),
+            !super::backup_due(7, Some(7), Some(Duration::ZERO)),
             "kept equal to now should be false"
         );
 

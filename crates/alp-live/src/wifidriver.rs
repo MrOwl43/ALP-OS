@@ -262,6 +262,9 @@ pub fn install(pci_id: &str, say: &dyn Fn(&str)) -> Result<(), Fail> {
                 &work.join(src.member).to_string_lossy(),
             ],
         )?;
+        // The files are on the disk before the mark says that they are: after
+        // a power cut an empty one counted as installed.
+        run("sync", &["-f", &dir.to_string_lossy()])?;
         fs::write(wifidrivers::marker(&dir, k.plan), "").map_err(|e| {
             fail(
                 "driver.failed",
