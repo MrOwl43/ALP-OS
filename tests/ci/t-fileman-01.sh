@@ -32,7 +32,7 @@ RUN rm -f /etc/apt/sources.list.d/* && echo "deb [check-valid-until=no] http://s
 RUN echo 'Acquire::Retries "8";' >/etc/apt/apt.conf.d/9retry && apt-get update -q
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --allow-downgrades \
     systemd systemd-sysv dbus nautilus cage wtype grim fonts-noto-core adwaita-icon-theme librsvg2-common \
-    openssl python3 dosfstools exfatprogs ntfs-3g e2fsprogs procps
+    openssl python3 cryptsetup-bin btrfs-progs dosfstools exfatprogs ntfs-3g e2fsprogs procps
 COPY fileman /fileman
 RUN /fileman/trim.sh
 COPY usr/bin/alpd /usr/bin/alpd
