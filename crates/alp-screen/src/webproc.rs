@@ -153,6 +153,8 @@ pub fn start(
         return None;
     }
     let on_go = Rc::new(on_go);
+    // Looks since its last word, and whether there was one.
+    let silent = Rc::new(Cell::new((0u32, false)));
     let (stopped, gone, touched, left) = (
         Rc::new(Cell::new(false)),
         Rc::new(Cell::new(false)),
@@ -164,6 +166,7 @@ pub fn start(
         read_signs(
             out,
             touched.clone(),
+            silent.clone(),
             Rc::new(move |to| {
                 l.set(true);
                 if !st.get() {
@@ -201,6 +204,26 @@ pub fn start(
             }
         });
     }
+    {
+        let (p, g) = (proc.downgrade(), gone.clone());
+        glib::timeout_add_seconds_local(1, move || {
+            let Some(p) = p.upgrade().filter(|_| !g.get()) else {
+                return glib::ControlFlow::Break;
+            };
+            let (n, spoke) = silent.get();
+            silent.set((n + 1, spoke));
+            if webview::frozen(n + 1, spoke) {
+                eprintln!(
+                    "alp-screen: the {} window does not move any more; it is ended",
+                    kind.arg()
+                );
+                // Its end is told as any other that was not asked for.
+                p.force_exit();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
     Some(WebChild {
         proc,
         stopped,
@@ -211,8 +234,13 @@ pub fn start(
 
 /// Reads what the web window says on its stdout: "touch" (used), "home"
 /// (Home pressed), "secret" (Secret folder pressed) or "upload" (Upload
-/// pressed); it hides or exits after those.
-fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, go: Rc<dyn Fn(Ended)>) {
+/// pressed); it hides or exits after those. "alive" is only that.
+fn read_signs(
+    s: gio::InputStream,
+    touched: Rc<Cell<bool>>,
+    silent: Rc<Cell<(u32, bool)>>,
+    go: Rc<dyn Fn(Ended)>,
+) {
     let s2 = s.clone();
     s.read_bytes_async(
         256,
@@ -232,8 +260,11 @@ fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, go: Rc<dyn Fn(Ended)
             {
                 f(dark);
             }
-            touched.set(true);
-            read_signs(s2, touched, go);
+            silent.set((0, true));
+            if webview::used(&text) {
+                touched.set(true);
+            }
+            read_signs(s2, touched, silent, go);
         },
     );
 }
@@ -245,7 +276,17 @@ fn read_signs(s: gio::InputStream, touched: Rc<Cell<bool>>, go: Rc<dyn Fn(Ended)
 /// acceleration and no WebGL.
 pub fn locked_view(safe: bool) -> (WebView, NetworkSession) {
     let session = NetworkSession::new_ephemeral();
+    let mut memory = webkit6::MemoryPressureSettings::new();
+    memory.set_memory_limit(webview::page_limit_mib(
+        &std::fs::read_to_string("/proc/meminfo").unwrap_or_default(),
+    ));
+    // Off unless it is set: at the limit itself the page ends.
+    memory.set_kill_threshold(1.0);
+    let context = webkit6::WebContext::builder()
+        .memory_pressure_settings(&memory)
+        .build();
     let view = WebView::builder()
+        .web_context(&context)
         .user_content_manager(&webkit6::UserContentManager::new())
         .network_session(&session)
         .vexpand(true)
@@ -431,11 +472,44 @@ fn build(
         glib::Propagation::Proceed
     });
     win.add_controller(watch);
+    let page = gallery.clone();
     // The gallery's state lives as long as the window.
     let bar_alive = full.clone();
     win.connect_close_request(move |_| {
         let _ = (&gallery, &bar_alive);
         glib::Propagation::Proceed
+    });
+    // The keys of the main screen: this window has them while it is in
+    // front, and they did nothing here (owner report 0.3.5).
+    let keys = gtk4::EventControllerKey::new();
+    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |_, k, code, mods| {
+        use gtk4::gdk::ModifierType as M;
+        let held = |m: M| mods.contains(m);
+        let other = mods.intersects(M::SUPER_MASK | M::HYPER_MASK | M::META_MASK);
+        let (ctrl, alt) = (held(M::CONTROL_MASK), held(M::ALT_MASK));
+        if crate::refresh::keys(k.to_lower().to_unicode(), ctrl, alt, other) {
+            if let Some(g) = &page {
+                g.refresh();
+            }
+            return glib::Propagation::Stop;
+        }
+        if alp_screen::set::maintenance_login_keys(k.name().as_deref(), code, ctrl, alt, other) {
+            std::thread::spawn(|| {
+                let c = Client::default();
+                if let Err(e) = c.post("live/console/tty2", &serde_json::json!({})) {
+                    eprintln!("alp-screen --web: the maintenance login (tty2): {}", e.key);
+                }
+            });
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    win.add_controller(keys);
+    say(webview::ALIVE);
+    glib::timeout_add_seconds_local(webview::BEAT_SECS, || {
+        say(webview::ALIVE);
+        glib::ControlFlow::Continue
     });
     win.fullscreen();
     crate::display::screenoff::guard(&win);

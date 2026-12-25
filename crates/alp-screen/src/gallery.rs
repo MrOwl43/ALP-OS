@@ -32,6 +32,12 @@ const COOKIE: &str = "alp_console";
 
 /// Seconds between automatic tries while the photo service is starting.
 const RETRY_SECS: u32 = 5;
+/// So often a page whose parts do not load is tried again by itself; then
+/// only when the person asks.
+const BROKEN_TRIES: u32 = 24;
+/// How long a page may hang (WebKit's own word for it comes after 3 s)
+/// before our page shows.
+const HANG_SECS: u32 = 12;
 
 /// What the fail page needs inside the web view's callbacks.
 #[derive(Clone)]
@@ -131,11 +137,24 @@ impl GalleryUi {
         ui
     }
 
+    /// Ctrl+Alt+R: the page begins anew, also one that hangs.
+    pub fn refresh(&self) {
+        let view = self.view.borrow().clone();
+        if let Some(v) = view {
+            // The signal for it says that it was asked for.
+            v.terminate_web_process();
+        }
+        self.again();
+    }
+
     /// Loads the page again in the same view.
     fn again(&self) {
         self.opening.set(self.opening.get().wrapping_add(1));
         let (view, url) = (self.view.borrow().clone(), self.last.borrow().clone());
         if let (Some(v), Some(u)) = (view, url) {
+            if !v.is_web_process_responsive() {
+                v.terminate_web_process();
+            }
             self.fail.set_visible(false);
             self.holder.set_visible(true);
             v.load_uri(&u);
@@ -176,7 +195,7 @@ impl GalleryUi {
 
     /// Opens `url` (already checked) with the console session `token`.
     /// Once per window. `on_word`: what the page's own script says
-    /// (`gallery.js`, one word).
+    /// (`gallery.js`, one word); "broken" is ours.
     pub fn open(&self, url: &str, token: Option<&str>, on_word: impl Fn(&str) + 'static) {
         if self.view.borrow().is_some() || !gallery::allowed(url) {
             return;
@@ -188,14 +207,6 @@ impl GalleryUi {
         // lets the gallery in without one, so the page loads without the
         // cookie (0.2.85 field report: Photos stayed blank).
         let (view, session) = crate::webproc::locked_view(self.safe);
-        if let Some(m) = view.user_content_manager() {
-            m.register_script_message_handler("alp", None);
-            m.connect_script_message_received(Some("alp"), move |_, v| {
-                if v.is_string() {
-                    on_word(&v.to_str());
-                }
-            });
-        }
         let f = Fail {
             holder: self.holder.clone(),
             fail: self.fail.clone(),
@@ -206,6 +217,30 @@ impl GalleryUi {
             texts: self.texts.clone(),
             opening: self.opening.clone(),
         };
+        if let Some(m) = view.user_content_manager() {
+            m.register_script_message_handler("alp", None);
+            let (f, broken) = (f.clone(), Cell::new(0));
+            m.connect_script_message_received(Some("alp"), move |_, v| {
+                if !v.is_string() {
+                    return;
+                }
+                let word = v.to_str();
+                if word != "broken" {
+                    return on_word(&word);
+                }
+                // A part of the page did not load: nearly always the photo
+                // service was not there for a moment (field report 0.3.5).
+                broken.set(broken.get() + 1);
+                eprintln!("alp-screen --web gallery: a part of the page did not load");
+                let again = broken.get() <= BROKEN_TRIES;
+                let key = if again {
+                    "gallery.wait.starting"
+                } else {
+                    "gallery.stopped"
+                };
+                Self::show_fail(&f, key, again);
+            });
+        }
         {
             let f = f.clone();
             view.connect_load_failed(move |_, _, _, e| {
@@ -226,8 +261,36 @@ impl GalleryUi {
             // with Try again, never a blank or frozen view.
             let f = f.clone();
             view.connect_web_process_terminated(move |_, why| {
+                if why == webkit6::WebProcessTerminationReason::TerminatedByApi {
+                    // By us: it is loaded again at once.
+                    return;
+                }
                 eprintln!("alp-screen --web gallery: the web process ended ({why:?})");
                 Self::show_fail(&f, "gallery.stopped", false);
+            });
+        }
+        {
+            // It hangs, and with it the drawing of this whole window: after
+            // a while it is ended and our page with Try again shows. It is
+            // loaded again only when the person asks (owner, 2026-12-24).
+            let f = f.clone();
+            view.connect_is_web_process_responsive_notify(move |v| {
+                if v.is_web_process_responsive() {
+                    return;
+                }
+                let (f, v) = (f.clone(), v.downgrade());
+                gtk4::glib::timeout_add_seconds_local_once(HANG_SECS, move || {
+                    if let Some(v) = v.upgrade()
+                        && !v.is_web_process_responsive()
+                        && !f.fail.get_visible()
+                    {
+                        eprintln!(
+                            "alp-screen --web gallery: the page does not answer; it is ended"
+                        );
+                        v.terminate_web_process();
+                        Self::show_fail(&f, "gallery.stopped", false);
+                    }
+                });
             });
         }
         view.connect_decide_policy(move |_, decision, kind| {

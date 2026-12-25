@@ -7,7 +7,13 @@
 # the unit, so the unit's own MemoryMax= would not reach them (T-SCREEN-02,
 # 2026-12-01). logind makes the scope with OOMPolicy=continue: a web
 # process killed for memory ends only its window. Never fails (ExecStart=- and exit 0).
-max=1536M
+# 35 % of the memory, at least 1536 MB and at most 4096 MB: the gallery's
+# page has its own limit below it (webview.rs, page_limit_mib).
+total=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)
+max=$((${total:-0} * 35 / 100))
+[ "$max" -ge 1536 ] || max=1536
+[ "$max" -le 4096 ] || max=4096
+max=${max}M
 cg=
 # The session scope appears once PAM has set the session up (a moment
 # after the start). The main PID is read again each time: a restart of the

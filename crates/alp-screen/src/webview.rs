@@ -127,6 +127,41 @@ impl Tell {
     }
 }
 
+/// What a web window says every [`BEAT_SECS`] from its main loop: it lives.
+pub const ALIVE: &str = "alive";
+pub const BEAT_SECS: u32 = 2;
+/// Seconds without a word before a window counts as frozen: a frozen one
+/// covers the whole screen and takes every key, so nobody gets past it
+/// (owner report 0.3.5). The first word may take longer: it starts.
+pub const SILENT_SECS: u32 = 15;
+pub const START_SECS: u32 = 45;
+
+/// Is a window frozen that said nothing for `silent` looks (one a second)?
+/// Looks, not time: when the whole computer stood still, nobody looked.
+pub fn frozen(silent: u32, spoke: bool) -> bool {
+    silent >= if spoke { SILENT_SECS } else { START_SECS }
+}
+
+/// The person did something: more than the window saying that it lives.
+pub fn used(said: &str) -> bool {
+    said.lines().any(|l| !matches!(l.trim(), "" | ALIVE))
+}
+
+/// The most memory one web page may take, in MiB, from the text of
+/// /proc/meminfo: well below the ceiling of the whole screen
+/// (`alp-screen-limits`, the same sums). WebKit then ends the page and the
+/// window says so, instead of the screen standing still at its ceiling.
+pub fn page_limit_mib(meminfo: &str) -> u32 {
+    let total = meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))
+        .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+        .unwrap_or(0)
+        / 1024;
+    let screen = (total * 35 / 100).clamp(1536, 4096);
+    u32::try_from(screen * 65 / 100).unwrap_or(1000)
+}
+
 /// Free memory the gallery needs to be loaded before anyone opens it. With
 /// less it loads when it is opened, as before.
 const EARLY_KIB: u64 = 1_500_000;
@@ -369,6 +404,26 @@ mod tests {
             assert!(k.starts_with("WEBKIT_"), "{k}");
             assert_eq!(v, "1");
         }
+    }
+
+    #[test]
+    fn a_window_that_says_nothing_is_frozen() {
+        assert!(!frozen(SILENT_SECS - 1, true));
+        assert!(frozen(SILENT_SECS, true));
+        assert!(!frozen(SILENT_SECS, false), "it still starts");
+        assert!(frozen(START_SECS, false));
+        assert!(!used("alive\nalive\n"));
+        assert!(used("alive\ntouch\n"));
+        assert_eq!(goes_to("alive\n"), None);
+    }
+
+    #[test]
+    fn a_page_stays_below_the_screens_ceiling() {
+        let of = |gib: u64| page_limit_mib(&format!("MemTotal: {} kB\n", gib << 20));
+        assert_eq!(of(4), 998);
+        assert_eq!(of(8), 1863);
+        assert_eq!(of(32), 2662);
+        assert_eq!(page_limit_mib(""), 998);
     }
 
     #[test]
