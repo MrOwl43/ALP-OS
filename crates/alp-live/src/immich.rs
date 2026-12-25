@@ -2391,7 +2391,15 @@ pub fn prepare() -> Result<(), String> {
     // reads this copy; alpd rewrites it when smart search is turned on or
     // off. A missing one is the image's own (machine learning off), so the
     // server always finds a file.
-    ensure_settings(Path::new(SETTINGS_SHIPPED), Path::new(SETTINGS))?;
+    let kept = Path::new(SMART_SEARCH_ON)
+        .exists()
+        .then(|| fs::read_to_string(SETTINGS_KEPT).ok())
+        .flatten();
+    ensure_settings(
+        Path::new(SETTINGS_SHIPPED),
+        Path::new(SETTINGS),
+        kept.as_deref(),
+    )?;
     // Database password: random once, kept in the index; the file the
     // units read is in RAM, readable only by the immich user.
     let pw = db_password()?;
@@ -2432,14 +2440,40 @@ pub const SETTINGS_SHIPPED: &str = "/usr/share/alp/immich/immich.json";
 /// [`prepare`] when missing and by alpd's smart search switch.
 pub const SETTINGS: &str = "/run/alp/immich/immich.json";
 
-/// [`SETTINGS`] from [`SETTINGS_SHIPPED`] when it is not there yet (0644:
-/// it holds no secret; the server reads it as uid 50000).
-fn ensure_settings(shipped: &Path, at: &Path) -> Result<(), String> {
+/// The settings with smart search on, kept by alpd in the index, so that
+/// the photo service has them at its start. Without it every start ran with
+/// the image's settings first and was restarted by alpd half a minute later,
+/// under the hands of whoever had opened the gallery (field report 0.3.5:
+/// "Importing a module script failed").
+pub const SETTINGS_KEPT: &str = "/var/lib/alp-index/alp/ml/photo-settings.json";
+/// Smart search is on (`alp_ml::switch::ENABLED_PATH`; a crate this one
+/// cannot use).
+pub const SMART_SEARCH_ON: &str = "/var/lib/alp-index/alp/ml/enabled";
+
+/// What [`SETTINGS_KEPT`] holds: the settings, and the image's own that they
+/// were made from.
+pub fn keep_settings(shipped: &str, made: &str) -> String {
+    json!({"from": shipped, "settings": made}).to_string()
+}
+
+/// The kept settings, when they were made from this image's.
+fn kept_settings(kept: &str, shipped: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(kept).ok()?;
+    (v["from"].as_str() == Some(shipped))
+        .then(|| v["settings"].as_str().map(str::to_string))
+        .flatten()
+}
+
+/// [`SETTINGS`] when it is not there yet: the `kept` ones, else
+/// [`SETTINGS_SHIPPED`] (0644: it holds no secret; the server reads it as
+/// uid 50000).
+fn ensure_settings(shipped: &Path, at: &Path, kept: Option<&str>) -> Result<(), String> {
     if at.is_file() {
         return Ok(());
     }
     let io = |e: std::io::Error| format!("{}: {e}", at.display());
-    let text = fs::read(shipped).map_err(|e| format!("{}: {e}", shipped.display()))?;
+    let own = fs::read_to_string(shipped).map_err(|e| format!("{}: {e}", shipped.display()))?;
+    let text = kept.and_then(|k| kept_settings(k, &own)).unwrap_or(own);
     let tmp = at.with_extension("tmp");
     let _ = fs::remove_file(&tmp);
     let mut f = fs::OpenOptions::new()
@@ -2448,7 +2482,7 @@ fn ensure_settings(shipped: &Path, at: &Path) -> Result<(), String> {
         .mode(0o644)
         .open(&tmp)
         .map_err(io)?;
-    f.write_all(&text).map_err(io)?;
+    f.write_all(text.as_bytes()).map_err(io)?;
     f.sync_all().map_err(io)?;
     fs::rename(&tmp, at).map_err(io)
 }
@@ -3463,7 +3497,7 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         let (shipped, at) = (d.join("shipped.json"), d.join("immich.json"));
         fs::write(&shipped, "{\"a\": 1}").unwrap();
-        super::ensure_settings(&shipped, &at).unwrap();
+        super::ensure_settings(&shipped, &at, None).unwrap();
         assert_eq!(fs::read_to_string(&at).unwrap(), "{\"a\": 1}");
         assert_eq!(
             fs::metadata(&at).unwrap().permissions().mode() & 0o777,
@@ -3471,8 +3505,19 @@ mod tests {
         );
         // alpd's own copy (smart search on) is never replaced.
         fs::write(&at, "{\"ml\": true}").unwrap();
-        super::ensure_settings(&shipped, &at).unwrap();
+        super::ensure_settings(&shipped, &at, None).unwrap();
         assert_eq!(fs::read_to_string(&at).unwrap(), "{\"ml\": true}");
+        // After a restart of the computer: with smart search from the start,
+        // unless the image brought other settings.
+        fs::remove_file(&at).unwrap();
+        let kept = super::keep_settings("{\"a\": 1}", "{\"a\": 1, \"ml\": true}");
+        super::ensure_settings(&shipped, &at, Some(&kept)).unwrap();
+        assert_eq!(fs::read_to_string(&at).unwrap(), "{\"a\": 1, \"ml\": true}");
+        for old in [super::keep_settings("{\"a\": 0}", "{}"), "broken".into()] {
+            fs::remove_file(&at).unwrap();
+            super::ensure_settings(&shipped, &at, Some(&old)).unwrap();
+            assert_eq!(fs::read_to_string(&at).unwrap(), "{\"a\": 1}");
+        }
         let _ = fs::remove_dir_all(&d);
         let jobs = json!({"smartSearch": {"jobCounts": {"active": 0, "waiting": 3}}});
         assert_eq!(super::queue_busy(&jobs, "smartSearch"), Some(true));

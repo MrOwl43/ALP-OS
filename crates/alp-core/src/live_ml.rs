@@ -719,6 +719,18 @@ pub fn write_settings(sys: &dyn Sys, model: Option<&Spec>) -> Result<bool, Strin
     let mut v: Value = serde_json::from_str(&shipped).map_err(|e| format!("settings: {e}"))?;
     alp_ml::immich_config::apply(&mut v, model, alp_ml::immich_config::DEFAULT_URL)?;
     let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n";
+    // For the next start of the computer; without it the photo service
+    // only restarts once more then.
+    if model.is_some() {
+        let kept = immich::keep_settings(&shipped, &text);
+        if sys.read(immich::SETTINGS_KEPT).as_deref() != Some(kept.as_str())
+            && let Err(e) = sys.write(immich::SETTINGS_KEPT, &kept, 0o600)
+        {
+            eprintln!("alpd: smart search: the settings were not kept: {e}");
+        }
+    } else {
+        sys.remove(immich::SETTINGS_KEPT);
+    }
     if sys.read(immich::SETTINGS).as_deref() == Some(text.as_str()) {
         return Ok(false);
     }
@@ -971,6 +983,18 @@ mod tests {
         lock(&f.log).clear();
         run_on(f.as_ref(), 5, &SMALL, &NoGate).unwrap();
         assert_eq!(f.log(), ["start", "index new"]);
+        // A restart of the computer: the photo service starts with the kept
+        // settings, which are these, so it is not restarted either.
+        let kept: Value = serde_json::from_str(&f.read(immich::SETTINGS_KEPT).unwrap()).unwrap();
+        assert_eq!(
+            kept["settings"].as_str(),
+            f.read(immich::SETTINGS).as_deref()
+        );
+        assert_eq!(
+            kept["from"].as_str(),
+            f.read(immich::SETTINGS_SHIPPED).as_deref()
+        );
+        assert_eq!(immich::SMART_SEARCH_ON, ENABLED_PATH);
         // A new model (rating 8, enough memory): everything again.
         lock(&f.log).clear();
         run_on(f.as_ref(), 8, &MEDIUM, &NoGate).unwrap();
@@ -1109,6 +1133,8 @@ mod tests {
         assert!(!f.has(ENABLED_PATH) && !f.has(ENV_PATH));
         assert_eq!(settings(&f)["machineLearning"]["enabled"], false);
         assert_eq!(settings(&f)["machineLearning"]["clip"]["enabled"], false);
+        // The next start of the computer begins with it off as well.
+        assert!(!f.has(immich::SETTINGS_KEPT));
         // The model is remembered, so turning on again indexes only new photos.
         assert!(f.has(MODEL_PATH));
     }

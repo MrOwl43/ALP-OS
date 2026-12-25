@@ -86,6 +86,25 @@ async function after(page, what) {
   await shot(page, "trash");
   await page.close();
 }
+// A part of the page does not load (the photo service was away): the window
+// is told, so that it shows its own page instead of the photo service's.
+{
+  const page = await open("/photos");
+  await page.route("**/_app/immutable/**", (r) => r.fulfill({ status: 502, body: "" }));
+  await page.reload().catch(() => {});
+  await page.waitForTimeout(2000);
+  if (!page.said.includes("broken")) {
+    await page.unroute("**/_app/immutable/**");
+    await page.goto(G + "/photos");
+    await page.waitForTimeout(1500);
+    await page.route("**/_app/immutable/nodes/**", (r) => r.fulfill({ status: 502, body: "" }));
+    await page.evaluate(() => document.querySelector('a[href="/albums"]')?.click());
+    await page.waitForTimeout(2500);
+  }
+  page.said.includes("broken") ? ok("a page that did not load says so") : bad(`a page that did not load says nothing: ${await page.evaluate(() => document.body.innerText.slice(0, 300))}`);
+  await shot(page, "broken");
+  await page.close();
+}
 // Search, as a person does it.
 {
   const page = await open("/photos");

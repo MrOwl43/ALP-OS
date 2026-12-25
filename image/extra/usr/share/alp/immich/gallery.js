@@ -66,8 +66,20 @@
     }
   }
 
+  // A part of the page could not be loaded (the photo service was not there
+  // for a moment): the photo service shows its own error with links that lead
+  // nowhere here. The window shows our page instead and loads this one again.
+  // Only an error page is this short.
+  let broken = false;
+  function dead() {
+    if (broken || document.querySelectorAll("img, a").length > 12) return;
+    if (!/module script failed|dynamically imported module/i.test(document.body?.textContent || "")) return;
+    broken = true;
+    tell("broken");
+  }
+
   // The page draws its menu again when it goes from one page to another.
-  new MutationObserver(() => { add(); hide(); }).observe(document.documentElement, { childList: true, subtree: true });
+  new MutationObserver(() => { add(); hide(); dead(); }).observe(document.documentElement, { childList: true, subtree: true });
   add();
 
   // The gallery stays loaded while nobody looks at it, and new photos
