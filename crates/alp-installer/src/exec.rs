@@ -31,6 +31,7 @@ use alp_hw::inspect::blockdev::{Assessed, Context, Limits, Ours, PartType, disco
 use alp_hw::{DiskId, PoolMember, PoolPlan};
 use serde_json::Value;
 
+use crate::older_mac::{self, Need};
 use crate::plan::{InstallPlan, Step};
 use crate::run::{Runner, probe_signatures};
 use crate::seed;
@@ -102,6 +103,10 @@ pub struct ExecConfig {
     /// `roothash=` of the running system (`/proc/cmdline`): picks the
     /// running start file when the stick has several.
     pub roothash: Option<String>,
+    /// `/proc/cmdline` of the running system and the maker of the computer:
+    /// whether it starts through the entry for older Macs.
+    pub cmdline: String,
+    pub vendor: String,
     /// `alp-state` of the running system (keep-running path):
     /// `alp_core::state::STATE_ROOT`.
     pub running_state_root: String,
@@ -142,6 +147,8 @@ impl ExecConfig {
             update_lock: alp_live::update::LOCK.into(),
             image_version: String::new(),
             roothash: None,
+            cmdline: String::new(),
+            vendor: String::new(),
             running_state_root: alp_core::state::STATE_ROOT.into(),
             boot_disk,
             sd_cards,
@@ -873,6 +880,51 @@ struct StartFiles {
     /// The partition with the running start file: the ESP, or `alp-boot`
     /// after an update in place.
     uki_dev: String,
+    /// The stick's entry for older Macs, when this computer needs it on the
+    /// new disk, and whether it is the one that starts by itself.
+    mac: Option<(String, bool)>,
+}
+
+/// Size of the new ESP (image/install-layout/system/10-esp.conf) without room
+/// for systemd-boot, the entries and FAT itself.
+const ESP_ROOM: u64 = (1 << 30) - (64 << 20);
+
+/// The entry for older Macs on the mounted stick, for a computer that needs
+/// it. Refused, with nothing erased, when this computer runs through it and
+/// the new disk could not get it: the install would end well and the
+/// computer would not start.
+fn find_mac_entry(
+    x: &Exec<'_>,
+    src: &std::path::Path,
+) -> Result<Option<(String, bool)>, ExecError> {
+    let need = older_mac::need(&x.cfg.cmdline, &x.cfg.vendor);
+    if need == Need::No {
+        return Ok(None);
+    }
+    let read = || -> Result<String, String> {
+        let entry = std::fs::read_to_string(src.join(older_mac::ENTRY))
+            .map_err(|e| format!("{}: {e}", older_mac::ENTRY))?;
+        if !older_mac::fits(&entry, x.cfg.roothash.as_deref()) {
+            return Err("the stick's entry for older Macs is of another version".into());
+        }
+        let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len());
+        let mut sum = 0;
+        for f in older_mac::FILES {
+            let p = src.join(older_mac::DIR).join(f);
+            sum += size(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        // The start file is the same kernel and initrd once more, and a
+        // little; it may lie on another partition that is not mounted now.
+        if sum.saturating_mul(2) > ESP_ROOM {
+            return Err(format!("{sum} bytes for older Macs do not fit"));
+        }
+        Ok(entry)
+    };
+    match (read(), need) {
+        (Ok(e), _) => Ok(Some((e, need == Need::Default))),
+        (Err(e), Need::Default) => Err(x.fail(CODE_COPY, e)),
+        (Err(_), _) => Ok(None),
+    }
 }
 
 /// Mounts a partition of the start stick read-only, runs `f`, and unmounts
@@ -925,10 +977,10 @@ fn find_start_files(x: &mut Exec<'_>, fresh: &[Assessed]) -> Result<StartFiles, 
     }
     let src = std::path::PathBuf::from(&x.cfg.stick_esp_dir);
     let pick = |x: &mut Exec<'_>| Ok(pick_uki(&src.join("EFI/Linux"), x.cfg.roothash.as_deref()));
-    let on_esp = on_stick(x, &esp, |x| {
+    let (on_esp, mac) = on_stick(x, &esp, |x| {
         let conf = src.join("loader/loader.conf");
         std::fs::read(&conf).map_err(|e| x.fail(CODE_COPY, format!("{}: {e}", conf.display())))?;
-        pick(x)
+        Ok((pick(x)?, find_mac_entry(x, &src)?))
     })?;
     let uki_dev = match (on_esp, boot) {
         (Ok(_), _) => esp.clone(),
@@ -939,11 +991,21 @@ fn find_start_files(x: &mut Exec<'_>, fresh: &[Assessed]) -> Result<StartFiles, 
         }
         (Err(e), None) => return Err(x.fail(CODE_COPY, e)),
     };
-    Ok(StartFiles { esp, uki_dev })
+    Ok(StartFiles { esp, uki_dev, mac })
 }
 
-/// systemd-boot, the stick's loader.conf and the running start file onto
-/// the new ESP, which is unmounted again, also after a failure (the first
+/// One file onto the new ESP, with its folders.
+fn put(x: &mut Exec<'_>, from: &str, to: &str, text: Option<&str>) -> Result<String, ExecError> {
+    x.run(
+        CODE_COPY,
+        "install",
+        &owned(&["-D", "-m", "0644", from, to]),
+        text.map(str::as_bytes),
+    )
+}
+
+/// systemd-boot, the stick's loader.conf, the running start file and, where
+/// the computer needs it, the entry for older Macs onto the new ESP, which is unmounted again, also after a failure (the first
 /// failure is reported).
 fn install_start_files(x: &mut Exec<'_>, esp: &str, start: &StartFiles) -> Result<(), ExecError> {
     let (dir, src) = (x.cfg.esp_dir.clone(), x.cfg.stick_esp_dir.clone());
@@ -983,18 +1045,26 @@ fn install_start_files(x: &mut Exec<'_>, esp: &str, start: &StartFiles) -> Resul
             } else {
                 format!("{src}/loader/loader.conf")
             };
-            x.run(
-                CODE_COPY,
-                "install",
-                &owned(&[
-                    "-D",
-                    "-m",
-                    "0644",
-                    &from,
-                    &format!("{dir}/loader/loader.conf"),
-                ]),
-                None,
-            )
+            let to = format!("{dir}/loader/loader.conf");
+            let Some((entry, by_itself)) = &start.mac else {
+                return put(x, &from, &to, None).map(|_| ());
+            };
+            let conf = std::fs::read_to_string(&from)
+                .map_err(|e| x.fail(CODE_COPY, format!("{from}: {e}")))?;
+            let conf = if *by_itself {
+                older_mac::as_default(&conf)
+            } else {
+                conf
+            };
+            put(x, "/dev/stdin", &to, Some(&conf))?;
+            for f in older_mac::FILES {
+                let file = format!("{}/{f}", older_mac::DIR);
+                put(x, &format!("{src}/{file}"), &format!("{dir}/{file}"), None)?;
+            }
+            let uuid = esp.rsplit('/').next().unwrap_or_default();
+            let entry = older_mac::entry_for(entry, uuid, &x.cfg.cmdline);
+            let to = format!("{dir}/{}", older_mac::ENTRY);
+            put(x, "/dev/stdin", &to, Some(&entry)).map(|_| ())
         })?;
         let target = format!("{dir}/EFI/Linux/alp-os_{}.efi", x.cfg.image_version);
         on_stick(x, &start.uki_dev, |x| {
@@ -1002,12 +1072,7 @@ fn install_start_files(x: &mut Exec<'_>, esp: &str, start: &StartFiles) -> Resul
             let linux = std::path::Path::new(&src).join("EFI/Linux");
             let uki =
                 pick_uki(&linux, x.cfg.roothash.as_deref()).map_err(|e| x.fail(CODE_COPY, e))?;
-            x.run(
-                CODE_COPY,
-                "install",
-                &owned(&["-D", "-m", "0644", &uki.to_string_lossy(), &target]),
-                None,
-            )
+            put(x, &uki.to_string_lossy(), &target, None)
         })?;
         x.run(CODE_COPY, "sync", &owned(&["-f", &target]), None)
     })();
@@ -1917,6 +1982,92 @@ mod tests {
             .collect();
         assert_eq!(copied.len(), 1);
         assert!(copied[0].ends_with("alp-os_0.2.9.efi"), "{copied:?}");
+    }
+
+    /// Started from the entry for older Macs: the new disk gets it too, as the
+    /// one that starts by itself.
+    fn older_mac() -> ExecConfig {
+        let mut c = cfg();
+        c.cmdline = r"quiet roothash=abc alp.esp=old initrd=\EFI\alp-os-mac\initrd".into();
+        c.vendor = "Apple Inc.".into();
+        let dir = std::path::Path::new(&c.stick_esp_dir);
+        std::fs::create_dir_all(dir.join(older_mac::DIR)).unwrap();
+        std::fs::create_dir_all(dir.join("loader/entries")).unwrap();
+        for f in older_mac::FILES {
+            std::fs::write(dir.join(older_mac::DIR).join(f), "x").unwrap();
+        }
+        let entry = format!("title t\noptions {}\n", c.cmdline);
+        std::fs::write(dir.join(older_mac::ENTRY), entry).unwrap();
+        c
+    }
+
+    #[test]
+    fn an_older_mac_gets_the_entry_that_it_starts_with() {
+        let p = install("sda", &[]);
+        let written = |c: &ExecConfig| -> Vec<(String, Option<String>)> {
+            let mut m = mock();
+            execute(&p, &ids(), c, &mut m, &TestDigest(true), &mut |_| {}).unwrap();
+            m.calls
+                .into_iter()
+                .filter(|(p, a, _)| p == "install" && a.len() == 5)
+                .map(|(_, a, text)| {
+                    let to = a[4].strip_prefix("/run/alp-installer/esp/").unwrap();
+                    (to.to_string(), text)
+                })
+                .collect()
+        };
+        let c = older_mac();
+        let got = written(&c);
+        let names: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "loader/loader.conf",
+                "EFI/alp-os-mac/linux.efi",
+                "EFI/alp-os-mac/initrd",
+                "loader/entries/alp-os-older-macs.conf",
+                "EFI/Linux/alp-os_0.2.8.efi",
+            ]
+        );
+        let conf = got[0].1.as_deref().unwrap();
+        assert!(
+            conf.starts_with("editor no\n") && conf.ends_with("default alp-os-older-macs.conf\n")
+        );
+        let entry = got[3].1.as_deref().unwrap();
+        assert!(
+            !entry.contains("alp.esp=old") && entry.contains("roothash=abc"),
+            "{entry}"
+        );
+        let uuid = entry
+            .split("alp.esp=")
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap();
+        assert_eq!(uuid.len(), 36, "{entry}");
+        // A Mac that starts the usual way: in the menu, not by itself.
+        let mut c = older_mac();
+        c.cmdline = "quiet roothash=abc".into();
+        let got = written(&c);
+        assert_eq!(got.len(), 5);
+        assert!(!got[0].1.as_deref().unwrap().contains("default"));
+        // Any other computer: nothing of it.
+        c.vendor = "LENOVO".into();
+        assert_eq!(written(&c).len(), 2);
+    }
+
+    #[test]
+    fn an_older_mac_is_not_erased_when_the_entry_cannot_be_copied() {
+        let p = install("sda", &[]);
+        for file in ["EFI/alp-os-mac/initrd", older_mac::ENTRY] {
+            let c = older_mac();
+            std::fs::remove_file(std::path::Path::new(&c.stick_esp_dir).join(file)).unwrap();
+            let mut m = mock();
+            let e = execute(&p, &ids(), &c, &mut m, &TestDigest(true), &mut |_| {}).unwrap_err();
+            assert_eq!((e.code, e.step), (CODE_STICK, 0), "{}", e.detail);
+            assert!(!programs(&m).contains(&"systemd-repart".to_string()));
+        }
     }
 
     #[test]

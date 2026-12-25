@@ -431,11 +431,13 @@ fn main() -> ExitCode {
                 .map(|v| v.trim().trim_matches('"').to_string())
         })
         .unwrap_or_default();
-    cfg.roothash = std::fs::read_to_string("/proc/cmdline").ok().and_then(|c| {
-        c.split_whitespace()
-            .find_map(|w| w.strip_prefix("roothash="))
-            .map(str::to_string)
-    });
+    cfg.cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    cfg.vendor = std::fs::read_to_string("/sys/class/dmi/id/sys_vendor").unwrap_or_default();
+    cfg.roothash = cfg
+        .cmdline
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("roothash="))
+        .map(str::to_string);
     // The installer's clock; first boot only records it (no decision rests on it).
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

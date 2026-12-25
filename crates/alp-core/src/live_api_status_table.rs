@@ -22,6 +22,7 @@ const TABLE: &[(&str, u16)] = &[
     ("update.busy", 409),
     ("update.unsupported", 409),
     ("update.none", 409),
+    ("update.fixed_start", 409),
     ("restore.not_asked", 409),
     ("update.running", 409),
     ("network.offline", 409),

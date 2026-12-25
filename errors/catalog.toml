@@ -124,7 +124,7 @@ technician = "alpctl live target refused: the named disk is the running system d
 severity = "action"
 title = "ALP-OS could not be read from the USB stick"
 action = "Nothing was erased or changed. Wait a few minutes and try again. If it happens again, install from a newly written ALP-OS stick."
-technician = "alp_installer::exec find_start_files, before the first erase: the running start file (by roothash=) or loader.conf is not on the start stick (its ESP, or alp-boot after an update in place), IMAGE_VERSION is not digits and dots, the stick could not be mounted, or an update action held /run/alp/update.lock for four minutes. Logs: journalctl -b -t alp-installer."
+technician = "alp_installer::exec find_start_files, before the first erase: the running start file (by roothash=) or loader.conf is not on the start stick (its ESP, or alp-boot after an update in place), IMAGE_VERSION is not digits and dots, the computer runs through the entry for older Macs and the stick's EFI/alp-os-mac or loader entry is missing, of another version or too large, the stick could not be mounted, or an update action held /run/alp/update.lock for four minutes. Logs: journalctl -b -t alp-installer."
 
 [ALP-INST-412]
 severity = "action"

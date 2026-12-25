@@ -887,6 +887,7 @@ fn status_for(key: &str) -> u16 {
         | "update.busy"
         | "update.unsupported"
         | "update.none"
+        | "update.fixed_start"
         | "restore.not_asked"
         | "update.running"
         | "network.offline" => 409,

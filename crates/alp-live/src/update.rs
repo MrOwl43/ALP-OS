@@ -353,8 +353,27 @@ fn sysupdate_failed(e: String) -> Fail {
     }
 }
 
+/// Refused when the system was started through a start menu entry that keeps
+/// its version: the update would be written, the start menu would start the
+/// same entry again (its last choice), and this screen would go on saying
+/// "installed, restart" with the old version running.
+fn not_from_a_fixed_entry(cmdline: &str) -> Result<(), Fail> {
+    if !inspect::direct_start(cmdline) {
+        return Ok(());
+    }
+    Err(Fail::new(
+        "update.fixed_start",
+        "This start always uses the version that was written to the stick. Restart, choose “ALP-OS” in the start menu, then update. If the computer does not start that way, write the new version to the stick instead.",
+    ))
+}
+
+fn cmdline() -> String {
+    fs::read_to_string("/proc/cmdline").unwrap_or_default()
+}
+
 /// Ask the update server (signature checked by sysupdate) and the stick.
 pub fn check() -> Result<Status, Fail> {
+    not_from_a_fixed_entry(&cmdline())?;
     let boot = Boot::open()?;
     let out = run(SYSUPDATE, &["--json=short", "list"]).map_err(sysupdate_failed)?;
     let all = parse_list(&out).ok_or_else(|| {
@@ -414,6 +433,7 @@ pub fn apply(version: &str, say: &mut dyn FnMut(u8)) -> Result<(), Fail> {
     if !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') || version.is_empty() {
         return Err(Fail::new("update.failed", "That is not a version."));
     }
+    not_from_a_fixed_entry(&cmdline())?;
     let _boot = Boot::open()?;
     let mut child = Command::new(SYSUPDATE)
         .args(["update", version])
@@ -628,6 +648,19 @@ mod tests {
         // Nothing newer: nothing offered, also not the running version itself.
         assert_eq!(pick(Some("0.2.80"), &all, &[]), None);
         assert_eq!(pick(Some("0.2.80"), &[], &[]), None);
+    }
+
+    /// Field review: after "safe graphics" once, each restart ran the old
+    /// version while the screen said "installed".
+    #[test]
+    fn no_update_from_an_entry_that_keeps_its_version() {
+        assert!(not_from_a_fixed_entry("quiet splash roothash=abc").is_ok());
+        let e = not_from_a_fixed_entry(
+            r"quiet roothash=abc nomodeset alp.esp=x initrd=\EFI\alp-os-mac\initrd",
+        )
+        .unwrap_err();
+        assert_eq!(e.key, "update.fixed_start");
+        assert!(e.message.contains("choose “ALP-OS” in the start menu"));
     }
 
     #[test]

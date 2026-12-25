@@ -346,6 +346,17 @@ fn started_partuuid(roots: &Roots) -> Option<String> {
     })
 }
 
+/// The word on the command line of every start menu entry that starts the
+/// kernel itself: "older Macs", "safe graphics" and "start errors only"
+/// (image/older-macs/add-entry.py, image/refind/add-menu.py).
+pub const DIRECT_START: &str = r"initrd=\EFI\alp-os-mac\initrd";
+
+/// Whether the system was started through one of those entries. They keep the
+/// version the stick was written with; an update in place does not touch them.
+pub fn direct_start(cmdline: &str) -> bool {
+    cmdline.split_whitespace().any(|w| w == DIRECT_START)
+}
+
 /// `LoaderDevicePartUUID` in lower case, `None` without systemd-boot.
 fn boot_partuuid(sys: &Path) -> Option<String> {
     let raw = fs::read(sys.join("firmware/efi/efivars").join(LOADER_DEVICE_VAR)).ok()?;
