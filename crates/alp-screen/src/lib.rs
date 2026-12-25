@@ -28,6 +28,7 @@ pub mod i18n;
 pub mod icons;
 pub mod import_view;
 pub mod keyboard;
+pub mod live_list;
 pub mod lock_view;
 pub mod lockminimal;
 pub mod meter;

@@ -238,11 +238,21 @@ impl ImportUi {
     }
 
     fn ask(self: &Rc<Self>, path: &'static str, body: Value) {
+        self.ask_from(path, body, None);
+    }
+
+    /// `b`, which was made grey by the press, can be pressed again when the
+    /// answer is no: the page is only drawn anew at the next step, and that
+    /// may be hours away.
+    fn ask_from(self: &Rc<Self>, path: &'static str, body: Value, b: Option<gtk4::Button>) {
         self.note.set("");
         let me = self.clone();
         self.ctx.post(path, body, move |r| {
             if let Err(e) = r {
                 me.stopping.set(false);
+                if let Some(b) = b {
+                    b.set_sensitive(true);
+                }
                 me.note.say("bad", &me.ctx.err_text(&e));
             }
             me.ctx.refresh();
@@ -402,7 +412,11 @@ impl ImportUi {
                     go.connect_clicked(move |b| {
                         b.set_sensitive(false);
                         let (picked, _) = me.ticks.borrow().picked(&f);
-                        me.ask("live/media/import/start", json!({"folders": picked}));
+                        me.ask_from(
+                            "live/media/import/start",
+                            json!({"folders": picked}),
+                            Some(b.clone()),
+                        );
                     });
                     self.foot.append(&go);
                 }
@@ -425,7 +439,7 @@ impl ImportUi {
                     if let Some(r) = r {
                         r.set_subtitle(&me.ctx.t("import3.stopping"));
                     }
-                    me.ask("live/media/import/stop", json!({}));
+                    me.ask_from("live/media/import/stop", json!({}), Some(b.clone()));
                 });
                 self.foot.append(&stop);
             }

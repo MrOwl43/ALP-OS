@@ -301,14 +301,14 @@ impl Chosen {
             i.group = i.group.max(Some(n));
             self.remove(&i.id);
         }
-        if n + 1 < self.groups.len() {
-            let g = self.groups.remove(n);
-            self.groups.push(g);
-            self.moved(n);
-            let last = self.groups.len() - 1;
-            for i in shown.iter_mut() {
-                i.group = Some(last);
-            }
+        // As the newest group, also when it is that already: what was taken
+        // out of it, seen or not, is only out of those before it.
+        let g = self.groups.remove(n);
+        self.groups.push(g);
+        self.moved(n);
+        let last = self.groups.len() - 1;
+        for i in shown.iter_mut() {
+            i.group = Some(last);
         }
     }
 
@@ -484,6 +484,33 @@ mod tests {
         assert_eq!(c.sum(), Some((1, 2)));
         c.clear(&mut shown);
         assert!(c.is_empty());
+    }
+
+    /// Files taken out of a group come back with "Select all shown", also the
+    /// ones on pages that are not loaded (they were left out of the export
+    /// without a word).
+    #[test]
+    fn select_all_again_brings_back_what_was_taken_out() {
+        let mut c = Chosen::default();
+        let mut shown = [item("a", None), item("b", None)];
+        let f = Filters::default();
+        c.all(&mut shown, 90_000, &f, Mode::Gallery);
+        c.toggle(&shown[1]).unwrap();
+        // The second time only the first file is on a loaded page.
+        c.all(&mut shown[..1], 90_000, &f, Mode::Gallery);
+        assert_eq!(c.picked()["except"], json!([]));
+        c.all(&mut shown, 90_000, &f, Mode::Gallery);
+        assert!(shown.iter().all(|i| c.has(i)));
+        // Out of an older group it stays out.
+        let dogs = Filters {
+            search: "dog".into(),
+            ..Filters::default()
+        };
+        c.all(&mut shown[..1], 300, &dogs, Mode::Gallery);
+        shown[1].group = Some(1);
+        c.toggle(&shown[1]).unwrap();
+        c.all(&mut shown[..1], 300, &dogs, Mode::Gallery);
+        assert_eq!(c.picked()["except"], json!([["b", 1]]));
     }
 
     #[test]

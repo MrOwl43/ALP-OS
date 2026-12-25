@@ -1202,6 +1202,8 @@ pub fn scale() -> f64 {
     SCALE.with(Cell::get)
 }
 
+use alp_screen::live_list::push as push_live;
+
 /// A side list `base` wide, a little narrower where the text is large for
 /// the screen.
 fn tighter(base: i32) -> i32 {
@@ -1214,7 +1216,11 @@ fn tighter(base: i32) -> i32 {
 pub fn wide(w: &impl IsA<gtk4::Widget>, base: i32) {
     let w: &gtk4::Widget = w.upcast_ref();
     w.set_width_request(px(tighter(base)));
-    WIDTHS.with(|v| v.borrow_mut().push((w.downgrade(), base)));
+    WIDTHS.with(|v| {
+        push_live(&mut v.borrow_mut(), (w.downgrade(), base), |(w, _)| {
+            w.upgrade().is_some()
+        })
+    });
 }
 
 /// The screen's width and height in pixels.
@@ -1438,7 +1444,11 @@ fn clamp(width: i32) -> adw::Clamp {
         .maximum_size(px(width))
         .tightening_threshold(px(width))
         .build();
-    CLAMPS.with(|v| v.borrow_mut().push((c.downgrade(), width)));
+    CLAMPS.with(|v| {
+        push_live(&mut v.borrow_mut(), (c.downgrade(), width), |(w, _)| {
+            w.upgrade().is_some()
+        })
+    });
     c
 }
 
@@ -1753,7 +1763,11 @@ pub fn hold_to_confirm(slide: &gtk4::Scale) {
 pub fn icon(name: &str, size: i32) -> gtk4::Image {
     let i = gtk4::Image::from_icon_name(name);
     i.set_pixel_size(px(size));
-    ICONS.with(|v| v.borrow_mut().push((i.downgrade(), size)));
+    ICONS.with(|v| {
+        push_live(&mut v.borrow_mut(), (i.downgrade(), size), |(w, _)| {
+            w.upgrade().is_some()
+        })
+    });
     i.set_accessible_role(gtk4::AccessibleRole::Presentation);
     i
 }
@@ -1821,15 +1835,23 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
 fn draw(id: &'static str, size: i32) -> gtk4::Image {
     let i = gtk4::Image::new();
     i.set_pixel_size(px(size));
-    ICONS.with(|v| v.borrow_mut().push((i.downgrade(), size)));
+    ICONS.with(|v| {
+        push_live(&mut v.borrow_mut(), (i.downgrade(), size), |(w, _)| {
+            w.upgrade().is_some()
+        })
+    });
     i.set_accessible_role(gtk4::AccessibleRole::Presentation);
     paint(&i, id, size);
     DRAWN.with(|v| {
-        v.borrow_mut().push(Drawn {
-            image: i.downgrade(),
-            id,
-            size,
-        });
+        push_live(
+            &mut v.borrow_mut(),
+            Drawn {
+                image: i.downgrade(),
+                id,
+                size,
+            },
+            |d| d.image.upgrade().is_some(),
+        );
     });
     follow_tone(&i);
     i
@@ -1851,7 +1873,11 @@ fn follow_tone(i: &gtk4::Image) {
 pub fn demo_icon(id: &str, size: i32, color: &str) -> gtk4::Image {
     let i = gtk4::Image::new();
     i.set_pixel_size(px(size));
-    ICONS.with(|v| v.borrow_mut().push((i.downgrade(), size)));
+    ICONS.with(|v| {
+        push_live(&mut v.borrow_mut(), (i.downgrade(), size), |(w, _)| {
+            w.upgrade().is_some()
+        })
+    });
     i.set_accessible_role(gtk4::AccessibleRole::Presentation);
     paint_demo_icon(&i, id, size, color);
     i
@@ -1924,11 +1950,15 @@ pub fn set_icon(i: &gtk4::Image, name: &str) {
                 })
                 .unwrap_or(20);
             DRAWN.with(|v| {
-                v.borrow_mut().push(Drawn {
-                    image: i.downgrade(),
-                    id,
-                    size,
-                });
+                push_live(
+                    &mut v.borrow_mut(),
+                    Drawn {
+                        image: i.downgrade(),
+                        id,
+                        size,
+                    },
+                    |d| d.image.upgrade().is_some(),
+                );
             });
             follow_tone(i);
             paint(i, id, size);

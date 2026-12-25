@@ -320,7 +320,7 @@ impl ExportUi {
                 let stop = self.button("import3.stop", false, || {});
                 stop.connect_clicked(move |b| {
                     b.set_sensitive(false);
-                    me.ask("live/files/export/stop", json!({}));
+                    me.ask_from("live/files/export/stop", json!({}), Some(b.clone()));
                 });
                 self.foot.append(&stop);
             }
@@ -599,10 +599,18 @@ impl ExportUi {
     }
 
     fn ask(self: &Rc<Self>, path: &'static str, body: Value) {
+        self.ask_from(path, body, None);
+    }
+
+    /// `b` was made grey by the press: a refused request gives it back.
+    fn ask_from(self: &Rc<Self>, path: &'static str, body: Value, b: Option<gtk4::Button>) {
         self.note.set("");
         let me = self.clone();
         self.ctx.post(path, body, move |r| {
             if let Err(e) = r {
+                if let Some(b) = b {
+                    b.set_sensitive(true);
+                }
                 me.note.say("bad", &me.ctx.err_text(&e));
                 me.say_found();
             }
