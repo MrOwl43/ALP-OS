@@ -244,6 +244,18 @@ impl Drop for Lab {
         for _ in 0..3 {
             run("umount", &[&self.mnt]);
         }
+        // What `as_udev_knows` wrote: the next test gets the same numbers.
+        if !Path::new("/run/udev/control").exists() {
+            for e in fs::read_dir("/run/udev/data")
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if e.file_name().to_string_lossy().starts_with("b7:") {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
         if self.crypt {
             for i in 0..pool::MAPPINGS {
                 run("cryptsetup", &["close", &mapping(i)]);

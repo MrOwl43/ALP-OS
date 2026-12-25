@@ -59,17 +59,17 @@ pub fn entry_for(entry: &str, esp_partuuid: &str, cmdline: &str) -> String {
     let mut out = String::new();
     for line in entry.lines() {
         if let Some(o) = line.strip_prefix("options ") {
-            let mut words: Vec<String> = o
+            let mut options: Vec<String> = o
                 .split_whitespace()
                 .filter(|w| !w.starts_with("alp.esp=") && *w != INITRD)
                 .map(str::to_string)
                 .collect();
             if safe {
-                words.extend(["nomodeset".into(), "plymouth.enable=0".into()]);
+                options.extend(["nomodeset".into(), "plymouth.enable=0".into()]);
             }
-            words.push(format!("alp.esp={esp_partuuid}"));
-            words.push(INITRD.into());
-            out.push_str(&format!("options {}\n", words.join(" ")));
+            options.push(format!("alp.esp={esp_partuuid}"));
+            options.push(INITRD.into());
+            out.push_str(&format!("options {}\n", options.join(" ")));
         } else {
             out.push_str(line);
             out.push('\n');

@@ -611,10 +611,12 @@ pub(crate) fn the_same_messages_are_not_drawn_again(ctx: &Ctx, win: &adw::Applic
     let mut later = state.clone();
     later["system"] = json!({"uptime": 1234});
     ui.update(&later);
-    assert_eq!(ui.body.first_child(), first, "drawn again without a change");
+    let same = ui.body.first_child() == first;
+    assert!(same, "drawn again without a change");
     later["archive"]["missing_disks"] = json!(["Red"]);
     ui.update(&later);
-    assert_ne!(ui.body.first_child(), first, "a change is not shown");
+    let same = ui.body.first_child() == first;
+    assert!(!same, "a change is not shown");
     ui.close();
 }
 
