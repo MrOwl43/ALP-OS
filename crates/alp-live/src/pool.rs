@@ -710,10 +710,10 @@ fn show_archive(chown: bool) -> Result<(), String> {
     if let Err(e) = fs::set_permissions(TOP_MNT, fs::Permissions::from_mode(0o700)) {
         eprintln!("ALP-OS: {TOP_MNT} stays as it is ({e})");
     }
-    if is_mounted(FILES_MNT) {
+    let src = format!("{TOP_MNT}/@archive");
+    if shown_already(&src, FILES_MNT)? {
         return Ok(());
     }
-    let src = format!("{TOP_MNT}/@archive");
     if chown {
         std::os::unix::fs::chown(&src, Some(ARCHIVE_UID), Some(ARCHIVE_UID))
             .map_err(|e| e.to_string())?;
@@ -730,11 +730,33 @@ fn show_archive(chown: bool) -> Result<(), String> {
 /// bound before it is first used.
 fn show_immich() -> Result<(), String> {
     let at = crate::immich::DATA;
-    if is_mounted(at) {
+    let src = format!("{TOP_MNT}/@immich");
+    if shown_already(&src, at)? {
         return Ok(());
     }
     fs::create_dir_all(at).map_err(|e| e.to_string())?;
-    run("mount", &["--bind", &format!("{TOP_MNT}/@immich"), at])
+    run("mount", &["--bind", &src, at])
+}
+
+/// Is the pool's folder `src` what is mounted `at` already? Something else
+/// there (the same folder of a disk that was unplugged since) is taken away
+/// first: new files would go to a disk that is gone.
+fn shown_already(src: &str, at: &str) -> Result<bool, String> {
+    if !is_mounted(at) {
+        return Ok(false);
+    }
+    if same_folder(Path::new(src), Path::new(at)) {
+        return Ok(true);
+    }
+    eprintln!("alp-live: {at} still shows another disk; taken away");
+    run("umount", &[at])?;
+    Ok(false)
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    id(a).is_some_and(|a| Some(a) == id(b))
 }
 
 fn fail(detail: String) -> HwError {
@@ -1664,6 +1686,15 @@ fn open_recorded(rec: &Record) -> Result<Opened, String> {
         pool::open_plain(&members, rec.can_lose(), TOP_MNT, &mut System)
     }
     .map_err(|e| e.to_string())?;
+    // It was mounted before, without a disk that is back now: the mount does
+    // not change by itself, so nothing may be written yet.
+    let opened = match opened {
+        Opened::Full if is_degraded() => Opened::Degraded {
+            missing: Vec::new(),
+            broken: Vec::new(),
+        },
+        o => o,
+    };
     note_broken(rec, &members, &opened);
     show_opened(&opened)?;
     Ok(opened)
@@ -1878,8 +1909,19 @@ fn parse_recovery_state(s: &str) -> Option<RecoveryStep> {
     }
 }
 
-fn recovery_state() -> Option<RecoveryStep> {
-    parse_recovery_state(&fs::read_to_string(crate::index::path(RECOVERY_STATE_REL)).ok()?)
+/// `None`: no step is under way. A file that cannot be read or understood is
+/// an error: a code that nobody confirmed would count as one that works.
+fn recovery_state() -> Result<Option<RecoveryStep>, String> {
+    recovery_state_of(fs::read_to_string(crate::index::path(RECOVERY_STATE_REL)))
+}
+
+fn recovery_state_of(text: std::io::Result<String>) -> Result<Option<RecoveryStep>, String> {
+    const WHY: &str = "the note about the recovery code cannot be read";
+    match text {
+        Ok(t) => parse_recovery_state(&t).map(Some).ok_or_else(|| WHY.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{WHY} ({e})")),
+    }
 }
 
 fn set_recovery_state(step: Option<RecoveryStep>) -> Result<(), String> {
@@ -1931,7 +1973,12 @@ fn all_members(rec: &Record) -> Result<Vec<String>, String> {
     if rec.lost > 0 {
         return Err("a disk of this archive is lost, so nothing is written to the others".into());
     }
-    let missing = rec.missing(&|u| usable(u).is_some());
+    // Looked up once: a disk that goes meanwhile is never left out unsaid.
+    let devs: Vec<Option<String>> = rec.members.iter().map(|u| usable(u)).collect();
+    let missing: Vec<String> = (0..devs.len())
+        .filter(|i| devs[*i].is_none())
+        .map(|i| rec.name(i))
+        .collect();
     if !missing.is_empty() {
         return Err(format!(
             "{}{}",
@@ -1939,7 +1986,7 @@ fn all_members(rec: &Record) -> Result<Vec<String>, String> {
             missing.join(", ")
         ));
     }
-    Ok(rec.members.iter().filter_map(|u| usable(u)).collect())
+    Ok(devs.into_iter().flatten().collect())
 }
 
 /// Finish what a restart interrupted (see [`RECOVERY_STATE_REL`]). Needs
@@ -1948,7 +1995,7 @@ pub fn recovery_settle() -> Result<(), String> {
     let Some(rec) = record().filter(|r| r.encrypted) else {
         return Ok(());
     };
-    let Some(step) = recovery_state() else {
+    let Some(step) = recovery_state()? else {
         return Ok(());
     };
     let devs = all_members(&rec)?;
@@ -1972,7 +2019,10 @@ pub fn recovery_has() -> bool {
 /// A committed recovery slot on `dev` (a [`going_slot`] is not one).
 /// A disk whose slots cannot be read has none that can be counted on.
 fn committed_recovery(dev: &str) -> bool {
-    let going = recovery_state().map(going_slot);
+    let Ok(step) = recovery_state() else {
+        return false;
+    };
+    let going = step.map(going_slot);
     pool::keyslots(&mut System, dev).is_ok_and(|slots| has_committed(&slots, going))
 }
 
@@ -1993,7 +2043,10 @@ pub fn opens_after_keep() -> KeepCheck {
     if !rec.encrypted {
         return KeepCheck::Opens;
     }
-    let going = recovery_state().map(going_slot);
+    let Ok(step) = recovery_state() else {
+        return KeepCheck::Unknown;
+    };
+    let going = step.map(going_slot);
     // Every member, not only the first one found (review 2026-12-22): a
     // two-disk pool whose second disk lacks a recovery slot never opens
     // again whole.
@@ -2049,7 +2102,7 @@ pub(crate) fn recovery_slot_of(dev: &str, secret: &str) -> Result<Option<u8>, St
 /// The recovery slots in use on `dev`, without one that is on its way out.
 /// An error when they cannot be read.
 pub(crate) fn committed_slots(dev: &str) -> Result<Vec<u8>, String> {
-    let going = recovery_state().map(going_slot);
+    let going = recovery_state()?.map(going_slot);
     let used = pool::keyslots(&mut System, dev).map_err(|e| e.to_string())?;
     Ok(committed_of(&used, going))
 }
@@ -2063,7 +2116,7 @@ fn committed_of(used: &[u8], going: Option<u8>) -> Vec<u8> {
 
 /// A new recovery code is waiting for its words to be typed back.
 pub(crate) fn recovery_pending() -> bool {
-    recovery_state().is_some()
+    !matches!(recovery_state(), Ok(None))
 }
 
 /// Write the pool's record (atomically, and on the disk when it returns).
@@ -2104,10 +2157,10 @@ pub fn recovery_bind(secret: &str) -> Result<(), String> {
 /// after [`crate::recovery::OLD_LEFT`], it removes the old one.
 pub fn recovery_commit() -> Result<(), String> {
     commit_steps(
-        recovery_state(),
+        recovery_state()?,
         || all_members(&record().ok_or(crate::recovery::NOT_OPEN)?).map(drop),
         |s| set_recovery_state(Some(s)),
-        recovery_state,
+        || recovery_state().ok().flatten(),
         recovery_settle,
     )
 }
@@ -2149,7 +2202,7 @@ fn old_left(e: String) -> String {
 
 /// Forget a new code that was not confirmed; the current one stays.
 pub fn recovery_cancel() {
-    if matches!(recovery_state(), Some(RecoveryStep::Pending(_))) {
+    if matches!(recovery_state(), Ok(Some(RecoveryStep::Pending(_)))) {
         let _ = recovery_settle();
     }
 }
@@ -2166,7 +2219,7 @@ pub fn recovery_check(secret: &str) -> Result<bool, String> {
         .iter()
         .find_map(|u| usable(u))
         .ok_or("no disk of the archive is connected")?;
-    let going = recovery_state().map(going_slot);
+    let going = recovery_state()?.map(going_slot);
     let used = pool::keyslots(&mut System, &dev).map_err(|e| e.to_string())?;
     for s in pool::RECOVERY_SLOTS {
         if used.contains(&s)
@@ -3560,6 +3613,12 @@ mod tests {
         assert_eq!(parse_recovery_state("commit 3"), None);
         assert_eq!(parse_recovery_state("drop 1"), None);
         assert_eq!(parse_recovery_state(""), None);
+        // Not there: nothing is under way. Damaged: said, never "nothing".
+        let gone = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert_eq!(recovery_state_of(gone()), Ok(None));
+        assert!(recovery_state_of(Ok("pend".into())).is_err());
+        let denied = || Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(recovery_state_of(denied()).is_err());
         assert_eq!(other_slot(1), 2);
         assert_eq!(other_slot(2), 1);
     }

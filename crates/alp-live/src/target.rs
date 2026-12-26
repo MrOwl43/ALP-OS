@@ -104,6 +104,18 @@ pub fn disk_of_state<'a>(disks: &'a [DiskInfo], partuuid: &str) -> Option<&'a Di
     if !uuid_shape(partuuid) {
         return None;
     }
+    // A copy of a disk has the same UUIDs, and which of the two is mounted by
+    // that name is luck: then none is.
+    let same = |p: &&alp_hw::PartitionInfo| p.partition_uuid.eq_ignore_ascii_case(partuuid);
+    if disks
+        .iter()
+        .flat_map(|d| &d.partitions)
+        .filter(same)
+        .count()
+        != 1
+    {
+        return None;
+    }
     disks.iter().find(|d| {
         !d.is_system_disk
             && d.partitions
@@ -824,6 +836,12 @@ mod tests {
         let stick = state_partuuid(&[disk("sda", false)], "sda").unwrap();
         assert!(disk_of_state(&disks, &stick).is_none());
         assert!(disk_of_state(&disks, "not-a-uuid").is_none());
+        // Its copy is connected too: not known which one would be mounted.
+        let mut twice = disks.to_vec();
+        let mut copy = disk_of_state(&disks, &u).unwrap().clone();
+        copy.id.0 = "vdz".into();
+        twice.push(copy);
+        assert!(disk_of_state(&twice, &u).is_none());
         assert!(uuid_shape(&u));
         for bad in ["", "vdb", "../../x", "0000-0000", &format!("{u}0")] {
             assert!(!uuid_shape(bad), "{bad}");

@@ -302,7 +302,13 @@ impl Disk {
                         self.table = if t == "PMBR" { "gpt" } else { t }.into();
                     }
                 }
-                _ if self.fstype.is_empty() => {
+                // Several signatures (a new use of an old disk): one that
+                // makes the disk part of a group, or encrypted, is never
+                // hidden behind the others.
+                _ if self.fstype.is_empty()
+                    || (is_group_fstype(t) && !is_group_fstype(&self.fstype))
+                    || (t == LUKS && self.fstype != LUKS && !is_group_fstype(&self.fstype)) =>
+                {
                     self.fstype = if t.is_empty() {
                         UNREAD.into()
                     } else {
@@ -685,6 +691,11 @@ pub fn reopenable_encrypted(d: &Disk) -> bool {
 
 /// The most specific operating system on the disk, if any (plan (b)).
 pub fn find_system(d: &Disk) -> Option<System> {
+    systems(d).into_iter().min()
+}
+
+/// Every operating system the disk shows.
+fn systems(d: &Disk) -> Vec<System> {
     let leftovers = no_system_inside(d);
     let windows_disk = !leftovers
         && !windows_data_disk(d)
@@ -698,7 +709,7 @@ pub fn find_system(d: &Disk) -> Option<System> {
     for p in &d.partitions {
         partition_systems(p, windows_disk, leftovers, &mut found);
     }
-    found.into_iter().min()
+    found
 }
 
 /// A disk Windows formatted for files only (field report 0.3.1): GPT
@@ -1057,9 +1068,14 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     // ALP-OS itself or start media never are.
     let mut os_line: Option<String> = None;
     if !unfinished && let Some(s) = find_system(d) {
-        let found = [s];
+        // All of them count, not only the one that is named: a start stick
+        // with a Linux partition of its own stays a start stick.
+        let found = systems(d);
         let confirmed = ctx.delete_os == Some(d.name.as_str());
-        let erasable = !matches!(s, System::AlpOs | System::StartMedia)
+        if found.contains(&System::StartMedia) && s != System::AlpOs {
+            return no(Reason::HoldsSystem(System::StartMedia));
+        }
+        let erasable = s != System::AlpOs
             && os_policy(&found, d.is_internal(), confirmed) == OsPolicy::AfterWarnings;
         if !erasable {
             return no(Reason::HoldsSystem(s));
@@ -1158,9 +1174,10 @@ pub fn usable_if_os_deleted(d: &Disk, ctx: &Context) -> bool {
     matches!(verdict(d, &ctx, true), Verdict::Usable { .. })
 }
 
+const LUKS: &str = "crypto_LUKS";
+
 /// Something on the disk is encrypted (LUKS, as Linux does it).
 pub fn encrypted(d: &Disk) -> bool {
-    const LUKS: &str = "crypto_LUKS";
     d.fstype == LUKS || d.partitions.iter().any(|p| p.fstype == LUKS)
 }
 

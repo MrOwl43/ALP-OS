@@ -97,6 +97,10 @@ pub fn wipe(
     cancel: &AtomicBool,
     progress: Progress,
 ) -> Result<Method, String> {
+    // A discard cannot be taken back: Cancel pressed before it counts.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
     let discarded = discard(dev);
     let m = match mode {
         Mode::Quick => {
@@ -271,6 +275,12 @@ mod tests {
             Err(CANCELLED.into())
         );
         assert!(!all_zero(&p), "nothing written after an early cancel");
+        for mode in [Mode::Quick, Mode::Secure] {
+            assert_eq!(
+                wipe(&p, mode, &stop, &mut |_, _, _| {}),
+                Err(CANCELLED.into())
+            );
+        }
         let _ = fs::remove_file(p);
     }
 

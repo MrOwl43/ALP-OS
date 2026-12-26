@@ -2866,14 +2866,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!((at.photos, at.same, last), (3, 1, at));
-        assert_eq!(
-            t.has(),
-            [
-                format!("{AUG}/IMG_1 (2).CR2"),
-                format!("{AUG}/IMG_1 (2).jpg"),
-                format!("{AUG}/IMG_1.jpg"),
-            ]
-        );
+        // The card's folders come in the order of its file system: the pair or
+        // the single photo is first. The pair has one number either way.
+        let raw = fs::read_to_string(t.p.archive.join(AUG).join("IMG_1.CR2")).is_ok();
+        let (pair, single) = if raw {
+            ("IMG_1", "IMG_1 (2)")
+        } else {
+            ("IMG_1 (2)", "IMG_1")
+        };
+        let body = |n: String| fs::read_to_string(t.p.archive.join(AUG).join(n)).unwrap();
+        assert_eq!(body(format!("{pair}.CR2")), "raw of two");
+        assert_eq!(body(format!("{pair}.jpg")), "two");
+        assert_eq!(body(format!("{single}.jpg")), "one");
+        assert_eq!(t.has().len(), 3);
     }
 
     /// `cargo test -p alp-live --release import_speed -- --ignored --nocapture`,

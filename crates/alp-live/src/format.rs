@@ -66,6 +66,7 @@ pub fn clear_stale() {
 /// disk is made read-only again and the file removed.
 struct Allowance {
     disk: String,
+    disk_id: String,
     /// Read-only again at the end, if it was before (a disk left locked
     /// takes no export and no new archive until it is plugged in again).
     /// Not a disk that is now the archive's.
@@ -78,6 +79,7 @@ impl Allowance {
         fs::write(ALLOWED_FORMAT, disk_id).map_err(|e| e.to_string())?;
         Ok(Self {
             disk: disk.into(),
+            disk_id: disk_id.into(),
             lock: fs::read_to_string(Path::new("/sys/block").join(disk).join("ro"))
                 .map_or(true, |s| s.trim() != "0"),
         })
@@ -86,7 +88,8 @@ impl Allowance {
 
 impl Drop for Allowance {
     fn drop(&mut self) {
-        if self.lock {
+        // Not another disk that got the name meanwhile.
+        if self.lock && archive::disk_key(&self.disk) == self.disk_id {
             let _ = Command::new("blockdev")
                 .args(["--setro", &format!("/dev/{}", self.disk)])
                 .output();
@@ -290,8 +293,15 @@ pub fn warnings(
         match v {
             Err(r) if r.code == archive::CODE_BITLOCKER => add(WARN_BITLOCKER),
             Err(r) if r.code == archive::CODE_OS => add(WARN_WINDOWS),
-            Ok(pr) if pr.has_archive => add(WARN_ALPARCHIVE),
-            Ok(pr) if pr.os => add(WARN_SYSTEM),
+            // Both are said: the one about the system asks for more.
+            Ok(pr) => {
+                if pr.has_archive {
+                    add(WARN_ALPARCHIVE);
+                }
+                if pr.os {
+                    add(WARN_SYSTEM);
+                }
+            }
             _ => {}
         }
         if LINUX_SYSTEM_TYPES.contains(&p.type_uuid.to_ascii_uppercase().as_str()) {
@@ -547,21 +557,7 @@ fn key_wipe_steps(part_dev: &str, luks: bool) -> Vec<(&'static str, Vec<String>)
 /// again after).
 fn destroy_keys(disk: &str) -> Result<(), String> {
     let sys = Path::new("/sys/block").join(disk);
-    let mut parts: Vec<String> = fs::read_dir(&sys)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| sys.join(n).join("partition").is_file())
-        .collect();
-    parts.sort();
-    let ok = |cmd: &str, args: &[String]| -> Result<bool, String> {
-        Command::new(cmd)
-            .args(args)
-            .output()
-            .map(|o| o.status.success())
-            .map_err(|e| format!("{cmd}: {e}"))
-    };
+    let parts = partitions_of(&sys)?;
     let guard = archive::disk_guard();
     for d in std::iter::once(disk.to_string()).chain(parts.iter().cloned()) {
         let o = Command::new("blockdev")
@@ -578,7 +574,18 @@ fn destroy_keys(disk: &str) -> Result<(), String> {
     drop(guard);
     for p in &parts {
         let dev = format!("/dev/{p}");
-        let luks = ok("cryptsetup", &["isLuks".into(), dev.clone()])?;
+        let luks = Command::new("cryptsetup")
+            .args(["isLuks", &dev])
+            .output()
+            .map_err(|e| format!("cryptsetup: {e}"))
+            .and_then(|o| {
+                is_luks(o.status.code()).ok_or_else(|| {
+                    format!(
+                        "{dev} could not be read: {}",
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    )
+                })
+            })?;
         for (cmd, args) in key_wipe_steps(&dev, luks) {
             let o = Command::new(cmd)
                 .args(&args)
@@ -602,6 +609,32 @@ fn destroy_keys(disk: &str) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// The partitions the kernel lists for the disk at `sys`, in order. A list
+/// that cannot be read is an error, never "no partitions": the keys on them
+/// would stay.
+fn partitions_of(sys: &Path) -> Result<Vec<String>, String> {
+    let why = |e: std::io::Error| format!("the disk's partitions could not be listed: {e}");
+    let mut parts = Vec::new();
+    for e in fs::read_dir(sys).map_err(why)? {
+        let e = e.map_err(why)?;
+        if e.path().join("partition").is_file() {
+            parts.push(e.file_name().to_string_lossy().into_owned());
+        }
+    }
+    parts.sort();
+    Ok(parts)
+}
+
+/// What `cryptsetup isLuks` said: 0 is yes, 1 is no; anything else (no such
+/// device, out of memory) is no answer.
+fn is_luks(code: Option<i32>) -> Option<bool> {
+    match code {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 /// The name a pool's disk gets at Start over (exFAT: 11 characters).
@@ -659,6 +692,10 @@ fn format_with(
         .map(|p| p.name)
         .collect();
     back.push(disk.clone());
+    if archive::disk_key(&disk) != disk_id {
+        // Another disk has the name now: it stays as it is.
+        back.clear();
+    }
     for d in &back {
         if let Err(e) = Command::new("blockdev")
             .args(["--setro", &format!("/dev/{d}")])
@@ -1061,6 +1098,23 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_that_cannot_be_read_never_counts_as_without_keys() {
+        assert!(partitions_of(Path::new("/nonexistent/sys/block/sdz")).is_err());
+        let d = std::env::temp_dir().join(format!("alp-parts-{}", std::process::id()));
+        for p in ["sdz2", "sdz1"] {
+            fs::create_dir_all(d.join(p)).unwrap();
+            fs::write(d.join(p).join("partition"), "1").unwrap();
+        }
+        fs::create_dir_all(d.join("queue")).unwrap();
+        assert_eq!(partitions_of(&d).unwrap(), ["sdz1", "sdz2"]);
+        let _ = fs::remove_dir_all(&d);
+        assert_eq!(is_luks(Some(0)), Some(true));
+        assert_eq!(is_luks(Some(1)), Some(false));
+        assert_eq!(is_luks(Some(4)), None);
+        assert_eq!(is_luks(None), None);
+    }
+
+    #[test]
     fn warnings_name_what_is_on_the_disk() {
         let refused = |code| {
             Err(archive::Refusal {
@@ -1083,6 +1137,18 @@ mod tests {
             vec![WARN_WINDOWS, WARN_BITLOCKER, WARN_ALPARCHIVE]
         );
         assert!(warnings(&[&plain]).is_empty());
+        // An archive beside a system: the system still asks for its yes.
+        let both = (
+            part("sdb7", "o", true),
+            Ok(archive::Probe {
+                has_archive: true,
+                os: true,
+                ..Default::default()
+            }),
+        );
+        let w = warnings(&[&both]);
+        assert_eq!(w, vec![WARN_ALPARCHIVE, WARN_SYSTEM]);
+        assert!(needs_os_confirm(&w));
         // An installed ALPArchive's archive disk: named before the slide.
         let mut member = part("sdb5", "m", true);
         member.part_label = "alp-data".into();

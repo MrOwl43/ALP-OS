@@ -631,8 +631,13 @@ impl Picker {
         } else {
             disks.iter().map(|d| d.1.clone()).collect()
         };
+        // The first one only when none was chosen yet: when the chosen disk
+        // is unplugged, a copy never goes to a disk nobody chose.
         let at = disks.iter().position(|d| Some(&d.0) == on.as_ref());
         fill(&self.to, &words, at.unwrap_or(0));
+        if at.is_none() && on.is_some() && !disks.is_empty() {
+            self.to.set_selected(gtk4::INVALID_LIST_POSITION);
+        }
         self.to.set_sensitive(!disks.is_empty());
         self.say_go();
     }

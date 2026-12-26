@@ -290,6 +290,9 @@ pub fn run(
     };
     say(at);
     let mut copied = read_list(j.copied);
+    // Written in this run: read back again, also when an earlier run had
+    // checked a copy that is gone since.
+    let mut anew: HashSet<String> = HashSet::new();
     let mut list = List::open(j.copied)?;
     for (f, size) in j.files.iter().zip(&sizes) {
         let name = word(f);
@@ -299,6 +302,7 @@ pub fn run(
         if !done {
             let s = copy_one(j, f, &tmp).map_err(|e| named(f, e))?;
             list.add(&s, &name)?;
+            anew.insert(name.clone());
             copied.insert(name, s);
         }
         at.files += 1;
@@ -323,7 +327,7 @@ pub fn run(
             .get(&name)
             .cloned()
             .ok_or_else(|| format!("{}: it was not copied", f.display()))?;
-        if checked.get(&name) != Some(&want) {
+        if anew.contains(&name) || checked.get(&name) != Some(&want) {
             let back = |f: &Path| -> std::io::Result<String> {
                 Ok(pass(&mut fs::File::open(j.enc.join(f))?, None)?.0)
             };
@@ -405,6 +409,16 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_copy_made_again_is_read_back_again() {
+        let t = Two::new("again");
+        t.put("a/1.jpg", b"one");
+        assert_eq!(t.run(&["a/1.jpg"]).unwrap(), (1, 1));
+        assert_eq!(t.run(&["a/1.jpg"]).unwrap(), (0, 0));
+        fs::remove_file(t.0.join("enc/a/1.jpg")).unwrap();
+        assert_eq!(t.run(&["a/1.jpg"]).unwrap(), (1, 1));
     }
 
     #[test]

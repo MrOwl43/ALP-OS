@@ -95,7 +95,7 @@ fn probe_sure(r: &mut dyn Run, dev: &str, tag: &str, code: &'static str) -> Resu
     // On a partition, blkid -p succeeds with only PART_ENTRY_* values when
     // it holds nothing: the TYPE filter then prints nothing (exit 0). With
     // nothing found at all it exits 2, silently.
-    if v.is_empty() && (out.ok || out.stderr.trim().is_empty()) {
+    if v.is_empty() && (out.ok || (out.code == Some(2) && out.stderr.trim().is_empty())) {
         // Where a file system or LUKS header would be.
         let read = r.run(
             "dd",
@@ -1013,6 +1013,14 @@ pub fn keyslots(r: &mut dyn Run, dev: &str) -> Result<Vec<u8>> {
     if !out.ok {
         return Err(err(CODE_OPEN, &format!("luksDump {dev}"), &out));
     }
+    if !out.stdout.lines().any(|l| l.trim_end() == "Keyslots:") {
+        // Never "no key slots": that reads as a container without a key,
+        // which is made again.
+        return Err(HwError {
+            code: CODE_OPEN,
+            detail: format!("luksDump {dev}: no list of key slots in the answer"),
+        });
+    }
     Ok(parse_keyslots(&out.stdout))
 }
 
@@ -1536,7 +1544,7 @@ mod tests {
                     Some(v) => ok(v),
                     None => Out {
                         ok: false,
-                        code: None,
+                        code: Some(2),
                         stdout: String::new(),
                         stderr: String::new(),
                     },

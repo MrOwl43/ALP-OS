@@ -406,13 +406,25 @@ pub fn check(
         let Some(s) = g.as_mut() else {
             return Err(no_words());
         };
-        s.tries += 1;
+        s.tries = s.tries.saturating_add(1);
         if s.tries < max {
             return Ok(Checked::Wrong);
         }
     }
     helper(&["cancel", &disk], &line, &mut |_| {}).map_err(fail_of)?;
-    let (code, ask) = fresh()?;
+    // Cancelled on the disk, so no words are right from here on, also when
+    // there are no new ones: preparing again binds a new code.
+    let (code, ask) = match fresh() {
+        Ok(new) => new,
+        Err(e) => {
+            if let Some(s) = session().as_mut() {
+                s.code = None;
+                s.tries = 0;
+                s.phase = Phase::Failed;
+            }
+            return Err(e);
+        }
+    };
     let mut input = Zeroizing::new(format!("{}\n", pw.as_str()));
     input.push_str(&code.unlock_secret(""));
     input.push('\n');

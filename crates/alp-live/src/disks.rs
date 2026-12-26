@@ -116,11 +116,18 @@ pub fn is_system(disk: &str) -> bool {
 /// Never the disk ALP-OS runs from, and nothing at all when the stick is
 /// not found (fail closed, as `classes` does). Looked up again each time.
 pub fn may_write(disk: &str) -> bool {
-    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+    may_write_in(
+        &alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system()),
+        disk,
+    )
+}
+
+/// A disk that is not there (any more) is never one to write to.
+fn may_write_in(r: &alp_hw::inspect::HwReport, disk: &str) -> bool {
     r.disks.iter().any(|d| d.is_system_disk)
-        && !classes_in(&r)
+        && classes_in(r)
             .iter()
-            .any(|(d, c)| d.id.0 == disk && *c == Class::Stick)
+            .any(|(d, c)| d.id.0 == disk && *c != Class::Stick)
 }
 
 /// Is the disk with kernel name `disk` External right now? Looked up again
@@ -1568,6 +1575,9 @@ mod tests {
 
         // Case 1: no root disk specified
         let r1 = report(disks.clone(), None);
+        assert!(may_write_in(&r1, "sda"));
+        assert!(!may_write_in(&r1, "nvme0n1"), "ALP-OS runs from it");
+        assert!(!may_write_in(&r1, "sdz"), "not connected");
         let got1 = as_vec(&r1);
         assert_eq!(
             got1,

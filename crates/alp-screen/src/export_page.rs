@@ -64,6 +64,9 @@ fn clear(b: &gtk4::Box) {
     }
 }
 
+/// A list with nothing picked in it.
+const NONE_PICKED: u32 = gtk4::INVALID_LIST_POSITION;
+
 /// A row with a menu at its end.
 pub fn menu_row(
     title: &str,
@@ -221,7 +224,9 @@ impl ExportUi {
         let disks_changed = *self.disks.borrow() != now;
         if disks_changed {
             let mut c = self.choice.borrow_mut();
-            if !now.iter().any(|m| Some(&m.id) == c.media.as_ref()) {
+            // One that was unplugged stays the choice until another is
+            // picked: a copy never goes to a disk nobody chose.
+            if c.media.is_none() {
                 c.media = now.first().map(|m| m.id.clone());
             }
             *self.disks.borrow_mut() = now;
@@ -475,12 +480,13 @@ impl ExportUi {
         let on = disks
             .iter()
             .position(|m| Some(&m.id) == c.media.as_ref())
-            .unwrap_or(0);
-        let (r, d) = menu_row(&t.t("export3.to"), "", &words, on as u32);
+            .map_or(if disks.is_empty() { 0 } else { NONE_PICKED }, |n| n as u32);
+        let (r, d) = menu_row(&t.t("export3.to"), "", &words, on);
         d.set_sensitive(!disks.is_empty());
         let me = self.clone();
         d.connect_selected_notify(move |d| {
             me.choice.borrow_mut().media = disks.get(d.selected() as usize).map(|m| m.id.clone());
+            me.say_found();
         });
         rows.push(r.upcast());
         self.list
@@ -525,7 +531,13 @@ impl ExportUi {
         if let Some(b) = b {
             // While the list is read the copy waits for it.
             let some = n.is_some_and(|n| n > 0 || self.reading.get());
-            b.set_sensitive(some && self.choice.borrow().media.is_some());
+            let to = self.choice.borrow().media.clone();
+            let there = self
+                .disks
+                .borrow()
+                .iter()
+                .any(|m| Some(&m.id) == to.as_ref());
+            b.set_sensitive(some && there);
         }
     }
 

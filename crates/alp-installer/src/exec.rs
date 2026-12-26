@@ -509,7 +509,8 @@ pub fn execute(
                 let out = x.run(
                     CODE_PARTITION,
                     "lsblk",
-                    &owned(&["--json", "--output", "NAME,PARTUUID,PARTLABEL", &dev]),
+                    // By the name it was written by, as above.
+                    &owned(&["--json", "--output", "NAME,PARTUUID,PARTLABEL", &sure]),
                     None,
                 )?;
                 let got = parse_partitions(&out).map_err(|e| x.fail(CODE_PARTITION, e))?;
@@ -1376,7 +1377,12 @@ mod tests {
                     _ => self.ids.clone(),
                 },
                 ("lsblk", _) => {
-                    let dev = args.last().unwrap().trim_start_matches("/dev/").to_string();
+                    let dev = args
+                        .last()
+                        .unwrap()
+                        .trim_start_matches("/dev/")
+                        .trim_start_matches("disk/by-id/ata-DISK_")
+                        .to_string();
                     let labels = self
                         .layout
                         .iter()
