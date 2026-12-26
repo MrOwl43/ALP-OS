@@ -2995,7 +2995,8 @@ fn open_on(p: &Part, rec: &Record) -> Result<(), String> {
 /// Stops at the first step that fails and reports it (review S10): a disk
 /// is never made read-only under a filesystem that is still mounted.
 pub fn close() -> Result<(), String> {
-    if crate::pool::record().is_some() {
+    // Also one that cannot be read: that is an error, and not a folder.
+    if crate::pool::record_there() {
         return crate::pool::close();
     }
     release()?;

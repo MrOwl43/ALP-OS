@@ -300,6 +300,8 @@ pub struct SetupUi {
     prep_sent: Cell<bool>,
     /// Setup v3: `install/finish` was sent.
     finish_sent: Cell<bool>,
+    /// It failed, and the page says so with "Try again".
+    finish_failed: Cell<bool>,
     /// Setup v3: the words page shows the installed archive's words
     /// (`install/words`), not a code made with `recovery/create`.
     install_words: Cell<bool>,
@@ -1681,6 +1683,7 @@ impl SetupUi {
             installing: Cell::new(false),
             prep_sent: Cell::new(false),
             finish_sent: Cell::new(false),
+            finish_failed: Cell::new(false),
             install_words: Cell::new(false),
             install_back: Cell::new(false),
             show_install_photos: RefCell::new(None),
@@ -1918,7 +1921,10 @@ impl SetupUi {
             let u = ui.clone();
             ui.pool_retry.connect_clicked(move |_| {
                 u.pool_retry.set_visible(false);
-                if u.install_back.replace(false) {
+                if u.finish_failed.replace(false) {
+                    u.finish_sent.set(false);
+                    u.show_prep(&setup::Prep::Ready);
+                } else if u.install_back.replace(false) {
                     u.install_retry();
                 } else {
                     u.start_pool();
@@ -2518,6 +2524,7 @@ impl SetupUi {
         self.installing.set(true);
         self.prep_sent.set(false);
         self.finish_sent.set(false);
+        self.finish_failed.set(false);
         self.install_back.set(false);
         self.ms.show_row(1, true);
         self.ms.at(Some(0));
@@ -2637,6 +2644,8 @@ impl SetupUi {
                 self.ms.percent((*percent > 0).then_some(*percent));
                 self.pool_line.set("");
             }
+            // The end of the install failed: that and "Try again" stay.
+            Prep::Ready if self.finish_failed.get() => self.show_loading(),
             Prep::Start | Prep::Running(_) | Prep::Ready => {
                 self.show_loading();
                 self.ms.show_row(1, true);
@@ -4258,7 +4267,8 @@ impl SetupUi {
             // Setup v3: installing and preparing, still from the stick.
             Step::Preparing(Prep::Words) if visible.as_deref() == Some(PAGES[3]) => PAGES[3],
             Step::Preparing(prep) => {
-                self.sync_pool_leave(step, matches!(prep, Prep::Failed(_)));
+                let failed = matches!(prep, Prep::Failed(_)) || self.finish_failed.get();
+                self.sync_pool_leave(step, failed);
                 self.show_prep(prep)
             }
             // Password set, disks not chosen yet (a restart in between, or
@@ -4740,13 +4750,14 @@ impl SetupUi {
             }
             SetupMsg::InstallFinished(r) => {
                 if let Err(e) = r {
-                    // Same way out as a failed preparation: say why, and Back.
+                    // Said where the person waits. No way back: the archive on
+                    // the installed disk is ready, only the end is asked again.
                     self.show_loading();
                     self.ms.at(None);
                     self.ms.percent(None);
                     self.pool_line.say("bad", &error_text(t, &e));
-                    style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
-                    self.install_back.set(true);
+                    style::set_button_text(&self.pool_retry, &t.t("common.tryagain"));
+                    self.finish_failed.set(true);
                     self.pool_retry.set_visible(true);
                 }
             }

@@ -396,6 +396,11 @@ pub fn record() -> Option<Record> {
     Record::from_toml(&fs::read_to_string(RECORD).ok()?)
 }
 
+/// There is a record, readable or not.
+pub(crate) fn record_there() -> bool {
+    fs::symlink_metadata(RECORD).is_ok_and(|m| m.is_file())
+}
+
 /// The pool record, told apart: no file is "no pool" (`Ok(None)`); a file
 /// that cannot be read, is damaged or is of a version this system does not
 /// know is an error. Closing or forgetting a pool must never take an
@@ -2557,7 +2562,7 @@ pub fn start_over(
     say: crate::job::Progress,
 ) -> Result<Option<String>, String> {
     const CHANGED: &str = "the photo disks connected changed since the last warning, so nothing was erased; open Start over again to see which disks it erases";
-    let Some(rec) = record() else {
+    let Some(rec) = record_checked()? else {
         return match bound {
             None => Ok(None),
             Some(_) => Err(CHANGED.into()),
