@@ -479,7 +479,7 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
             match (&j.result, ok) {
                 (Some(r), true) if r == "ok" => j.percent = 100,
                 _ => {
-                    let code = j.result.clone().unwrap_or_else(|| "ALP-INST-400".into());
+                    let code = failure_code(j.result.as_deref());
                     j.detail = last
                         .strip_prefix(&format!("{code}: "))
                         .unwrap_or(&last)
@@ -492,9 +492,26 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
     Ok(state_json())
 }
 
+/// The error code for an installer that did not finish well. A printed
+/// `ok` followed by a failed exit (or an unreadable exit) is a failure and
+/// must never be published as success.
+fn failure_code(printed: Option<&str>) -> String {
+    match printed {
+        Some(r) if r != "ok" => r.to_string(),
+        _ => "ALP-INST-400".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ok_result_with_a_failed_exit_is_an_error() {
+        assert_eq!(failure_code(Some("ok")), "ALP-INST-400");
+        assert_eq!(failure_code(None), "ALP-INST-400");
+        assert_eq!(failure_code(Some("ALP-INST-210")), "ALP-INST-210");
+    }
 
     #[test]
     fn only_a_finished_install_names_its_disk() {
