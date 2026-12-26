@@ -391,6 +391,24 @@ pub fn record() -> Option<Record> {
     Record::from_toml(&fs::read_to_string(RECORD).ok()?)
 }
 
+/// The pool record, told apart: no file is "no pool" (`Ok(None)`); a file
+/// that cannot be read, is damaged or is of a version this system does not
+/// know is an error. Closing or forgetting a pool must never take an
+/// unreadable record for "there is no pool" (audit K044-01).
+fn record_checked() -> Result<Option<Record>, String> {
+    record_from(fs::read_to_string(RECORD))
+}
+
+fn record_from(text: std::io::Result<String>) -> Result<Option<Record>, String> {
+    match text {
+        Ok(t) => Record::from_toml(&t)
+            .map(Some)
+            .ok_or_else(|| "the record of your archive cannot be read".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("the record of your archive cannot be read ({e})")),
+    }
+}
+
 /// Member partition UUIDs the last [`open`] had to go on without although
 /// they were connected, one per line (ADR 0072). In RAM: every open looks
 /// at each disk anew.
@@ -2318,7 +2336,7 @@ pub(crate) fn keep_both(rec: &Record, written: bool, known: bool) -> Option<Reco
 
 /// Lock: the archive view first, then the pool.
 pub fn close() -> Result<(), String> {
-    let Some(rec) = record() else {
+    let Some(rec) = record_checked()? else {
         return Ok(());
     };
     // The settings' backup is a file on the pool: none is open from here on.
@@ -2738,7 +2756,7 @@ pub fn keep_words(names: &[String], encrypted: bool) -> String {
 /// A power cut or a failure before the record is removed leaves everything
 /// as it was (Start over runs again); after it, the pool is only forgotten.
 pub fn forget(say: crate::job::Progress) -> Result<Option<String>, String> {
-    let Some(rec) = record() else {
+    let Some(rec) = record_checked()? else {
         return Ok(None);
     };
     say(&crate::job::Update::step(
@@ -3344,6 +3362,25 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn an_unreadable_record_is_an_error_not_no_pool() {
+        use std::io::{Error, ErrorKind};
+        let good =
+            "format_version = 1\nfs_uuid = \"x\"\ndata_profile = \"single\"\nmembers = [\"u0\"]";
+        assert!(record_from(Ok(good.into())).unwrap().is_some());
+        // No file: there is no pool.
+        assert!(
+            record_from(Err(Error::from(ErrorKind::NotFound)))
+                .unwrap()
+                .is_none()
+        );
+        // Anything else is a reason to stop, never "nothing to close".
+        assert!(record_from(Err(Error::from(ErrorKind::PermissionDenied))).is_err());
+        assert!(record_from(Ok("not toml [".into())).is_err());
+        assert!(record_from(Ok(good.replace("= 1", "= 2"))).is_err());
+        assert!(record_from(Ok(String::new())).is_err());
     }
 
     #[test]
