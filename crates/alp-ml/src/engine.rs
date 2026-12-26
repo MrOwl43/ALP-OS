@@ -92,6 +92,8 @@ pub struct Onnx {
     dir: PathBuf,
     threads: usize,
     idle: Duration,
+    /// The text side stays: a person waits for it, and it takes seconds to load.
+    keep_text: bool,
     /// Which models may be served (from `models`); others get 422.
     allowed: Vec<Spec>,
     models: Vec<Model>,
@@ -106,10 +108,15 @@ impl Onnx {
             dir,
             threads: threads.max(1),
             idle,
+            keep_text: false,
             allowed,
             models: Vec::new(),
             card: None,
         }
+    }
+
+    pub fn keep_text(&mut self, keep: bool) {
+        self.keep_text = keep;
     }
 
     /// Looks at photos on the graphics card. `dir` holds the card's own
@@ -308,7 +315,9 @@ impl Engine for Onnx {
         for m in &mut self.models {
             m.on_card.drop_if_idle(self.idle);
             m.vision.drop_if_idle(self.idle);
-            m.text.drop_if_idle(self.idle);
+            if !self.keep_text {
+                m.text.drop_if_idle(self.idle);
+            }
         }
     }
 }

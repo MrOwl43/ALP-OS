@@ -4,6 +4,8 @@
 //!
 //! - `GET /ping` answers `pong`; the photo service uses it to see whether
 //!   the server is up.
+//! - `GET /status` says whether the models can be used ([`crate::health`]);
+//!   ours, for alpd.
 //! - `POST /predict` takes a form with `entries` (JSON naming the task),
 //!   and either `image` (the preview's bytes) or `text` (the search text).
 //!   For `{"clip":{"visual":{"modelName":...}}}` it answers
@@ -15,6 +17,7 @@
 //! Faces, text in pictures (OCR) and anything else are refused with 422:
 //! faces are done by `alp-faces`, and the rest is off (ADR 0015, 0056).
 
+use crate::health::Health;
 use crate::http::{self, Request};
 use serde_json::Value;
 
@@ -26,6 +29,11 @@ pub trait Engine {
     -> Result<(Vec<f32>, usize, usize), EngineError>;
     /// Embedding of a search text.
     fn text(&mut self, model: &str, text: &str) -> Result<Vec<f32>, EngineError>;
+    /// One step of what a first search would otherwise wait for; `true` when
+    /// nothing is left to do.
+    fn warm(&mut self) -> Result<bool, EngineError> {
+        Ok(true)
+    }
     /// Frees models that have not been used for a while.
     fn unload_idle(&mut self) {}
 }
@@ -191,6 +199,16 @@ pub fn ping(req: &Request) -> Option<Answer> {
         status: 200,
         content_type: "text/plain; charset=utf-8",
         body: b"pong".to_vec(),
+    })
+}
+
+/// The answer to `/status`, which needs no model either.
+pub fn status(req: &Request, health: &Health) -> Option<Answer> {
+    (req.method == "GET" && path(req) == "/status").then(|| {
+        json(
+            200,
+            &serde_json::to_value(health.report()).unwrap_or(Value::Null),
+        )
     })
 }
 

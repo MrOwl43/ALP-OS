@@ -35,7 +35,9 @@ Notify=healthy
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=300
-MemoryMax=128M
+# Every photo that waits is a job here (roughly 0.5 KB, not measured): 128 MB
+# could end a first import of 100 000 photos again and again (ADR 0094).
+MemoryMax=512M
 CPUWeight=20
 IOWeight=20
 

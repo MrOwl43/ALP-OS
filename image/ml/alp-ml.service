@@ -16,6 +16,11 @@
 Description=ALPArchive smart search model server
 After=network.target
 ConditionPathExists=/run/alp/ml.env
+# One that ends again and again (no memory, a broken processor) is given up
+# after five starts in an hour. alpd then says so and tries again later
+# (live_ml.rs); it went on for ever before, and heated the computer.
+StartLimitIntervalSec=1h
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -28,7 +33,9 @@ EnvironmentFile=/run/alp/ml.env
 # Set while a graphics card looks at the photos (ADR 0060): alpd adds
 # /usr/lib/alp/gpu/nvidia.conf or amd.conf to this unit then.
 Environment=ALP_ML_CARD_ARGS=
-ExecStart=/usr/bin/alp-ml serve --model ${ALP_ML_MODEL} --threads 1 --idle-minutes 10 $ALP_ML_CARD_ARGS
+# --keep-text where there is memory for it (ml.env; models.rs, keep_text).
+Environment=ALP_ML_TEXT_ARGS=
+ExecStart=/usr/bin/alp-ml serve --model ${ALP_ML_MODEL} --threads 1 --idle-minutes 10 $ALP_ML_TEXT_ARGS $ALP_ML_CARD_ARGS
 Restart=on-failure
 RestartSec=30
 

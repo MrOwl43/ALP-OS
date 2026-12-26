@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -2487,31 +2487,103 @@ fn ensure_settings(shipped: &Path, at: &Path, kept: Option<&str>) -> Result<(), 
     fs::rename(&tmp, at).map_err(io)
 }
 
+/// A command as the photo service's user, with its user manager and its
+/// podman; ended after `secs`.
+fn as_the_service(secs: u32) -> Command {
+    let uid = UID.to_string();
+    let mut c = Command::new("timeout");
+    c.arg(secs.to_string())
+        .args(["setpriv", "--reuid", &uid, "--regid", &uid])
+        .args(["--clear-groups", "--"])
+        .args(["env", &format!("XDG_RUNTIME_DIR=/run/user/{uid}")])
+        .arg(format!("HOME={HOME}"))
+        .current_dir("/");
+    c
+}
+
+/// Which run of its server is the present one (systemd's `InvocationID=`).
+fn server_run() -> Option<String> {
+    let o = as_the_service(5)
+        .args(["systemctl", "--user", "show", "-p", "InvocationID"])
+        .args(["--value", "immich-server.service"])
+        .output()
+        .ok()?;
+    let id = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    (o.status.success() && !id.is_empty()).then_some(id)
+}
+
+/// The run that [`restart_server`] ends.
+static OLD_RUN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Restart the photo service's server (its user manager), so it reads new
 /// settings. The database and the cache keep running. `true` when asked.
 pub fn restart_server() -> bool {
-    let uid = UID.to_string();
-    Command::new("timeout")
-        .args([
-            "15",
-            "setpriv",
-            "--reuid",
-            &uid,
-            "--regid",
-            &uid,
-            "--clear-groups",
-            "--",
-        ])
-        .args(["env", &format!("XDG_RUNTIME_DIR=/run/user/{uid}")])
-        .args([
-            "systemctl",
-            "--user",
-            "restart",
-            "--no-block",
-            "immich-server.service",
-        ])
+    let old = server_run();
+    let asked = as_the_service(15)
+        .args(["systemctl", "--user", "restart", "--no-block"])
+        .arg("immich-server.service")
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    if asked {
+        *OLD_RUN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = old;
+    }
+    asked
+}
+
+/// The photo service answers, and it is not the run that a restart is just
+/// ending: that one still answered, and what it was asked then was lost.
+pub fn answers_after_restart() -> bool {
+    let mut old = OLD_RUN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if old.is_some() {
+        if server_run().is_none_or(|now| Some(&now) == old.as_ref()) {
+            return false;
+        }
+        *old = None;
+    }
+    ping()
+}
+
+/// What the photo service's database holds for smart search, counted. Its API
+/// does not tell: a photo whose look failed counts as done there (it notes
+/// the error in its log only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Looked {
+    /// Photos and videos in the gallery.
+    pub all: u64,
+    /// Those that can be searched.
+    pub done: u64,
+    /// Those that it would look at when asked to.
+    pub open: u64,
+}
+
+/// "Would look at": as `streamForEncodeClip` chooses them (v3.3.3,
+/// asset-job.repository.ts). T-GALLERY-01 runs these very words.
+const LOOKED_SQL: &str = r#"SELECT count(*), count(s."assetId"), count(*) FILTER (WHERE s."assetId" IS NULL AND EXISTS (SELECT 1 FROM asset_file f WHERE f."assetId" = a.id AND f.type = 'preview') AND EXISTS (SELECT 1 FROM asset_job_status j WHERE j."assetId" = a.id)) FROM asset a LEFT JOIN smart_search s ON s."assetId" = a.id WHERE a.visibility <> 'hidden' AND a."deletedAt" IS NULL"#;
+
+/// Counts. `None`: the database does not answer.
+pub fn looked() -> Option<Looked> {
+    let o = as_the_service(30)
+        .args(["podman", "exec", "immich-postgres"])
+        .args(["psql", "-U", "postgres", "-d", "immich", "-At"])
+        .args(["-c", LOOKED_SQL])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    o.status
+        .success()
+        .then(|| looked_of(&String::from_utf8_lossy(&o.stdout)))?
+}
+
+fn looked_of(line: &str) -> Option<Looked> {
+    let mut n = line.trim().split('|').map(str::parse);
+    match (n.next(), n.next(), n.next(), n.next()) {
+        (Some(Ok(all)), Some(Ok(done)), Some(Ok(open)), None) => Some(Looked { all, done, open }),
+        _ => None,
+    }
 }
 
 /// Start the photo service's smart search run (ADR 0056): `all` for every
@@ -2540,26 +2612,58 @@ pub fn start_smart_search(all: bool) -> Result<bool, Fail> {
     }
 }
 
-/// How many photos wait for the photo service's smart search (0: it is not
-/// busy), and how many jobs before it, which bring it more. `None` when it does not say (not set up, not answering, or an
-/// answer of another shape).
-pub fn smart_search_left() -> Option<(u64, u64)> {
-    let k = kept_admin_key()?;
-    let r = call("GET", "/jobs", &api_key_header(&k), None).ok()?;
-    r.json().filter(|_| r.status == 200).and_then(|v| {
-        let before = queue_left(&v, "metadataExtraction")? + queue_left(&v, "thumbnailGeneration")?;
-        Some((queue_left(&v, "smartSearch")?, before))
+/// The queue of the photo service's smart search.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Waiting {
+    /// Photos that wait to be looked at (0: it is not busy).
+    pub photos: u64,
+    /// Jobs that come before that, and bring it more.
+    pub before: u64,
+    /// It stands still.
+    pub paused: bool,
+}
+
+/// `None` when the photo service does not say (not set up, not answering, or
+/// an answer of another shape).
+pub fn smart_search_waiting() -> Option<Waiting> {
+    waiting_of(&queues()?)
+}
+
+fn waiting_of(queues: &Value) -> Option<Waiting> {
+    let find = |name: &str| queues.as_array()?.iter().find(|q| q["name"] == name);
+    let count = |name: &str| {
+        let c = &find(name)?["statistics"];
+        let n = |k: &str| c[k].as_u64();
+        // The waiting jobs of a paused queue are its "paused" ones.
+        let later = n("delayed").unwrap_or(0) + n("paused").unwrap_or(0);
+        Some(n("active")? + n("waiting")? + later)
+    };
+    Some(Waiting {
+        photos: count("smartSearch")?,
+        before: count("metadataExtraction")? + count("thumbnailGeneration")?,
+        paused: find("smartSearch")?["isPaused"].as_bool()?,
     })
 }
 
-/// `GET /jobs`: `{<queue>: {"jobCounts": {"active": n, "waiting": n, ...}}}`
-/// (pure). VERIFY the shape against v3.3.3 on a box.
-pub fn queue_left(jobs: &Value, queue: &str) -> Option<u64> {
-    let c = &jobs[queue]["jobCounts"];
-    let n = |k: &str| c[k].as_u64();
-    // While it starts, the photo service keeps its queues paused.
-    let later = n("delayed").unwrap_or(0) + n("paused").unwrap_or(0);
-    Some(n("active")? + n("waiting")? + later)
+/// Lets the photo service's look at the photos stand still, or go on
+/// (`PUT /queues/<name>`, queue.controller.ts, v3.3.3). The photo it is at is
+/// finished; searching goes on.
+pub fn pause_smart_search(pause: bool) -> Result<(), Fail> {
+    let k = kept_admin_key().ok_or_else(|| failed("the gallery is not set up yet"))?;
+    let r = call(
+        "PUT",
+        "/queues/smartSearch",
+        &api_key_header(&k),
+        Some(&json!({ "isPaused": pause })),
+    )?;
+    if (200..300).contains(&r.status) {
+        Ok(())
+    } else {
+        Err(failed(format!(
+            "the photo service did not change its scan (answer {})",
+            r.status
+        )))
+    }
 }
 
 /// After `user@50000.service` stopped: undo the binds, forget the
@@ -3521,11 +3625,33 @@ mod tests {
             assert_eq!(fs::read_to_string(&at).unwrap(), "{\"a\": 1}");
         }
         let _ = fs::remove_dir_all(&d);
-        let jobs = json!({"smartSearch": {"jobCounts": {"active": 0, "waiting": 3}}});
-        assert_eq!(super::queue_left(&jobs, "smartSearch"), Some(3));
-        let idle = json!({"smartSearch": {"jobCounts": {"active": 0, "waiting": 0}}});
-        assert_eq!(super::queue_left(&idle, "smartSearch"), Some(0));
-        assert_eq!(super::queue_left(&json!({}), "smartSearch"), None);
+        let q = |name: &str, waiting: u64, paused: u64| {
+            json!({"name": name, "isPaused": paused > 0, "statistics": {"active": 1,
+                "waiting": waiting, "paused": paused, "delayed": 0, "failed": 9, "completed": 9}})
+        };
+        let w =
+            |v: &serde_json::Value| super::waiting_of(v).map(|w| (w.photos, w.before, w.paused));
+        let mut all = json!([
+            q("thumbnailGeneration", 1, 0),
+            q("metadataExtraction", 0, 0),
+            q("smartSearch", 3, 0)
+        ]);
+        assert_eq!(w(&all), Some((4, 3, false)));
+        all[2] = q("smartSearch", 0, 7);
+        assert_eq!(w(&all), Some((8, 3, true)));
+        assert_eq!(w(&json!([q("smartSearch", 3, 0)])), None);
+        assert_eq!(w(&json!({})), None);
+        assert_eq!(
+            super::looked_of("12640|4812|7825\n"),
+            Some(super::Looked {
+                all: 12640,
+                done: 4812,
+                open: 7825
+            })
+        );
+        for bad in ["", "1|2", "1|2|x", "1|2|3|4", "ERROR"] {
+            assert_eq!(super::looked_of(bad), None, "{bad}");
+        }
     }
 
     #[test]

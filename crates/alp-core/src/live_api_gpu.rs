@@ -116,7 +116,7 @@ fn install_model(s: &Spec) -> Model {
 }
 
 fn this_computers_model(rating: Option<u8>) -> Option<Model> {
-    live_ml::model_for(rating, live_ml::memory(), live_ml::available()).map(|s| install_model(&s))
+    live_ml::this_computers_model(rating).map(|s| install_model(&s))
 }
 
 /// The lines the units need for this card, from the image to `/run`.

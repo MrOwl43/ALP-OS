@@ -183,6 +183,12 @@ whole() { # <model>
     sleep 2
     idle
     echo "numbers for photos, photos: $(counts | tr '\n' ' ')"
+    # What alpd counts (immich.rs): all, can be searched, left out.
+    local sql got
+    sql=$(sed -n 's/^const LOOKED_SQL: &str = r#"\(.*\)"#;$/\1/p' crates/alp-live/src/immich.rs)
+    got=$(podman exec immich-postgres psql -U postgres -d immich -At -c "$sql")
+    [[ -n $sql && $got == "$n|$n|0" ]] || bad "alpd counts $got, not $n|$n|0"
+    echo "ok: every photo is counted as looked at"
     search '{"query":"car","size":10}' car
     search '{"query":"dog","size":10}' dog
     search '{"query":"beach","size":10}' beach
@@ -202,6 +208,20 @@ whole() { # <model>
     echo "memory: $(systemctl show -p MemoryPeak --value alp-ml.service)"
 }
 whole "$SMALL" false
+
+say "the scan stops and goes on, and its numbers"
+queue() { curl -s -m 10 "${au[@]}" $A/queues | jq -r '.[] | select(.name == "smartSearch") | "\(.isPaused) \(.statistics.active + .statistics.waiting + .statistics.paused)"'; }
+pause() { j "${au[@]}" -X PUT -o /dev/null -w '%{http_code}' -d "{\"isPaused\":$1}" $A/queues/smartSearch; }
+[[ $(pause true) == 20* && $(queue) == "true 0" ]] || bad "the scan does not stop: $(queue)"
+search '{"query":"dog","size":10}' dog
+j "${au[@]}" -X PUT -o /dev/null -d '{"command":"start","force":false}' $A/jobs/smartSearch
+sleep 2
+[[ $(queue) == "true 1" ]] || bad "a stopped scan works: $(queue)"
+[[ $(pause false) == 20* ]] || bad "the scan does not go on"
+sleep 2
+[[ $(queue) == "false 0" ]] || bad "the scan does not go on: $(queue)"
+[[ $(sudo curl -s -m 5 http://127.0.0.1:3003/status | jq -r .files) == ok ]] || bad "the model server does not say that its models are complete"
+echo "ok: the scan stops and goes on"
 settings "$MEDIUM"
 server "$MEDIUM"
 podman restart immich-server >/dev/null
@@ -219,9 +239,10 @@ sudo cp image/extra/etc/nginx/* /etc/nginx/
 # Only the port's address differs here: some runners have a program of their
 # own on 127.0.0.2:443, and nginx cannot take 443 on every address then.
 sudo sed -i 's/listen 443 ssl;/listen 127.0.0.1:443 ssl;/' /etc/nginx/nginx.conf
+echo '{"state":"all","done":9,"total":9,"stopped":false,"failed":false}' >"$w/said.json"
 # alpd's stand-in: the key for the gate, and yes to "move to the trash".
 # shellcheck disable=SC2024  # the log is ours
-sudo python3 -I - "$K" "$L" >"$w/alpd.log" 2>&1 <<'PY' &
+sudo python3 -I - "$K" "$L" "$w/said.json" >"$w/alpd.log" 2>&1 <<'PY' &
 import http.server, os, socketserver, sys, threading
 class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
@@ -230,6 +251,15 @@ class H(http.server.BaseHTTPRequestHandler):
     def address_string(self): return "nginx"
     def do(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        # How much a search can find: what the page test wrote last.
+        if self.path == "/api/v1/live/gallery/search":
+            said = open(sys.argv[3], "rb").read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(said)))
+            self.end_headers()
+            self.wfile.write(said)
+            return
         self.send_response(204)
         self.send_header("X-Alp-Gallery-Key", sys.argv[1])
         self.send_header("X-Alp-Live-Line-Key", sys.argv[2])
@@ -272,5 +302,5 @@ made=$(j "${au[@]}" -d "{\"filter\":{\"id\":{\"eq\":\"$sent\"}},\"size\":1}" $A/
 size=$(stat -c %s "$w/sent.jpg") made=$(date -ud "$made" +%s) end=${end%.*}
 echo "ok: an upload: status $status, form $((len - size)), made $((end - made)) s before its end"
 ((status / 10 == 20 && len - size >= 200 && len - size <= 6000 && end - made <= 60 && made - end <= 3)) || bad "which phone sent a photo cannot be told"
-LATE="$w/late.jpg" KEY="$K" node tests/ci/t-gallery-01.mjs || bad "the gallery's pages"
+SAID="$w/said.json" LATE="$w/late.jpg" KEY="$K" node tests/ci/t-gallery-01.mjs || bad "the gallery's pages"
 echo "PASS: T-GALLERY-01"

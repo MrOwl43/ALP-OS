@@ -2,7 +2,7 @@
 //! `alp-ml`: the smart search model server (ADR 0056).
 //!
 //! alp-ml serve [--listen ADDR] [--models DIR] [--runtime LIB] [--threads N]
-//!              [--idle-minutes N] [--model NAME | --rating N]
+//!              [--idle-minutes N] [--keep-text] [--model NAME | --rating N]
 //!              [--memory-bytes N]
 //!              [--card-models DIR] [--card-status FILE]
 //! alp-ml card-check --card-models DIR [--runtime LIB] [--models DIR]
@@ -29,6 +29,7 @@
 //! against the reference (the test task).
 
 use alp_ml::card::{self, Status};
+use alp_ml::health::Health;
 use alp_ml::models::{self, Spec};
 use alp_ml::protocol::Engine;
 use alp_ml::{cardcheck, engine, http, immich_config, server, tokenizer};
@@ -49,6 +50,7 @@ struct Args {
     model: Option<Spec>,
     memory: Option<u64>,
     url: String,
+    keep_text: bool,
     card_models: Option<PathBuf>,
     card_status: Option<PathBuf>,
     rest: Vec<String>,
@@ -72,6 +74,7 @@ fn parse() -> Result<Args, String> {
         model: None,
         memory: None,
         url: immich_config::DEFAULT_URL.to_string(),
+        keep_text: false,
         card_models: None,
         card_status: None,
         rest: Vec::new(),
@@ -107,6 +110,7 @@ fn parse() -> Result<Args, String> {
                         .map_err(|_| "bad --memory-bytes")?,
                 );
             }
+            "--keep-text" => a.keep_text = true,
             "--card-models" => a.card_models = Some(PathBuf::from(val("--card-models")?)),
             "--card-status" => a.card_status = Some(PathBuf::from(val("--card-status")?)),
             "--url" => a.url = val("--url")?,
@@ -174,6 +178,41 @@ fn use_card(onnx: &mut engine::Onnx, dir: &Path, status: Option<&Path>) {
     });
 }
 
+/// Checks the model's files and does what the first search would otherwise
+/// wait for. One step at a time, so that photos and searches come between.
+fn get_ready(engine: &server::Shared, health: &Health, vision: &Path, spec: &Spec) {
+    let step = || {
+        let mut g = match engine.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        g.warm()
+    };
+    // The first step reads the text side and its words, and checks them.
+    let first = step().map_err(|e| format!("{e:?}"));
+    let files = first.and_then(|done| {
+        alp_faces::onnx::read_checked(vision, &spec.vision)
+            .map(|_| done)
+            .map_err(|e| e.0)
+    });
+    match &files {
+        Ok(_) => eprintln!("alp-ml: the models are complete"),
+        Err(e) => eprintln!("alp-ml: the models cannot be used: {e}"),
+    }
+    health.checked(files.as_ref().map(|_| ()).map_err(Clone::clone));
+    let mut done = files.unwrap_or(true);
+    while !done {
+        std::thread::sleep(Duration::from_millis(20));
+        done = match step() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("alp-ml: {e:?}");
+                true
+            }
+        };
+    }
+}
+
 fn one_arg(a: &Args, what: &str) -> Result<String, String> {
     match a.rest.as_slice() {
         [x] => Ok(x.clone()),
@@ -193,6 +232,7 @@ fn run(a: &Args) -> Result<(), String> {
             }
             let spec = need_model(a)?;
             let mut onnx = engine(a, spec)?;
+            onnx.keep_text(a.keep_text);
             if let Some(dir) = &a.card_models {
                 use_card(&mut onnx, dir, a.card_status.as_deref());
             }
@@ -210,7 +250,11 @@ fn run(a: &Args) -> Result<(), String> {
             });
             let l = TcpListener::bind(a.listen).map_err(|err| format!("{}: {err}", a.listen))?;
             eprintln!("alp-ml: serving {} on {}", spec.immich_name, a.listen);
-            server::serve(&l, &e, http::LIMITS, server::MAX_CONNECTIONS)
+            let health = Arc::new(Health::default());
+            let (warm, told) = (e.clone(), health.clone());
+            let vision = a.models.join(spec.dir).join(spec.vision.file);
+            std::thread::spawn(move || get_ready(&warm, &told, &vision, &spec));
+            server::serve(&l, &e, &health, http::LIMITS, server::MAX_CONNECTIONS)
                 .map_err(|err| err.to_string())
         }
         "card-check" => {

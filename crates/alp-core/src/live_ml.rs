@@ -23,18 +23,28 @@
 //!   it waits; the look at the photos afterwards is the photo service's
 //!   `smartSearch` queue, which the panel reads by itself. `ml/status`
 //!   says the same on the Smart search row.
+//! - What is told is what was counted (ADR 0094): [`Seen`] is one look at
+//!   the model server, the photo service's queue and its database, taken in
+//!   the background; a request only reads the last one. What is not known is
+//!   "starting", never "ready".
+//! - The person can stop the scan (`ml/scan/stop`): the photo service's
+//!   queue stands still, the model server goes on, and what was looked at
+//!   can be searched.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
+use alp_live::immich::{Looked, Waiting};
 use alp_live::work::{self, Kind, Wait, Work};
 use alp_live::{http, immich, immich_restore, index, job};
+use alp_ml::health::{Files, Report};
 use alp_ml::models::{self, Spec};
 use alp_ml::switch::{
-    self, ENABLED_PATH, ENV_PATH, Gate, MODEL_PATH, Phase, Plan, StartGate, Status, Step,
+    self, ENABLED_PATH, ENV_PATH, Gate, MODEL_PATH, Phase, Plan, SCAN_PATH, StartGate, Status, Step,
 };
 use serde_json::{Value, json};
 
@@ -102,19 +112,29 @@ pub trait Sys: Send + Sync {
     fn photos_kept(&self) -> Option<u64>;
     /// The photo service answers its API (after a restart).
     fn wait_photos_ready(&self) -> bool;
+    /// Waits for a moment in which no photo arrives, before a restart of
+    /// the photo service cuts it off.
+    fn wait_quiet(&self);
+    /// The model server runs, or systemd is about to start it (again).
     fn server_active(&self) -> bool;
     fn server_failed(&self) -> bool;
     fn start_server(&self) -> bool;
     fn stop_server(&self);
-    fn ping(&self) -> bool;
-    /// The model server answers (after its start).
-    fn wait_server_ready(&self) -> bool;
+    /// What the model server says about itself; `None`: no answer.
+    fn health(&self) -> Option<Report>;
+    /// The model server answers and its models are complete (after its start).
+    fn wait_server_ready(&self) -> Result<(), String>;
     fn restart_photos(&self) -> bool;
     /// `false`: a run is going on already, nothing was started.
     fn index(&self, all: bool) -> Result<bool, String>;
-    /// How many photos wait to be looked at, and how many jobs come before
-    /// that; `None`: it does not say.
-    fn left(&self) -> Option<(u64, u64)>;
+    /// The photo service's queue; `None`: it does not say.
+    fn waiting(&self) -> Option<Waiting>;
+    /// The photos that can be searched, counted; `None`: not known.
+    fn looked(&self) -> Option<Looked>;
+    /// Lets the look at the photos stand still, or go on.
+    fn pause(&self, pause: bool) -> Result<(), String>;
+    /// MemTotal in bytes.
+    fn memory(&self) -> u64;
     fn read(&self, path: &str) -> Option<String>;
     fn write(&self, path: &str, text: &str, mode: u32) -> Result<(), String>;
     fn remove(&self, path: &str);
@@ -137,15 +157,30 @@ impl Sys for Real {
     fn wait_photos_ready(&self) -> bool {
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(600) {
-            if immich::ping() {
+            if immich::answers_after_restart() {
                 return true;
             }
             std::thread::sleep(Duration::from_secs(5));
         }
         false
     }
+    fn wait_quiet(&self) {
+        let start = Instant::now();
+        let (mut last, mut same) = (self.photos_kept(), 0);
+        while same < 4 {
+            std::thread::sleep(Duration::from_secs(5));
+            let now = self.photos_kept();
+            same = if now == last { same + 1 } else { 0 };
+            // A phone that sends for hours: right after a photo came in.
+            if start.elapsed() > QUIET_FOR && now != last {
+                return;
+            }
+            last = now;
+        }
+    }
     fn server_active(&self) -> bool {
-        unit_active(UNIT)
+        // "activating" also while systemd waits to start it again.
+        unit_state(UNIT).is_some_and(|s| matches!(s.as_str(), "active" | "activating"))
     }
     fn server_failed(&self) -> bool {
         systemctl_ok(&["is-failed", "--quiet", UNIT])
@@ -157,19 +192,29 @@ impl Sys for Real {
     fn stop_server(&self) {
         systemctl_ok(&["stop", "--no-block", UNIT]);
     }
-    fn ping(&self) -> bool {
-        http::request_within(2, ADDR, "GET", "/ping", &[], None)
-            .is_ok_and(|r| r.status == 200 && r.body.starts_with(b"pong"))
+    fn health(&self) -> Option<Report> {
+        let r = http::request_within(2, ADDR, "GET", "/status", &[], None).ok()?;
+        serde_json::from_slice(&r.body)
+            .ok()
+            .filter(|_| r.status == 200)
     }
-    fn wait_server_ready(&self) -> bool {
+    fn wait_server_ready(&self) -> Result<(), String> {
+        // It reads all its models first, which takes a while from a hard disk.
         let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(60) {
-            if self.ping() {
-                return true;
+        let mut wait = Duration::from_secs(60);
+        while t.elapsed() < wait {
+            match self.health() {
+                Some(r) => match r.files {
+                    Files::Ok => return Ok(()),
+                    Files::Bad => return Err(r.error.unwrap_or_default()),
+                    Files::Checking => wait = Duration::from_secs(600),
+                },
+                None if self.server_failed() => break,
+                None => {}
             }
             std::thread::sleep(Duration::from_secs(1));
         }
-        false
+        Err("the model server does not answer".into())
     }
     fn restart_photos(&self) -> bool {
         immich::restart_server()
@@ -177,8 +222,17 @@ impl Sys for Real {
     fn index(&self, all: bool) -> Result<bool, String> {
         immich::start_smart_search(all).map_err(|f| f.message)
     }
-    fn left(&self) -> Option<(u64, u64)> {
-        immich::smart_search_left()
+    fn waiting(&self) -> Option<Waiting> {
+        immich::smart_search_waiting()
+    }
+    fn looked(&self) -> Option<Looked> {
+        immich::looked()
+    }
+    fn pause(&self, pause: bool) -> Result<(), String> {
+        immich::pause_smart_search(pause).map_err(|f| f.message)
+    }
+    fn memory(&self) -> u64 {
+        memory()
     }
     fn read(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
@@ -191,32 +245,178 @@ impl Sys for Real {
     }
 }
 
+/// How long a restart of the photo service waits for a quiet moment.
+const QUIET_FOR: Duration = Duration::from_secs(180);
+
+/// One look at what smart search does.
+#[derive(Debug, Clone)]
+struct Seen {
+    at: Instant,
+    /// How long the look took: a slow computer is asked less often.
+    took: Duration,
+    running: bool,
+    failed: bool,
+    /// The gallery holds no photo (asked while the model server is off).
+    empty: bool,
+    health: Option<Report>,
+    waiting: Option<Waiting>,
+    looked: Option<Looked>,
+}
+
+impl Seen {
+    fn look(sys: &dyn Sys) -> Seen {
+        let at = Instant::now();
+        let running = sys.server_active();
+        let waiting = sys.waiting();
+        Seen {
+            at,
+            running,
+            failed: !running && sys.server_failed(),
+            empty: !running && sys.photos_kept() == Some(0),
+            health: running.then(|| sys.health()).flatten(),
+            waiting,
+            // One that does not answer is starting: its database is, too.
+            looked: waiting.and_then(|_| sys.looked()),
+            took: at.elapsed(),
+        }
+    }
+
+    fn healthy(&self) -> bool {
+        self.health.as_ref().is_some_and(|h| h.files == Files::Ok)
+    }
+
+    /// The photo service has nothing left to look at.
+    fn idle(&self) -> bool {
+        self.waiting.is_some_and(|w| w.photos == 0 && w.before == 0)
+    }
+}
+
+/// How fast it goes, from the looks of the last hour.
+#[derive(Debug, Default)]
+struct Pace {
+    seen: VecDeque<(Instant, u64)>,
+    /// When the number of photos that can be searched last grew.
+    grew: Option<Instant>,
+}
+
+/// A speed from less time than this would jump about.
+const PACE_FROM: Duration = Duration::from_secs(300);
+const PACE_OVER: Duration = Duration::from_secs(3600);
+
+impl Pace {
+    fn note(&mut self, s: &Seen) {
+        let Some(done) = s.looked.map(|l| l.done) else {
+            return;
+        };
+        match self.seen.back() {
+            // Fewer than before: photos were deleted, or the model changed.
+            Some((_, last)) if done < *last => self.seen.clear(),
+            Some((_, last)) if done > *last => self.grew = Some(s.at),
+            _ => {}
+        }
+        if s.idle() {
+            // The time without work is no part of the speed.
+            self.seen.clear();
+        }
+        self.seen.push_back((s.at, done));
+        while self
+            .seen
+            .front()
+            .is_some_and(|(t, _)| s.at.duration_since(*t) > PACE_OVER)
+        {
+            self.seen.pop_front();
+        }
+    }
+
+    fn per_hour(&self) -> Option<u64> {
+        let ((t0, n0), (t1, n1)) = (self.seen.front()?, self.seen.back()?);
+        let secs = t1.duration_since(*t0);
+        (secs >= PACE_FROM && n1 > n0).then(|| (n1 - n0) * 3600 / secs.as_secs())
+    }
+}
+
+/// Turning on that failed by itself (not from the screen). The tick tries
+/// again ([`RETRY_AFTER`]): at the first start the photo service is often
+/// still busy (QA 0.3.0 #8).
+#[derive(Debug, Default, Clone, Copy)]
+struct Retry {
+    tries: usize,
+    /// The last failure; `None`: none, or it is being tried again.
+    at: Option<Instant>,
+    /// The model server ended again and again, lately. One that then starts
+    /// is no success yet: the waits go on growing.
+    fell: Option<Instant>,
+}
+
+impl Retry {
+    fn wait(&self) -> Duration {
+        RETRY_AFTER[self.tries.min(RETRY_AFTER.len() - 1)]
+    }
+
+    fn worked(&mut self) {
+        self.at = None;
+        if self
+            .fell
+            .is_none_or(|t| t.elapsed() > Duration::from_secs(24 * 3600))
+        {
+            *self = Retry::default();
+        }
+    }
+}
+
+/// The photos that were left out, as the tick last asked for them.
+#[derive(Debug, Default, Clone, Copy)]
+struct Asked {
+    /// When it asks next without a new reason; `None`: now.
+    next: Option<Instant>,
+    /// How often it asked for these same photos.
+    tries: u32,
+    /// How many there were: as many as now means that asking did not help.
+    open: Option<u64>,
+}
+
+impl Asked {
+    fn wait(&mut self, d: Duration) {
+        self.next = Instant::now().checked_add(d);
+    }
+}
+
 /// The switch's own state in alpd.
 pub struct Ml {
     sys: Arc<dyn Sys>,
     /// `ml/on`, `ml/off` or the tick is working (in the background).
     working: Arc<AtomicBool>,
+    /// Of that: turning on.
+    turning_on: Arc<AtomicBool>,
     /// The last step that failed, until the next on or off.
     failed: Arc<Mutex<Option<String>>>,
     /// The live panel's line (ADR 0061) while turning on waits for the
     /// start gate (the graphics card): kept so the line stays.
     held: Arc<Mutex<Option<Work>>>,
-    /// Turning on failed by itself (not from the screen): how often, and
-    /// when last. The tick tries again a few times ([`RETRY_AFTER`]): at
-    /// the first start the photo service is often still busy (QA 0.3.0 #8).
-    retry: Arc<Mutex<(usize, Option<Instant>)>>,
-    /// When the tick asks next for the photos that were left out
-    /// ([`Ml::ask_for_missed`]; `None`: now), and how often it asked since the
-    /// start or a new photo, and how many photos there were then.
-    ask_at: Arc<Mutex<(Option<Instant>, u32, u64)>>,
+    retry: Arc<Mutex<Retry>>,
+    asked: Arc<Mutex<Asked>>,
+    seen: Arc<Mutex<Option<Seen>>>,
+    pace: Arc<Mutex<Pace>>,
+    /// A look is being taken.
+    looking: Arc<AtomicBool>,
 }
 
-/// How long until the photos that were left out are asked for again. The
-/// photo service tries each photo once: one that came while the model server
-/// was off, starting or too hot was never found again.
+/// A look is this old at most when somebody asks.
+const FRESH: Duration = Duration::from_secs(4);
+/// Older than this it says nothing any more.
+const STALE: Duration = Duration::from_secs(60);
+/// How long the answer waits for the first look.
+const FIRST_LOOK: Duration = Duration::from_millis(1500);
+/// The tick looks this often while photos wait, and while none do.
+const LOOK_BUSY: Duration = Duration::from_secs(120);
+const LOOK_IDLE: Duration = Duration::from_secs(300);
+
+/// How long until the photos that were left out are asked for again, when
+/// asking did not help. The photo service tries each photo once: one that came
+/// while the model server was off, starting or ended was never found again.
 const MISSED_EVERY: Duration = Duration::from_secs(3600);
-/// It is asked half as often each time while no photo came, down to this: a
-/// photo that never works out does not keep a quiet computer busy.
+/// Half as often each time, down to this: a photo that never works out does
+/// not keep a quiet computer busy.
 const MISSED_LAST: Duration = Duration::from_secs(24 * 3600);
 /// The same after a start, and while the photo service is busy.
 const MISSED_SOON: Duration = Duration::from_secs(300);
@@ -238,51 +438,114 @@ impl Ml {
     pub fn new(sys: Arc<dyn Sys>) -> Self {
         Ml {
             sys,
-            working: Arc::new(AtomicBool::new(false)),
-            failed: Arc::new(Mutex::new(None)),
-            held: Arc::new(Mutex::new(None)),
-            retry: Arc::new(Mutex::new((0, None))),
-            ask_at: Arc::new(Mutex::new((None, 0, 0))),
+            working: Arc::default(),
+            turning_on: Arc::default(),
+            failed: Arc::default(),
+            held: Arc::default(),
+            retry: Arc::default(),
+            asked: Arc::default(),
+            seen: Arc::default(),
+            pace: Arc::default(),
+            looking: Arc::default(),
         }
     }
 
-    /// The photos that were left out are asked for, when it is time and the
-    /// photo service has nothing to look at.
-    fn ask_for_missed(&self) {
-        let mut at = lock(&self.ask_at);
-        if at.0.is_some_and(|t| Instant::now() < t) {
+    /// Takes a look now.
+    fn look(&self) {
+        if self.looking.swap(true, Ordering::SeqCst) {
             return;
         }
-        let wait = match self.sys.left() {
-            // One that does not answer would leave them all out again.
-            Some((0, 0)) if self.sys.ping() => match self.sys.index(false) {
-                Ok(true) => {
-                    let kept = self.sys.photos_kept().unwrap_or(at.2);
-                    if kept != at.2 {
-                        (at.1, at.2) = (0, kept);
-                    }
-                    at.1 += 1;
-                    (MISSED_EVERY * (1 << (at.1 - 1).min(5))).min(MISSED_LAST)
+        look_into(self.sys.as_ref(), &self.seen, &self.pace, &self.looking);
+    }
+
+    /// The last look; one that is getting old is renewed in the background,
+    /// so that no request waits for a busy photo service.
+    /// `now`: for a page that shows it, else for one that only passes by.
+    fn seen(&self, now: bool) -> Option<Seen> {
+        let old = lock(&self.seen).clone();
+        let age = old.as_ref().map(|s| s.at.elapsed());
+        let fresh = if now { FRESH } else { STALE };
+        let every = old.as_ref().map_or(fresh, |s| fresh.max(s.took * 5));
+        if age.is_none_or(|a| a >= every) && !self.looking.swap(true, Ordering::SeqCst) {
+            let (sys, seen, pace, looking) = (
+                self.sys.clone(),
+                self.seen.clone(),
+                self.pace.clone(),
+                self.looking.clone(),
+            );
+            std::thread::spawn(move || look_into(sys.as_ref(), &seen, &pace, &looking));
+        }
+        if now && age.is_none_or(|a| a >= STALE) {
+            let t = Instant::now();
+            while self.looking.load(Ordering::SeqCst) && t.elapsed() < FIRST_LOOK {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        lock(&self.seen)
+            .clone()
+            .filter(|s| s.at.elapsed() < 2 * STALE + s.took)
+    }
+
+    /// Photos that can be looked at and were not are asked for: at once when
+    /// there are other ones than the last time, else more and more rarely.
+    fn ask_for_missed(&self, s: &Seen) {
+        let mut a = lock(&self.asked);
+        let due = a.next.is_none_or(|t| Instant::now() >= t);
+        // A server that does not answer would leave them all out again.
+        if !s.healthy() || !s.idle() {
+            if due {
+                a.wait(MISSED_SOON);
+            }
+            return;
+        }
+        let open = s.looked.map(|l| l.open);
+        if open == Some(0) {
+            *a = Asked::default();
+            return a.wait(MISSED_EVERY);
+        }
+        let new = open.is_some() && a.open != open;
+        if !new && !due {
+            return;
+        }
+        match self.sys.index(false) {
+            Ok(true) => {
+                a.tries = if new { 1 } else { a.tries + 1 };
+                a.open = open;
+                let wait = (MISSED_EVERY * (1 << (a.tries - 1).min(5))).min(MISSED_LAST);
+                a.wait(wait);
+                if let Some(n) = open.filter(|_| new) {
+                    eprintln!("alpd: smart search: {n} photos were left out and are looked at now");
                 }
-                Ok(false) => MISSED_SOON,
-                Err(e) => {
-                    eprintln!("alpd: smart search: photos left out were not asked for: {e}");
-                    MISSED_SOON
-                }
-            },
-            _ => MISSED_SOON,
+            }
+            Ok(false) => a.wait(MISSED_SOON),
+            Err(e) => {
+                eprintln!("alpd: smart search: photos left out were not asked for: {e}");
+                a.wait(MISSED_SOON);
+            }
+        }
+    }
+
+    /// The person's stop holds, also after the photo service forgot it.
+    fn keep_scan(&self, s: &Seen) {
+        let Some(w) = s.waiting else { return };
+        let r = match scan(self.sys.as_ref()) {
+            Scan::Stopped if !w.paused => self.sys.pause(true),
+            Scan::Start => go_on(self.sys.as_ref()),
+            Scan::Goes if w.paused => self.sys.pause(false),
+            _ => return,
         };
-        at.0 = Instant::now().checked_add(wait);
+        if let Err(e) = r {
+            eprintln!("alpd: smart search: the scan was not stopped or started: {e}");
+        }
     }
 
     /// The tick may try again now: a failure, and its wait is past. Clears the failure when it may.
     fn may_retry(&self) -> bool {
         let mut r = lock(&self.retry);
-        let (tries, at) = *r;
-        let wait = RETRY_AFTER[tries.min(RETRY_AFTER.len() - 1)];
-        let due = at.is_some_and(|at| at.elapsed() >= wait);
+        let due = r.at.is_some_and(|at| at.elapsed() >= r.wait());
         if due {
-            *r = (tries + 1, None);
+            r.tries += 1;
+            r.at = None;
             *lock(&self.failed) = None;
         }
         due
@@ -305,9 +568,14 @@ impl Ml {
     ) -> Result<Response, Fail> {
         let post = req.method == "POST";
         let get = req.method == "GET";
-        let model = model_for(rating, memory, bin_present);
+        let model = model_here(self.sys.as_ref(), rating, memory, bin_present);
         match route {
             "status" if get => Ok(Response::json(200, &self.status_json(model.as_ref()))),
+            "scan/stop" | "scan/start" if post => {
+                body_ok(req)?;
+                self.set_scan(route == "scan/stop", rating, model)?;
+                Ok(Response::json(202, &self.status_json(model.as_ref())))
+            }
             "on" | "off" if post => {
                 body_ok(req)?;
                 if !bin_present {
@@ -323,14 +591,9 @@ impl Ml {
                     let _ = self.sys.write(CHOSEN_PATH, "off\n", 0o600);
                     return Ok(Response::json(200, &self.status_json(None)));
                 };
-                if self.working.swap(true, Ordering::SeqCst) {
-                    return Err(Fail::new(
-                        "ml.busy",
-                        "Smart search is being switched. Please wait a moment.",
-                    ));
-                }
+                self.take()?;
                 *lock(&self.failed) = None;
-                *lock(&self.retry) = (0, None);
+                *lock(&self.retry) = Retry::default();
                 // The person decided: the default never applies again.
                 let _ = ensure_parent(CHOSEN_PATH)
                     .and_then(|()| self.sys.write(CHOSEN_PATH, &format!("{route}\n"), 0o600));
@@ -353,15 +616,75 @@ impl Ml {
                 }
                 Ok(Response::json(202, &self.status_json(model.as_ref())))
             }
-            "status" | "on" | "off" => Err(Fail::new("request.method", "Method not allowed.")),
+            "status" | "on" | "off" | "scan/stop" | "scan/start" => {
+                Err(Fail::new("request.method", "Method not allowed."))
+            }
             _ => Err(Fail::new("request.not_found", "Not found.")),
         }
     }
 
+    /// The switch is ours until `working` is cleared.
+    fn take(&self) -> Result<(), Fail> {
+        if self.working.swap(true, Ordering::SeqCst) {
+            return Err(Fail::new(
+                "ml.busy",
+                "Smart search is being switched. Please wait a moment.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The person stops the scan, or lets it go on ("Start the scan", "Scan
+    /// again now", "Try again now").
+    fn set_scan(&self, stop: bool, rating: Option<u8>, model: Option<Spec>) -> Result<(), Fail> {
+        self.take()?;
+        eprintln!(
+            "alpd: smart search: the scan was {} from the screen",
+            if stop { "stopped" } else { "started" }
+        );
+        // Kept first: the tick tries again what the photo service misses.
+        if let Err(e) = ensure_parent(SCAN_PATH).and_then(|()| {
+            self.sys
+                .write(SCAN_PATH, if stop { "stopped\n" } else { "start\n" }, 0o600)
+        }) {
+            self.working.store(false, Ordering::SeqCst);
+            return Err(Fail::new(
+                "ml.failed",
+                format!("This could not be saved: {e}."),
+            ));
+        }
+        let on = self.sys.read(ENABLED_PATH).is_some();
+        let failed = lock(&self.failed).take().is_some();
+        *lock(&self.asked) = Asked::default();
+        if let (true, true, false, Some(r), Some(m)) = (on, failed, stop, rating, model) {
+            *lock(&self.retry) = Retry::default();
+            self.spawn_on(r, m);
+            return Ok(());
+        }
+        self.spawn(move |sys| {
+            if !on || !sys.photos_running() {
+                return Ok(Outcome::PhotosNotRunning);
+            }
+            let told = if stop {
+                sys.pause(true)
+            } else {
+                go_on(sys).and_then(|()| sys.index(false).map(|_| ()))
+            };
+            // No failure of smart search: the tick tells it again.
+            if let Err(e) = told {
+                eprintln!("alpd: smart search: the photo service was not told: {e}");
+            }
+            Ok(Outcome::Done)
+        });
+        Ok(())
+    }
+
     /// Runs `f` in the background; `working` is set by the caller.
     fn spawn(&self, f: impl FnOnce(&dyn Sys) -> Result<Outcome, String> + Send + 'static) {
-        let (sys, working, failed) = (self.sys.clone(), self.working.clone(), self.failed.clone());
+        let (sys, failed) = (self.sys.clone(), self.failed.clone());
+        let end = self.end();
         std::thread::spawn(move || {
+            let _end = end;
             match job::caught(|| f(sys.as_ref())).unwrap_or_else(|| Err(FELL.into())) {
                 Ok(o) => eprintln!("alpd: smart search: {o:?}"),
                 Err(e) => {
@@ -369,8 +692,17 @@ impl Ml {
                     *lock(&failed) = Some(e);
                 }
             }
-            working.store(false, Ordering::SeqCst);
         });
+    }
+
+    /// Clears `working` when it goes, however the work ends: "is being
+    /// switched" must not stay for ever.
+    fn end(&self) -> End {
+        End {
+            working: self.working.clone(),
+            turning_on: self.turning_on.clone(),
+            seen: self.seen.clone(),
+        }
     }
 
     /// Turning on in the background, on the live panel (ADR 0061) as
@@ -380,15 +712,17 @@ impl Ml {
     /// itself (`live_api_work.rs`). No line while the photo service does
     /// not run: then nothing long happens now.
     fn spawn_on(&self, rating: u8, model: Spec) {
-        let (sys, working, failed, held, retry, ask_at) = (
+        let (sys, failed, held, retry, asked) = (
             self.sys.clone(),
-            self.working.clone(),
             self.failed.clone(),
             self.held.clone(),
             self.retry.clone(),
-            self.ask_at.clone(),
+            self.asked.clone(),
         );
+        self.turning_on.store(true, Ordering::SeqCst);
+        let end = self.end();
         std::thread::spawn(move || {
+            let _end = end;
             let w = lock(&held)
                 .take()
                 .or_else(|| has_photos(sys.as_ref()).then(|| work::begin(Kind::SmartSearchStart)));
@@ -405,8 +739,12 @@ impl Ml {
                 }
                 Ok(o) => {
                     eprintln!("alpd: smart search: {o:?}");
-                    *lock(&retry) = (0, None);
-                    *lock(&ask_at) = (Instant::now().checked_add(MISSED_SOON), 0, 0);
+                    lock(&retry).worked();
+                    // Those left out while it was off are new ones.
+                    let mut a = lock(&asked);
+                    *a = Asked::default();
+                    a.wait(MISSED_SOON);
+                    drop(a);
                     if let Some(w) = w {
                         w.done();
                     }
@@ -414,13 +752,12 @@ impl Ml {
                 Err(e) => {
                     eprintln!("alpd: smart search: {CODE_FAILED}: {e}");
                     *lock(&failed) = Some(e);
-                    lock(&retry).1 = Some(Instant::now());
+                    lock(&retry).at = Some(Instant::now());
                     if let Some(w) = w {
                         w.failed();
                     }
                 }
             }
-            working.store(false, Ordering::SeqCst);
         });
     }
 
@@ -435,6 +772,26 @@ impl Ml {
 
     /// `ml/status`.
     pub fn status(&self, model: Option<&Spec>) -> Status {
+        self.status_seen(model, true)
+    }
+
+    /// `state.search`, for Home: the same, never waited for and looked at
+    /// more rarely. Null while the index is closed.
+    pub fn state_json(&self, rating: Option<u8>) -> Value {
+        if !index::is_open() {
+            return Value::Null;
+        }
+        let model = model_here(self.sys.as_ref(), rating, self.sys.memory(), available());
+        serde_json::to_value(self.status_seen(model.as_ref(), false)).unwrap_or(Value::Null)
+    }
+
+    /// `GET gallery/search`: what the gallery's page says about a search.
+    pub fn gallery_json(&self, rating: Option<u8>) -> Value {
+        let model = model_here(self.sys.as_ref(), rating, self.sys.memory(), available());
+        gallery_state(&self.status(model.as_ref()))
+    }
+
+    fn status_seen(&self, model: Option<&Spec>, now: bool) -> Status {
         let on = self.sys.read(ENABLED_PATH).is_some();
         let mut st = Status {
             available: model.is_some(),
@@ -444,36 +801,75 @@ impl Ml {
             wait: None,
             done: None,
             total: None,
+            missing: None,
+            stopped: false,
+            per_hour: None,
+            last_secs: None,
+            hot: None,
+            again_secs: None,
         };
         if !on || model.is_none() {
             return st;
         }
-        if !self.sys.server_active() && self.sys.photos_kept() == Some(0) {
+        let seen = self.seen(now);
+        st.stopped = scan(self.sys.as_ref()) == Scan::Stopped;
+        if let Some(l) = seen.as_ref().and_then(|s| s.looked) {
+            (st.done, st.total) = (Some(l.done), Some(l.all));
+        }
+        if seen.as_ref().is_some_and(|s| !s.running && s.empty) {
             st.wait = Some(NO_PHOTOS.into());
             st.phase = Phase::Waiting;
             return st;
         }
-        st.phase = if let Gate::Wait { key } = gate().check() {
+        if let Gate::Wait { key } = gate().check() {
             st.wait = Some(key);
-            Phase::Waiting
-        } else if lock(&self.failed).is_some() || self.sys.server_failed() {
-            Phase::Failed
-        } else if !self.sys.ping() {
-            Phase::Starting
-        } else if let Some(left) = self.sys.left().filter(|n| n.0 > 0) {
-            // While others are still made ready, "done" would be too many.
-            let (left, before) = left;
-            if before == 0
-                && let Some(kept) = self.sys.photos_kept()
-            {
-                st.total = Some(kept);
-                st.done = Some(kept.saturating_sub(left));
+            st.phase = Phase::Waiting;
+            return st;
+        }
+        st.last_secs = lock(&self.pace).grew.map(|t| t.elapsed().as_secs());
+        st.phase = self.phase(seen.as_ref());
+        match st.phase {
+            Phase::Failed => {
+                let r = lock(&self.retry);
+                st.again_secs = r.at.map(|t| r.wait().saturating_sub(t.elapsed()).as_secs());
             }
+            Phase::Indexing => {
+                st.per_hour = lock(&self.pace).per_hour();
+                st.hot = crate::live_heat::slowed().map(|h| (h.part.to_string(), h.c));
+            }
+            Phase::Ready if !st.stopped => {
+                st.missing = seen
+                    .and_then(|s| s.looked)
+                    .map(|l| l.all.saturating_sub(l.done))
+                    .filter(|n| *n > 0);
+            }
+            _ => {}
+        }
+        st
+    }
+
+    /// On, and nothing holds it up: what it does. Not known is "starting".
+    fn phase(&self, seen: Option<&Seen>) -> Phase {
+        if lock(&self.failed).is_some() {
+            return Phase::Failed;
+        }
+        let Some(s) = seen.filter(|_| !self.turning_on.load(Ordering::SeqCst)) else {
+            return Phase::Starting;
+        };
+        if s.failed || s.health.as_ref().is_some_and(|h| h.files == Files::Bad) {
+            return Phase::Failed;
+        }
+        if !s.healthy() || s.waiting.is_none() {
+            return Phase::Starting;
+        }
+        // Left out, and not asked for since: that comes next.
+        let open = s.looked.map(|l| l.open).filter(|n| *n > 0);
+        let more = !s.idle() || (open.is_some() && open != lock(&self.asked).open);
+        if more && scan(self.sys.as_ref()) != Scan::Stopped {
             Phase::Indexing
         } else {
             Phase::Ready
-        };
-        st
+        }
     }
 
     fn status_json(&self, model: Option<&Spec>) -> Value {
@@ -487,7 +883,7 @@ impl Ml {
         if !bin_present || !index::is_open() || self.working.load(Ordering::SeqCst) {
             return;
         }
-        let model = model_for(rating, memory, bin_present);
+        let model = model_here(self.sys.as_ref(), rating, memory, bin_present);
         // Only once the rating is known, so a slow hardware check never
         // decides "no switch" for good.
         if model.is_some() && self.default_on() {
@@ -512,6 +908,21 @@ impl Ml {
                 }
                 self.working.store(false, Ordering::SeqCst);
             }
+            return;
+        }
+        // systemd gave the model server up: it ended again and again.
+        if on
+            && lock(&self.failed).is_none()
+            && !self.sys.server_active()
+            && self.sys.server_failed()
+        {
+            eprintln!(
+                "alpd: smart search: {CODE_FAILED}: the model server ended again and again; it is tried again later"
+            );
+            *lock(&self.failed) = Some("the model server ended again and again".into());
+            let mut r = lock(&self.retry);
+            r.at = Some(Instant::now());
+            r.fell = r.at;
             return;
         }
         // Turning on failed: all of it again, a few times, later.
@@ -545,7 +956,7 @@ impl Ml {
         ) {
             Tick::Nothing => {
                 if on && self.sys.server_active() {
-                    self.ask_for_missed();
+                    self.follow();
                 }
             }
             Tick::Stop => {
@@ -567,6 +978,30 @@ impl Ml {
         }
     }
 
+    /// Smart search runs: a look now and then, and what follows from it.
+    fn follow(&self) {
+        let every = match lock(&self.seen).as_ref() {
+            Some(s) if s.idle() => LOOK_IDLE,
+            _ => LOOK_BUSY,
+        };
+        let asked = matches!(scan(self.sys.as_ref()), Scan::Start);
+        if !asked
+            && lock(&self.seen)
+                .as_ref()
+                .is_some_and(|s| s.at.elapsed() < every)
+        {
+            return;
+        }
+        self.look();
+        let Some(s) = lock(&self.seen).clone() else {
+            return;
+        };
+        self.keep_scan(&s);
+        if scan(self.sys.as_ref()) == Scan::Goes {
+            self.ask_for_missed(&s);
+        }
+    }
+
     /// The owner's default: the first time a box that can run smart search
     /// gets here, the switch goes on. `true` when it did now.
     fn default_on(&self) -> bool {
@@ -582,6 +1017,76 @@ impl Ml {
         }
         true
     }
+}
+
+/// Clears [`Ml::working`] when it goes.
+struct End {
+    working: Arc<AtomicBool>,
+    turning_on: Arc<AtomicBool>,
+    seen: Arc<Mutex<Option<Seen>>>,
+}
+
+impl Drop for End {
+    fn drop(&mut self) {
+        // What was seen before is not so any more.
+        *lock(&self.seen) = None;
+        self.turning_on.store(false, Ordering::SeqCst);
+        self.working.store(false, Ordering::SeqCst);
+    }
+}
+
+fn look_into(sys: &dyn Sys, seen: &Mutex<Option<Seen>>, pace: &Mutex<Pace>, looking: &AtomicBool) {
+    if let Some(s) = job::caught(|| Seen::look(sys)) {
+        lock(pace).note(&s);
+        *lock(seen) = Some(s);
+    }
+    looking.store(false, Ordering::SeqCst);
+}
+
+/// What the person wants of the scan ([`SCAN_PATH`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    Goes,
+    Stopped,
+    /// It goes on, and the photo service was not told yet.
+    Start,
+}
+
+fn scan(sys: &dyn Sys) -> Scan {
+    match sys.read(SCAN_PATH).as_deref().map(str::trim) {
+        Some("stopped") => Scan::Stopped,
+        Some("start") => Scan::Start,
+        _ => Scan::Goes,
+    }
+}
+
+/// Tells the photo service that the scan goes on.
+fn go_on(sys: &dyn Sys) -> Result<(), String> {
+    sys.pause(false)?;
+    sys.remove(SCAN_PATH);
+    Ok(())
+}
+
+/// How much a search can find now: "off", "none" (no photo was looked at
+/// yet), "some", "all", or "unknown": then the page says nothing.
+fn gallery_state(s: &Status) -> Value {
+    let state = match (s.done, s.total) {
+        // No switch here: nothing to turn on.
+        _ if !s.available => "unknown",
+        _ if !s.on => "off",
+        (Some(0), Some(t)) if t > 0 => "none",
+        (Some(d), Some(t)) if d < t && s.phase != Phase::Ready => "some",
+        (Some(d), Some(t)) if d < t && s.stopped => "some",
+        (Some(_), Some(_)) => "all",
+        _ => "unknown",
+    };
+    json!({
+        "state": state,
+        "done": s.done,
+        "total": s.total,
+        "stopped": s.stopped,
+        "failed": s.phase == Phase::Failed,
+    })
 }
 
 /// The tick's rule.
@@ -671,6 +1176,19 @@ pub fn model_for(rating: Option<u8>, memory: u64, bin_present: bool) -> Option<S
     models::for_box(rating?, memory)
 }
 
+/// The model this computer works with: the one that looked at the photos so
+/// far, as long as it can ([`models::keep`]).
+fn model_here(sys: &dyn Sys, rating: Option<u8>, memory: u64, bin_present: bool) -> Option<Spec> {
+    let last = sys.read(MODEL_PATH);
+    model_for(rating, memory, bin_present)
+        .map(|m| models::keep(m, last.as_deref().map(str::trim), memory))
+}
+
+/// The same for the graphics card's side (`live_api_gpu.rs`).
+pub fn this_computers_model(rating: Option<u8>) -> Option<Spec> {
+    model_here(&Real, rating, memory(), available())
+}
+
 /// MemTotal of this computer, in bytes (0 when unreadable).
 pub fn memory() -> u64 {
     std::fs::read_to_string("/proc/meminfo")
@@ -687,7 +1205,7 @@ pub fn run_on(
     gate: &dyn StartGate,
 ) -> Result<Outcome, String> {
     let last = sys.read(MODEL_PATH).map(|s| s.trim().to_string());
-    let steps = match switch::plan_on(rating, Some(model), last.as_deref(), gate) {
+    let steps = match switch::plan_on(rating, Some(model), last.as_deref(), sys.memory(), gate) {
         Plan::Unavailable => return Err("this computer cannot run smart search".into()),
         Plan::Wait { key } => {
             ensure_parent(ENABLED_PATH)?;
@@ -722,21 +1240,32 @@ pub fn run_on(
                 }
                 // Started is not running: one that ends at once was taken
                 // for a success, and every search failed (field report 0.3.4).
-                if !sys.wait_server_ready() {
-                    return Err("the model server does not answer".into());
-                }
+                sys.wait_server_ready()?;
             }
             Step::PhotoSettings { on } => {
                 changed = settings_new(sys, on.then_some(model))?;
             }
             Step::RestartPhotoService => {
                 if changed {
+                    sys.wait_quiet();
                     restart_to_read(sys)?;
                 }
             }
             Step::Index { all } => {
                 if !sys.wait_photos_ready() {
                     return Err("the photo service did not answer after its restart".into());
+                }
+                match scan(sys) {
+                    Scan::Goes => {}
+                    Scan::Start => go_on(sys)?,
+                    // Only a new model's look at every photo is asked for: it
+                    // waits there until the scan goes on.
+                    Scan::Stopped => {
+                        sys.pause(true)?;
+                        if !all {
+                            continue;
+                        }
+                    }
                 }
                 // A run going on already is no failure: a new model emptied
                 // the photo service's numbers at its restart, so it looks at
@@ -763,6 +1292,7 @@ pub fn run_off(sys: &dyn Sys) -> Result<(), String> {
             }
             Step::RestartPhotoService => {
                 if changed && sys.photos_running() {
+                    sys.wait_quiet();
                     restart_to_read(sys)?;
                 } else if changed {
                     read_after_restore(sys)?;
@@ -850,6 +1380,18 @@ fn body_ok(req: &Request) -> Result<(), Fail> {
         .ok_or_else(|| Fail::new("request.json", "The request is not valid JSON."))
 }
 
+fn unit_state(unit: &str) -> Option<String> {
+    // Never the test machine's own systemd.
+    if cfg!(test) {
+        return None;
+    }
+    let o = std::process::Command::new("systemctl")
+        .args(["show", "-p", "ActiveState", "--value", unit])
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
 fn unit_active(unit: &str) -> bool {
     systemctl_ok(&["is-active", "--quiet", unit])
 }
@@ -890,6 +1432,7 @@ mod tests {
     use alp_ml::models::{MEDIUM, SMALL};
     use alp_ml::switch::NoGate;
     use std::collections::HashMap;
+    use std::sync::atomic::AtomicU64;
 
     /// A box in memory: files, the photo service, the model server.
     #[derive(Default)]
@@ -903,7 +1446,13 @@ mod tests {
         log: Mutex<Vec<String>>,
         index_fails: AtomicBool,
         /// Photos that wait in the photo service.
-        left: std::sync::atomic::AtomicU64,
+        left: AtomicU64,
+        paused: AtomicBool,
+        /// Photos that were left out, and those that never work out.
+        open: AtomicU64,
+        bad: AtomicU64,
+        damaged: AtomicBool,
+        gave_up: AtomicBool,
         restoring: AtomicBool,
         /// The model server starts and ends at once.
         server_dies: AtomicBool,
@@ -947,8 +1496,11 @@ mod tests {
         fn server_active(&self) -> bool {
             self.server.load(Ordering::SeqCst)
         }
+        fn wait_quiet(&self) {
+            self.did("quiet");
+        }
         fn server_failed(&self) -> bool {
-            false
+            self.gave_up.load(Ordering::SeqCst)
         }
         fn start_server(&self) -> bool {
             self.did("start");
@@ -959,11 +1511,22 @@ mod tests {
             self.did("stop");
             self.server.store(false, Ordering::SeqCst);
         }
-        fn ping(&self) -> bool {
-            self.server_active()
+        fn health(&self) -> Option<Report> {
+            let files = if self.damaged.load(Ordering::SeqCst) {
+                Files::Bad
+            } else {
+                Files::Ok
+            };
+            self.server_active().then(|| Report {
+                files,
+                ..Report::default()
+            })
         }
-        fn wait_server_ready(&self) -> bool {
-            !self.server_dies.load(Ordering::SeqCst)
+        fn wait_server_ready(&self) -> Result<(), String> {
+            if self.server_dies.load(Ordering::SeqCst) {
+                return Err("dead".into());
+            }
+            Ok(())
         }
         fn restart_photos(&self) -> bool {
             self.did("restart");
@@ -973,14 +1536,36 @@ mod tests {
             if self.index_fails.load(Ordering::SeqCst) {
                 return Err("no".into());
             }
-            if self.left() != Some((0, 0)) {
+            if self.left.load(Ordering::SeqCst) > 0 && !self.paused.load(Ordering::SeqCst) {
                 return Ok(false);
             }
             self.did(if all { "index all" } else { "index new" });
+            self.open
+                .store(self.bad.load(Ordering::SeqCst), Ordering::SeqCst);
             Ok(true)
         }
-        fn left(&self) -> Option<(u64, u64)> {
-            Some((self.left.load(Ordering::SeqCst), 0))
+        fn waiting(&self) -> Option<Waiting> {
+            (!self.silent.load(Ordering::SeqCst)).then(|| Waiting {
+                photos: self.left.load(Ordering::SeqCst),
+                before: 0,
+                paused: self.paused.load(Ordering::SeqCst),
+            })
+        }
+        fn looked(&self) -> Option<Looked> {
+            let open = self.open.load(Ordering::SeqCst) + self.left.load(Ordering::SeqCst);
+            Some(Looked {
+                all: 100,
+                done: 100 - open,
+                open,
+            })
+        }
+        fn pause(&self, pause: bool) -> Result<(), String> {
+            self.did(if pause { "pause" } else { "resume" });
+            self.paused.store(pause, Ordering::SeqCst);
+            Ok(())
+        }
+        fn memory(&self) -> u64 {
+            MEM
         }
         fn read(&self, p: &str) -> Option<String> {
             lock(&self.files).get(p).cloned()
@@ -1021,54 +1606,244 @@ mod tests {
         assert!(!ml.may_retry());
         for wait in RETRY_AFTER {
             *lock(&ml.failed) = Some("the photo service did not answer".into());
-            lock(&ml.retry).1 = ago(wait.as_secs() - 10);
+            lock(&ml.retry).at = ago(wait.as_secs() - 10);
             assert!(!ml.may_retry(), "not before {wait:?}");
-            lock(&ml.retry).1 = ago(wait.as_secs() + 1);
+            lock(&ml.retry).at = ago(wait.as_secs() + 1);
             assert!(ml.may_retry());
             assert!(lock(&ml.failed).is_none());
         }
         // Then every day: it never stays off by itself.
         *lock(&ml.failed) = Some("no".into());
-        lock(&ml.retry).1 = ago(23 * 3600);
+        lock(&ml.retry).at = ago(23 * 3600);
         assert!(!ml.may_retry());
         assert!(lock(&ml.failed).is_some());
-        lock(&ml.retry).1 = ago(24 * 3600 + 1);
+        lock(&ml.retry).at = ago(24 * 3600 + 1);
         assert!(ml.may_retry());
     }
 
-    /// The photo service tries each photo once: those it left out are asked
-    /// for again, never while it is busy, and not every 30 seconds.
+    /// The photo service tries each photo once, and counts those it could not
+    /// do as done: they are counted and asked for at once, never while it is
+    /// busy, and more and more rarely when asking does not help.
     #[test]
     fn photos_left_out_are_asked_for_again() {
         let f = Fake::new(true);
         let ml = Ml::new(f.clone());
         f.start_server();
+        f.write(ENABLED_PATH, "on\n", 0o600).unwrap();
         lock(&f.log).clear();
+        let ask = |ml: &Ml| ml.ask_for_missed(&Seen::look(f.as_ref()));
+        let wait = |ml: &Ml| lock(&ml.asked).next.unwrap() - Instant::now();
+        let st = |ml: &Ml| {
+            ml.look();
+            let s = ml.status(Some(&SMALL));
+            (s.phase, s.done, s.missing)
+        };
         f.left.store(3, Ordering::SeqCst);
-        ml.ask_for_missed();
+        ask(&ml);
         assert!(f.log().is_empty());
-        let wait = |ml: &Ml| lock(&ml.ask_at).0.unwrap() - Instant::now();
         assert!(wait(&ml) <= MISSED_SOON);
+        // The model server was gone for a moment: ten photos were left out,
+        // two of them for good. Not "ready".
         f.left.store(0, Ordering::SeqCst);
-        ml.ask_for_missed();
-        assert!(f.log().is_empty(), "not before it is time");
-        lock(&ml.ask_at).0 = None;
-        ml.ask_for_missed();
-        ml.ask_for_missed();
-        assert_eq!(f.log(), ["index new"]);
+        f.open.store(10, Ordering::SeqCst);
+        f.bad.store(2, Ordering::SeqCst);
+        assert_eq!(st(&ml), (Phase::Indexing, Some(90), None));
+        ask(&ml);
+        assert_eq!(f.log(), ["index new"], "at once, although it is not time");
+        // Two are left: other ones than before, so once more.
+        assert_eq!(st(&ml), (Phase::Indexing, Some(98), None));
+        ask(&ml);
+        ask(&ml);
+        assert_eq!(f.log(), ["index new"; 2]);
+        assert_eq!(st(&ml), (Phase::Ready, Some(98), Some(2)));
         assert!(wait(&ml) > MISSED_SOON && wait(&ml) <= MISSED_EVERY);
-        // Less and less often while nothing changes.
         for _ in 0..8 {
-            lock(&ml.ask_at).0 = None;
-            ml.ask_for_missed();
+            lock(&ml.asked).next = None;
+            ask(&ml);
         }
         assert!(wait(&ml) > MISSED_LAST / 2 && wait(&ml) <= MISSED_LAST);
-        // Not to a model server that does not answer.
+        // Not to a model server that does not answer, or has bad files.
         lock(&f.log).clear();
+        f.damaged.store(true, Ordering::SeqCst);
+        lock(&ml.asked).next = None;
+        ask(&ml);
+        assert_eq!(st(&ml).0, Phase::Failed);
         f.server.store(false, Ordering::SeqCst);
-        lock(&ml.ask_at).0 = None;
-        ml.ask_for_missed();
+        lock(&ml.asked).next = None;
+        ask(&ml);
         assert!(f.log().is_empty());
+        // Every photo can be searched: nothing to ask for.
+        f.damaged.store(false, Ordering::SeqCst);
+        f.server.store(true, Ordering::SeqCst);
+        f.open.store(0, Ordering::SeqCst);
+        ask(&ml);
+        assert!(f.log().is_empty());
+        assert_eq!(st(&ml), (Phase::Ready, Some(100), None));
+    }
+
+    /// The person's stop: search goes on, nothing asks for photos, and it
+    /// holds when the photo service forgets it.
+    #[test]
+    fn the_scan_stops_and_goes_on() {
+        let _turn = lock(&PANEL);
+        let f = Fake::new(true);
+        let ml = Ml::new(f.clone());
+        run_on(f.as_ref(), 5, &SMALL, &NoGate).unwrap();
+        f.left.store(7, Ordering::SeqCst);
+        lock(&f.log).clear();
+        let press = |route: &str| {
+            let r = ml.handle(route, &req("POST", "{}"), Some(5), MEM, true);
+            ml.settle();
+            json_of(r.unwrap())
+        };
+        assert_eq!(press("scan/stop")["stopped"], true);
+        assert_eq!(f.log(), ["pause"]);
+        let st = ml.status(Some(&SMALL));
+        assert_eq!((st.phase, st.stopped), (Phase::Ready, true));
+        assert_eq!((st.done, st.total), (Some(93), Some(100)));
+        // The photo service started again without it.
+        f.paused.store(false, Ordering::SeqCst);
+        ml.follow();
+        assert_eq!(f.log(), ["pause"], "it looks only now and then");
+        *lock(&ml.seen) = None;
+        ml.follow();
+        assert_eq!(f.log(), ["pause"; 2]);
+        // On again after a restart of the computer: still stopped.
+        lock(&f.log).clear();
+        run_on(f.as_ref(), 5, &SMALL, &NoGate).unwrap();
+        assert_eq!(f.log(), ["start", "pause"]);
+        // A new model needs all of them, once the scan goes on.
+        lock(&f.log).clear();
+        run_on(f.as_ref(), 8, &MEDIUM, &NoGate).unwrap();
+        assert_eq!(f.log(), ["start", "quiet", "restart", "pause", "index all"]);
+        lock(&f.log).clear();
+        press("scan/start");
+        assert_eq!(f.log(), ["resume"]);
+        assert!(!f.has(SCAN_PATH));
+        let st = ml.status(Some(&SMALL));
+        assert_eq!((st.phase, st.stopped), (Phase::Indexing, false));
+        // "Try again now" after a failure turns it on again.
+        lock(&f.log).clear();
+        *lock(&ml.failed) = Some("no".into());
+        press("scan/start");
+        assert!(f.log().contains(&"start".to_string()));
+        assert!(lock(&ml.failed).is_none());
+        // Off: only the wish is kept.
+        run_off(f.as_ref()).unwrap();
+        lock(&f.log).clear();
+        press("scan/stop");
+        assert!(f.log().is_empty());
+        assert_eq!(scan(f.as_ref()), Scan::Stopped);
+    }
+
+    /// "Ready" is only said when it is known.
+    #[test]
+    fn what_is_not_known_is_starting() {
+        let f = Fake::new(true);
+        let ml = Ml::new(f.clone());
+        run_on(f.as_ref(), 5, &SMALL, &NoGate).unwrap();
+        ml.look();
+        assert_eq!(ml.status(Some(&SMALL)).phase, Phase::Ready);
+        f.silent.store(true, Ordering::SeqCst);
+        ml.look();
+        let st = ml.status(Some(&SMALL));
+        assert_eq!((st.phase, st.done), (Phase::Starting, None));
+    }
+
+    #[test]
+    fn the_gallery_says_how_much_was_searched() {
+        let f = Fake::new(true);
+        let ml = Ml::new(f.clone());
+        let mut st = ml.status(Some(&SMALL));
+        let s = |st: &Status| gallery_state(st)["state"].as_str().unwrap().to_string();
+        assert_eq!(s(&st), "off");
+        (st.on, st.phase) = (true, Phase::Starting);
+        assert_eq!(s(&st), "unknown");
+        (st.done, st.total) = (Some(0), Some(9));
+        assert_eq!(s(&st), "none");
+        (st.done, st.phase) = (Some(4), Phase::Indexing);
+        assert_eq!(s(&st), "some");
+        // Those left never work out: nothing more comes.
+        st.phase = Phase::Ready;
+        assert_eq!(s(&st), "all");
+        st.stopped = true;
+        assert_eq!(s(&st), "some");
+        st.available = false;
+        assert_eq!(s(&st), "unknown");
+    }
+
+    /// The rating moves by one with a disk that is plugged in: no reason to
+    /// throw away what was looked at.
+    #[test]
+    fn the_model_stays_when_the_rating_moves() {
+        let f = Fake::new(true);
+        let name = |rating| {
+            model_here(f.as_ref(), Some(rating), MEM, true)
+                .unwrap()
+                .immich_name
+        };
+        assert_eq!(name(7), MEDIUM.immich_name);
+        run_on(f.as_ref(), 6, &SMALL, &NoGate).unwrap();
+        assert_eq!(name(7), SMALL.immich_name);
+        assert!(model_here(f.as_ref(), Some(3), MEM, true).is_none());
+    }
+
+    /// Started, ended, started, ended: the waits grow all the same.
+    #[test]
+    fn a_server_that_ends_again_and_again_is_tried_less_and_less() {
+        let mut r = Retry::default();
+        let now = Instant::now();
+        for wait in RETRY_AFTER {
+            (r.at, r.fell) = (Some(now), Some(now));
+            assert_eq!(r.wait(), wait);
+            r.tries += 1;
+            r.worked();
+        }
+        assert_eq!(r.wait(), RETRY_AFTER[5]);
+        // A failure of another kind begins anew after a success.
+        r = Retry {
+            tries: 3,
+            at: Some(now),
+            fell: None,
+        };
+        r.worked();
+        assert_eq!((r.tries, r.at), (0, None));
+        let unit = include_str!("../../../image/ml/alp-ml.service");
+        assert!(unit.contains("\nStartLimitBurst=5\n"));
+    }
+
+    #[test]
+    fn the_speed_is_what_was_counted_lately() {
+        let mut p = Pace::default();
+        let t = Instant::now();
+        let seen = |min: u64, done: u64, photos: u64| Seen {
+            at: t + Duration::from_secs(min * 60),
+            took: Duration::ZERO,
+            running: true,
+            failed: false,
+            empty: false,
+            health: None,
+            waiting: Some(Waiting {
+                photos,
+                ..Waiting::default()
+            }),
+            looked: Some(Looked {
+                all: 900,
+                done,
+                open: 0,
+            }),
+        };
+        p.note(&seen(0, 100, 9));
+        p.note(&seen(2, 120, 9));
+        assert_eq!(p.per_hour(), None, "too early to tell");
+        p.note(&seen(30, 400, 9));
+        assert_eq!(p.per_hour(), Some(600));
+        assert_eq!(p.grew, Some(t + Duration::from_secs(1800)));
+        // Only the last hour counts; no work is no speed.
+        p.note(&seen(90, 500, 9));
+        assert_eq!(p.per_hour(), Some(100));
+        p.note(&seen(95, 500, 0));
+        assert_eq!(p.per_hour(), None);
     }
 
     /// The photo service was busy with the first photos: turning on was a
@@ -1085,7 +1860,7 @@ mod tests {
         let st = Ml::new(f).status(Some(&SMALL));
         assert_eq!(
             (st.phase, st.done, st.total),
-            (Phase::Indexing, Some(0), Some(1))
+            (Phase::Indexing, Some(99), Some(100))
         );
     }
 
@@ -1093,10 +1868,10 @@ mod tests {
     fn on_starts_the_server_then_the_photo_service_uses_it() {
         let f = Fake::new(true);
         assert_eq!(run_on(f.as_ref(), 5, &SMALL, &NoGate), Ok(Outcome::Done));
-        assert_eq!(f.log(), ["start", "restart", "index new"]);
+        assert_eq!(f.log(), ["start", "quiet", "restart", "index new"]);
         assert_eq!(
             f.read(ENV_PATH).unwrap(),
-            "ALP_ML_RATING=5\nALP_ML_MODEL=ViT-B-16-SigLIP2__webli\n"
+            "ALP_ML_RATING=5\nALP_ML_MODEL=ViT-B-16-SigLIP2__webli\nALP_ML_TEXT_ARGS=--keep-text\n"
         );
         assert!(f.has(ENABLED_PATH));
         assert_eq!(f.read(MODEL_PATH).unwrap().trim(), SMALL.immich_name);
@@ -1126,7 +1901,7 @@ mod tests {
         // A new model (rating 8, enough memory): everything again.
         lock(&f.log).clear();
         run_on(f.as_ref(), 8, &MEDIUM, &NoGate).unwrap();
-        assert_eq!(f.log(), ["start", "restart", "index all"]);
+        assert_eq!(f.log(), ["start", "quiet", "restart", "index all"]);
     }
 
     /// Field report 0.3.4: the server ended at once, and "on" was a success.
@@ -1202,7 +1977,7 @@ mod tests {
             f.silent.store(false, Ordering::SeqCst);
             assert_eq!(run_on(f.as_ref(), 5, &SMALL, &NoGate), Ok(Outcome::Done));
             let all: &[&str] = if silent {
-                &["start", "restart", "index new"]
+                &["start", "quiet", "restart", "index new"]
             } else {
                 &["start", "index new"]
             };
@@ -1257,7 +2032,7 @@ mod tests {
         run_on(f.as_ref(), 5, &SMALL, &NoGate).unwrap();
         lock(&f.log).clear();
         run_off(f.as_ref()).unwrap();
-        assert_eq!(f.log(), ["restart", "stop"]);
+        assert_eq!(f.log(), ["quiet", "restart", "stop"]);
         assert!(!f.has(ENABLED_PATH) && !f.has(ENV_PATH));
         assert_eq!(settings(&f)["machineLearning"]["enabled"], false);
         assert_eq!(settings(&f)["machineLearning"]["clip"]["enabled"], false);
