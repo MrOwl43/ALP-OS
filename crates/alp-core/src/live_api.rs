@@ -7762,15 +7762,19 @@ impl Live {
             power_last_words(restart, armed_at.is_some(), encrypted),
             100,
         );
-        systemctl(&[verb]);
+        // The 90 s start before the ask, and the ask itself ends within them:
+        // a systemctl that hangs must not keep the watchdog from running
+        // (audit K002-01).
+        let asked = Instant::now();
+        bounded("systemctl", &[verb], 90);
         // Watchdog: alpd is normally stopped by the shutdown before this
         // ends (then poweroff.target's own JobTimeoutSec forces it).
-        std::thread::sleep(Duration::from_secs(90));
+        std::thread::sleep(Duration::from_secs(90).saturating_sub(asked.elapsed()));
         eprintln!("alpd: still on 90 s after asking to {verb}; forcing it");
         let _ = bounded("sync", &[], 10);
-        systemctl(&[verb, "--force"]);
+        bounded("systemctl", &[verb, "--force"], 30);
         std::thread::sleep(Duration::from_secs(30));
-        systemctl(&[verb, "--force", "--force"]);
+        bounded("systemctl", &[verb, "--force", "--force"], 30);
         // Still here: the restart never happened. The one-time unlock goes
         // when its time is up (ADR 0053).
         if let Some(t) = armed_at {
