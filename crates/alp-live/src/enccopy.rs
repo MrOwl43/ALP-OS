@@ -88,6 +88,10 @@ fn line(s: &Seen, name: &str) -> String {
     format!("2 {} {} {}.{} {name}", s.sha, s.size, s.date.0, s.date.1)
 }
 
+/// In place of the checksum: what the list said about this name before does
+/// not count any more.
+const TAKEN_BACK: &str = "-";
+
 /// A list from an earlier run. A line cut off by a power cut, or of an
 /// older version, says nothing.
 fn read_list(at: &Path) -> HashMap<String, Seen> {
@@ -101,7 +105,9 @@ fn read_list(at: &Path) -> HashMap<String, Seen> {
         else {
             continue;
         };
-        if let (64, Ok(size)) = (sha.len(), size.parse()) {
+        if sha == TAKEN_BACK {
+            out.remove(name);
+        } else if let (64, Ok(size)) = (sha.len(), size.parse()) {
             out.insert(
                 name.to_string(),
                 Seen {
@@ -145,6 +151,12 @@ impl List {
             self.keep()?;
         }
         Ok(())
+    }
+
+    /// On the disk when it returns.
+    fn take_back(&mut self, name: &str) -> Result<(), String> {
+        writeln!(self.file, "2 {TAKEN_BACK} 0 0.0 {name}").map_err(|e| e.to_string())?;
+        self.keep()
     }
 
     fn keep(&mut self) -> Result<(), String> {
@@ -290,9 +302,7 @@ pub fn run(
     };
     say(at);
     let mut copied = read_list(j.copied);
-    // Written in this run: read back again, also when an earlier run had
-    // checked a copy that is gone since.
-    let mut anew: HashSet<String> = HashSet::new();
+    let checked = read_list(j.checked);
     let mut list = List::open(j.copied)?;
     for (f, size) in j.files.iter().zip(&sizes) {
         let name = word(f);
@@ -300,9 +310,13 @@ pub fn run(
         let done = copied.get(&name).is_some_and(|s| s.same_file(&m))
             && fs::metadata(j.enc.join(f)).is_ok_and(|c| c.is_file() && c.len() == m.len());
         if !done {
+            // A copy that was read back once and is gone since: what is
+            // written now must be read back too, also after a power cut.
+            if checked.contains_key(&name) {
+                List::open(j.checked)?.take_back(&name)?;
+            }
             let s = copy_one(j, f, &tmp).map_err(|e| named(f, e))?;
             list.add(&s, &name)?;
-            anew.insert(name.clone());
             copied.insert(name, s);
         }
         at.files += 1;
@@ -327,7 +341,7 @@ pub fn run(
             .get(&name)
             .cloned()
             .ok_or_else(|| format!("{}: it was not copied", f.display()))?;
-        if anew.contains(&name) || checked.get(&name) != Some(&want) {
+        if checked.get(&name) != Some(&want) {
             let back = |f: &Path| -> std::io::Result<String> {
                 Ok(pass(&mut fs::File::open(j.enc.join(f))?, None)?.0)
             };
@@ -374,6 +388,14 @@ mod tests {
         /// How many files were copied and how many read back is not said,
         /// so the lists are counted.
         fn run(&self, files: &[&str]) -> Result<(usize, usize), String> {
+            self.run_with(files, Ok(()))
+        }
+        /// `between`: how the step between copying and checking ends.
+        fn run_with(
+            &self,
+            files: &[&str],
+            between: Result<(), String>,
+        ) -> Result<(usize, usize), String> {
             let d = &self.0;
             let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
             let dirs = [PathBuf::from("a"), PathBuf::from("a/b")];
@@ -396,7 +418,7 @@ mod tests {
                     checked: &checked,
                     owner: None,
                 },
-                &mut || Ok(()),
+                &mut || between.clone(),
                 &mut |_| {},
             )?;
             Ok((count(&copied) - before.0, count(&checked) - before.1))
@@ -418,7 +440,22 @@ mod tests {
         assert_eq!(t.run(&["a/1.jpg"]).unwrap(), (1, 1));
         assert_eq!(t.run(&["a/1.jpg"]).unwrap(), (0, 0));
         fs::remove_file(t.0.join("enc/a/1.jpg")).unwrap();
-        assert_eq!(t.run(&["a/1.jpg"]).unwrap(), (1, 1));
+        // The check's list has the line that takes the old one back too.
+        assert_eq!(t.run(&["a/1.jpg"]).unwrap(), (1, 2));
+        assert_eq!(t.run(&["a/1.jpg"]).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn a_copy_made_again_is_read_back_also_after_a_cut() {
+        let t = Two::new("cut");
+        t.put("a/1.jpg", b"one");
+        t.run(&["a/1.jpg"]).unwrap();
+        fs::remove_file(t.0.join("enc/a/1.jpg")).unwrap();
+        assert!(t.run_with(&["a/1.jpg"], Err("cut".into())).is_err());
+        // What the disk made of it is not what was written.
+        fs::write(t.0.join("enc/a/1.jpg"), b"onX").unwrap();
+        assert_eq!(t.run(&["a/1.jpg"]).unwrap(), (0, 1));
+        assert_eq!(t.enc("a/1.jpg").unwrap(), b"one");
     }
 
     #[test]
@@ -464,7 +501,8 @@ mod tests {
         // A folder that the archive no longer has, with a file in it.
         fs::create_dir_all(t.0.join("enc/secret/data")).unwrap();
         fs::write(t.0.join("enc/secret/data/x"), b"x").unwrap();
-        assert_eq!(t.run(&["a/1.jpg"]), Ok((1, 1)));
+        // Two lines in the check's list: the old one taken back, the new one.
+        assert_eq!(t.run(&["a/1.jpg"]), Ok((1, 2)));
         assert!(!t.0.join("enc/secret").exists());
         assert!(t.0.join("enc/a/b").is_dir());
         assert_eq!(t.enc("a/1.jpg").unwrap(), b"ONE");

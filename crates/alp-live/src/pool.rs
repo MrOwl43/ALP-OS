@@ -2156,11 +2156,17 @@ pub fn recovery_bind(secret: &str) -> Result<(), String> {
 /// Second step: the new code stays, the old one is removed. Asked again
 /// after [`crate::recovery::OLD_LEFT`], it removes the old one.
 pub fn recovery_commit() -> Result<(), String> {
+    let step = recovery_state()?;
+    // Not readable any more: the "commit" may be on the disk, and says so.
+    let unsure = match step {
+        Some(RecoveryStep::Pending(n)) => Some(RecoveryStep::Commit(n)),
+        s => s,
+    };
     commit_steps(
-        recovery_state()?,
+        step,
         || all_members(&record().ok_or(crate::recovery::NOT_OPEN)?).map(drop),
         |s| set_recovery_state(Some(s)),
-        || recovery_state().ok().flatten(),
+        || recovery_state().unwrap_or(unsure),
         recovery_settle,
     )
 }

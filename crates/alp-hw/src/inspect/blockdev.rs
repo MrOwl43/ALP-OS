@@ -1069,13 +1069,14 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     let mut os_line: Option<String> = None;
     if !unfinished && let Some(s) = find_system(d) {
         // All of them count, not only the one that is named: a start stick
-        // with a Linux partition of its own stays a start stick.
+        // with a Linux partition of its own stays a start stick. Inside the
+        // computer it is an old mark that a later system left on its disk.
         let found = systems(d);
         let confirmed = ctx.delete_os == Some(d.name.as_str());
-        if found.contains(&System::StartMedia) && s != System::AlpOs {
+        if found.contains(&System::StartMedia) && s != System::AlpOs && !d.is_internal() {
             return no(Reason::HoldsSystem(System::StartMedia));
         }
-        let erasable = s != System::AlpOs
+        let erasable = !matches!(s, System::AlpOs | System::StartMedia)
             && os_policy(&found, d.is_internal(), confirmed) == OsPolicy::AfterWarnings;
         if !erasable {
             return no(Reason::HoldsSystem(s));
@@ -2017,6 +2018,42 @@ mod tests {
         // A finished system (ESP labelled esp) stays greyed.
         let l = run("alp", Some("sdc"));
         assert_eq!(reason_of(&l, "sda"), Reason::HoldsSystem(System::AlpOs));
+    }
+
+    #[test]
+    fn an_old_start_mark_counts_only_on_a_plugged_in_disk() {
+        let mut d = run("linux", Some("sdx"))
+            .into_iter()
+            .find(|a| a.disk.name == "sda")
+            .unwrap()
+            .disk;
+        d.fstype = "iso9660".into();
+        // Inside the computer: a mark from before its Linux was installed.
+        usable(&assess(vec![d.clone()], &ctx(Some("sdx"))), "sda");
+        // A start stick with a partition for its own files.
+        d.transport = Transport::Usb;
+        assert_eq!(
+            reason_of(&assess(vec![d], &ctx(Some("sdx"))), "sda"),
+            Reason::HoldsSystem(System::StartMedia)
+        );
+    }
+
+    #[test]
+    fn a_group_or_encryption_is_never_hidden_behind_another_signature() {
+        let l = run("blank", Some("sdx"));
+        let blank = &l[0].disk;
+        let filled = |types: [&str; 2]| {
+            let mut d = blank.clone();
+            let list = types.map(|t| serde_json::json!({"type": t}));
+            assert!(d.fill_from_wipefs(&serde_json::json!({ "signatures": list }).to_string()));
+            d.fstype
+        };
+        for t in ["LVM2_member", "crypto_LUKS"] {
+            assert_eq!(filled(["ext4", t]), t);
+            assert_eq!(filled([t, "ext4"]), t);
+        }
+        assert_eq!(filled(["LVM2_member", "crypto_LUKS"]), "LVM2_member");
+        assert_eq!(filled(["crypto_LUKS", "LVM2_member"]), "LVM2_member");
     }
 
     #[test]

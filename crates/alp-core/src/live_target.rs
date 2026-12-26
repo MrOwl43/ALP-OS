@@ -421,6 +421,7 @@ pub fn check(
                 s.code = None;
                 s.tries = 0;
                 s.phase = Phase::Failed;
+                s.error = Some((e.code.unwrap_or(e.key).to_string(), e.message.clone()));
             }
             return Err(e);
         }

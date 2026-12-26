@@ -83,40 +83,49 @@ def cpio_names(blob):
             names.append(name)
 
 
-def unzstd(blob):
-    """Decompress blob, or None. Retries without trailing zero padding."""
-    for cut in (blob, blob.rstrip(b"\0")):
-        out = subprocess.run(["zstd", "-dcq"], input=cut, capture_output=True)
-        if out.returncode == 0:
-            return out.stdout
+def frame_end(blob, pos):
+    """Where the zstd frame at pos ends (RFC 8878, 3.1.1), or None. Its
+    blocks say their sizes, so nothing is guessed from the bytes around it:
+    a frame may end with a zero just before the zero padding, and may have
+    the magic of another frame inside its data."""
+    if blob[pos:pos + 4] != ZSTD or pos + 5 > len(blob):
+        return None
+    flags = blob[pos + 4]
+    single = flags >> 5 & 1
+    size = (0, 2, 4, 8)[flags >> 6] or single
+    at = pos + 5 + (not single) + (0, 1, 2, 4)[flags & 3] + size
+    while at + 3 <= len(blob):
+        head = int.from_bytes(blob[at:at + 3], "little")
+        last, kind, length = head & 1, head >> 1 & 3, head >> 3
+        if kind == 3:
+            return None
+        at += 3 + (1 if kind == 1 else length)
+        if last:
+            at += 4 * (flags >> 2 & 1)
+            return at if at <= len(blob) else None
     return None
+
+
+ZSTD = b"\x28\xb5\x2f\xfd"
 
 
 def initrd_names(initrd):
     """Names in mkosi's initrd: uncompressed cpio archives first (microcode),
-    then zstd compressed ones, possibly with padding between them."""
+    then zstd compressed ones, possibly with zero padding between them."""
     names, pos = cpio_names(initrd)
-    zstd = b"\x28\xb5\x2f\xfd"
-    rest = initrd[pos:]
-    # Split at every zstd magic; a piece that does not unpack alone had a
-    # magic inside its compressed data, so join it with the next piece.
-    starts, at = [], rest.find(zstd)
-    while at >= 0:
-        starts.append(at)
-        at = rest.find(zstd, at + 1)
-    if rest.strip(b"\0") and (not starts or rest[:starts[0]].strip(b"\0")):
-        sys.exit("FAIL: initrd: unknown data after the uncompressed part")
-    i = 0
-    while i < len(starts):
-        for j in range(i + 1, len(starts) + 1):
-            end = starts[j] if j < len(starts) else len(rest)
-            out = unzstd(rest[starts[i]:end])
-            if out is not None:
-                names += cpio_names(out)[0]
-                i = j
-                break
-        else:
-            sys.exit("FAIL: initrd: zstd could not unpack it")
+    while initrd[pos:].strip(b"\0"):
+        while initrd[pos] == 0:
+            pos += 1
+        end = frame_end(initrd, pos)
+        if end is None:
+            sys.exit(f"FAIL: initrd: neither an archive nor a whole zstd frame at byte {pos}"
+                     f" of {len(initrd)} ({initrd[pos:pos + 8].hex()})")
+        out = subprocess.run(["zstd", "-dcq"], input=initrd[pos:end], capture_output=True)
+        if out.returncode != 0:
+            sys.exit(f"FAIL: initrd: zstd could not unpack bytes {pos} to {end}:"
+                     f" {out.stderr.decode('utf-8', 'replace').strip()}")
+        names += cpio_names(out.stdout)[0]
+        pos = end
     return names
 
 
@@ -220,4 +229,5 @@ def main():
     sys.exit(0 if ok else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()

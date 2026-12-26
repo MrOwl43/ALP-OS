@@ -574,6 +574,8 @@ fn destroy_keys(disk: &str) -> Result<(), String> {
     drop(guard);
     for p in &parts {
         let dev = format!("/dev/{p}");
+        // `isLuks` says "no" too when the header cannot be read.
+        read_start(Path::new(&dev)).map_err(|e| format!("{dev} could not be read: {e}"))?;
         let luks = Command::new("cryptsetup")
             .args(["isLuks", &dev])
             .output()
@@ -625,6 +627,16 @@ fn partitions_of(sys: &Path) -> Result<Vec<String>, String> {
     }
     parts.sort();
     Ok(parts)
+}
+
+/// Reads where a LUKS header would be.
+fn read_start(dev: &Path) -> std::io::Result<()> {
+    use std::io::Read;
+    std::io::copy(
+        &mut fs::File::open(dev)?.take(1 << 20),
+        &mut std::io::sink(),
+    )
+    .map(drop)
 }
 
 /// What `cryptsetup isLuks` said: 0 is yes, 1 is no; anything else (no such
@@ -1108,6 +1120,8 @@ mod tests {
         fs::create_dir_all(d.join("queue")).unwrap();
         assert_eq!(partitions_of(&d).unwrap(), ["sdz1", "sdz2"]);
         let _ = fs::remove_dir_all(&d);
+        assert!(read_start(Path::new("/nonexistent/dev/sdz1")).is_err());
+        assert!(read_start(Path::new("/dev/null")).is_ok());
         assert_eq!(is_luks(Some(0)), Some(true));
         assert_eq!(is_luks(Some(1)), Some(false));
         assert_eq!(is_luks(Some(4)), None);

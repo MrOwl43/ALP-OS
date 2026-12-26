@@ -107,6 +107,7 @@ jobs:
       - run: tests/ci/t-updfiles-01.sh
       # T-OWNROOT-01: an installed system takes its root from its own disk.
       - run: tests/ci/t-ownroot-01.sh
+      - run: python3 -I tests/ci/test-check-uki.py
       # T-EARLYSTART-01: a start that fails early starts again, and the
       # menu's start program is built.
       - run: tests/ci/t-earlystart-01.sh
