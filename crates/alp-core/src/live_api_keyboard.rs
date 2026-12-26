@@ -220,9 +220,11 @@ impl Live {
     /// layouts, shows that it still can be typed.
     pub(super) fn keyboard_keep(&self, req: &Request) -> Result<Response, Fail> {
         body(req)?;
-        if lock(&self.keyboard.pending).is_none() {
-            return Err(no_pending());
-        }
+        // The trial this answer is about: a later one is not confirmed by it.
+        let serial = lock(&self.keyboard.pending)
+            .as_ref()
+            .ok_or_else(no_pending)?
+            .serial;
         // As for the network settings: nothing to ask where there is none.
         if !self.require_index || (index::lock_state() != "setup" && index::protection() != "none")
         {
@@ -232,7 +234,10 @@ impl Live {
             self.check_password(&pw)?;
         }
         let mut pending = lock(&self.keyboard.pending);
-        let new = pending.as_ref().ok_or_else(no_pending)?.new.clone();
+        let Some(trial) = pending.as_ref().filter(|p| p.serial == serial) else {
+            return Err(no_pending());
+        };
+        let new = trial.new.clone();
         self.keyboard_save(&new)?;
         *pending = None;
         eprintln!("alpd: keyboard layouts kept");
