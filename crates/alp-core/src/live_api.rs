@@ -5913,6 +5913,12 @@ impl Live {
                         j.message = e.message.clone();
                         j.error = Some(e.clone());
                     });
+                    // Why it did not join stands only in this start's log,
+                    // and setup has no page to save it from (ADR 0093).
+                    match live::diag_save() {
+                        Ok(name) => eprintln!("alp: Wi-Fi: diagnosis saved: {name}"),
+                        Err(e) => eprintln!("alp: Wi-Fi: diagnosis not saved: {e}"),
+                    }
                     return;
                 }
             };
