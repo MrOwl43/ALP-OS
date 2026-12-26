@@ -2236,7 +2236,9 @@ impl Work<'_> {
                 .unwrap_or(1),
         };
         let at = folder.join(numbered(&name, n));
-        fs::rename(&c.tmp, self.p.archive.join(&at)).map_err(Copy::written)?;
+        // Never over a file that is there: a name taken a moment ago is an
+        // error, and the copy is tried again under the next number.
+        crate::publish::no_replace(&c.tmp, &self.p.archive.join(&at)).map_err(Copy::written)?;
         Ok((Some(n), at))
     }
 

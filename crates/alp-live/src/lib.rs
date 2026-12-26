@@ -43,6 +43,7 @@ pub mod pick;
 pub mod pool;
 pub mod poolcheck;
 pub mod prefs;
+pub mod publish;
 pub mod qr;
 pub mod reboot_schedule;
 pub mod recovery;

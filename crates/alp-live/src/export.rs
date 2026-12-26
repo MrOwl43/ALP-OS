@@ -393,7 +393,7 @@ impl Work<'_> {
                 continue;
             }
             let (n, to) = free_name(&f.folder, &f.name)?;
-            fs::rename(&f.part, to).map_err(disk)?;
+            crate::publish::no_replace(&f.part, &to).map_err(disk)?;
             text.push_str(&there_as(&f.line, n));
             text.push('\n');
         }
