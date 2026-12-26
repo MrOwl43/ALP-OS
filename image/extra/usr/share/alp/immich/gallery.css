@@ -101,3 +101,76 @@ button[aria-label="Copy Image"] {
 div.h-10.hidden:has(> fieldset input[type="radio"]) {
   display: none !important;
 }
+
+/* What a search can find so far (gallery.js, demo 0.45). */
+#alp-search {
+  --alp-back: #fff;
+  --alp-text: #1d1d20;
+  --alp-soft: #55555c;
+  --alp-line: #e4edfa;
+  --alp-link: #1a5fb4;
+  --alp-button: #e2e2e6;
+  color: var(--alp-text);
+}
+.dark #alp-search {
+  --alp-back: #0b0b0c;
+  --alp-text: #fff;
+  --alp-soft: #c3c3c3;
+  --alp-line: #16283f;
+  --alp-link: #99c1f1;
+  --alp-button: #4a4a4a;
+}
+#alp-search.line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding: 8px 14px;
+  border-radius: 9px;
+  background: var(--alp-line);
+}
+#alp-search.line button {
+  color: var(--alp-link);
+  text-decoration: underline;
+}
+#alp-search.page {
+  position: fixed;
+  inset: 88px 0 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  text-align: center;
+  background: var(--alp-back);
+}
+#alp-search.page > div {
+  max-width: 480px;
+}
+#alp-search.page h2 {
+  margin: 0 0 6px;
+  font-size: 21px;
+  font-weight: 700;
+}
+#alp-search.page p {
+  margin: 0 0 16px;
+  color: var(--alp-soft);
+}
+#alp-search.page div > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+#alp-search.page button {
+  padding: 8px 16px;
+  border-radius: 9px;
+  font-weight: 600;
+  background: var(--alp-button);
+}
+#alp-search.page button.main {
+  color: #fff;
+  background: #1c71d8;
+}

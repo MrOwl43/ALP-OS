@@ -197,6 +197,9 @@ pub enum Ended {
     /// import page opens on the main screen (the photo service's own
     /// upload froze the screen).
     Upload,
+    /// The person pressed the way to Settings on the gallery's search page
+    /// (demo 0.45): Settings > Gallery, with smart search.
+    Search,
     /// Anything else: a crash, a kill, an error.
     Stopped,
 }
@@ -257,6 +260,8 @@ pub fn goes_to(said: &str) -> Option<Ended> {
         Some(Ended::Secret)
     } else if said.lines().any(|l| l.trim() == "upload") {
         Some(Ended::Upload)
+    } else if said.lines().any(|l| l.trim() == "search") {
+        Some(Ended::Search)
     } else {
         said.contains("home").then_some(Ended::Home)
     }
@@ -390,6 +395,7 @@ mod tests {
         assert_eq!(goes_to("touch\nhome\n"), Some(Ended::Home));
         assert_eq!(goes_to("touch\nsecret\n"), Some(Ended::Secret));
         assert_eq!(goes_to("touch\nupload\n"), Some(Ended::Upload));
+        assert_eq!(goes_to("touch\nsearch\n"), Some(Ended::Search));
         assert_eq!(
             goes_to("touch\nbar:settings\n"),
             Some(Ended::Bar(BarPress::Settings))

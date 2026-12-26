@@ -47,6 +47,7 @@ fn setup() -> (PathBuf, Spec) {
         dir: "standin",
         side: 224,
         fits: 0.03,
+        fits_rtl: 0.03,
         dims: 768,
         vision: full,
         text: full,

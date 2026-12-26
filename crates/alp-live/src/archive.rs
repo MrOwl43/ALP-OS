@@ -2896,6 +2896,8 @@ pub fn open() -> Result<(), String> {
         .and_then(|()| open_on(&p, &rec));
     if res.is_err() {
         let _ = close();
+    } else {
+        crate::plug::archive_opened();
     }
     res
 }
@@ -3010,6 +3012,7 @@ pub fn close() -> Result<(), String> {
         }
         let _ = fs::remove_file(ALLOWED);
     }
+    crate::plug::archive_closed();
     Ok(())
 }
 
@@ -3258,12 +3261,6 @@ pub fn status() -> Status {
     } else {
         format!("The archive could not be opened: {why}.")
     })
-}
-
-/// The disk of an open archive in a folder is unplugged (`parts`: what is
-/// plugged in now). An empty list means that nobody could look.
-pub fn folder_gone(status: &Status, parts: usize) -> bool {
-    matches!(status, Status::Open { place: None, .. }) && parts > 0
 }
 
 /// The partitions the archive is on (lower case): the pool's members (a

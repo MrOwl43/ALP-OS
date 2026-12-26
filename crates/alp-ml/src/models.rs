@@ -205,6 +205,36 @@ pub fn for_box(rating: u8, memory_bytes: u64) -> Option<Spec> {
     }
 }
 
+/// The model to go on with: the one that looked at the photos so far
+/// (`last`, its Immich name), as long as the memory can hold it, else
+/// `chosen`. The numbers of one model are of no use to the other: with a new
+/// one the photo service throws away all it has and looks at every photo
+/// again, for days on a big archive. The rating alone is no reason for that:
+/// it moves by one when a disk is plugged in or taken out.
+#[must_use]
+pub fn keep(chosen: Spec, last: Option<&str>, memory_bytes: u64) -> Spec {
+    match last.and_then(by_immich_name) {
+        Some(m) if m.immich_name != MEDIUM.immich_name || memory_bytes >= MEDIUM_MIN_MEMORY => m,
+        _ => chosen,
+    }
+}
+
+/// Least memory to keep the small and the medium model's text side loaded
+/// (about 0.4 and 0.8 GB, an estimate) also while nobody searches.
+const KEEP_TEXT_SMALL: u64 = 7_500_000_000;
+const KEEP_TEXT_MEDIUM: u64 = 15_000_000_000;
+
+/// Does the part a search waits for stay loaded on this computer?
+#[must_use]
+pub fn keep_text(m: &Spec, memory_bytes: u64) -> bool {
+    memory_bytes
+        >= if m.immich_name == MEDIUM.immich_name {
+            KEEP_TEXT_MEDIUM
+        } else {
+            KEEP_TEXT_SMALL
+        }
+}
+
 /// MemTotal from `/proc/meminfo` text, in bytes.
 #[must_use]
 pub fn mem_total(meminfo: &str) -> Option<u64> {
@@ -245,6 +275,23 @@ mod tests {
         // A 2 GB machine rated 7 gets none.
         assert_eq!(name(7, 2 * GB), None);
         assert_eq!(name(4, 3_400_000_000), None);
+    }
+
+    #[test]
+    fn the_model_stays_unless_the_memory_forbids_it() {
+        const GB: u64 = 1_000_000_000;
+        let name = |c, l, m| keep(c, l, m).immich_name;
+        let (small, medium) = (SMALL.immich_name, MEDIUM.immich_name);
+        // A disk was plugged in or taken out: the rating moved over the line.
+        assert_eq!(name(MEDIUM, Some(small), 16 * GB), small);
+        assert_eq!(name(SMALL, Some(medium), 16 * GB), medium);
+        // The archive moved to a computer that cannot hold the medium one.
+        assert_eq!(name(SMALL, Some(medium), 4 * GB), small);
+        // The first time, and a name from another version.
+        assert_eq!(name(MEDIUM, None, 16 * GB), medium);
+        assert_eq!(name(MEDIUM, Some("old"), 16 * GB), medium);
+        assert!(keep_text(&SMALL, 8 * GB) && !keep_text(&SMALL, 4 * GB));
+        assert!(keep_text(&MEDIUM, 16 * GB) && !keep_text(&MEDIUM, 8 * GB));
     }
 
     #[test]

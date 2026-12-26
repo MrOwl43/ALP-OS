@@ -36,7 +36,8 @@ get lost both end as reason 15 (time ran out in the four-message sign-in).
 4. A network that is missing from one search is searched for once more.
 
 5. When nothing joins, the diagnosis file is saved on ALP-REPORT by itself, as after
-   a failed archive job; setup has no page to save it from.
+   a failed archive job; setup has no page to save it from. As in every diagnosis file, iwd's own
+   lines there name networks and the kernel's lines name the router's hardware address; no password is in them.
 
 ## Consequences
 

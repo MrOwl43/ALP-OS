@@ -14,8 +14,8 @@ use alp_live::repair::Repair;
 use alp_live::{
     admin, archive, bin_files, chain, clock, diskadd, disks, display, events, export, format,
     immich, immich_restore, importjob, index, job, live, name, pairing, phonekeys, phonelogin,
-    pool, poolcheck, prefs, qr, reboot_schedule, recovery, repair, secret, secret_move, sysbackup,
-    update, wifi, wifidriver,
+    plug, pool, poolcheck, prefs, qr, reboot_schedule, recovery, repair, secret, secret_move,
+    sysbackup, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -3272,10 +3272,11 @@ impl Live {
                 repair::look();
                 // Every disk is unplugged: a phone must not be told that a
                 // photo is saved. At the second look, so a disk that only
-                // resets does not stop anything; the archive starts the photo
-                // service when it opens again.
-                away = if pool::all_gone() { away + 1 } else { 0 };
-                if away >= 2 && !me.archive_busy() && !immich::unit_inactive() {
+                // resets does not stop anything. Kept until the archive opens
+                // again, which starts the photo service: the mount stays dead
+                // when the disk is back.
+                away = plug::look(away);
+                if plug::gone() && !me.archive_busy() && immich::unit_running() {
                     eprintln!("alpd: the archive's disk is unplugged; stopping the photo service");
                     systemctl(&["stop", immich::UNIT]);
                 }
@@ -3347,10 +3348,14 @@ impl Live {
     /// May alpd start the photo service on its own now? Never while a job
     /// owns the archive: Start over and encrypting stop the photo service
     /// first, and one that came back a moment later would open the disks
-    /// again while they are being closed. `jobs`: the job slot, held by the
+    /// again while they are being closed. Nor onto the mount of a disk that
+    /// was unplugged. `jobs`: the job slot, held by the
     /// caller until the start is asked for (a job takes it to begin).
     fn photos_may_start(&self, jobs: &Option<Job>) -> bool {
-        !Job::running(jobs) && lock(&self.power_job).is_none() && !index::encrypting()
+        !Job::running(jobs)
+            && lock(&self.power_job).is_none()
+            && !index::encrypting()
+            && !plug::gone()
     }
 
     /// Ask for the photo service unless [`Self::photos_may_start`] says no.
@@ -4111,6 +4116,14 @@ impl Live {
         // use of the console (no keep-alive from the gallery frame).
         if route == "gallery/gate" {
             return self.gallery_gate(req, get);
+        }
+        // How much a search in the gallery can find: numbers only.
+        if route == "gallery/search" {
+            return if get && self.console_open(req, false) && index::is_open() {
+                Response::json(200, &live_ml::Ml::live().gallery_json(self.rating()))
+            } else {
+                Response::json(401, &json!({}))
+            };
         }
         if route == "phone/login" {
             return self.phone_login(req, post);
@@ -4906,9 +4919,10 @@ impl Live {
             v["secret"] = secret::json(by.as_deref());
             // What runs in the background (ADR 0061).
             v["work"] = self.work_json(&v["immich"]);
+            v["search"] = live_ml::Ml::live().state_json(self.rating());
         } else {
             v["media"] = json!([]);
-            for k in ["import", "export", "secret", "work"] {
+            for k in ["import", "export", "secret", "work", "search"] {
                 v[k] = Value::Null;
             }
         }
@@ -5540,12 +5554,8 @@ impl Live {
                 })
             });
         let status = archive::status();
-        let folder_gone =
-            rec.is_none() && archive::folder_gone(&status, archive::partitions().len());
-        let disk_error = if folder_gone || pool::all_gone() {
-            // Only a one-disk archive that ALP-OS prepared is opened again
-            // by itself (`pool::plugged_anew`).
-            let by_itself = rec.as_ref().is_some_and(|r| r.members.len() == 1);
+        let disk_error = if plug::gone() {
+            let by_itself = rec.as_ref().is_some_and(pool::Record::opens_again);
             Some(disk_away_fail(&missing, by_itself))
         } else {
             disk_error
@@ -9095,13 +9105,30 @@ fn create_pool_refusal(
 /// The hottest temperature sensor, in whole degrees Celsius; `None`
 /// without sensors.
 fn temperature_c(sys: &Path) -> Option<i64> {
-    sensors(sys).into_iter().map(|(c, _)| c).max()
+    sensors(sys).into_iter().map(|s| s.c).max()
+}
+
+/// One temperature sensor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sensor {
+    /// Whole degrees Celsius.
+    pub c: i64,
+    /// The limit its maker gave it (hwmon `temp*_crit`).
+    pub limit: Option<i64>,
+    /// The part by its driver's name ("coretemp", "nvme"), and which of its
+    /// sensors this is ("temp1", "Tctl").
+    pub part: String,
+    pub label: String,
 }
 
 /// Every temperature sensor (hwmon and thermal zones report millidegrees),
-/// in whole degrees Celsius, and the limit its maker gave it (hwmon only).
 /// Readings outside 1..=150 °C are sensor noise and ignored.
-pub(crate) fn sensors(sys: &Path) -> Vec<(i64, Option<i64>)> {
+pub(crate) fn sensors(sys: &Path) -> Vec<Sensor> {
+    let word = |f: &Path| {
+        std::fs::read_to_string(f)
+            .map(|t| t.trim().to_string())
+            .unwrap_or_default()
+    };
     let degrees = |f: &Path| {
         let m: i64 = std::fs::read_to_string(f).ok()?.trim().parse().ok()?;
         Some((m + 500).div_euclid(1000))
@@ -9117,20 +9144,36 @@ pub(crate) fn sensors(sys: &Path) -> Vec<(i64, Option<i64>)> {
                 continue;
             }
             if prefix == "thermal_zone" {
-                out.extend(degrees(&e.path().join("temp")).map(|c| (c, None)));
+                out.extend(degrees(&e.path().join("temp")).map(|c| Sensor {
+                    c,
+                    limit: None,
+                    part: word(&e.path().join("type")),
+                    label: String::new(),
+                }));
                 continue;
             }
+            let part = word(&e.path().join("name"));
             for f in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
                 let n = f.file_name().to_string_lossy().into_owned();
                 if let Some(sensor) = n.strip_suffix("_input").filter(|n| n.starts_with("temp"))
                     && let Some(c) = degrees(&f.path())
                 {
-                    out.push((c, degrees(&e.path().join(format!("{sensor}_crit")))));
+                    let label = word(&e.path().join(format!("{sensor}_label")));
+                    out.push(Sensor {
+                        c,
+                        limit: degrees(&e.path().join(format!("{sensor}_crit"))),
+                        part: part.clone(),
+                        label: if label.is_empty() {
+                            sensor.into()
+                        } else {
+                            label
+                        },
+                    });
                 }
             }
         }
     }
-    out.retain(|(c, _)| (1..=150).contains(c));
+    out.retain(|s| (1..=150).contains(&s.c));
     out
 }
 

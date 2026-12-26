@@ -4,6 +4,7 @@ bar
 bat
 bell
 cable
+card
 check
 chip
 clock

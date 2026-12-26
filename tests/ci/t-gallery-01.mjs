@@ -4,7 +4,7 @@
 // A button fails when the photo service, nginx or alpd refuses its request,
 // or the page shows an error. So a button is there and works, or gallery.css
 // hides it.
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const G = "http://127.0.0.1:8412";
@@ -114,6 +114,52 @@ async function after(page, what) {
   const n = await page.evaluate(() => document.querySelectorAll('img[src*="thumbnail"], [data-asset], [data-asset-id]').length);
   n && (await after(page, "search car")) ? ok(`search "car" shows ${n} pictures`) : bad(`search "car" shows ${n} pictures`);
   await shot(page, "search");
+  await page.close();
+}
+// What the page says while smart search is off, not begun or not done.
+{
+  const say = (o) => writeFileSync(process.env.SAID, JSON.stringify({ state: "all", done: 9, total: 9, stopped: false, failed: false, ...o }));
+  const text = (page) => page.evaluate(() => document.getElementById("alp-search")?.innerText.replace(/\s+/g, " ") || "");
+  const at = "/search?query=" + encodeURIComponent('{"query":"car"}');
+  say({ state: "some", done: 4812, total: 12640, stopped: true });
+  let page = await open(at);
+  let t = await text(page);
+  t === "Searched 4,812 of 12,640 photos so far. The scan is stopped. Open Settings" ? ok(t) : bad(`the line of a search says "${t}"`);
+  await shot(page, "search-some");
+  await page.click("#alp-search button");
+  await page.waitForTimeout(300);
+  page.said.at(-1) === "search" ? ok("it opens Settings") : bad(`it says ${page.said}`);
+  await page.close();
+  say({ state: "off", done: null, total: null });
+  page = await open(at);
+  t = await text(page);
+  t.startsWith("Smart search is off") ? ok(t) : bad(`a search without smart search says "${t}"`);
+  const covered = await page.evaluate(() => {
+    const b = document.querySelector('#alp-search').getBoundingClientRect();
+    return document.elementFromPoint(b.x + 40, b.y + b.height - 40)?.id === "alp-search" && !!document.querySelector("#dashboard-navbar, input")?.checkVisibility();
+  });
+  covered || bad("the words do not stand in front of the photos");
+  await shot(page, "search-off");
+  await page.click("#alp-search button:not(.main)");
+  await page.waitForTimeout(4000);
+  const q = await page.evaluate(() => new URLSearchParams(location.search).get("query"));
+  const n = await page.evaluate(() => {
+    // A photo is an element with its picture in it: counted once.
+    const one = '[data-asset], [data-asset-id], img[src*="thumbnail"]';
+    return [...document.querySelectorAll(one)].filter((e) => !e.parentElement.closest(one)).length;
+  });
+  q === '{"originalFileName":"car"}' && n === 4 && !(await text(page)) && (await after(page, "search by name")) ? ok(`by file name: ${n} photos`) : bad(`by file name: ${q}, ${n} photos, "${await text(page)}"`);
+  await shot(page, "search-name");
+  await page.close();
+  // It has begun by the time the person looks again.
+  say({ state: "none", done: 0, total: 9 });
+  page = await open(at);
+  t = await text(page);
+  t.startsWith("Smart search is not ready yet") ? ok(t) : bad(`a search before the first photo says "${t}"`);
+  await shot(page, "search-none");
+  say({});
+  await page.waitForTimeout(14000);
+  (await text(page)) ? bad(`it still says "${await text(page)}"`) : ok("the words go when it can search");
   await page.close();
 }
 // Every page's buttons.

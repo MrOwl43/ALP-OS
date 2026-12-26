@@ -156,6 +156,8 @@ struct Ui {
     lock_alert: Rc<lockalert::LockAlert>,
     home_alert: Rc<lockalert::LockAlert>,
     reminders: Rc<messages::Reminders>,
+    /// Smart search in Home's status window.
+    search: Rc<search_page::SearchNote>,
     errs: Rc<RefCell<alp_screen::set::ErrLog>>,
     local: Rc<Cell<alp_screen::set::LocalPrefs>>,
     /// When the screen was last touched, and when alpd was last told.
@@ -728,6 +730,8 @@ fn build(app: &adw::Application) {
     let status = status_window::StatusWin::new(&texts, &behind, &home_room);
     status.add_ask(home_alert.widget());
     status.add_ask(&reminders.root);
+    let search = search_page::SearchNote::new(&ctx);
+    status.add_entry(&search.root);
     home_bars.append(&behind);
     let home_heat = heat_note(&texts);
     let away = BarNote::disk(&texts);
@@ -816,6 +820,7 @@ fn build(app: &adw::Application) {
         lock_alert,
         home_alert,
         reminders,
+        search,
         errs: ctx.errs.clone(),
         local: ctx.local.clone(),
         last_touch: Cell::new(std::time::Instant::now()),
@@ -1225,6 +1230,8 @@ fn build(app: &adw::Application) {
             .set_on_secret(move || u.files3.open_secret_from_gallery());
         // Upload in the gallery window: Files' import page (demo 0.36).
         ui.gallery.set_on_upload(import_page::open_from_gallery);
+        let c = ctx.clone();
+        ui.gallery.set_on_search(move || c.back_to("gallery"));
         // The gallery window's other top bar buttons: what they do here.
         let u = ui.clone();
         ui.gallery.set_on_bar(move |p| {
@@ -1907,6 +1914,7 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.set.time.update(&w);
                 ui.set.power.update(&w);
                 ui.reminders.show(&w);
+                ui.search.show(&w);
                 ui.status.sync_asks();
                 ui.set.phones.update(&w);
                 ui.set.account.update(&w);

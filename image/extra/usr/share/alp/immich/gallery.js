@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The console's gallery (nginx on 127.0.0.1:8412 adds this file to the web
 // gallery's pages): "Secret folder" and "Upload" in the photo service's own
-// side menu, under Trash (owner, 2026-12-24). Both open pages of ALP-OS on
+// side menu, under Trash (owner, 2026-12-24), and what a search can find so far. All open pages of ALP-OS on
 // the main screen: a press only says so to the window around this page
 // (crates/alp-screen/src/gallery.rs). Nothing of the Secret folder is ever here.
 (() => {
@@ -78,16 +78,129 @@
     tell("broken");
   }
 
+  // A search by what is in the photos finds only what smart search has looked
+  // at. The page itself says nothing about that: while it is off, or before the
+  // first photo, our words stand where the photos would be, and until all are
+  // looked at a line says how many were (owner, 2026-12-26, demo 0.45).
+  // The words are those of ui/live/i18n/en.json, search4.* .
+  const SAY = {
+    off: ["Smart search is off", "It finds photos by what is in them. You can turn it on in Settings, or search by file name now.", "Turn it on in Settings"],
+    none: ["Smart search is not ready yet", "It has not looked at any photo yet.", "See how far it is"],
+    stopped: ["Smart search is not ready yet", "The scan was stopped before it looked at any photo. Start it in Settings, or search by file name now.", "See how far it is"],
+    soon: "The first ones are searchable in a few minutes.",
+    name: "Search by file name",
+    some: "Searched {done} of {total} photos so far.",
+    halted: "The scan is stopped.",
+    failed: "The scan cannot go on.",
+    open: "Open Settings",
+  };
+  const find = { words: null, told: null, drawn: "" };
+
+  // What was typed, when the page looks by what is in the photos.
+  function typed() {
+    if (location.pathname !== "/search") return null;
+    try {
+      const q = JSON.parse(new URLSearchParams(location.search).get("query"))?.query;
+      return typeof q === "string" && q.trim() ? q : null;
+    } catch {
+      return null;
+    }
+  }
+  function make(tag, text, press) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (press) {
+      el.type = "button";
+      el.addEventListener("click", press);
+    }
+    return el;
+  }
+  function draw() {
+    const t = find.told;
+    const kind = find.words === null || !t ? "" : { off: "off", none: t.stopped ? "stopped" : "none", some: "some" }[t.state] || "";
+    const now = kind && `${kind} ${t.done} ${t.total} ${t.stopped} ${t.failed} ${t.soon} ${find.words}`;
+    const old = document.getElementById("alp-search");
+    if (now === find.drawn && (!now || old)) return;
+    // The line stands under what was typed; that part comes a moment later.
+    const chips = document.getElementById("search-chips");
+    if (kind === "some" && !chips) return;
+    old?.remove();
+    find.drawn = now;
+    if (!kind) return;
+    const box = make("div", "");
+    box.id = "alp-search";
+    box.className = kind === "some" ? "line" : "page";
+    box.setAttribute("role", "status");
+    const settings = () => tell("search");
+    if (kind === "some") {
+      const n = (x) => x.toLocaleString("en-GB");
+      const more = t.stopped ? ` ${SAY.halted}` : t.failed ? ` ${SAY.failed}` : "";
+      box.append(make("span", SAY.some.replace("{done}", n(t.done)).replace("{total}", n(t.total)) + more), make("button", SAY.open, settings));
+      chips.append(box);
+      return;
+    }
+    const [title, text, main] = SAY[kind];
+    // No time is promised while nothing goes on.
+    const more = kind !== "none" ? "" : t.failed ? ` ${SAY.failed}` : t.soon ? ` ${SAY.soon}` : "";
+    const row = make("div", "");
+    const go = make("button", main, settings);
+    go.className = "main";
+    row.append(go, make("button", SAY.name, () => {
+      location.href = "/search?query=" + encodeURIComponent(JSON.stringify({ originalFileName: find.words }));
+    }));
+    const inner = make("div", "");
+    inner.append(make("h2", title), make("p", text + more), row);
+    box.append(inner);
+    document.body.append(box);
+  }
+  let asking = false;
+  async function ask() {
+    if (asking || find.words === null) return;
+    asking = true;
+    try {
+      const r = await fetch("/alp-search", { cache: "no-store" });
+      const t = r.ok ? await r.json() : null;
+      const empty = (x) => x === "off" || x === "none";
+      if (t && find.told && empty(find.told.state) && !empty(t.state) && t.state !== "unknown") {
+        // It can find something now: the page searches again.
+        location.reload();
+        return;
+      }
+      if (t) find.told = t;
+    } catch {
+      // The next look asks again.
+    } finally {
+      asking = false;
+    }
+    draw();
+  }
+  function search() {
+    const words = typed();
+    if (words !== find.words) {
+      find.words = words;
+      find.told = null;
+      ask();
+    }
+    draw();
+  }
+  setInterval(() => !document.hidden && find.told?.state !== "all" && ask(), 10000);
+  document.addEventListener("visibilitychange", () => !document.hidden && ask());
+
   // The page draws its menu again when it goes from one page to another.
-  new MutationObserver(() => { add(); hide(); dead(); }).observe(document.documentElement, { childList: true, subtree: true });
+  new MutationObserver(() => { add(); hide(); dead(); search(); }).observe(document.documentElement, { childList: true, subtree: true });
   add();
+  search();
 
   // The gallery stays loaded while nobody looks at it, and new photos
   // come over its live line (nginx.conf, /api/socket.io/). Should that be cut:
   // while the window is out of sight the page asks how many photos there are, and loads
   // itself again when that changed. Never while someone looks at it.
+  // While a phone sends its photos the number changes all the time, and each
+  // load is heavy: so only once it has stayed the same for a while.
   const EVERY = 30000;
+  const QUIET = 60000;
   let known = null;
+  let last = { now: null, at: 0 };
   async function count() {
     try {
       const r = await fetch("/api/timeline/buckets?visibility=timeline&withPartners=true&withStacked=true");
@@ -99,11 +212,9 @@
   async function look() {
     const now = await count();
     if (now === null) return;
-    if (known !== null && now !== known && document.hidden) {
-      location.reload();
-      return;
-    }
     known ??= now;
+    if (now !== last.now) last = { now, at: Date.now() };
+    if (now !== known && document.hidden && Date.now() - last.at >= QUIET) location.reload();
   }
   look();
   setInterval(() => document.hidden && look(), EVERY);

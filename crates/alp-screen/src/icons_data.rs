@@ -24,6 +24,10 @@ pub(crate) const DATA: &[(&str, &str)] = &[
         include_str!("../../../assets/icons/ui/cable.svg"),
     ),
     (
+        "ui/card.svg",
+        include_str!("../../../assets/icons/ui/card.svg"),
+    ),
+    (
         "ui/check.svg",
         include_str!("../../../assets/icons/ui/check.svg"),
     ),

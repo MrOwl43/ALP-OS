@@ -300,7 +300,7 @@ impl AdvancedUi {
         // the row hides itself where the computer cannot run it; it is
         // also hidden where the image has no alp-ml (feature `smart_search`).
         let search = crate::search_page::SmartSearchRow::new(ctx);
-        gallery_group.add(search.row());
+        search.add_to(&gallery_group);
         // People in photos (ADR 0052, docs/plans/0.3-faces-screens.md):
         // shown only where the image has face recognition (feature `faces`).
         let people = crate::people_page::PeoplePage::new(ctx, {
@@ -668,9 +668,7 @@ impl AdvancedUi {
         self.files_row.set_visible(set::has(w, "media_files"));
         self.fileman_row.set_visible(set::has(w, "file_manager"));
         self.people.row().set_visible(set::has(w, "faces"));
-        if !set::has(w, "smart_search") {
-            self.search.row().set_visible(false);
-        }
+        self.search.update(w);
         self.term_row
             .set_visible(set::has(w, "user_shell") || set::has(w, "terminal"));
         if set::has(w, "user_shell") {
@@ -1202,7 +1200,7 @@ impl AdvancedUi {
         let child = crate::webproc::start(Kind::Terminal, url, None, move |how| {
             m.end_terminal();
             match how {
-                Ended::Home | Ended::Secret | Ended::Upload | Ended::Bar(_) => {
+                Ended::Home | Ended::Secret | Ended::Upload | Ended::Search | Ended::Bar(_) => {
                     m.ctx.back_to("advanced")
                 }
                 Ended::Stopped => {

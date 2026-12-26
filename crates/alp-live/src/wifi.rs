@@ -658,7 +658,11 @@ fn join(
         }
         dev = restart_iwd(&dev);
         // iwd may have rewritten the network file after the failed try.
-        write_psk(&net.ssid, password).map_err(stored)?;
+        if let Err(e) = write_psk(&net.ssid, password) {
+            put_mode_back(&driver, was);
+            restart_iwd(&dev);
+            return Err(stored(e));
+        }
         match try_join(&dev, &net.ssid, &format!("{mode:?}, driver {driver}")) {
             Ok(()) => {
                 return Ok(match mode {
@@ -674,14 +678,18 @@ fn join(
         }
     }
     eprintln!("alp: Wi-Fi did not join in any way; the earlier setting is put back");
-    if let Err(e) = set_mode(&driver, was) {
+    put_mode_back(&driver, was);
+    restart_iwd(&dev);
+    Err(told(&whys))
+}
+
+fn put_mode_back(driver: &str, was: Mode) {
+    if let Err(e) = set_mode(driver, was) {
         eprintln!(
             "alp: Wi-Fi: the earlier setting could not be put back ({e}); it stays {:?}",
             mode_now()
         );
     }
-    restart_iwd(&dev);
-    Err(told(&whys))
 }
 
 /// Interactive setup: scan, choose a network by number, type the password.

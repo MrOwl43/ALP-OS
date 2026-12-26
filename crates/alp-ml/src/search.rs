@@ -52,13 +52,25 @@ const ORDINARY_RTL: [&str; 12] = [
     "\u{05db}\u{05d3}\u{05d5}\u{05e8}\u{05d2}\u{05dc}",
 ];
 
+/// One average while it is worked out: the sum so far and how many are in it.
+#[derive(Default)]
+struct Common {
+    sum: Vec<f32>,
+    n: usize,
+}
+
+/// The least length a typed search is sent with. `alp-search-cut.mjs` takes
+/// numbers of length 1 for those of a photo, and leaves them alone.
+const TYPED: f32 = 1.05;
+
 /// An engine for searches: pictures as they are, words as above.
 pub struct Search<E> {
     engine: E,
     spec: Spec,
-    /// The averages of [`ORDINARY`] and [`ORDINARY_RTL`], each worked out
-    /// with the first search that needs it and kept.
-    common: [Option<Vec<f32>>; 2],
+    /// The averages of [`ORDINARY`] and [`ORDINARY_RTL`], worked out once: as
+    /// the server starts ([`Engine::warm`]), or what is left of it with the
+    /// first search that needs it.
+    common: [Common; 2],
 }
 
 impl<E: Engine> Search<E> {
@@ -66,23 +78,24 @@ impl<E: Engine> Search<E> {
         Self {
             engine,
             spec,
-            common: [None, None],
+            common: Default::default(),
         }
     }
 
-    fn common(&mut self, model: &str, rtl: bool) -> Result<Vec<f32>, EngineError> {
-        if let Some(c) = &self.common[usize::from(rtl)] {
-            return Ok(c.clone());
+    /// One more ordinary search in the average; `true` when it is complete.
+    fn common_step(&mut self, model: &str, rtl: bool) -> Result<bool, EngineError> {
+        let all: &[&str] = if rtl { &ORDINARY_RTL } else { &ORDINARY };
+        let Some(s) = all.get(self.common[usize::from(rtl)].n) else {
+            return Ok(true);
+        };
+        let v = self.engine.text(model, &prompt::wrap(s))?;
+        let c = &mut self.common[usize::from(rtl)];
+        c.sum.resize(self.spec.dims, 0.0);
+        for (a, b) in c.sum.iter_mut().zip(&v) {
+            *a += b / all.len() as f32;
         }
-        let mut sum = vec![0.0f32; self.spec.dims];
-        for s in if rtl { ORDINARY_RTL } else { ORDINARY } {
-            let v = self.engine.text(model, &prompt::wrap(s))?;
-            for (a, b) in sum.iter_mut().zip(&v) {
-                *a += b / ORDINARY.len() as f32;
-            }
-        }
-        self.common[usize::from(rtl)] = Some(sum.clone());
-        Ok(sum)
+        c.n += 1;
+        Ok(c.n == all.len())
     }
 }
 
@@ -99,16 +112,28 @@ impl<E: Engine> Engine for Search<E> {
         // First: an unknown model is told as such.
         let mut v = self.engine.text(model, &prompt::wrap(text))?;
         let rtl = prompt::rtl_known(text);
-        let common = self.common(model, rtl)?;
+        while !self.common_step(model, rtl)? {}
         let fits = if rtl {
             self.spec.fits_rtl
         } else {
             self.spec.fits
         };
-        for (a, b) in v.iter_mut().zip(&common) {
+        for (a, b) in v.iter_mut().zip(&self.common[usize::from(rtl)].sum) {
             *a = (*a - b) / fits;
         }
+        // A search that is nothing but what all have in common fits nothing.
+        let long = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if long <= f32::EPSILON {
+            v[0] = TYPED;
+        } else if long < TYPED {
+            v.iter_mut().for_each(|x| *x *= TYPED / long);
+        }
         Ok(v)
+    }
+
+    fn warm(&mut self) -> Result<bool, EngineError> {
+        let model = self.spec.immich_name;
+        Ok(self.common_step(model, false)? && self.common_step(model, true)?)
     }
 
     fn unload_idle(&mut self) {
@@ -180,6 +205,27 @@ mod tests {
         assert_eq!(s.text("m", "dog").unwrap(), en);
     }
 
+    /// The first search waits only for itself, also when it comes before the
+    /// server is ready with the averages.
+    #[test]
+    fn the_averages_are_worked_out_as_the_server_starts() {
+        let mut s = Search::new(TwoScripts, Spec { dims: 3, ..SMALL });
+        let cold = Search::new(TwoScripts, Spec { dims: 3, ..SMALL })
+            .text("m", "dog")
+            .unwrap();
+        for _ in 0..5 {
+            assert!(!s.warm().unwrap());
+        }
+        assert_eq!(s.text("m", "dog").unwrap(), cold);
+        let mut steps = 0;
+        while !s.warm().unwrap() {
+            steps += 1;
+        }
+        assert_eq!(steps, ORDINARY_RTL.len() - 1);
+        assert!(s.warm().unwrap());
+        assert_eq!(s.text("m", "dog").unwrap(), cold);
+    }
+
     #[test]
     fn what_all_searches_share_is_no_answer() {
         let spec = Spec { dims: 2, ..SMALL };
@@ -195,6 +241,9 @@ mod tests {
         assert!(dot(&v, &dog) < 1.0, "{v:?}");
         // The average is worked out once.
         assert_eq!(s.engine.0, 2 + ORDINARY.len());
+        // One that is only what all share still says that it was typed.
+        let v = s.text("m", "elephant").unwrap();
+        assert!(dot(&v, &v).sqrt() > 1.04, "{v:?}");
         assert_eq!(s.image("m", b"").unwrap().0, [1.0, 0.0]);
     }
 }

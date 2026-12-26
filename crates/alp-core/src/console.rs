@@ -199,6 +199,7 @@ pub fn phone_allows(path: &str) -> bool {
                 | "phone/login"
                 | "phone/sent"
                 | "gallery/gate"
+                | "gallery/search"
                 | "gallery/trash"
         )
     })
@@ -688,6 +689,7 @@ mod tests {
             "/api/v1/live/pair/v1/status",
             "/api/v1/live/phone/login",
             "/api/v1/live/gallery/gate",
+            "/api/v1/live/gallery/search",
             "/api/v1/live/gallery/trash",
         ] {
             assert!(phone_allows(ok), "{ok}");

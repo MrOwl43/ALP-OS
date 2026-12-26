@@ -72,6 +72,8 @@ works in the gallery only".
    one thread), a fifth of one from 85 °C until the computer is down to 75 °C, and the photo
    service gets one processor in that time (`crates/alp-core/src/live_heat.rs`). That smart
    search alone made that laptop hot is not proven: the photo service was starting too.
+   *(2026-12-26)* The limits are other ones now: above 91 °C for a full minute, until 85 °C
+   (ADR 0094).
 
 ## Consequences
 

@@ -13,7 +13,7 @@
 //! shows the gate's line; alpd asks again later (for example after a
 //! driver install) by calling [`plan_on`] again.
 
-use crate::models::Spec;
+use crate::models::{self, Spec};
 use serde::{Deserialize, Serialize};
 
 /// Where alpd remembers that smart search is on, in the encrypted index
@@ -23,6 +23,11 @@ pub const ENABLED_PATH: &str = "/var/lib/alp-index/alp/ml/enabled";
 /// Where alpd remembers which model the photo service last indexed with
 /// (its Immich name), to know when a full new run is needed.
 pub const MODEL_PATH: &str = "/var/lib/alp-index/alp/ml/model";
+
+/// "stopped" while the person has stopped the scan, "start" when it is to go
+/// on and the photo service was not told yet. The photo service keeps its own
+/// note only in memory with a copy now and then, so ours is the one that counts.
+pub const SCAN_PATH: &str = "/var/lib/alp-index/alp/ml/scan";
 
 /// The file the unit reads (`EnvironmentFile=`).
 pub const ENV_PATH: &str = "/run/alp/ml.env";
@@ -91,20 +96,26 @@ pub enum Plan {
 /// choosing it again: its unit hides `/proc/meminfo`, so it could not (field
 /// report 0.3.4), and it must be the one the photo service asks for.
 #[must_use]
-pub fn env_file(rating: u8, model: &Spec) -> String {
+pub fn env_file(rating: u8, model: &Spec, memory: u64) -> String {
+    let text = if models::keep_text(model, memory) {
+        "--keep-text"
+    } else {
+        ""
+    };
     format!(
-        "ALP_ML_RATING={rating}\nALP_ML_MODEL={}\n",
+        "ALP_ML_RATING={rating}\nALP_ML_MODEL={}\nALP_ML_TEXT_ARGS={text}\n",
         model.immich_name
     )
 }
 
 /// Turning on. `model` is `models::for_box(rating, memory)`; `last_model`
-/// is what [`MODEL_PATH`] holds, if anything.
+/// is what [`MODEL_PATH`] holds, if anything; `memory` is MemTotal in bytes.
 #[must_use]
 pub fn plan_on(
     rating: u8,
     model: Option<&Spec>,
     last_model: Option<&str>,
+    memory: u64,
     gate: &dyn StartGate,
 ) -> Plan {
     let Some(m) = model else {
@@ -116,7 +127,7 @@ pub fn plan_on(
     let all = last_model.is_some_and(|l| l != m.immich_name);
     Plan::Steps(vec![
         Step::Remember,
-        Step::WriteEnv(env_file(rating, m)),
+        Step::WriteEnv(env_file(rating, m, memory)),
         Step::StartServer,
         Step::PhotoSettings { on: true },
         Step::RestartPhotoService,
@@ -164,11 +175,36 @@ pub struct Status {
     /// With `Waiting`: the gate's text key.
     #[serde(default)]
     pub wait: Option<String>,
-    /// With `Indexing`, when the photo service reports them.
+    /// How many photos can be searched, and how many there are, counted in
+    /// the photo service's database.
     #[serde(default)]
     pub done: Option<u64>,
     #[serde(default)]
     pub total: Option<u64>,
+    /// With `Ready`: photos that were tried and could not be looked at.
+    #[serde(default)]
+    pub missing: Option<u64>,
+    /// The person stopped the scan. What was looked at can be searched.
+    #[serde(default)]
+    pub stopped: bool,
+    /// Photos an hour lately, while it looks at photos.
+    #[serde(default)]
+    pub per_hour: Option<u64>,
+    /// How long ago a photo was last looked at, in seconds, as far as alpd
+    /// saw it.
+    #[serde(default)]
+    pub last_secs: Option<u64>,
+    /// The part whose heat slows it down ("processor", "card"), and its
+    /// degrees Celsius.
+    #[serde(default)]
+    pub hot: Option<(String, i64)>,
+    /// With `Failed`: when it is tried again, in seconds.
+    #[serde(default)]
+    pub again_secs: Option<u64>,
+    /// With `Failed`: the model server ended again and again, until systemd
+    /// gave it up.
+    #[serde(default)]
+    pub ended: bool,
 }
 
 /// "small" or "medium" for a model.
@@ -186,6 +222,8 @@ mod tests {
     use super::*;
     use crate::models::{self, MEDIUM, SMALL};
 
+    const MEM: u64 = 8_000_000_000;
+
     struct Waits;
     impl StartGate for Waits {
         fn check(&self) -> Gate {
@@ -197,7 +235,7 @@ mod tests {
 
     #[test]
     fn on_starts_the_server_before_the_photo_service_uses_it() {
-        let Plan::Steps(s) = plan_on(5, Some(&SMALL), None, &NoGate) else {
+        let Plan::Steps(s) = plan_on(5, Some(&SMALL), None, MEM, &NoGate) else {
             panic!("expected steps")
         };
         let at = |x: &Step| s.iter().position(|y| y == x).unwrap();
@@ -210,17 +248,19 @@ mod tests {
             Some(&Step::RememberModel(SMALL.immich_name.into()))
         );
         assert!(s.contains(&Step::WriteEnv(
-            "ALP_ML_RATING=5\nALP_ML_MODEL=ViT-B-16-SigLIP2__webli\n".into()
+            "ALP_ML_RATING=5\nALP_ML_MODEL=ViT-B-16-SigLIP2__webli\nALP_ML_TEXT_ARGS=--keep-text\n".into()
         )));
     }
 
     #[test]
     fn a_new_model_reindexes_everything() {
-        let Plan::Steps(s) = plan_on(8, Some(&MEDIUM), Some(SMALL.immich_name), &NoGate) else {
+        let Plan::Steps(s) = plan_on(8, Some(&MEDIUM), Some(SMALL.immich_name), MEM, &NoGate)
+        else {
             panic!()
         };
         assert!(s.contains(&Step::Index { all: true }));
-        let Plan::Steps(s) = plan_on(8, Some(&MEDIUM), Some(MEDIUM.immich_name), &NoGate) else {
+        let Plan::Steps(s) = plan_on(8, Some(&MEDIUM), Some(MEDIUM.immich_name), MEM, &NoGate)
+        else {
             panic!()
         };
         assert!(s.contains(&Step::Index { all: false }));
@@ -229,13 +269,19 @@ mod tests {
     #[test]
     fn the_gate_holds_the_start_and_weak_boxes_get_nothing() {
         assert_eq!(
-            plan_on(8, Some(&MEDIUM), None, &Waits),
+            plan_on(8, Some(&MEDIUM), None, MEM, &Waits),
             Plan::Wait {
                 key: "search3.wait.gpu".into()
             }
         );
         assert_eq!(
-            plan_on(8, models::for_box(8, 2_000_000_000).as_ref(), None, &NoGate),
+            plan_on(
+                8,
+                models::for_box(8, 2_000_000_000).as_ref(),
+                None,
+                MEM,
+                &NoGate
+            ),
             Plan::Unavailable
         );
     }

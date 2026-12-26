@@ -16,6 +16,7 @@ pub mod card;
 pub mod cardcheck;
 #[cfg(feature = "onnx")]
 pub mod engine;
+pub mod health;
 pub mod http;
 pub mod immich_config;
 pub mod models;

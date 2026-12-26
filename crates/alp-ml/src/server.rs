@@ -6,6 +6,7 @@
 //! connections are kept alive; a connection that sends nothing for
 //! [`IDLE`] is closed.
 
+use crate::health::Health;
 use crate::http::{self, HttpError, Limits};
 use crate::protocol::{self, Engine};
 use std::io::{BufReader, BufWriter};
@@ -22,7 +23,7 @@ pub const MAX_CONNECTIONS: usize = 8;
 
 pub type Shared = Arc<Mutex<dyn Engine + Send>>;
 
-fn one(stream: TcpStream, engine: &Shared, limits: Limits) {
+fn one(stream: TcpStream, engine: &Shared, health: &Health, limits: Limits) {
     if stream.set_read_timeout(Some(IDLE)).is_err() || stream.set_write_timeout(Some(IDLE)).is_err()
     {
         return;
@@ -55,17 +56,20 @@ fn one(stream: TcpStream, engine: &Shared, limits: Limits) {
         };
         // "Are you there?" never waits for a picture: with a slow processor
         // that is longer than the photo service and alpd wait for the answer.
-        let answer = if let Some(a) = protocol::ping(&req) {
-            a
-        } else {
-            // A panic in a model run poisons the lock; the next request
-            // still gets an answer instead of the server hanging.
-            let mut e = match engine.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
+        let answer =
+            if let Some(a) = protocol::ping(&req).or_else(|| protocol::status(&req, health)) {
+                a
+            } else {
+                // A panic in a model run poisons the lock; the next request
+                // still gets an answer instead of the server hanging.
+                let mut e = match engine.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                let a = protocol::handle(&req, &mut *e);
+                health.answered(a.status, &a.body);
+                a
             };
-            protocol::handle(&req, &mut *e)
-        };
         let body = if req.method == "HEAD" {
             &[][..]
         } else {
@@ -99,6 +103,7 @@ impl Drop for Place {
 pub fn serve(
     listener: &TcpListener,
     engine: &Shared,
+    health: &Arc<Health>,
     limits: Limits,
     max: usize,
 ) -> std::io::Result<()> {
@@ -117,12 +122,12 @@ pub fn serve(
             );
             continue;
         }
-        let (engine, open) = (engine.clone(), open.clone());
+        let (engine, health, open) = (engine.clone(), health.clone(), open.clone());
         std::thread::spawn(move || {
             // Given back also when the answer falls (a panic): a place that
             // stays taken would end in "busy" for ever.
             let _place = Place(open);
-            one(stream, &engine, limits);
+            one(stream, &engine, &health, limits);
         });
     }
     Ok(())
@@ -148,7 +153,7 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
         let e: Shared = Arc::new(Mutex::new(Echo));
-        std::thread::spawn(move || serve(&l, &e, http::LIMITS, max));
+        std::thread::spawn(move || serve(&l, &e, &Arc::default(), http::LIMITS, max));
         addr
     }
 
@@ -194,12 +199,14 @@ mod tests {
         let e: Shared = Arc::new(Mutex::new(Echo));
         let working = e.clone();
         let _busy = working.lock().unwrap();
-        std::thread::spawn(move || serve(&l, &e, http::LIMITS, 4));
+        std::thread::spawn(move || serve(&l, &e, &Arc::default(), http::LIMITS, 4));
         let mut s = TcpStream::connect(addr).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        s.write_all(b"GET /ping HTTP/1.1\r\nConnection: close\r\n\r\n")
+        s.write_all(b"GET /status HTTP/1.1\r\n\r\nGET /ping HTTP/1.1\r\nConnection: close\r\n\r\n")
             .unwrap();
-        assert!(get_all(&mut s).ends_with("pong"));
+        let out = get_all(&mut s);
+        assert!(out.contains("\"files\":\"checking\""), "{out}");
+        assert!(out.ends_with("pong"));
     }
 
     #[test]

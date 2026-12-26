@@ -47,6 +47,7 @@ pub struct PhotosUi {
     /// Goes to the Secret folder (set by main.rs).
     on_secret: RefCell<Option<Rc<dyn Fn()>>>,
     on_upload: RefCell<Option<Rc<dyn Fn()>>>,
+    on_search: RefCell<Option<Rc<dyn Fn()>>>,
     /// A top bar button pressed in the gallery window.
     on_bar: RefCell<Option<OnBar>>,
     /// Goes to Home (set by main.rs).
@@ -107,6 +108,7 @@ impl PhotosUi {
             session: RefCell::new(None),
             on_secret: RefCell::new(None),
             on_upload: RefCell::new(None),
+            on_search: RefCell::new(None),
             on_bar: RefCell::new(None),
             on_home: RefCell::new(None),
         });
@@ -146,6 +148,11 @@ impl PhotosUi {
     /// The gallery window's Upload: Files' import page (demo 0.36).
     pub fn set_on_upload(&self, f: impl Fn() + 'static) {
         *self.on_upload.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// The gallery's search page sent the person to smart search's settings.
+    pub fn set_on_search(&self, f: impl Fn() + 'static) {
+        *self.on_search.borrow_mut() = Some(Rc::new(f));
     }
 
     pub fn set_on_home(&self, f: impl Fn() + 'static) {
@@ -226,6 +233,12 @@ impl PhotosUi {
                     }
                     Ended::Upload => {
                         let f = u.on_upload.borrow().clone();
+                        if let Some(f) = f {
+                            f();
+                        }
+                    }
+                    Ended::Search => {
+                        let f = u.on_search.borrow().clone();
                         if let Some(f) = f {
                             f();
                         }

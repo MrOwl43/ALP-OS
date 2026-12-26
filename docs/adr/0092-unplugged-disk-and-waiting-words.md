@@ -12,7 +12,10 @@ a disk said nothing at all: only its mount was looked at, not the disk.
   longer say that photos can be viewed. A two-disk copy that lost one disk keeps its own words.
 - It stands in the middle of the bottom bar of every screen, with an X (the third exception to ADR 0083). Closed, it
   comes back only when the disk was back and went away again. A wrong password comes first on the lock page.
-- After two looks (5 to 10 seconds) the photo service stops, so that a phone is not told that a photo is saved. It
+- After two looks (5 to 10 seconds) the photo service stops, for both kinds of archive, so that a phone is not told that a
+  photo is saved. The computer remembers that (`/run/alp/archive-disk-gone`, plug.rs) until the archive is opened again, also when
+  the disk is back before that: its mount stays dead. The unit's own condition keeps every start out meanwhile. A disk that
+  was out and in again between two looks (a loose cable) counts as gone at once. It
   starts when the archive opens again. A one-disk archive that ALP-OS prepared opens by itself; the others need a restart, and say so.
 
 Not covered: the gallery is a window of its own and does not show the bar's message. A photo sent in the last seconds

@@ -21,20 +21,23 @@ use crate::style::{self, Tone};
 
 /// Where a page of the card came from, and Cancel leads back to.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum From {
+pub(crate) enum From {
     Home,
     Settings,
+    /// The smart search block in Settings > Gallery.
+    Gallery,
 }
 
 fn back(ctx: &Ctx, from: From) {
     match from {
         From::Home => ctx.stack.set_visible_child_name("home"),
         From::Settings => ctx.back_to("advanced"),
+        From::Gallery => ctx.back_to("gallery"),
     }
 }
 
 /// Sends one of the card's calls; `b` rests until the answer.
-fn send(ctx: &Ctx, b: &gtk4::Button, path: &'static str, body: Value) {
+pub(crate) fn send(ctx: &Ctx, b: &gtk4::Button, path: &'static str, body: Value) {
     b.set_sensitive(false);
     let (c, b) = (ctx.clone(), b.clone());
     ctx.post(path, body, move |r| {
@@ -48,7 +51,7 @@ fn send(ctx: &Ctx, b: &gtk4::Button, path: &'static str, body: Value) {
 
 /// Password, then the page that says what is downloaded and whose it is,
 /// then the slide.
-fn install(ctx: &Ctx, b: &gtk4::Button, card: &Card, from: From) {
+pub(crate) fn install(ctx: &Ctx, b: &gtk4::Button, card: &Card, from: From) {
     let (c, card) = (ctx.clone(), card.clone());
     dialogs::ask_password(ctx, b, "card3.pw", move |pw| {
         let t = |nvidia: &str| {
@@ -98,7 +101,7 @@ fn install(ctx: &Ctx, b: &gtk4::Button, card: &Card, from: From) {
     });
 }
 
-fn restart(ctx: &Ctx, b: &gtk4::Button) {
+pub(crate) fn restart(ctx: &Ctx, b: &gtk4::Button) {
     let c = ctx.clone();
     confirm(
         ctx,
@@ -138,8 +141,13 @@ impl CardNote {
     }
 
     /// `true`: there is something to see.
-    pub fn show(&self, gpu: &Value) -> bool {
-        let now = card_view::parse(gpu).and_then(|c| c.home.map(|h| (h, c)));
+    ///
+    /// `asked`: smart search's own entry asks about a new card (demo 0.45),
+    /// so this does not.
+    pub fn show(&self, gpu: &Value, asked: bool) -> bool {
+        let now = card_view::parse(gpu)
+            .and_then(|c| c.home.map(|h| (h, c)))
+            .filter(|(h, _)| !(asked && *h == Home::Found));
         let any = now.is_some();
         if *self.shown.borrow() == now {
             return any;

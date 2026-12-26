@@ -25,6 +25,7 @@ pub const UI: &[&str] = &[
     "bat",
     "bell",
     "cable",
+    "card",
     "check",
     "chip",
     "clock",
