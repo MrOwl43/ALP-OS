@@ -360,6 +360,14 @@ fn library(name: &str) -> Option<&str> {
     .then_some(base)
 }
 
+/// The short version number of the name other programs ask for.
+fn alias_number(base: &str) -> &'static str {
+    match base {
+        "libEGL_nvidia" | "libGLX_nvidia" => "0",
+        _ => "1",
+    }
+}
+
 /// Copies a plain file (never a link: the package decides its names, not
 /// where they lead) and returns its SHA-256.
 fn take(from: &Path, to: &Path) -> Result<String, Fail> {
@@ -416,13 +424,9 @@ fn place_driver(unpacked: &Path, p: &Places) -> Result<String, Fail> {
     }
     // The names other programs ask for.
     for b in &bases {
-        let n = match b.as_str() {
-            "libEGL_nvidia" | "libGLX_nvidia" => "0",
-            _ => "1",
-        };
         symlink(
             format!("{b}.so.{NVIDIA_DRIVER}"),
-            lib.join(format!("{b}.so.{n}")),
+            lib.join(format!("{b}.so.{}", alias_number(b))),
         )
         .map_err(io)?;
     }
@@ -467,6 +471,19 @@ pub fn check_files(list: &str, p: &Places) -> Result<(), String> {
         return Err("no list of the driver's files".into());
     }
     let root = p.driver();
+    // Every library on the list has its short name, and it leads to it.
+    for f in want.keys() {
+        let Some(base) = f.strip_prefix("lib/").and_then(library) else {
+            continue;
+        };
+        let alias = root
+            .join("lib")
+            .join(format!("{base}.so.{}", alias_number(base)));
+        let to = fs::read_link(&alias).map_err(|_| format!("{base}: its short name is missing"))?;
+        if to.to_string_lossy() != format!("{base}.so.{NVIDIA_DRIVER}") {
+            return Err(format!("{base}: its short name leads elsewhere"));
+        }
+    }
     for (sub, pre) in [(root.clone(), ""), (root.join("lib"), "lib/")] {
         for e in fs::read_dir(&sub).map_err(|e| format!("{}: {e}", sub.display()))? {
             let e = e.map_err(|e| e.to_string())?;
@@ -778,6 +795,9 @@ mod tests {
         symlink("/tmp/x.so", lib.join("libnvidia-tls.so.1")).unwrap();
         assert!(again().is_err());
         assert!(check_files("", &p).is_err());
+        // A short name that was taken away is seen, with every sum intact.
+        fs::remove_file(lib.join("libnvidia-tls.so.1")).unwrap();
+        assert!(again().unwrap_err().contains("short name"));
         end(&p);
     }
 
