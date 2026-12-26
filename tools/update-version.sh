@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The version systemd-boot and systemd-sysupdate compare (ADR 0026), from the
-# release name in image/extra/usr/lib/alp/release (or the name given).
+# release name of the product being built (ALP_PROFILE, as in the justfile;
+# image/mkosi.profiles/<profile>/extra/usr/lib/alp/release), or the name given.
 #
 # Releases are numbered in the order they are made: 0.2.6, 0.2.61, 0.2.7.
 # Compared number by number, 0.2.61 would be newer than 0.2.7. So the third
@@ -11,7 +12,7 @@
 # Usage: tools/update-version.sh [release-name]
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")
-name=${1:-$(awk '{print $NF}' "$here/../image/extra/usr/lib/alp/release")}
+name=${1:-$(awk '{print $NF}' "$here/../image/mkosi.profiles/${ALP_PROFILE:-live}/extra/usr/lib/alp/release")}
 if [[ ! $name =~ ^([0-9]+)\.([0-9]+)(\.([0-9]{1,2}))?$ ]]; then
     echo "update-version: '$name' is not a release name like 0.2.7 or 0.2.61" >&2
     exit 1

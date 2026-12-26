@@ -209,6 +209,8 @@ pub enum TestPress {
     Next,
     /// The setup page's Back button.
     Back,
+    /// Opens an empty pop-up, to see that the lock closes it.
+    Dialog,
 }
 
 /// The status file next to the press file: what the screen showed after
@@ -228,6 +230,7 @@ pub fn parse_test_press(line: &str) -> Option<TestPress> {
         ("status", true) => Some(TestPress::Status),
         ("next", true) => Some(TestPress::Next),
         ("back", true) => Some(TestPress::Back),
+        ("dialog", true) => Some(TestPress::Dialog),
         ("signin", false) => Some(TestPress::SignIn(rest.to_string())),
         ("terminal", false) => Some(TestPress::Terminal(rest.to_string())),
         _ => None,
@@ -311,6 +314,7 @@ mod tests {
         // T-SCREEN-01's walk of the setup pages (setup v3).
         assert_eq!(parse_test_press("next"), Some(TestPress::Next));
         assert_eq!(parse_test_press("back\n"), Some(TestPress::Back));
+        assert_eq!(parse_test_press("dialog"), Some(TestPress::Dialog));
         assert_eq!(parse_test_press("next page"), None);
         assert_eq!(
             test_status_path(std::path::Path::new("/run/alp-kiosk/press")),

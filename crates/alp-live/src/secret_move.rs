@@ -677,7 +677,7 @@ fn is_gone(root: &Path, at: &Path) -> bool {
 
 /// Delete `at` below `root` when it still is what was copied. `false`: it is
 /// another file by now, so it stays. Gone already: `true`.
-fn remove(root: &Path, at: &Path, was: (u64, i64, i64)) -> std::io::Result<bool> {
+pub(crate) fn remove(root: &Path, at: &Path, was: (u64, i64, i64)) -> std::io::Result<bool> {
     let f = match open_file(root, at) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -792,7 +792,7 @@ fn swept(
 
 /// The small pictures and the lighter video the photo service made of one:
 /// `<kind>/<whose>/<ab>/<cd>/<id…>`.
-fn pictures_of(root: &Path, id: &str) -> Vec<PathBuf> {
+pub(crate) fn pictures_of(root: &Path, id: &str) -> Vec<PathBuf> {
     let (Some(a), Some(b)) = (id.get(..2), id.get(2..4)) else {
         return Vec::new();
     };
@@ -874,18 +874,24 @@ impl From for Real {
     }
 
     fn forget(&mut self, at: &HashSet<PathBuf>, ids: &HashSet<String>) -> std::io::Result<()> {
-        if !at.is_empty() {
-            let root = Path::new(archive::FILES_MNT);
-            let _one = import::listing();
-            // Another file can have the place by now.
-            Catalog::without(&index::path("alp/files.catalog"), &|p| {
-                at.contains(p) && is_gone(root, p)
-            })?;
-            importjob::forget_names()?;
-            export::forget_names()?;
-        }
-        Self::list().without(ids)
+        forget_files(at, ids)
     }
+}
+
+/// Files `at` in the archive's folders that are gone, and their items `ids`,
+/// leave alpd's own lists.
+pub(crate) fn forget_files(at: &HashSet<PathBuf>, ids: &HashSet<String>) -> std::io::Result<()> {
+    if !at.is_empty() {
+        let root = Path::new(archive::FILES_MNT);
+        let _one = import::listing();
+        // Another file can have the place by now.
+        Catalog::without(&index::path("alp/files.catalog"), &|p| {
+            at.contains(p) && is_gone(root, p)
+        })?;
+        importjob::forget_names()?;
+        export::forget_names()?;
+    }
+    Real::list().without(ids)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1009,6 +1015,7 @@ pub fn start(hold: Hold, mut each: Files, fresh: Fresh) -> Result<(), Fail> {
     }
     std::thread::spawn(move || {
         let _hold = hold;
+        let _writing = import::writing();
         let _fell = crate::job::if_it_falls(fell);
         let planned = plan(&l, &mut |say| {
             // The photo behind Home goes from there as soon as it is chosen
@@ -1055,6 +1062,7 @@ pub fn go_on(hold: Hold, fresh: Fresh) -> Result<bool, Fail> {
     }
     std::thread::spawn(move || {
         let _hold = hold;
+        let _writing = import::writing();
         let _fell = crate::job::if_it_falls(fell);
         work(&l, fresh, true);
     });

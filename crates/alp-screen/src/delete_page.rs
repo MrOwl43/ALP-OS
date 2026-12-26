@@ -18,9 +18,9 @@ use gtk4::prelude::*;
 use crate::style::motion::{self, On, Stage};
 use crate::style::{self, Tone};
 
+type OnEnd = Box<dyn Fn(bool)>;
+
 pub struct DeletePage {
-    /// The end (confirmed or cancelled) was reported.
-    ended: std::cell::Cell<bool>,
     /// The whole screen under the top bar: the page itself with Back in its
     /// bar, or a shade over the page behind while it is only a dialog.
     pub root: gtk4::Box,
@@ -28,7 +28,10 @@ pub struct DeletePage {
     foot: gtk4::Box,
     wizard: RefCell<Wizard>,
     texts: Rc<Texts>,
-    on_end: Box<dyn Fn(bool)>,
+    /// Gone once the end was reported, or the page was taken off the screen
+    /// (the lock): it can hold a password, and the page's own buttons keep
+    /// the page.
+    on_end: RefCell<Option<OnEnd>>,
 }
 
 fn big(label: &str, classes: &[&str]) -> gtk4::Button {
@@ -127,15 +130,19 @@ impl DeletePage {
             frame,
             foot,
             wizard: RefCell::new(wizard),
-            ended: std::cell::Cell::new(false),
             texts,
-            on_end: Box::new(on_end),
+            on_end: RefCell::new(Some(Box::new(on_end))),
         });
         {
             // Back leaves without deleting, like Cancel.
             let me = p.clone();
             back.connect_clicked(move |_| me.step(false));
         }
+        let gone = Rc::downgrade(&p);
+        p.root.connect_unrealize(move |_| {
+            let end = gone.upgrade().and_then(|p| p.on_end.take());
+            drop(end);
+        });
         p.render();
         p
     }
@@ -151,16 +158,17 @@ impl DeletePage {
         }
         // Read the state with the borrow released before calling out.
         let state = self.wizard.borrow().state().clone();
+        let confirmed = match state {
+            State::Showing(_) => return self.render(),
+            State::Confirmed => true,
+            State::Cancelled => false,
+        };
         // Report the end once: a Cancel pressed after the slide (the page
         // may stay while the caller waits for alpd) changes nothing and
         // must not report the confirm again.
-        if !matches!(state, State::Showing(_)) && self.ended.replace(true) {
-            return;
-        }
-        match state {
-            State::Confirmed => (self.on_end)(true),
-            State::Cancelled => (self.on_end)(false),
-            State::Showing(_) => self.render(),
+        let end = self.on_end.take();
+        if let Some(end) = end {
+            end(confirmed);
         }
     }
 
@@ -323,7 +331,7 @@ impl DeletePage {
                 ticks.append(&t1);
                 ticks.append(&t2);
                 inner.append(&ticks);
-                // The slide (or Enter held for two seconds) reaches the
+                // The slide (or Enter held for five seconds) reaches the
                 // end: the last confirmation. Locked until both ticks; the
                 // wizard itself refuses without them too.
                 let slide = {

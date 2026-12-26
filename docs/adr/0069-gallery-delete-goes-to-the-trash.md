@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
-# 0063 — A gallery delete only moves photos to the trash
+# 0069 — A gallery delete only moves photos to the trash
 
 - **Status:** Accepted 2026-12-23 (owner decision, 0.3)
 - **Changes:** ADR 0014 (trash length was 30 days)

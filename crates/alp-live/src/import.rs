@@ -87,6 +87,8 @@ pub struct Found {
     pub known: u64,
     /// Folders or names that could not be read.
     pub unread: u64,
+    /// Files that are no photos or videos: they stay on the disk.
+    pub left: u64,
 }
 
 /// How far an import is.
@@ -203,6 +205,42 @@ fn done_key(l: &str) -> Option<u64> {
         Some(k) => u64::from_str_radix(k, 16).ok(),
         None => Item::parse(l).map(|i| i.key()),
     }
+}
+
+/// Held by whoever writes the archive's lists or goes by which files a disk
+/// had: an import and its look, a Secret folder move, and the recycle bin
+/// while it erases.
+pub(crate) static WRITING: Mutex<()> = Mutex::new(());
+
+pub(crate) fn writing() -> std::sync::MutexGuard<'static, ()> {
+    WRITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Forgets which files every disk had (`all`: the folder of the notes about
+/// them), for good before it returns: the next import of a disk compares
+/// with what the archive holds, and copies what was deleted.
+pub(crate) fn forget_done(all: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    for d in fs::read_dir(all).into_iter().flatten().flatten() {
+        let n = Notes { dir: d.path() };
+        match fs::remove_file(n.done()) {
+            Ok(()) => fs::File::open(&n.dir)?.sync_all()?,
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Marks a file the archive holds already as wanted now: its ctime moves, so
+/// the recycle bin does not erase it for having been put there before
+/// (ADR 0070).
+pub(crate) fn seen_again(root: &Path, at: &Path) -> std::io::Result<()> {
+    let f = open_file(root, at)?;
+    f.set_permissions(f.metadata()?.permissions())?;
+    f.sync_all()
 }
 
 /// Takes the names out of the notes about every disk that was imported
@@ -549,8 +587,8 @@ pub fn scan(
                 }
                 continue;
             }
-            let kind = Kind::of(&text);
-            if kind == Kind::Other {
+            if Kind::of(&text) == Kind::Other {
+                found.left += 1;
                 continue;
             }
             let Ok(m) = e.metadata() else {
@@ -558,6 +596,7 @@ pub fn scan(
                 continue;
             };
             if m.len() == 0 {
+                found.left += 1;
                 continue;
             }
             here.push(Item {
@@ -568,6 +607,12 @@ pub fn scan(
         }
         here.sort_by(|a, b| a.path.cmp(&b.path));
         for i in here {
+            // Only now: it opens the file, which lets go of the folder, and
+            // the image's C library (musl) then finds no other file in it.
+            if !really_video(&p.source, &i.path) {
+                found.left += 1;
+                continue;
+            }
             if known.contains(&i.key()) {
                 found.known += 1;
                 continue;
@@ -589,6 +634,30 @@ pub fn scan(
     out.get_ref().sync_all().map_err(io)?;
     fs::rename(&new, notes.list()).map_err(io)?;
     Ok(found)
+}
+
+/// `.ts`, `.mod` and `.dv` also name program code, music and other things:
+/// such a file is a video only when it starts like one (MPEG stream with its
+/// 188 or 192 byte packets, MPEG programme, DV). One that cannot be read
+/// stays in, so that the copy counts it.
+fn really_video(source: &Path, at: &Path) -> bool {
+    let ext = at.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    if !["ts", "mod", "dv"]
+        .iter()
+        .any(|x| ext.eq_ignore_ascii_case(x))
+    {
+        return true;
+    }
+    let mut head = Vec::new();
+    let read = open_file(source, at).and_then(|f| f.take(200).read_to_end(&mut head));
+    if read.is_err() {
+        return true;
+    }
+    let is = |n: usize| head.get(n) == Some(&0x47);
+    (is(0) && is(188))
+        || (is(4) && is(196))
+        || head.starts_with(&[0, 0, 1, 0xBA])
+        || head.starts_with(&[0x1F, 0x07, 0x00])
 }
 
 /// Most folders the screen shows to choose from.
@@ -1790,12 +1859,14 @@ impl Work<'_> {
         if size != m.len() {
             return Err(Copy::Unread);
         }
-        if self
+        if let Some(at) = self
             .catalog
             .find(&self.p.archive, &sha, size)
             .map_err(Copy::written)?
-            .is_some_and(|at| !nameless(&self.p.archive, &at))
+            .filter(|at| !nameless(&self.p.archive, at))
         {
+            // Before the file counts as done.
+            seen_again(&self.p.archive, &at).map_err(Copy::written)?;
             self.done.add(&i.done()).map_err(Copy::written)?;
             return Ok(None);
         }
@@ -1832,6 +1903,7 @@ impl Work<'_> {
                         .and_then(|()| put(self.p, &tmp, &at))
                         .map_err(Copy::written)?;
                 }
+                seen_again(&self.p.archive, &at).map_err(Copy::written)?;
                 self.catalog
                     .add(
                         &sha,
@@ -1954,6 +2026,23 @@ mod tests {
 
     const ROOM: u64 = KEEP_FREE + (1 << 20);
     const AUG: &str = "Cameras/Canon EOS R6/2023/2023-08";
+
+    #[test]
+    fn what_is_left_on_the_disk_is_counted() {
+        let t = Disk::new("left");
+        for name in ["a.HIF", "b.jxl", "c.insv", "d.3g2"] {
+            t.put(name, "x");
+        }
+        t.put("notes.txt", "no photo");
+        t.put("empty.jpg", "");
+        t.put("app.ts", "export const a = 1;");
+        t.put("go.mod", "module x");
+        let mut clip = vec![0u8; 400];
+        (clip[0], clip[188]) = (0x47, 0x47);
+        t.put("dash.ts", std::str::from_utf8(&clip).unwrap());
+        let f = t.scan();
+        assert_eq!((f.photos, f.videos, f.left), (2, 3, 4));
+    }
 
     #[test]
     fn a_card_goes_into_its_folders_once() {
@@ -2106,6 +2195,33 @@ mod tests {
         fs::write(t.p.archive.join(STAGING).join("copy"), "ha").unwrap();
         t.scan();
         assert_eq!(t.run(ROOM).unwrap().same, 1);
+        assert_eq!(t.has(), [format!("{AUG}/IMG_1.jpg")]);
+    }
+
+    #[test]
+    fn what_an_import_found_is_kept_and_what_was_erased_is_copied_again() {
+        let t = Disk::new("kept");
+        t.put("IMG_1.jpg", "one");
+        t.scan();
+        t.run(ROOM).unwrap();
+        // The done list is gone: the same disk compares again.
+        fs::remove_file(t.p.notes.join("done")).unwrap();
+        t.scan();
+        let changed = || {
+            let m = fs::metadata(t.p.archive.join(AUG).join("IMG_1.jpg")).unwrap();
+            std::os::unix::fs::MetadataExt::ctime(&m) * 1_000_000_000
+                + std::os::unix::fs::MetadataExt::ctime_nsec(&m)
+        };
+        let before = changed();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(t.run(ROOM).unwrap().same, 1);
+        assert!(changed() > before);
+        // Erased: forgetting what each disk had makes it new again.
+        fs::remove_file(t.p.archive.join(AUG).join("IMG_1.jpg")).unwrap();
+        assert_eq!(t.scan().known, 1);
+        forget_done(&t.d).unwrap();
+        t.scan();
+        assert_eq!(t.run(ROOM).unwrap().photos, 1);
         assert_eq!(t.has(), [format!("{AUG}/IMG_1.jpg")]);
     }
 

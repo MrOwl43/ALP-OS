@@ -6,7 +6,7 @@
 #   install/start with a wrong token       -> refused, nothing erased
 #   install/start with the plan's token    -> the system and photos disks
 #   install/prepare {protection, password} -> the archive, still from the stick
-#   install/words + install/words/commit   -> the 15 words (encrypting only)
+#   install/words + install/words/commit   -> the 12 words (encrypting only)
 #   install/finish                         -> closed; setup.place "installed"
 # Prints SETUP3-* lines on stdout; never the password or the words.
 #

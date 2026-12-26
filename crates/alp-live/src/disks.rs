@@ -324,24 +324,71 @@ fn smart(name: &str, key: &str, usb: bool) -> Smart {
     s
 }
 
-/// The archive disks' own health (SMART): the worst of every disk the
-/// archive is on (each member of a pool, owner report 0.2.93), or None
-/// when there is no archive, its disks are not here, or none answers.
-pub fn archive_disk_health() -> Option<&'static str> {
-    let disks = archive::disks_holding(&archive::partitions(), &archive::archive_partuuids());
-    if disks.is_empty() {
-        return None;
+/// What the archive's disks last said about their health, by archive
+/// partition: the disk that answered (model, serial number, size; never
+/// shown) and its word. A disk that is asleep or slow says nothing, which
+/// must not end an alarm (audit 2026-12-23). One that is not connected
+/// raises none: the photos go to the other disk of a mirror, and the missing
+/// disk has its own alert. Its word waits for its return.
+// shortcut: in memory, so a restart of alpd forgets it until the disk
+// answers again; keep it in a file when a disk is seen that rarely answers.
+#[derive(Debug, Default)]
+pub struct ArchiveHealth(HashMap<String, (String, &'static str)>);
+
+/// One archive partition now: the disk it is on and that disk's answer.
+/// `None`: not connected.
+type HealthNow = Option<(String, Option<&'static str>)>;
+
+impl ArchiveHealth {
+    /// The worst word of every disk the archive is on (each member of a
+    /// pool, owner report 0.2.93), or None when there is no archive or none
+    /// ever answered. `ask`: a closed archive's disks are not asked.
+    pub fn look(&mut self, ask: bool) -> Option<&'static str> {
+        let parts = archive::partitions();
+        let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+        let now = archive::archive_partuuids()
+            .into_iter()
+            .map(|uuid| {
+                let disk = archive::disks_holding(&parts, std::slice::from_ref(&uuid))
+                    .first()
+                    .and_then(|name| r.disks.iter().find(|d| d.id.0 == *name));
+                let now = disk.map(|d| {
+                    let name = &d.id.0;
+                    let usb = d.transport == DiskTransport::Usb;
+                    (
+                        format!("{} {:?} {}", d.model, d.serial, d.size_bytes),
+                        ask.then(|| smart(name, &archive::disk_key(name), usb).health)
+                            .flatten(),
+                    )
+                });
+                (uuid, now)
+            })
+            .collect();
+        self.note(now)
     }
-    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
-    worst_health(disks.iter().filter_map(|name| {
-        let d = r.disks.iter().find(|d| d.id.0 == *name)?;
-        smart(
-            name,
-            &archive::disk_key(name),
-            d.transport == DiskTransport::Usb,
-        )
-        .health
-    }))
+
+    /// [`Self::look`]'s rule (pure). A word goes when its partition is no
+    /// longer the archive's, or is on another disk now (a copy).
+    fn note(&mut self, now: Vec<(String, HealthNow)>) -> Option<&'static str> {
+        self.0.retain(|uuid, _| now.iter().any(|(u, _)| u == uuid));
+        let here: Vec<String> = now
+            .iter()
+            .filter(|(_, disk)| disk.is_some())
+            .map(|(uuid, _)| uuid.clone())
+            .collect();
+        for (uuid, disk) in now {
+            match disk {
+                Some((disk, Some(word))) => {
+                    self.0.insert(uuid, (disk, word));
+                }
+                Some((disk, None)) if self.0.get(&uuid).is_some_and(|(d, _)| *d != disk) => {
+                    self.0.remove(&uuid);
+                }
+                _ => {}
+            }
+        }
+        worst_health(here.iter().filter_map(|u| Some(self.0.get(u)?.1)))
+    }
 }
 
 /// The worst of several disks' health words (pure): failing, then wear,
@@ -383,6 +430,31 @@ impl ArchiveOn {
             (true, false, _) => ArchiveOn::Closed,
         }
     }
+}
+
+/// Why a disk must stay plugged in now, if so (pure): `backup` (the open
+/// archive's: a mirror without encryption shows a mount on its first disk
+/// only) or `open`. `held`: an open LUKS mapping is on it, which shows no
+/// mount of the disk itself.
+pub fn in_use(mounted: bool, held: bool, archive: ArchiveOn) -> Option<&'static str> {
+    match archive {
+        ArchiveOn::Open => Some("backup"),
+        ArchiveOn::No => (mounted || held).then_some("open"),
+        ArchiveOn::Locked | ArchiveOn::Closed => (mounted || held).then_some("backup"),
+    }
+}
+
+/// [`in_use`] of the disk `name`, looked up now.
+fn in_use_now(name: &str) -> Option<&'static str> {
+    let parts = archive::partitions();
+    let mine: Vec<&Part> = parts.iter().filter(|p| p.disk == name).collect();
+    let on = ArchiveOn::of(
+        holds_archive(&mine, &archive::archive_partuuids()),
+        archive::is_open(),
+        crate::index::is_open(),
+        !crate::index::plain(),
+    );
+    in_use(archive::disk_in_use(name), archive::disk_held(name), on)
 }
 
 /// Why a disk cannot be changed now, most important first: the stick, the
@@ -474,7 +546,6 @@ pub fn list_json() -> Value {
             let key = archive::disk_key(name);
             let mine: Vec<&Part> = parts.iter().filter(|p| p.disk == name).collect();
             let backup = holds_archive(&mine, &archive_parts);
-            let open = archive::disk_in_use(name);
             let write_protected = archive::hw_read_only(name);
             let role = match (class, backup) {
                 (Class::Stick, _) => "system",
@@ -482,7 +553,12 @@ pub fn list_json() -> Value {
                 _ => "other",
             };
             let archive = ArchiveOn::of(backup, archive_open, index_open, encrypted);
-            let lock = lock_reason(class, archive, write_protected, open);
+            let used = in_use(
+                archive::disk_in_use(name),
+                archive::disk_held(name),
+                archive,
+            );
+            let lock = lock_reason(class, archive, write_protected, used.is_some());
             let s = smart(name, &key, d.transport == DiskTransport::Usb);
             let level = health_level(s.health, backup);
             let (link, mbps) = link_in(Path::new("/sys"), name, d.transport);
@@ -504,7 +580,7 @@ pub fn list_json() -> Value {
                 "role": role,
                 "locked": lock.is_some(),
                 "lock": lock,
-                "safe_to_remove": class == Class::External && !open,
+                "safe_to_remove": class == Class::External && used.is_none(),
                 // An ALP-OS archive (this one or an old one, by its labels):
                 // its erase button says "Destroy archive" (owner,
                 // 2026-12-23); any other disk says "Delete".
@@ -629,8 +705,12 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
     if !is_external(&name) {
         return Err(fail("this is the computer's own disk or the stick".into()));
     }
-    if archive::disk_in_use(&name) {
-        return Err(fail("the disk is open; eject it in Files first".into()));
+    match in_use_now(&name) {
+        Some("backup") => {
+            return Err(fail("this disk holds your archive and is in use".into()));
+        }
+        Some(_) => return Err(fail("the disk is open; eject it in Files first".into())),
+        None => {}
     }
     let parts: Vec<Part> = archive::partitions()
         .into_iter()
@@ -825,8 +905,8 @@ pub fn eject(disk_id: &str) -> Result<(), &'static str> {
     if !is_external(&name) {
         return Err("locked");
     }
-    if archive::disk_in_use(&name) {
-        return Err("open");
+    if let Some(why) = in_use_now(&name) {
+        return Err(why);
     }
     let _ = std::process::Command::new("sync").output();
     let _ = std::process::Command::new("blockdev")
@@ -941,6 +1021,22 @@ mod tests {
         let mut sd = disk("mmcblk0", DiskTransport::Other, false);
         sd.removable = true;
         assert_eq!(class_of(&sd, true), Class::Internal);
+    }
+
+    #[test]
+    fn a_disk_of_the_open_archive_stays_plugged_in() {
+        use ArchiveOn::*;
+        // Encrypted: mounted from /dev/mapper, so only held. A mirror's
+        // second disk without encryption: neither, but the archive is open.
+        assert_eq!(in_use(false, true, Open), Some("backup"));
+        assert_eq!(in_use(false, false, Open), Some("backup"));
+        // Closed with a mapping left open.
+        assert_eq!(in_use(false, true, Closed), Some("backup"));
+        assert_eq!(in_use(true, false, No), Some("open"));
+        assert_eq!(in_use(false, true, No), Some("open"));
+        for on in [No, Locked, Closed] {
+            assert_eq!(in_use(false, false, on), None);
+        }
     }
 
     #[test]
@@ -1108,6 +1204,47 @@ mod tests {
         assert_eq!(worst_health(["healthy", "wear"].into_iter()), Some("wear"));
         assert_eq!(worst_health(["healthy"].into_iter()), Some("healthy"));
         assert_eq!(worst_health(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn a_failing_disk_stays_failing_until_it_says_otherwise() {
+        let at = |disk: &str, word| Some((disk.to_string(), word));
+        let one = |now: HealthNow| vec![("p1".to_string(), now)];
+        let mut h = ArchiveHealth::default();
+        assert_eq!(h.note(one(at("A", None))), None);
+        assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));
+        // Asleep or slow, or the archive closed.
+        assert_eq!(h.note(one(at("A", None))), Some("failing"));
+        // Pulled out: no alarm while it is away, and back with it.
+        assert_eq!(h.note(one(None)), None);
+        assert_eq!(h.note(one(at("A", None))), Some("failing"));
+        assert_eq!(h.note(one(at("A", Some("healthy")))), Some("healthy"));
+        // The other disk of a mirror does not speak for the failing one.
+        let two = |a, b| {
+            vec![
+                ("p1".to_string(), at("A", a)),
+                ("p2".to_string(), at("B", b)),
+            ]
+        };
+        assert_eq!(
+            h.note(two(Some("failing"), Some("healthy"))),
+            Some("failing")
+        );
+        assert_eq!(h.note(two(None, Some("healthy"))), Some("failing"));
+        // It is pulled out: the photos go to the healthy one, uploads go on.
+        let mut left = two(None, Some("healthy"));
+        left[0].1 = None;
+        assert_eq!(h.note(left), Some("healthy"));
+        assert_eq!(h.note(two(None, None)), Some("failing"));
+        assert_eq!(h.note(two(Some("wear"), None)), Some("wear"));
+        // Copied to a new disk that does not answer: not that disk's word.
+        assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));
+        assert_eq!(h.note(one(at("NEW", None))), None);
+        // Another archive, or none any more.
+        assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));
+        assert_eq!(h.note(vec![("p9".to_string(), at("C", None))]), None);
+        assert_eq!(h.note(one(at("A", Some("failing")))), Some("failing"));
+        assert_eq!(h.note(vec![]), None);
     }
 
     #[test]

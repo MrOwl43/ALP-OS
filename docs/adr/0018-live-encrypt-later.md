@@ -1,7 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 # 0018 — Encrypt later: an unprotected Live becomes encrypted
 
-- **Status:** implemented 2026-10-30 (code review fixes in; runs only in CI so far, T-LIVE-03)
+- **Status:** switched off 2026-12-22 (owner decision 2026-12-12, ADR 0036): `archive/encrypt`
+  refuses new runs (`encrypt.off`) and no screen offers it; a run that was cut off still goes on
+  after the password. The two faults named here before (the room check ran after the stick was
+  already encrypted, the final compare after Immich started) are corrected in 0.3, which a cut-off
+  run now uses; the switch stays off until the owner decides. Implemented 2026-10-30.
 - **Date:** 2026-10-30
 - **Spec reference:** ADR 0016 (protection levels), ADR 0014 (storage v2), ADR 0011 (index)
 

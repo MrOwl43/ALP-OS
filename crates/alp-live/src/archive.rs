@@ -76,6 +76,9 @@ pub const FIRST_SETUP_FORGETS: &[&str] = &[
     // file: they name the old index, whose key slots are gone.
     "live/restart-unlock",
     "live/.restart-unlock.tmp",
+    // When the old words were replaced (events.rs), and its temporary file.
+    "live/words-replaced",
+    "live/words-replaced.tmp",
     // The archive's name (name.rs): the one that waited for an archive, and
     // the last one seen. The archive itself keeps its own.
     crate::name::WAITING,
@@ -2066,12 +2069,33 @@ pub fn commit_recovery() -> Result<(), String> {
     let _one = CONF_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !pending.is_file() {
+    static UNSYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    swap_recovery(&pending, &dir.join(RECOVERY_CONF), &UNSYNCED, || {
+        sync_dir(&dir)
+    })
+}
+
+/// The two steps of [`commit_recovery`]. From the rename on the new words are
+/// the valid ones, so a failed sync must say that ([`crate::recovery::OLD_LEFT`]);
+/// `unsynced` lets the next try finish it.
+fn swap_recovery(
+    pending: &Path,
+    conf: &Path,
+    unsynced: &std::sync::atomic::AtomicBool,
+    sync: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if pending.is_file() {
+        fs::rename(pending, conf).map_err(|e| format!("{}: {e}", pending.display()))?;
+    } else if !unsynced.load(SeqCst) {
         return Err(crate::recovery::NO_PENDING.into());
     }
-    fs::rename(&pending, dir.join(RECOVERY_CONF))
-        .map_err(|e| format!("{}: {e}", pending.display()))?;
-    sync_dir(&dir)
+    let done = sync();
+    unsynced.store(done.is_err(), SeqCst);
+    done.map_err(|e| {
+        eprintln!("alp-live: the new recovery config is not on the disk for sure yet: {e}");
+        crate::recovery::OLD_LEFT.into()
+    })
 }
 
 /// Forget a pending recovery config (cancel, timeout, or a stale one after
@@ -2451,20 +2475,7 @@ pub fn encrypt_cleanup() -> Result<(), String> {
         // Not otherwise: the photo service runs on the encrypted archive by
         // now, and a photo deleted or a database backup rotated since would
         // keep the open copy for ever.
-        let (mut files, mut dirs, mut other) = (Vec::new(), Vec::new(), Vec::new());
-        walk(&plain, Path::new(""), &mut files, &mut dirs, &mut other)
-            .map_err(|e| e.to_string())?;
-        for f in &files {
-            let a = file_sha256(&plain.join(f)).map_err(|e| e.to_string())?;
-            let b = file_sha256(&Path::new(FILES_MNT).join(f))
-                .map_err(|e| format!("{}: {e}; the open copy was kept", f.display()))?;
-            if a != b {
-                return Err(format!(
-                    "{} differs in the encrypted archive; the open copy was kept",
-                    f.display()
-                ));
-            }
-        }
+        same_files(&plain, Path::new(FILES_MNT))?;
     }
     if fs::symlink_metadata(&plain).is_ok_and(|m| m.is_dir()) {
         // Only while the encrypted archive is what the photo service sees.
@@ -2474,6 +2485,29 @@ pub fn encrypt_cleanup() -> Result<(), String> {
     let _ = fs::remove_file(dir.join(PLAIN_ID));
     sync_dir(&dir)?;
     forget_lists();
+    Ok(())
+}
+
+/// Is every file of the open copy `plain` the same in `encrypted`?
+fn same_files(plain: &Path, encrypted: &Path) -> Result<(), String> {
+    let (mut files, mut dirs, mut other) = (Vec::new(), Vec::new(), Vec::new());
+    walk(plain, Path::new(""), &mut files, &mut dirs, &mut other).map_err(|e| e.to_string())?;
+    for f in &files {
+        // Immich rewrites these marker files at every start, so they
+        // always differ by now; they hold no photo.
+        if f.file_name().is_some_and(|n| n == ".immich") {
+            continue;
+        }
+        let a = file_sha256(&plain.join(f)).map_err(|e| e.to_string())?;
+        let b = file_sha256(&encrypted.join(f))
+            .map_err(|e| format!("{}: {e}; the open copy was kept", f.display()))?;
+        if a != b {
+            return Err(format!(
+                "{} differs in the encrypted archive; the open copy was kept",
+                f.display()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -3050,7 +3084,7 @@ pub fn settle_and_forget() -> Result<(), String> {
     Ok(())
 }
 
-fn is_mounted(at: &str) -> bool {
+pub(crate) fn is_mounted(at: &str) -> bool {
     fs::read_to_string("/proc/self/mountinfo")
         .is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
 }
@@ -3074,6 +3108,9 @@ pub fn state_mount() -> Result<(), String> {
         &["-t", "ext4", "-o", "nosuid,nodev,noexec", &dev, STATE_DIR],
     )?;
     fs::create_dir_all(Path::new(STATE_DIR).join("live")).map_err(|e| e.to_string())?;
+    // The clock first: everything after this start reads it (ADR 0024).
+    let p = crate::prefs::Prefs::load_from(Path::new(crate::prefs::PATH));
+    crate::clock::restore(p.clock_local, p.time_zone.as_deref());
     // Remembered Wi-Fi networks (owner: remember the password on the stick).
     let iwd = Path::new(STATE_DIR).join("iwd");
     fs::create_dir_all(&iwd).map_err(|e| e.to_string())?;
@@ -3106,7 +3143,17 @@ pub fn is_open() -> bool {
 /// Is the open archive one that is not encrypted (ADR 0016)? Anyone who
 /// held that disk could have written to it.
 pub fn open_is_plain() -> bool {
-    is_open() && kind_at(Path::new(HOST_MNT)) == Some(Format::Plain)
+    is_open()
+        && is_plain(
+            crate::pool::record().map(|r| r.encrypted),
+            kind_at(Path::new(HOST_MNT)),
+        )
+}
+
+/// `pool`: the archive is a pool, encrypted or not; `folder`: the kind of
+/// archive in a folder of a disk.
+fn is_plain(pool: Option<bool>, folder: Option<Format>) -> bool {
+    pool.map_or(folder == Some(Format::Plain), |encrypted| !encrypted)
 }
 
 pub fn record() -> Option<Record> {
@@ -3801,7 +3848,6 @@ pub fn sfdisk_plan_for(dev: &str, disk_bytes: u64, linux: bool) -> (Vec<String>,
     (args, script)
 }
 
-/// Something of this disk is mounted (never erase it then).
 /// The disk or one of its partitions is held by another block device (an
 /// open LUKS mapping, RAID or LVM): an open pool disk shows no mount of its
 /// own, only this (a mirror's second disk included).
@@ -3815,15 +3861,29 @@ pub fn disk_held(disk: &str) -> bool {
         })
 }
 
+/// Something of this disk is mounted (never erase it then).
 pub fn disk_in_use(disk: &str) -> bool {
     let dev = format!("/dev/{disk}");
-    fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
-        m.lines().any(|l| {
-            l.split(" - ")
-                .nth(1)
-                .and_then(|r| r.split_whitespace().nth(1))
-                .is_some_and(|src| src.starts_with(&dev))
+    btrfs_uses(Path::new("/sys/fs/btrfs"), disk)
+        || fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
+            m.lines().any(|l| {
+                l.split(" - ")
+                    .nth(1)
+                    .and_then(|r| r.split_whitespace().nth(1))
+                    .is_some_and(|src| src.starts_with(&dev))
+            })
         })
+}
+
+/// Is the disk part of a mounted btrfs? The mount list names only one disk of
+/// several, and a file system can outlive its archive's mount (a bind mount
+/// of the photo service that is still in use).
+fn btrfs_uses(sys: &Path, disk: &str) -> bool {
+    fs::read_dir(sys).is_ok_and(|r| {
+        r.flatten()
+            .filter_map(|fs_dir| fs::read_dir(fs_dir.path().join("devices")).ok())
+            .flat_map(|devs| devs.flatten())
+            .any(|d| d.file_name().to_string_lossy().starts_with(disk))
     })
 }
 
@@ -4164,6 +4224,15 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
 
 #[cfg(test)]
 mod tests {
+    /// Audit I1: only an encrypted archive brings its gallery back unasked.
+    #[test]
+    fn a_pool_that_is_not_encrypted_is_plain() {
+        assert!(super::is_plain(Some(false), None));
+        assert!(!super::is_plain(Some(true), None));
+        assert!(super::is_plain(None, Some(super::Format::Plain)));
+        assert!(!super::is_plain(None, None));
+    }
+
     #[test]
     fn a_reset_forgets_every_file_of_the_first_setup() {
         // The real paths of what a reset must not leave behind (0.2.89
@@ -5277,5 +5346,60 @@ mod tests {
             ..free(10_000_000_000)
         };
         assert!(verdict(&inside, false, Some(Ok(asleep))).is_err());
+    }
+
+    fn new_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("alp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn every_disk_of_a_mounted_btrfs_is_in_use() {
+        let sys = new_dir("btrfs-sys");
+        for f in ["features", "11-22/devices/sdb1", "11-22/devices/sdc1"] {
+            std::fs::create_dir_all(sys.join(f)).unwrap();
+        }
+        assert!(super::btrfs_uses(&sys, "sdb") && super::btrfs_uses(&sys, "sdc"));
+        assert!(!super::btrfs_uses(&sys, "sda"));
+        assert!(!super::btrfs_uses(&sys.join("none"), "sdb"));
+    }
+
+    #[test]
+    fn swapped_recovery_words_are_never_called_the_old_ones() {
+        use crate::recovery::{NO_PENDING, OLD_LEFT};
+        let d = new_dir("swap");
+        let (p, c) = (d.join("pending"), d.join("conf"));
+        let unsynced = std::sync::atomic::AtomicBool::new(false);
+        let run = |r: Result<(), String>| super::swap_recovery(&p, &c, &unsynced, || r);
+        assert_eq!(run(Ok(())), Err(NO_PENDING.into()));
+        std::fs::write(&c, "old").unwrap();
+        std::fs::write(&p, "new").unwrap();
+        // In place, but the disk failed to confirm it: keep the new words.
+        assert_eq!(run(Err("disk".into())), Err(OLD_LEFT.into()));
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), "new");
+        // Asked again: still never "nothing is waiting", then finished.
+        assert_eq!(run(Err("disk".into())), Err(OLD_LEFT.into()));
+        assert_eq!(run(Ok(())), Ok(()));
+        assert_eq!(run(Ok(())), Err(NO_PENDING.into()));
+    }
+
+    /// The check before the open copy of the photos is deleted.
+    #[test]
+    fn the_open_copy_goes_only_when_every_photo_is_the_same() {
+        let d = new_dir("same");
+        let (a, b) = (d.join("plain"), d.join("enc"));
+        for x in [&a, &b] {
+            std::fs::create_dir_all(x.join("upload")).unwrap();
+            std::fs::write(x.join("upload/1.jpg"), "photo").unwrap();
+        }
+        std::fs::write(a.join("upload/.immich"), "1").unwrap();
+        std::fs::write(b.join("upload/.immich"), "2").unwrap();
+        assert_eq!(super::same_files(&a, &b), Ok(()));
+        std::fs::write(b.join("upload/1.jpg"), "other").unwrap();
+        assert!(super::same_files(&a, &b).unwrap_err().contains("1.jpg"));
+        std::fs::remove_file(b.join("upload/1.jpg")).unwrap();
+        assert!(super::same_files(&a, &b).unwrap_err().contains("kept"));
     }
 }

@@ -26,6 +26,7 @@
 #    the two chosen disks' alp-data partitions. A marker file is written.
 # B2. The same stick restarted: the plain pool opens and mounts again with
 #    two devices, still RAID1, the marker is intact.
+# B2 also: with a kept time a year ahead, a working clock is not moved.
 # A2 also: from the sign-in until the archive is open the state never says
 #    `missing` (owner report 0.2.93: a warning showed while it opened), and
 #    the open state names both disks (`archive.disks`, `place.label`).
@@ -37,6 +38,8 @@
 #    alpd's shutdown line ("opens-by-itself yes", in its log and on the
 #    stick's ALP-REPORT drive, read again in A3); a page seen saying the
 #    password is needed fails.
+# A, A2, A3, C run with the hardware clock in 2020 (ADR 0024): A3 also needs
+#    the clock to start no earlier than the last known time.
 # A3. After that planned restart, with no password typed: the index opens
 #    by itself, both members and the pool follow, the marker is intact, the
 #    one-time slot 31 and the ticket are gone, slot 30 stays. The run is
@@ -142,12 +145,16 @@ make_mirror() {
     echo "S4-JOB $(grep -o "\"result\":\"[^\"]*\"" <<<"$j")"
     echo "S4-POOL-START $(c -X POST "$A/archive/create-pool" -d "{}" | head -c 200)"
     wait_files
+    # Mounted is not finished: until the job ends the state says "creating".
+    for _ in $(seq 60); do st | grep -q "\"encrypted\":" && break; sleep 2; done
 }'
 
 out=
 run() { # disks part guest-script timeout: sets $out (the run's output)
     local args status=0
     args="-drive if=none,id=m1,format=raw,file=$work/$1-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
+    # The encrypted part runs on a computer without a working clock.
+    [[ $1 != enc ]] || args+=" -rtc base=2020-01-01"
     args+=" -drive if=none,id=m2,format=raw,file=$work/$1-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
     # The stick needs a by-id name: keeping it writes the seed onto its own
     # state (ALP-INST-403 without one). Same overlay for both boots of a
@@ -231,6 +238,14 @@ echo "S4-SLOT30 \$slot30"
 ( journalctl -f -n0 -o cat -u alpd.service | grep -m1 --line-buffered 'opens-by-itself' |
     sed -u 's/.*opens-by-itself \([a-z]*\).*/S4-ARMED-LOG \1/' ) &
 sleep 1
+# ADR 0024: the hardware clock says 2020, so each start begins at the image's
+# date. The time is right by the network or by the person's answer (409 once
+# synced); the next start must not fall behind it (A3). The wait makes this
+# start longer than the next one's, so that without the kept time the ticket
+# would be "from the future".
+echo "S4-CLOCK-SET \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/clock/base" -d '{"local":false}')"
+up=\$(cut -d. -f1 /proc/uptime)
+(( up >= 300 )) || sleep \$((300 - up))
 echo "S4-RESTART \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/power/off" -d '{"restart":true}')"
 # Each is printed when seen: the restart may cut the probe off any time.
 seen=no msg=
@@ -250,6 +265,7 @@ GUEST
 status=0
 args="-drive if=none,id=m1,format=raw,file=$work/enc-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
 args+=" -drive if=none,id=m2,format=raw,file=$work/enc-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
+args+=" -rtc base=2020-01-01"
 ALP_OVERLAY="$work/stick-enc.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
     ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/a2.log" \
     "$here/run-vm.sh" "$image" 900 >"$work/a2.out" 2>&1 || status=$?
@@ -298,6 +314,9 @@ idx=\$(cryptsetup status alp-index | awk '\$1 == "device:" { print \$2 }')
 slots=\$(cryptsetup luksDump "\$idx" | grep -oE '^ +[0-9]+: luks2' | tr -d ' ' | cut -d: -f1 | tr '\n' ' ')
 echo "S4-SLOTS \$slots"
 [ -e /var/lib/alp/live/restart-unlock ] && echo "S4-TICKET kept" || echo "S4-TICKET gone"
+last=\$(cat /var/lib/alp/live/last-time 2>/dev/null || echo 0)
+(( last > 0 && \$(date -u +%s) >= last )) && echo "S4-CLOCK kept" || echo "S4-CLOCK behind \$last"
+journalctl -b -o cat --no-pager | grep -c 'clock: moved from' | sed 's/^/S4-CLOCK-MOVED /'
 journalctl -b -o cat --no-pager | grep -c 'opened once by itself' | sed 's/^/S4-OPENED-LOG /'
 st | grep -o '"console": *{[^}]*}' | head -1 | sed 's/^/S4-CONSOLE /'
 # A2's shutdown line, which alpd wrote on the stick's ALP-REPORT drive before
@@ -307,6 +326,8 @@ flock -w 60 /run/alp/report.lock sh -c 'mount -o ro /dev/disk/by-partlabel/ALP-R
     { tr -d "\r" </run/s4-rep/shutdown-log.txt | grep " reboot: " | tail -n 1 | sed "s/^/S4-A2-SHUTDOWN /"; umount /run/s4-rep; }'
 GUEST
 run enc A3 "$guest" 900
+expect "A3: the clock starts at the last known time, not before" '^S4-CLOCK kept' "$out"
+expect "A3: the empty clock was moved up to it" '^S4-CLOCK-MOVED [1-9]' "$out"
 expect "A3: the pool opened with no password typed" '^S4-FILES yes' "$out"
 mirror_checks A3 "$out"
 expect "A3: both members are unlocked" '^S4-MAPPINGS 2$' "$out"
@@ -352,12 +373,14 @@ other_facts() {
 }
 other_facts BEFORE
 # The backup's two LUKS2 headers (32 KiB) with the key slot area as it is
-# on the raw disk now, at the partition's old start (sectors).
+# on the raw disk now, at the partition's old start (sectors). Read past the
+# page cache: the whole disk's cache does not see what cryptsetup wrote
+# through the partition, so a buffered read can show the erased key slots.
 comb() {
     local size start
     size=\$(stat -c %s "/run/s4-hdr-\$1"); start=\$(cat "/run/s4-start-\$1")
     { head -c 32768 "/run/s4-hdr-\$1"
-      dd if="/dev/\$1" bs=512 skip="\$start" count=\$((size / 512)) status=none | tail -c +32769; } >/run/s4-comb
+      dd if="/dev/\$1" bs=1M iflag=direct,skip_bytes,count_bytes skip=\$((start * 512)) count="\$size" status=none | tail -c +32769; } >/run/s4-comb
     cryptsetup open --test-passphrase --key-file=/run/s4-key /run/s4-comb >/dev/null 2>&1
 }
 # After A3's unplanned stop the index waits for the password (ADR 0038).
@@ -521,8 +544,14 @@ pool_facts
 echo s4-plain > /var/lib/alp-pool/files/s4-mark.txt && sync && echo "S4-MARK written"
 st | grep -o '"encrypted":[a-z]*' | head -1 | sed 's/^/S4-STATE /'
 journalctl -b -o cat --no-pager | grep -iE 'pool|ALP-STO|ALP-INST' | tail -8 | sed 's/^/S4-LOG /'
+# ADR 0024: a wrong kept time, a year ahead. This computer's clock works, so
+# the next start must not take it (B2). alpd is stopped first: it would write
+# the right time over it.
+systemctl stop alpd.service
+echo \$(( \$(date -u +%s) + 31536000 )) > /var/lib/alp/live/last-time && sync && echo "S4-AHEAD written"
 GUEST
 run plain B "$guest" 1200
+expect "B: a kept time a year ahead is written" '^S4-AHEAD written' "$out"
 expect "B: a console password is set on the stick" '^S4-PW 200' "$out"
 expect "B: the plan erases both disks" '^S4-ERASES 2$' "$out"
 expect "B: the plan makes a mirror" '^S4-PROFILE "data_profile":"raid1"' "$out"
@@ -547,8 +576,10 @@ wait_files
 pool_facts
 grep -qx s4-plain /var/lib/alp-pool/files/s4-mark.txt && echo "S4-MARK intact" || echo "S4-MARK lost"
 cat /run/alp/archive-open-error 2>/dev/null | sed 's/^/S4-OPEN-ERROR /'
+journalctl -b -o cat --no-pager | grep -c 'clock: moved from' | sed 's/^/S4-CLOCK-MOVED /'
 GUEST
 run plain B2 "$guest" 900
+expect "B2: a working clock does not take the kept time" '^S4-CLOCK-MOVED 0$' "$out"
 mirror_checks B2 "$out"
 if [[ $(grep -c '^S4-IN-POOL partition' <<<"$out") == 2 ]]; then
     echo "ok:   B2: the pool's devices are still the two partitions"
@@ -656,6 +687,17 @@ for d in "\$d1" "\$d2"; do
     cryptsetup luksAddKey --key-file=/run/s4-key --key-slot 1 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 "\$(member "\$d")" /run/s4-words && echo "S4-E-SLOT added"
 done
 rm -f /run/s4-key
+# The password typed above gets its own key slot on both members in the
+# background (ADR 0041), one after the other: done before the headers are
+# compared, or the reset cuts it off between the two.
+for d in "\$d1" "\$d2"; do
+    pwslot=no
+    for _ in \$(seq 120); do
+        cryptsetup luksDump "\$(member "\$d")" | grep -qE '^ +[34]: luks2' && { pwslot=yes; break; }
+        sleep 1
+    done
+    echo "S4-E-PWSLOT \$pwslot"
+done
 hdr() {
     for d in "\$d1" "\$d2"; do
         rm -f /run/s4-h
@@ -706,6 +748,7 @@ if [[ $(grep -c '^S4-E-SLOT added$' <<<"$out") == 2 ]]; then
 else
     echo "FAIL: E: both members got the stand-in recovery slot" >&2; fail=1
 fi
+refuse "E: the typed password has its key slot on both members" '^S4-E-PWSLOT no' "$out"
 expect "E: Start over keeping the archive is accepted" '^S4-E-RESET 202$' "$out"
 expect "E: the reset ran and restarts" '^S4-E-JOB .*"step": *"restarting"' "$out"
 expect "E: the job says the disks open with the recovery words" '^S4-E-JOB .*were kept as they are, with every photo on them; they open again only with the archive' "$out"

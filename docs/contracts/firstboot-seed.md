@@ -136,7 +136,10 @@ Optional table `[adding]` (added 2026-12-22, ADR 0058; `format_version`
 stays 1) while a second disk joins or leaves: `part` (its partition UUID),
 `name`, `step` = `copy` (it is the last of `members`; `data_profile` still
 says how the first disk alone keeps everything), `check` (`data_profile` is
-`raid1`, everything is read once more) or `leave` (`members` is the first
-disk alone), and `missed` (bool: the new disk was away or refused a write;
-absent reads as true). Absent table: nothing is under way. An older ALP-OS
-ignores it.
+`raid1`, everything is read once more), `leave` (`members` is the first
+disk alone) or `replace` (added 2026-12-23, ADR 0068: it takes the place of
+a mirror's broken disk; `members` is the disk that has everything and the
+word `replaced`, and `replaces` is the broken disk's name), and `missed`
+(bool: the new disk was away or refused a write; absent reads as true).
+Absent table: nothing is under way. An older ALP-OS ignores it; during
+`replace` it finds one disk missing and opens the other read-only.

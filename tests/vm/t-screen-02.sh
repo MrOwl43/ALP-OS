@@ -23,7 +23,8 @@
 #    closed the window inside its own callback). Each time the main screen keeps the same
 #    process, never restarts, alpd answers, the unit's memory stays under
 #    its ceiling (MemoryMax set, no out-of-memory kill). After Home: no web
-#    window left. The user fills its home: the write fails with "No space
+#    window left. A pop-up opened before a lock is gone after it (audit
+#    finding 12). The user fills its home: the write fails with "No space
 #    left on device" while the pool still has room and the photos'
 #    subvolume still takes a file (owner decision 2026-12-18). Then the
 #    archive closes (alpctl, as at shutdown) with a
@@ -141,6 +142,15 @@ for i in 1 2 3; do
     press home 8
     say "PHOTOS-HOME $i windows=$(webs '') $(facts)"
 done
+# The lock closes pop-ups (audit finding 12): one is opened, the console is
+# locked from alpd's side (as the idle lock does), then signed in again.
+press dialog 3
+say "DIALOG-OPEN $(cat "$f.status" 2>/dev/null)"
+say "LOCK $(curl --unix-socket /run/alp/api/console.sock -s -o /dev/null -w '%{http_code}' -m 20 -H 'Origin: http://127.0.0.1:8411' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8411/api/v1/live/console/lock)"
+sleep 10
+press status 3
+say "DIALOG-LOCKED $(cat "$f.status" 2>/dev/null)"
+press "signin $pw" 15
 # The Terminal's shell: its unit, the user of its bash, whether the other
 # end of its pty is held by the screen alone (the unit's own check,
 # alp-pty-check; the owner of /dev/pts/N is the unit's user, systemd gives
@@ -277,14 +287,14 @@ cat >/run/t-screen-02-back.sh <<'BACK'
 for _ in $(seq 120); do
     if [ "$(systemctl is-active alp-screen.service)" = active ] && [ "$(systemctl is-active alp-live-screen.service)" != active ]; then
         sleep 10
-        echo "SCR2 BACK screen=$(systemctl is-active alp-screen.service) text=$(systemctl is-active alp-live-screen.service)" >/dev/console
-        exit 0
+        back=yes
+        break
     fi
     sleep 1
 done
 echo "SCR2 BACK screen=$(systemctl is-active alp-screen.service) text=$(systemctl is-active alp-live-screen.service)" >/dev/console
 # Why the screen did not come back (seen 2026-12-22): its journal, the seat.
-{ journalctl -b -o short-monotonic --no-pager -u alp-screen.service -u alp-live-screen.service | tail -n 40
+[ "${back:-}" = yes ] || { journalctl -b -o short-monotonic --no-pager -u alp-screen.service -u alp-live-screen.service | tail -n 40
   loginctl list-sessions --no-legend; systemctl show -p ActiveState,SubState,Result,NRestarts alp-screen.service
   journalctl -b -o short-monotonic --no-pager | grep -iE 'tty1|seat0|vhangup|session c[0-9]+ ' | tail -n 20
 } 2>&1 | sed 's/^/SCR2 BACK-DIAG /' >/dev/console
@@ -331,7 +341,7 @@ export -f hook
 # 2. First start: password, pool, the photo service; then the agent.
 export ALP_OVERLAY="$work/installed.qcow2" ALP_OVERLAY_SIZE=40G ALP_TPM=1 ALP_TPM_STATE="$work/tpm"
 probe="$(QA_HTTP_TIMEOUT=90 qa_http_probe SETUP POST /api/v1/live/password/setup "$origin" "{\"password\":\"$pw\"}")
-$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '')
+$(QA_HTTP_TIMEOUT=30 qa_http_probe POOL POST /api/v1/live/archive/create-pool "$origin" '{}')
 -/bin/bash -c \"echo $agent_b64 | base64 -d > /run/t-screen-02.sh; bash /run/t-screen-02.sh $pw\""
 status=0
 out=$(ALP_RAM=${ALP_IMMICH_RAM:-4G} ALP_PROBE="$probe" ALP_PROBE_DELAY=20 ALP_QEMU_ARGS="$dat" \
@@ -372,6 +382,8 @@ for i in 1 2 3; do
     expect "Terminal $i, ended by the system: no shell left, the window closed by itself, the screen the same" \
         "^SCR2 TERM-HOME $i windows=0 shells=0 terminal-window=false active=active pid=$pid restarts=$base"
 done
+expect "a pop-up is open on the signed-in screen" '^SCR2 DIALOG-OPEN .*open=true .*dialogs=1'
+expect "locking closes it" '^SCR2 DIALOG-LOCKED .*open=false .*dialogs=0'
 expect "the Terminal home's limit is about 10 % of the pool; writing past it fails while the pool has room, and the photos still write" \
     '^SCR2 CAP pool=[0-9]+ limit=[0-9]+ ratio=ok write=enospc pool-room=yes photos=ok '
 expect "podman's user units fail neither for the screen's user nor for the limited user" '^SCR2 PODMAN-UNITS kiosk=0 user=0 '

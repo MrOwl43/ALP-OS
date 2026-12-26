@@ -16,6 +16,8 @@ use alp_crypto::keys::PoolKey;
 use alp_hw::{HwError, PoolId, PoolPlan, Result};
 use zeroize::Zeroizing;
 
+use crate::{grow, whole};
+
 /// Mapper names: `/dev/mapper/alp-pool-<n>`, n = member index.
 pub const MAPPER_PREFIX: &str = "alp-pool-";
 /// LUKS2 label and Btrfs label of every pool.
@@ -77,8 +79,9 @@ fn probe(r: &mut dyn Run, dev: &str, tag: &str) -> Option<String> {
 
 /// Like [`probe`], but only "nothing found" counts as empty: `blkid -p`
 /// says so with exit 2 and no output. Any other failure (two signatures,
-/// exit 8; an I/O error on a failing disk) is an error, never "empty", so
-/// it can never lead to formatting.
+/// exit 8) is an error, never "empty", so it can never lead to formatting.
+/// A disk that only answers with I/O errors gives exit 2 without a word too
+/// (tried 2026-12-23, ADR 0065), so an "empty" one must also be readable.
 fn probe_sure(r: &mut dyn Run, dev: &str, tag: &str, code: &'static str) -> Result<Option<String>> {
     let out = r.run(
         "blkid",
@@ -93,6 +96,15 @@ fn probe_sure(r: &mut dyn Run, dev: &str, tag: &str, code: &'static str) -> Resu
     // it holds nothing: the TYPE filter then prints nothing (exit 0). With
     // nothing found at all it exits 2, silently.
     if v.is_empty() && (out.ok || out.stderr.trim().is_empty()) {
+        // Where a file system or LUKS header would be.
+        let read = r.run(
+            "dd",
+            &owned(&[&format!("if={dev}"), "of=/dev/null", "bs=1M", "count=1"]),
+            None,
+        );
+        if !read.ok {
+            return Err(err(code, &format!("read {dev}"), &read));
+        }
         return Ok(None);
     }
     Err(err(code, &format!("blkid {dev}"), &out))
@@ -108,39 +120,39 @@ pub(crate) fn holds(
     probe_sure(r, dev, tag, code)
 }
 
-/// Make member `dev` a LUKS2 container (unless it already is ours) and
-/// open it as `name`.
-fn unlock(
-    r: &mut dyn Run,
-    dev: &str,
-    name: &str,
-    key: &[u8],
-    may_format: bool,
-    code: &'static str,
-) -> Result<()> {
-    if r.run(
+/// Is a mapping of this name open already?
+fn mapped(r: &mut dyn Run, name: &str) -> bool {
+    r.run(
         "test",
         &owned(&["-e", &format!("/dev/mapper/{name}")]),
         None,
     )
     .ok
-    {
+}
+
+fn luks_open(r: &mut dyn Run, dev: &str, name: &str, key: &[u8]) -> Out {
+    r.run(
+        "cryptsetup",
+        &owned(&["open", "--type", "luks2", "--key-file=-", dev, name]),
+        Some(key),
+    )
+}
+
+/// Creation only: make member `dev` a LUKS2 container (unless it already
+/// is ours) and open it as `name`.
+fn format_and_unlock(r: &mut dyn Run, dev: &str, name: &str, key: &[u8]) -> Result<()> {
+    if mapped(r, name) {
         return Ok(());
     }
+    let code = CODE_CREATE;
     let kind = probe_sure(r, dev, "TYPE", code)?;
     let is_ours =
         kind.as_deref() == Some("crypto_LUKS") && probe(r, dev, "LABEL").as_deref() == Some(LABEL);
     // A power cut during luksFormat leaves our header (with the label)
     // before the key slot exists: no key opens it. The partition is still
     // empty then, so it is formatted again (only on the first start).
-    let unfinished = is_ours && may_format && keyslots(r, dev)?.is_empty();
+    let unfinished = is_ours && keyslots(r, dev)?.is_empty();
     if !is_ours || unfinished {
-        if !may_format {
-            return Err(HwError {
-                code,
-                detail: format!("{dev} is not an ALP-OS pool member"),
-            });
-        }
         if !unfinished && kind.is_some() {
             // Never format over something: the installer made this
             // partition empty, so anything here was not put there by us.
@@ -168,11 +180,7 @@ fn unlock(
             return Err(err(code, &format!("luksFormat {dev}"), &out));
         }
     }
-    let out = r.run(
-        "cryptsetup",
-        &owned(&["open", "--type", "luks2", "--key-file=-", dev, name]),
-        Some(key),
-    );
+    let out = luks_open(r, dev, name, key);
     if !out.ok {
         return Err(err(code, &format!("open {dev}"), &out));
     }
@@ -190,8 +198,48 @@ pub(crate) fn make_member(
     r: &mut dyn Run,
 ) -> Result<String> {
     let name = mapper(index);
-    unlock(r, dev, &name, &key_bytes(key), true, CODE_CREATE)?;
+    format_and_unlock(r, dev, &name, &key_bytes(key))?;
     Ok(format!("/dev/mapper/{name}"))
+}
+
+/// Does `dev` hold `kind` with our label? A disk that cannot be read says
+/// the same as an empty one here (`blkid -p` exits 2 without a word), so a
+/// "no" is never a reason to write to it.
+fn holds_ours(r: &mut dyn Run, dev: &str, kind: &str) -> bool {
+    probe(r, dev, "TYPE").as_deref() == Some(kind)
+        && probe(r, dev, "LABEL").as_deref() == Some(LABEL)
+}
+
+fn not_ours(dev: &str) -> HwError {
+    HwError {
+        code: CODE_OPEN,
+        detail: format!("{dev} cannot be read, or is not an ALP-OS pool member"),
+    }
+}
+
+/// Open member `dev` of an existing pool as `name`; never writes to it.
+/// `Some`: this disk itself is at fault (its header is gone, or it answers
+/// with I/O errors), so a mirror may go on without it. An error is about
+/// the key or this computer, and never a reason to go on without a disk.
+fn unlock(r: &mut dyn Run, dev: &str, name: &str, key: &[u8]) -> Result<Option<HwError>> {
+    if mapped(r, name) {
+        return Ok(None);
+    }
+    if !holds_ours(r, dev, "crypto_LUKS") {
+        return Ok(Some(not_ours(dev)));
+    }
+    let out = luks_open(r, dev, name, key);
+    let why = err(CODE_OPEN, &format!("open {dev}"), &out);
+    // cryptsetup(8) "RETURN CODES": 2 is a wrong key, 3 out of memory, 5 a
+    // device in use, 4 no such device. 1 is every other failure: a header or
+    // key slot that cannot be read (tried on 2.7.5, ADR 0065), but also a
+    // fault of this computer. That one meets every disk, so none is left
+    // and the open is refused.
+    match out.code {
+        _ if out.ok => Ok(None),
+        Some(1 | 4) => Ok(Some(why)),
+        _ => Err(why),
+    }
 }
 
 /// Create the pool of a checked first-boot plan on the member partitions
@@ -212,7 +260,7 @@ pub fn create(
     }
     let key = key_bytes(key);
     for (i, dev) in devs.iter().enumerate() {
-        unlock(r, dev, &mapper(i), &key, true, CODE_CREATE)?;
+        format_and_unlock(r, dev, &mapper(i), &key)?;
     }
     let maps: Vec<String> = (0..devs.len())
         .map(|i| format!("/dev/mapper/{}", mapper(i)))
@@ -364,29 +412,140 @@ fn mount(
     code: &'static str,
 ) -> Result<()> {
     if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
-        return Ok(());
+        if degraded || !stray_in_use(r, maps, mnt) {
+            return Ok(());
+        }
+        // Left like that by an unmount that did not work ([`mount_only`]).
+        unmount(r, mnt)?;
     }
-    // The kernel remembers disks that are no longer there. A one-disk pool on
-    // a disk that came back under another name would then be mounted as a
-    // copy with an id of its own, and no disk can be added to that. Only
-    // disks not in use are forgotten; the scan finds the real ones again.
-    r.run("btrfs", &owned(&["device", "scan", "--forget"]), None);
-    let out = r.run("btrfs", &owned(&["device", "scan"]), None);
-    if !out.ok {
-        return Err(err(code, "btrfs device scan", &out));
+    let opts = if degraded { WITHOUT_A_DISK } else { RW_OPTS };
+    mount_only(r, maps, mnt, &[opts], code)
+}
+
+/// Mount the pool from the disks `ours` and no other, with the first of the
+/// options `with` that works. A disk that was replaced still says that it is
+/// one of the pool's, and used on another computer it looks newer than the
+/// good ones: mounted with it, old and new contents would mix (ADR 0068).
+fn mount_only(
+    r: &mut dyn Run,
+    ours: &[String],
+    mnt: &str,
+    with: &[&str],
+    code: &'static str,
+) -> Result<()> {
+    for _ in 0..3 {
+        // Nobody else can use these meanwhile: udev may tell the kernel
+        // about them at any moment, but btrfs cannot open them.
+        let held = hold_others(r, ours);
+        // The kernel also remembers disks that are no longer there. A pool on
+        // a disk that came back under another name would then be mounted as a
+        // copy with an id of its own, and no disk can be added to that. Only
+        // disks not in use are forgotten.
+        r.run("btrfs", &owned(&["device", "scan", "--forget"]), None);
+        for dev in ours {
+            // One that is not the pool's yet says so; one that should be is
+            // missed by the mount.
+            r.run("btrfs", &owned(&["device", "scan", dev]), None);
+        }
+        let mut done = Ok(());
+        for opts in with {
+            done = mount_at(r, &ours[0], mnt, opts, code);
+            if done.is_ok() {
+                break;
+            }
+        }
+        done?;
+        drop(held);
+        // Not a byte is written then, whatever is listed.
+        if with == [WITHOUT_A_DISK] {
+            return Ok(());
+        }
+        // Plugged in just now.
+        if !stray_in_use(r, ours, mnt) {
+            return Ok(());
+        }
+        if let Err(e) = unmount(r, mnt) {
+            // Nothing more is written to that one.
+            r.run("mount", &owned(&["-o", "remount,ro", mnt]), None);
+            return Err(e);
+        }
     }
+    Err(HwError {
+        code,
+        detail: "a disk that was replaced keeps coming back".into(),
+    })
+}
+
+/// Is the pool at `mnt` mounted with a disk that is none of `ours`? Listed is
+/// not used: the kernel also names one that it could not open. No list:
+/// nothing says that it is so.
+fn stray_in_use(r: &mut dyn Run, ours: &[String], mnt: &str) -> bool {
+    grow::devices(mnt, r).is_ok_and(|l| {
+        let mut paths = grow::strays(&l, ours)
+            .into_iter()
+            .filter_map(|d| d.path.as_deref());
+        paths.any(in_use)
+    })
+}
+
+/// Does a file system, or anything else that wants it alone, use this disk?
+pub fn in_use(dev: &str) -> bool {
+    alone(dev).is_err_and(|e| e.raw_os_error() == Some(EBUSY))
+}
+
+/// Linux: on a disk, "for me alone". A file system in use has that too.
+const O_EXCL: i32 = 0o200;
+const EBUSY: i32 = 16;
+
+fn alone(dev: &str) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_EXCL)
+        .open(dev)
+}
+
+/// Keep every other partition with the same file system id as `ours` for
+/// ourselves until the result is dropped. Only without encryption: a disk
+/// that is not opened shows none.
+fn hold_others(r: &mut dyn Run, ours: &[String]) -> Vec<std::fs::File> {
+    if ours[0].starts_with("/dev/mapper/") {
+        return vec![];
+    }
+    // A disk plugged in just now is not in udev's list yet.
+    r.run("udevadm", &owned(&["settle", "--timeout=10"]), None);
+    let list = r.run("lsblk", &owned(&["-nrpo", "NAME,UUID"]), None).stdout;
+    others(&list, ours)
+        .into_iter()
+        .filter_map(|dev| alone(dev).ok())
+        .collect()
+}
+
+/// The disks in `lsblk`'s list (name and file system id) that say they are
+/// of the same file system as `ours`, but are none of them.
+fn others<'a>(list: &'a str, ours: &[String]) -> Vec<&'a str> {
+    let is_ours = |dev: &str| ours.iter().any(|o| grow::same_dev(o, dev));
+    let all: Vec<(&str, &str)> = list.lines().filter_map(|l| l.split_once(' ')).collect();
+    let ids: Vec<&str> = all
+        .iter()
+        .filter(|(dev, id)| !id.is_empty() && is_ours(dev))
+        .map(|(_, id)| *id)
+        .collect();
+    all.into_iter()
+        .filter(|(dev, id)| ids.contains(id) && !is_ours(dev))
+        .map(|(dev, _)| dev)
+        .collect()
+}
+
+/// Mount what the kernel knows of the pool on `dev`.
+fn mount_at(r: &mut dyn Run, dev: &str, mnt: &str, opts: &str, code: &'static str) -> Result<()> {
     let out = r.run("mkdir", &owned(&["-p", mnt]), None);
     if !out.ok {
         return Err(err(code, &format!("mkdir {mnt}"), &out));
     }
-    let opts = if degraded {
-        "noatime,degraded,ro"
-    } else {
-        RW_OPTS
-    };
     let out = r.run(
         "mount",
-        &owned(&["-t", "btrfs", "-o", opts, &maps[0], mnt]),
+        &owned(&["-t", "btrfs", "-o", opts, dev, mnt]),
         None,
     );
     if !out.ok {
@@ -400,24 +559,62 @@ fn mount(
 /// everything else starts. Without one it changes nothing.
 const RW_OPTS: &str = "noatime,skip_balance";
 
+/// Mount options of a pool with a disk missing or broken. After a power cut
+/// Btrfs replays its log at a read-only mount too: that would commit to this
+/// disk alone, and nothing copies it to the other one later (ADR 0065).
+/// `nologreplay`: not one byte is written.
+const WITHOUT_A_DISK: &str = "noatime,degraded,ro,rescue=nologreplay";
+
+/// Read-write without a disk that is leaving the pool for good.
+const WRITABLE_WITHOUT: &str = "noatime,skip_balance,degraded";
+
+/// Mappings a pool ever has at once: its members', and one for a disk that is
+/// made ready to replace one of them.
+pub const MAPPINGS: usize = 3;
+
 /// How an opened pool is mounted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opened {
     /// Every member is there; read-write.
     Full,
-    /// Members missing (their device paths): read-only, `degraded`. Never
-    /// read-write by itself: writing to a degraded RAID1 can leave chunks
-    /// with one copy, and the user must decide (replace or reconnect).
-    Degraded { missing: Vec<String> },
+    /// Members missing, or connected but not readable (`broken`), by device
+    /// path: read-only, `degraded`, without the last seconds before a power
+    /// cut ([`WITHOUT_A_DISK`]). Never read-write by itself: writing to
+    /// a degraded RAID1 can leave chunks with one copy, and the user must
+    /// decide (replace or reconnect).
+    Degraded {
+        missing: Vec<String>,
+        broken: Vec<String>,
+    },
 }
 
 /// Words in the error of an open refused because member disks are not
 /// connected (a disk that shows up later cures it; alp-live retries then).
 pub const DISKS_MISSING: &str = "disks missing";
 
+/// A present member: its partition and where its file system is (the
+/// partition itself, or its LUKS mapping).
+type Found = (String, String);
+
+/// The members present and those missing; refused when too many are
+/// missing already.
+fn present(members: &[(String, bool)], can_lose: usize) -> Result<(Vec<String>, Vec<String>)> {
+    let (here, gone): (Vec<_>, Vec<_>) = members.iter().cloned().partition(|(_, p)| *p);
+    if here.is_empty() || gone.len() > can_lose {
+        return Err(HwError {
+            code: CODE_OPEN,
+            detail: format!("{} of {} {DISKS_MISSING}", gone.len(), members.len()),
+        });
+    }
+    let names = |v: Vec<(String, bool)>| v.into_iter().map(|(d, _)| d).collect();
+    Ok((names(here), names(gone)))
+}
+
 /// Open an existing pool: `members` are the member partitions as
-/// `(device, present)`, `profile_copies` how many disks may be lost
-/// (1 for RAID1, 0 for one disk). Never formats anything.
+/// `(device, present)`, `can_lose` how many disks may be lost (1 for
+/// RAID1, 0 for one disk). A disk that is connected but cannot be read
+/// counts as lost; a key that a disk refuses never does. Never formats
+/// anything.
 pub fn open(
     members: &[(String, bool)],
     can_lose: usize,
@@ -425,82 +622,94 @@ pub fn open(
     mnt: &str,
     r: &mut dyn Run,
 ) -> Result<Opened> {
-    let missing: Vec<String> = members
-        .iter()
-        .filter(|(_, present)| !present)
-        .map(|(d, _)| d.clone())
-        .collect();
-    if members.is_empty() || missing.len() > can_lose || missing.len() == members.len() {
-        return Err(HwError {
-            code: CODE_OPEN,
-            detail: format!("{} of {} {DISKS_MISSING}", missing.len(), members.len()),
-        });
-    }
+    let (_, missing) = present(members, can_lose)?;
     let key = key_bytes(key);
-    let mut maps = Vec::new();
-    for (i, (dev, present)) in members.iter().enumerate() {
-        if *present {
-            unlock(r, dev, &mapper(i), &key, false, CODE_OPEN)?;
-            maps.push(format!("/dev/mapper/{}", mapper(i)));
+    let (mut good, mut broken) = (Vec::new(), Vec::new());
+    for (i, (dev, _)) in members.iter().enumerate().filter(|(_, (_, here))| *here) {
+        match unlock(r, dev, &mapper(i), &key)? {
+            None => good.push((dev.clone(), format!("/dev/mapper/{}", mapper(i)))),
+            Some(why) => broken.push((dev.clone(), why)),
         }
     }
-    mount(r, &maps, mnt, !missing.is_empty(), CODE_OPEN)?;
-    Ok(if missing.is_empty() {
-        Opened::Full
-    } else {
-        Opened::Degraded { missing }
-    })
+    mount_left(good, broken, missing, can_lose, mnt, r)
 }
 
 /// Open an existing unencrypted pool ([`create_plain`]): the same rules
-/// as [`open`] (read-only and `degraded` with a member missing, never more
-/// missing than `can_lose`), without keys. The first present member must
-/// hold our Btrfs; nothing is ever formatted.
+/// as [`open`], without keys. Nothing is ever formatted.
 pub fn open_plain(
     members: &[(String, bool)],
     can_lose: usize,
     mnt: &str,
     r: &mut dyn Run,
 ) -> Result<Opened> {
-    let missing: Vec<String> = members
-        .iter()
-        .filter(|(_, present)| !present)
-        .map(|(d, _)| d.clone())
-        .collect();
-    if members.is_empty() || missing.len() > can_lose || missing.len() == members.len() {
-        return Err(HwError {
-            code: CODE_OPEN,
-            detail: format!("{} of {} {DISKS_MISSING}", missing.len(), members.len()),
-        });
-    }
-    let devs: Vec<String> = members
-        .iter()
-        .filter(|(_, present)| *present)
-        .map(|(d, _)| d.clone())
-        .collect();
-    for dev in &devs {
-        let ours = probe(r, dev, "TYPE").as_deref() == Some("btrfs")
-            && probe(r, dev, "LABEL").as_deref() == Some(LABEL);
-        if !ours {
-            return Err(HwError {
-                code: CODE_OPEN,
-                detail: format!("{dev} is not an ALP-OS pool member"),
-            });
+    let (here, missing) = present(members, can_lose)?;
+    let (mut good, mut broken) = (Vec::new(), Vec::new());
+    for dev in here {
+        if holds_ours(r, &dev, "btrfs") {
+            good.push((dev.clone(), dev));
+        } else {
+            let why = not_ours(&dev);
+            broken.push((dev, why));
         }
     }
-    mount(r, &devs, mnt, !missing.is_empty(), CODE_OPEN)?;
-    Ok(if missing.is_empty() {
-        Opened::Full
-    } else {
-        Opened::Degraded { missing }
-    })
+    mount_left(good, broken, missing, can_lose, mnt, r)
+}
+
+/// Mount the pool from its `good` members: whole, or read-only when any
+/// is missing or `broken` (at most `can_lose` together).
+fn mount_left(
+    mut good: Vec<Found>,
+    mut broken: Vec<(String, HwError)>,
+    missing: Vec<String>,
+    can_lose: usize,
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Result<Opened> {
+    loop {
+        if let Some((_, why)) = broken.first()
+            && (good.is_empty() || missing.len() + broken.len() > can_lose)
+        {
+            // The words that make alp-live try again only while a disk is
+            // not connected: a broken one is not cured by waiting.
+            let n = good.len() + broken.len() + missing.len();
+            return Err(if missing.is_empty() {
+                why.clone()
+            } else {
+                HwError {
+                    code: CODE_OPEN,
+                    detail: format!("{} of {n} {DISKS_MISSING}; {}", missing.len(), why.detail),
+                }
+            });
+        }
+        let whole = missing.is_empty() && broken.is_empty();
+        let devs: Vec<String> = good.iter().map(|(_, fs)| fs.clone()).collect();
+        let Err(why) = mount(r, &devs, mnt, !whole, CODE_OPEN) else {
+            return Ok(if whole {
+                Opened::Full
+            } else {
+                Opened::Degraded {
+                    missing,
+                    broken: broken.into_iter().map(|(d, _)| d).collect(),
+                }
+            });
+        };
+        // A disk whose key slot could be read, but not what is behind it.
+        let (left, bad): (Vec<Found>, Vec<Found>) = good
+            .into_iter()
+            .partition(|(_, fs)| holds_ours(r, fs, "btrfs"));
+        if bad.is_empty() {
+            return Err(why);
+        }
+        good = left;
+        broken.extend(bad.into_iter().map(|(dev, _)| (dev, why.clone())));
+    }
 }
 
 /// Open a pool that a second disk is joining (ADR 0058). `first` holds
 /// everything; `new` is the joining partition when it is connected, whether
 /// btrfs counts it already or not (a power cut can end between the two).
 /// Anything wrong with the new disk never keeps the archive closed: it is
-/// then opened as a mirror with a disk missing is, read-only.
+/// then opened as a mirror with a disk missing or broken is, read-only.
 pub fn open_joining(
     first: &str,
     new: Option<&str>,
@@ -508,90 +717,220 @@ pub fn open_joining(
     mnt: &str,
     r: &mut dyn Run,
 ) -> Result<Opened> {
-    if let (Some(new), Some(key)) = (new, key)
-        && let Err(e) = unlock(r, new, &mapper(1), &key_bytes(key), false, CODE_OPEN)
-    {
-        eprintln!("ALP-OS: the new disk does not open: {e}");
-    }
-    // btrfs finds the new disk itself; it refuses to mount when it counts
-    // the disk and cannot find it.
-    let alone = [(first.to_string(), true)];
-    let whole = match key {
-        Some(key) => open(&alone, 0, key, mnt, r),
-        None => open_plain(&alone, 0, mnt, r),
-    };
+    // btrfs refuses to mount when it counts the new disk and does not have it.
+    let whole = open_first(first, key, r).and_then(|dev| {
+        let mut disks = vec![dev];
+        match (new, key) {
+            (Some(new), Some(key)) => match unlock(r, new, &mapper(1), &key_bytes(key)) {
+                Ok(None) => disks.push(format!("/dev/mapper/{}", mapper(1))),
+                Ok(Some(e)) | Err(e) => eprintln!("ALP-OS: the new disk does not open: {e}"),
+            },
+            (Some(new), None) => disks.push(new.to_string()),
+            (None, _) => {}
+        }
+        mount(r, &disks, mnt, false, CODE_OPEN)
+    });
     let Err(why) = whole else {
         return Ok(Opened::Full);
     };
     let gone = new.map_or_else(|| "the new disk".to_string(), str::to_string);
     eprintln!("ALP-OS: opening without {gone}: {why}");
-    if let Some(new) = new {
+    if new.is_some() {
         close_mapping(r, 1)?;
-        r.run("btrfs", &owned(&["device", "scan", "--forget", new]), None);
     }
-    let without = [(first.to_string(), true), (gone, false)];
+    let without = [(first.to_string(), true), (gone.clone(), false)];
     match key {
-        Some(key) => open(&without, 1, key, mnt, r),
-        None => open_plain(&without, 1, mnt, r),
-    }
+        Some(key) => open(&without, 1, key, mnt, r)?,
+        None => open_plain(&without, 1, mnt, r)?,
+    };
+    // Connected, so not "missing": broken, as in a finished mirror.
+    let (missing, broken) = match new {
+        Some(_) => (vec![], vec![gone]),
+        None => (vec![gone], vec![]),
+    };
+    Ok(Opened::Degraded { missing, broken })
 }
 
-/// Open the pool without its second member, which is leaving it (ADR 0058):
-/// read-write on `first` alone. btrfs allows that only when `first` holds
-/// everything, so a refusal here has lost nothing. `left`: the leaving
-/// partition of an unencrypted pool when it is connected; the kernel
-/// forgets it first, or it would join by itself.
-pub fn open_without(
+/// While only `first` is to have everything (ADR 0058, 0068): did it miss
+/// something that `new` got? Asked of what both disks say themselves, before
+/// the pool is mounted: mounted together they say the same again. `None`: not
+/// known, or `new` is not in the pool (yet). Nothing is written.
+pub fn first_is_older(
     first: &str,
-    left: Option<&str>,
+    new: &str,
     key: Option<&PoolKey>,
     mnt: &str,
     r: &mut dyn Run,
-) -> Result<()> {
-    let dev = match key {
-        Some(key) => {
-            unlock(r, first, &mapper(0), &key_bytes(key), false, CODE_OPEN)?;
-            format!("/dev/mapper/{}", mapper(0))
+) -> Option<bool> {
+    let mut ask = || -> Result<bool> {
+        if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+            return Err(HwError {
+                code: CODE_OPEN,
+                detail: "the archive is open".into(),
+            });
         }
-        None => {
-            let ours = probe(r, first, "TYPE").as_deref() == Some("btrfs")
-                && probe(r, first, "LABEL").as_deref() == Some(LABEL);
-            if !ours {
-                return Err(HwError {
-                    code: CODE_OPEN,
-                    detail: format!("{first} is not an ALP-OS pool member"),
-                });
-            }
-            first.to_string()
+        // Which disks are under these names is not known.
+        for i in 0..MAPPINGS {
+            close_mapping(r, i)?;
+        }
+        let dev = open_first(first, key, r)?;
+        let Some(key) = key else {
+            return whole::is_older(r, &dev, new);
+        };
+        if let Some(why) = unlock(r, new, &mapper(1), &key_bytes(key))? {
+            return Err(why);
+        }
+        let older = whole::is_older(r, &dev, &format!("/dev/mapper/{}", mapper(1)));
+        close_mapping(r, 1)?;
+        older
+    };
+    match ask() {
+        Ok(older) => Some(older),
+        Err(e) => {
+            eprintln!("ALP-OS: the two disks were not compared: {e}");
+            None
+        }
+    }
+}
+
+/// Open the pool without its second member, which is leaving it (ADR 0058) or
+/// lost for good (ADR 0068): read-write on `first` alone. btrfs allows that
+/// when `first` has a piece of everything, and does not see that it missed
+/// something: that is asked before ([`first_is_older`]).
+pub fn open_without(first: &str, key: Option<&PoolKey>, mnt: &str, r: &mut dyn Run) -> Result<()> {
+    let mounted = r.run("mountpoint", &owned(&["-q", mnt]), None).ok;
+    if !mounted {
+        // `first` may still be open under the other member's name.
+        for i in 0..MAPPINGS {
+            close_mapping(r, i)?;
+        }
+    }
+    let ours = [open_first(first, key, r)?];
+    if mounted {
+        if !stray_in_use(r, &ours, mnt) {
+            return Ok(());
+        }
+        // Not mounted anew at once: nobody compared the two yet.
+        unmount(r, mnt)?;
+        return Err(HwError {
+            code: CODE_OPEN,
+            detail: "the disk that leaves the archive was still part of it; try again".into(),
+        });
+    }
+    mount_only(r, &ours, mnt, &[WRITABLE_WITHOUT], CODE_OPEN)
+}
+
+/// The disk that holds everything, as member 0: where its file system is.
+fn open_first(first: &str, key: Option<&PoolKey>, r: &mut dyn Run) -> Result<String> {
+    let Some(key) = key else {
+        return if holds_ours(r, first, "btrfs") {
+            Ok(first.to_string())
+        } else {
+            Err(not_ours(first))
+        };
+    };
+    match unlock(r, first, &mapper(0), &key_bytes(key))? {
+        Some(why) => Err(why),
+        None => Ok(format!("/dev/mapper/{}", mapper(0))),
+    }
+}
+
+/// Open a mirror whose lost disk is being replaced (ADR 0068): writable on
+/// `good`, which holds everything, together with `new`, which joins here when
+/// btrfs does not count it yet, before anything else can write. The lost disk
+/// is neither opened nor asked for. Without the new disk, or when anything
+/// about it does not work, only to look, as a mirror with a disk missing is.
+pub fn open_replacing(
+    good: &str,
+    new: Option<&str>,
+    key: Option<&PoolKey>,
+    fs_uuid: &str,
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Result<Opened> {
+    let without = |why: &HwError| {
+        eprintln!("ALP-OS: opening without the new disk: {why}");
+        match new {
+            Some(new) => Opened::Degraded {
+                missing: vec![],
+                broken: vec![new.to_string()],
+            },
+            None => Opened::Degraded {
+                missing: vec!["the new disk".into()],
+                broken: vec![],
+            },
         }
     };
+    let error = |detail: &str| HwError {
+        code: CODE_OPEN,
+        detail: detail.into(),
+    };
+    // Still open from before the replacement (a close that did not work):
+    // which disks are under these names is not known then.
     if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
-        return Ok(());
+        return Ok(without(&error("the archive was not closed")));
     }
-    if let Some(left) = left {
-        // Not known to the kernel is as good.
-        r.run("btrfs", &owned(&["device", "scan", "--forget", left]), None);
+    // The names stand for other disks now: a mapping left open under one of
+    // them could be the lost disk's.
+    for i in 0..MAPPINGS {
+        close_mapping(r, i)?;
     }
-    let out = r.run("mkdir", &owned(&["-p", mnt]), None);
-    if !out.ok {
-        return Err(err(CODE_OPEN, &format!("mkdir {mnt}"), &out));
+    let dev = open_first(good, key, r)?;
+    let joined = match new {
+        Some(new) => open_with_new(&dev, new, key, fs_uuid, mnt, r),
+        None => Err(error("it is not connected")),
+    };
+    let Err(why) = joined else {
+        return Ok(Opened::Full);
+    };
+    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+        unmount(r, mnt)?;
     }
-    let out = r.run(
-        "mount",
-        &owned(&[
-            "-t",
-            "btrfs",
-            "-o",
-            &format!("{RW_OPTS},degraded"),
-            &dev,
-            mnt,
-        ]),
-        None,
-    );
-    if !out.ok {
-        return Err(err(CODE_OPEN, "mount", &out));
+    close_mapping(r, 1)?;
+    mount(r, &[dev], mnt, true, CODE_OPEN)?;
+    Ok(without(&why))
+}
+
+/// The writable part of [`open_replacing`]; on an error the pool may still
+/// be mounted.
+fn open_with_new(
+    dev: &str,
+    new: &str,
+    key: Option<&PoolKey>,
+    fs_uuid: &str,
+    mnt: &str,
+    r: &mut dyn Run,
+) -> Result<()> {
+    let new = match key {
+        Some(key) => {
+            if let Some(why) = unlock(r, new, &mapper(1), &key_bytes(key))? {
+                return Err(why);
+            }
+            format!("/dev/mapper/{}", mapper(1))
+        }
+        None => {
+            grow::may_join(new, fs_uuid, r)?;
+            new.to_string()
+        }
+    };
+    let ours = [dev.to_string(), new.clone()];
+    // Once the lost disk is out of the pool it opens as a whole one, and only
+    // that tells that nothing is missing any more.
+    mount_only(r, &ours, mnt, &[RW_OPTS, WRITABLE_WITHOUT], CODE_OPEN)?;
+    match grow::at(&grow::devices(mnt, r)?, &new) {
+        Some(_) => Ok(()),
+        // Not one of the pool's yet.
+        None => grow::add(mnt, &new, r),
     }
-    Ok(())
+}
+
+fn unmount(r: &mut dyn Run, mnt: &str) -> Result<()> {
+    let out = r.run("umount", &owned(&[mnt]), None);
+    if out.ok {
+        Ok(())
+    } else {
+        Err(err(CODE_OPEN, "umount", &out))
+    }
 }
 
 /// Close the pool mounted at `mnt` with `members` containers: unmount,
@@ -599,10 +938,7 @@ pub fn open_without(
 /// a container is never closed under a mounted filesystem.
 pub fn close(members: usize, mnt: &str, r: &mut dyn Run) -> Result<()> {
     if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
-        let out = r.run("umount", &owned(&[mnt]), None);
-        if !out.ok {
-            return Err(err(CODE_OPEN, "umount", &out));
-        }
+        unmount(r, mnt)?;
     }
     for i in 0..members {
         close_mapping(r, i)?;
@@ -1108,6 +1444,22 @@ mod tests {
         words_wrong: HashSet<String>,
         /// `luksDump` key slot lines for these (default: slot 0 only).
         dump: HashMap<String, String>,
+        /// `cryptsetup open` of these fails with this exit code.
+        open_code: HashMap<String, i32>,
+        /// A disk is lost to Btrfs: only a `degraded` mount works.
+        lost: bool,
+    }
+
+    #[test]
+    fn a_replaced_disk_is_known_by_the_id_it_still_has() {
+        let list = "/dev/loop-a \n/dev/loop-a1 AB\n/dev/loop-b1 AB\n/dev/loop-c1 CD\n\
+                    /dev/loop-d1 AB\n/dev/loop-e \n";
+        let ours = |d: &[&str]| d.iter().map(|d| (*d).to_string()).collect::<Vec<_>>();
+        let of = |d: &[&str]| others(list, &ours(d));
+        assert_eq!(of(&["/dev/loop-a1", "/dev/loop-d1"]), ["/dev/loop-b1"]);
+        // One without an id yet is no reason to hold every empty disk.
+        assert!(of(&["/dev/loop-c1", "/dev/loop-e"]).is_empty());
+        assert!(others("", &ours(&["/dev/loop-a1"])).is_empty());
     }
 
     #[test]
@@ -1243,6 +1595,14 @@ mod tests {
                         ok("")
                     }
                 }
+                "cryptsetup"
+                    if a(0) == "open" && self.open_code.contains_key(&args[args.len() - 2]) =>
+                {
+                    Out {
+                        code: self.open_code.get(&args[args.len() - 2]).copied(),
+                        ..no()
+                    }
+                }
                 "cryptsetup" if a(0) == "open" => {
                     let name = args.last().unwrap();
                     self.exists.insert(format!("/dev/mapper/{name}"));
@@ -1274,6 +1634,7 @@ mod tests {
                     }
                     ok(&s)
                 }
+                "mount" if self.lost && !a(3).contains("degraded") => no(),
                 "mount" => {
                     self.mounted.insert(args.last().unwrap().clone());
                     ok("")
@@ -1319,6 +1680,8 @@ mod tests {
     }
 
     const MNT: &str = "/var/lib/alp-pool";
+    /// Written out: without `nologreplay` the good disk is written to.
+    const NO_WRITE: &str = "noatime,degraded,ro,rescue=nologreplay";
 
     #[test]
     fn two_disks_make_a_raid1_pool() {
@@ -1449,6 +1812,25 @@ mod tests {
         );
     }
 
+    /// `blkid` says "nothing found" for it as well (ADR 0065).
+    #[test]
+    fn a_disk_that_cannot_be_read_is_not_empty() {
+        for plain in [false, true] {
+            let mut m = Mock {
+                fail: Some("dd"),
+                ..Mock::default()
+            };
+            let made = if plain {
+                create_plain(&plan(2), &devs(2), MNT, &mut m)
+            } else {
+                create(&plan(2), &devs(2), &key(), MNT, &mut m)
+            };
+            assert_eq!(made.unwrap_err().code, CODE_CREATE);
+            assert!(m.ran("mkfs.btrfs").is_empty());
+            assert!(!m.ran("cryptsetup").iter().any(|a| a[0] == "luksFormat"));
+        }
+    }
+
     #[test]
     fn an_empty_partition_is_formatted() {
         // blkid -p on an empty GPT partition: exit 0, only PART_ENTRY_*
@@ -1513,10 +1895,11 @@ mod tests {
         assert_eq!(
             open(&one, 1, &key(), MNT, &mut m3).unwrap(),
             Opened::Degraded {
-                missing: vec![d[1].clone()]
+                missing: vec![d[1].clone()],
+                broken: vec![],
             }
         );
-        assert!(m3.ran("mount")[0].contains(&"noatime,degraded,ro".to_string()));
+        assert!(m3.ran("mount")[0].contains(&NO_WRITE.to_string()));
         assert!(m3.ran("cryptsetup").iter().all(|a| a[0] == "open"));
     }
 
@@ -1566,6 +1949,126 @@ mod tests {
             CODE_OPEN
         );
         assert!(m.ran("cryptsetup").iter().all(|a| a[0] != "luksFormat"));
+    }
+
+    /// A made two-disk pool, encrypted or not, after a restart.
+    fn made(encrypted: bool) -> Mock {
+        let mut m = Mock::default();
+        if encrypted {
+            create(&plan(2), &devs(2), &key(), MNT, &mut m).unwrap();
+        } else {
+            create_plain(&plan(2), &devs(2), MNT, &mut m).unwrap();
+        }
+        Mock {
+            probes: m.probes,
+            ..Mock::default()
+        }
+    }
+
+    fn open_both(encrypted: bool, can_lose: usize, m: &mut Mock) -> Result<Opened> {
+        let all: Vec<_> = devs(2).into_iter().map(|d| (d, true)).collect();
+        let r = if encrypted {
+            open(&all, can_lose, &key(), MNT, m)
+        } else {
+            open_plain(&all, can_lose, MNT, m)
+        };
+        // Whatever happens: no disk is written to by opening.
+        assert!(m.ran("mkfs.btrfs").is_empty());
+        assert!(m.ran("cryptsetup").iter().all(|a| a[0] == "open"));
+        r
+    }
+
+    #[test]
+    fn a_mirror_opens_read_only_without_a_disk_that_cannot_be_read() {
+        for (bad, good) in [(0, 1), (1, 0)] {
+            let d = devs(2);
+            let left = Opened::Degraded {
+                missing: vec![],
+                broken: vec![d[bad].clone()],
+            };
+            // The header is gone or unreadable (blkid finds nothing).
+            for encrypted in [true, false] {
+                let mut m = made(encrypted);
+                m.probes.retain(|(dev, _), _| *dev != d[bad]);
+                assert_eq!(open_both(encrypted, 1, &mut m).unwrap(), left);
+                let mounts = m.ran("mount");
+                assert_eq!(mounts.len(), 1);
+                assert_eq!(mounts[0][3], NO_WRITE);
+                let from = if encrypted {
+                    format!("/dev/mapper/alp-pool-{good}")
+                } else {
+                    d[good].clone()
+                };
+                assert_eq!(mounts[0][4], from);
+                // One disk, or a pool without a second copy: refused, and
+                // not as "missing" (alp-live would try again for ever).
+                m.mounted.clear();
+                let e = open_both(encrypted, 0, &mut m).unwrap_err();
+                assert!(!e.detail.contains(DISKS_MISSING), "{}", e.detail);
+            }
+            // The header is fine, the key slot gives I/O errors (exit 1).
+            let mut m = made(true);
+            m.open_code.insert(d[bad].clone(), 1);
+            assert_eq!(open_both(true, 1, &mut m).unwrap(), left);
+            // It opens, but nothing behind it can be read.
+            let mut m = made(true);
+            m.lost = true;
+            let map = format!("/dev/mapper/alp-pool-{bad}");
+            m.probes.retain(|(dev, _), _| *dev != map);
+            assert_eq!(open_both(true, 1, &mut m).unwrap(), left);
+            assert_eq!(
+                m.ran("mount").last().unwrap()[4],
+                format!("/dev/mapper/alp-pool-{good}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrong_key_is_never_taken_for_a_broken_disk() {
+        let d = devs(2);
+        // 2: no key slot opens; 3: out of memory; 5: in use. On one disk or
+        // on both, also beside a disk that really is broken.
+        for code in [2, 3, 5] {
+            for refused in [&d[..1], &d[1..], &d[..]] {
+                let mut m = made(true);
+                m.open_code = refused.iter().map(|x| (x.clone(), code)).collect();
+                assert!(open_both(true, 1, &mut m).is_err());
+                assert!(m.ran("mount").is_empty());
+            }
+            let mut m = made(true);
+            m.probes.retain(|(dev, _), _| *dev != d[0]);
+            m.open_code.insert(d[1].clone(), code);
+            assert!(open_both(true, 1, &mut m).is_err());
+            assert!(m.ran("mount").is_empty());
+        }
+    }
+
+    #[test]
+    fn a_mirror_with_no_disk_left_is_refused() {
+        let d = devs(2);
+        for encrypted in [true, false] {
+            // Both cannot be read.
+            let mut m = made(encrypted);
+            m.probes.clear();
+            let e = open_both(encrypted, 1, &mut m).unwrap_err();
+            assert!(!e.detail.contains(DISKS_MISSING), "{}", e.detail);
+            // One missing, the other broken: once the missing one is
+            // connected, opening is tried again.
+            let one = [(d[0].clone(), false), (d[1].clone(), true)];
+            let e = if encrypted {
+                open(&one, 1, &key(), MNT, &mut m)
+            } else {
+                open_plain(&one, 1, MNT, &mut m)
+            }
+            .unwrap_err();
+            assert!(e.detail.contains(DISKS_MISSING), "{}", e.detail);
+            assert!(m.ran("mount").is_empty());
+        }
+        // Both can be read and the mount still fails: that error, no guess.
+        let mut m = made(true);
+        m.lost = true;
+        assert!(open_both(true, 1, &mut m).is_err());
+        assert_eq!(m.ran("mount").len(), 1);
     }
 
     #[test]
@@ -1620,7 +2123,7 @@ mod tests {
             open_plain(&one, 1, MNT, &mut m3).unwrap(),
             Opened::Degraded { .. }
         ));
-        assert!(m3.ran("mount")[0].contains(&"noatime,degraded,ro".to_string()));
+        assert!(m3.ran("mount")[0].contains(&NO_WRITE.to_string()));
         assert_eq!(
             open_plain(&one, 0, MNT, &mut Mock::default())
                 .unwrap_err()

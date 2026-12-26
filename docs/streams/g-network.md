@@ -89,3 +89,11 @@ session, owner asked for Live network first):
   the ADR and the PR) before it is called done.
 - Should a fixed address survive "Start over"? (reset does not know
   `network.json` yet): owner question.
+
+## Audit fixes 12, 16, 17, 18 (2026-12-23, M/audit-net)
+
+Addresses (private IPv4 only, one rule), phone certificates end with their
+CA and warn 60 days before (ADR 0066), alpd's events are in the state, and
+locking closes every dialog and empties typed secrets (`lockdown.rs`).
+Pairing changes need the code-reviewer before merge. Not checked on a VM or
+a real screen; a T-SCREEN check for locking with a dialog open is open.

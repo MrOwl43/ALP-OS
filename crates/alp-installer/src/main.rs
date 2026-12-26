@@ -167,8 +167,10 @@ fn main() -> ExitCode {
         .find(|w| w[0] == "--delete-os")
         .map(|w| w[1].clone())
         .filter(|_| !matches!(args.first().map(String::as_str), Some("list" | "disks")));
+    let sd_cards = alp_hw::inspect::sd_cards(&alp_hw::inspect::Roots::system().sys);
     let ctx = Context {
         boot_disk: boot.as_deref(),
+        sd_cards: &sd_cards,
         limits,
         delete_os: delete_os.as_deref(),
     };
@@ -343,7 +345,7 @@ fn main() -> ExitCode {
             "the disks changed after they were confirmed (or no --confirm-token)",
         );
     }
-    let mut cfg = ExecConfig::image_defaults(boot, limits);
+    let mut cfg = ExecConfig::image_defaults(boot, sd_cards, limits);
     cfg.delete_os = delete_os.clone();
     cfg.image_version = std::fs::read_to_string("/etc/os-release")
         .ok()

@@ -23,17 +23,17 @@ use serde_json::{Value, json};
 
 use crate::dialogs::Ctx;
 use crate::export_page::ExportUi;
+use crate::export_page::picker::read_small;
 use crate::import_page::ImportUi;
 use crate::secret_page::{self, SecretUi};
 use crate::style::{self, Tone};
 
 /// The page's name in the stack.
 pub const PAGE: &str = "files3";
-/// A picture is read up to this many bytes.
-/// A small picture for the grid is read up to this many bytes.
-const SMALL_MAX: usize = 4 * 1024 * 1024;
-/// Small pictures kept while the page is used.
+/// Small pictures kept while the page is used: at most this many, and at
+/// most this many bytes of them unpacked.
 const SMALL_KEPT: usize = 600;
+const SMALL_BYTES: usize = 256 << 20;
 /// While the list still grows it is asked for again this often.
 const GROWS: Duration = Duration::from_secs(3);
 
@@ -171,7 +171,10 @@ fn tile_picture(
     if !matches!(kind, FileType::Photo | FileType::Video) || key.is_null() || !SMALL_ON.get() {
         return frame.upcast();
     }
-    let id = key.to_string();
+    // A box that still fills the tile with an upright 3:4 photo, in the
+    // display's own pixels.
+    let px = w * 4 / 3 * ctx.stack.scale_factor();
+    let id = format!("{px} {key}");
     let show = move |frame: &gtk4::Box, t: &gdk::Texture| {
         while let Some(c) = frame.first_child() {
             frame.remove(&c);
@@ -192,15 +195,16 @@ fn tile_picture(
         None => {
             let (k, f) = (key.clone(), frame.clone());
             ctx.run(
-                move |c| c.view_small(None, &k, SMALL_MAX).ok().map(|(_, b)| b),
-                move |bytes| {
-                    let t = bytes
-                        .and_then(|b| gdk::Texture::from_bytes(&glib::Bytes::from_owned(b)).ok());
+                move |c| read_small(c, None, &k, px),
+                move |t| {
                     if !SMALL_ON.get() {
                         return;
                     }
                     SMALL.with_borrow_mut(|m| {
-                        if m.len() >= SMALL_KEPT {
+                        let bytes = |t: &gdk::Texture| (t.width() * t.height() * 4) as usize;
+                        let held: usize = m.values().flatten().map(bytes).sum();
+                        if m.len() >= SMALL_KEPT || held + t.as_ref().map_or(0, bytes) > SMALL_BYTES
+                        {
                             m.clear();
                         }
                         m.insert(id, t.clone());
@@ -1103,7 +1107,7 @@ impl FilesUi {
     /// The archive's files (Home, and Back from a page of ours).
     pub fn open(self: &Rc<Self>) {
         self.leave_secret();
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
         self.load(true);
         self.load_bin_count();
     }
@@ -1155,7 +1159,7 @@ impl FilesUi {
     /// The Secret folder is open: its files, or first the move that waited
     /// for it.
     fn enter_secret(self: &Rc<Self>) {
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
         let waits = self.to_move.take();
         if let Some((ask, name, folder)) = waits {
             self.load(true);
@@ -1183,11 +1187,18 @@ impl FilesUi {
         }
     }
 
-    fn wipe(&self) {
+    fn wipe(self: &Rc<Self>) {
         self.seq.set(self.seq.get() + 1);
         self.rows.remove_all();
         self.shown.replace(Shown::default());
         self.query.borrow_mut().open(&[]);
+        // Columns, the pane and the line under the files name them too.
+        self.cols.borrow_mut().clear();
+        self.pending.replace(None);
+        self.draw_columns();
+        clear(&self.pane);
+        self.draw_pane();
+        self.draw_status();
         clear(&self.view);
         clear(&self.crumbs);
         clear(&self.band_lines);
@@ -1390,7 +1401,7 @@ impl FilesUi {
 
     fn open_folder(self: &Rc<Self>, path: &[String]) {
         self.query.borrow_mut().open(path);
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
         self.load(true);
     }
 
@@ -1704,7 +1715,12 @@ impl FilesUi {
                     return;
                 };
                 // After the signal: the columns are drawn again.
-                glib::idle_add_local_once(move || me.col_pick(k, r));
+                let my = me.seq.get();
+                glib::idle_add_local_once(move || {
+                    if me.seq.get() == my {
+                        me.col_pick(k, r);
+                    }
+                });
             });
             let keys = gtk4::EventControllerKey::new();
             keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -1841,7 +1857,7 @@ impl FilesUi {
         q.search.clear();
         q.device = None;
         drop(q);
-        self.load(true);
+        self.walk();
     }
 
     /// A folder chosen in the last column of Columns opens at once.
@@ -1851,12 +1867,14 @@ impl FilesUi {
         }
         if let Some(Row::Folder(name, ..)) = self.row(self.picked.selected()) {
             let k = self.query.borrow().path.len();
-            let w = Rc::downgrade(self);
+            let (w, my) = (Rc::downgrade(self), self.seq.get());
             glib::idle_add_local_once(move || {
-                if let Some(me) = w.upgrade() {
+                if let Some(me) = w.upgrade()
+                    && me.seq.get() == my
+                {
                     me.col_focus.set(Some(k));
                     me.query.borrow_mut().enter(&name);
-                    me.load(true);
+                    me.walk();
                 }
             });
         }
@@ -1880,7 +1898,7 @@ impl FilesUi {
                 if depth > k {
                     self.query.borrow_mut().path.truncate(k);
                     self.pending.replace(None);
-                    self.load(true);
+                    self.walk();
                 } else {
                     self.draw_columns();
                 }
@@ -1924,8 +1942,22 @@ impl FilesUi {
         self.load(true);
     }
 
-    /// Ask alpd: the open folder from its start, or its next rows.
+    /// Ask alpd: the open folder from its start, or its next rows. From the
+    /// start, the columns are asked for again too.
     fn load(self: &Rc<Self>, from_start: bool) {
+        if from_start {
+            self.cols.borrow_mut().clear();
+        }
+        self.ask_list(from_start);
+    }
+
+    /// [`Self::load`] for a step between folders: the columns already read
+    /// stay, so they do not blink.
+    fn walk(self: &Rc<Self>) {
+        self.ask_list(true);
+    }
+
+    fn ask_list(self: &Rc<Self>, from_start: bool) {
         self.leave_bin();
         let my = self.seq.get() + 1;
         self.seq.set(my);
@@ -2426,16 +2458,29 @@ impl FilesUi {
         let me = self.clone();
         let my = self.seq.get();
         self.ctx.run(
-            |c| c.get("live/gallery/trash/list"),
-            move |r| {
+            |c| {
+                (
+                    c.get("live/gallery/trash/list"),
+                    crate::advanced::trash_count(c),
+                )
+            },
+            move |(r, total)| {
                 if me.seq.get() != my || !me.in_bin.get() {
                     return;
                 }
                 match r {
                     Ok(v) => {
                         let items = files_view::BinItem::read(&v);
-                        me.bin_count.set(Some(items.len() as u64));
-                        me.draw_bin(&items);
+                        // The list is cut; the count says what is in the bin.
+                        let total = match total {
+                            Ok(n) => Some(n.max(items.len() as u64)),
+                            Err(e) => {
+                                me.note.say("bad", &me.ctx.err_text(&e));
+                                None
+                            }
+                        };
+                        me.bin_count.set(total);
+                        me.draw_bin(&items, total);
                         let (q, s) = (me.query.borrow().clone(), me.shown.borrow().clone());
                         me.draw_side(&q, &s);
                     }
@@ -2455,7 +2500,9 @@ impl FilesUi {
         }
     }
 
-    fn draw_bin(self: &Rc<Self>, items: &[files_view::BinItem]) {
+    /// `total`: how many are in the bin; `None` when that cannot be read,
+    /// and then nothing is offered that erases them all.
+    fn draw_bin(self: &Rc<Self>, items: &[files_view::BinItem], total: Option<u64>) {
         let t = &self.ctx.texts;
         clear(&self.bin);
         let n = items.len() as u64;
@@ -2478,7 +2525,7 @@ impl FilesUi {
         sub.set_xalign(0.0);
         words.append(&sub);
         head.append(&words);
-        if n > 0 {
+        if total.is_some_and(|n| n > 0) {
             let empty = gtk4::Button::builder()
                 .label(t.t("files3.bin.empty"))
                 .css_classes(["destructive-action", "files-bin-empty"])
@@ -2489,7 +2536,7 @@ impl FilesUi {
             head.append(&empty);
         }
         self.bin.append(&head);
-        if n == 0 {
+        if n == 0 && total.unwrap_or(0) == 0 {
             let none = col(8);
             none.set_vexpand(true);
             none.set_valign(gtk4::Align::Center);
@@ -2513,12 +2560,17 @@ impl FilesUi {
         let scroll = style::scroll(&list);
         scroll.set_vexpand(true);
         self.bin.append(&scroll);
-        let status = line(
-            &count(t, "files3.bin.status", n),
-            &["dim-label", "files-status"],
-            0,
-        );
-        self.bin.append(&status);
+        let Some(total) = total else { return };
+        let words = if total > n {
+            t.fill(
+                "files3.bin.status.of",
+                &[("shown", &n.to_string()), ("n", &total.to_string())],
+            )
+        } else {
+            count(t, "files3.bin.status", total)
+        };
+        self.bin
+            .append(&line(&words, &["dim-label", "files-status"], 0));
     }
 
     fn bin_row(self: &Rc<Self>, it: &files_view::BinItem) -> gtk4::Box {
@@ -2596,7 +2648,6 @@ impl FilesUi {
         let (back, done) = (self.clone(), self.clone());
         crate::advanced::empty_bin(
             &self.ctx,
-            self.bin_count.get(),
             self.bin.clone().upcast(),
             move || {
                 back.ctx.stack.set_visible_child_name(PAGE);
@@ -2680,7 +2731,7 @@ impl FilesUi {
         match r {
             Some(Row::Folder(name, ..)) => {
                 self.query.borrow_mut().enter(&name);
-                self.load(true);
+                self.walk();
             }
             // A double click on a video plays it (demo 0.35).
             Some(Row::File(f)) => self.quick_look(n, f.kind == FileType::Video),
@@ -2716,5 +2767,164 @@ fn spoken(t: &alp_screen::i18n::Texts, r: &Row) -> String {
             .filter(|w| !w.is_empty())
             .collect::<Vec<_>>()
             .join(", "),
+    }
+}
+
+/// Run from the one test that has a display (lockdown.rs), against a
+/// stand-in alpd on a socket.
+#[cfg(test)]
+pub(crate) mod checks {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    fn spin(done: impl Fn() -> bool) {
+        let c = glib::MainContext::default();
+        let start = std::time::Instant::now();
+        while !done() && start.elapsed().as_secs() < 5 {
+            c.iteration(false);
+        }
+    }
+
+    /// `count`: what `trash/count` says; `None`: it fails.
+    fn alpd(path: &std::path::Path, count: Arc<Mutex<Option<u64>>>) {
+        let _ = std::fs::remove_file(path);
+        let l = std::os::unix::net::UnixListener::bind(path).unwrap();
+        let photo =
+            gtk4::gdk_pixbuf::Pixbuf::new(gtk4::gdk_pixbuf::Colorspace::Rgb, false, 8, 1440, 1920)
+                .unwrap();
+        photo.fill(0x336699ff);
+        let photo = photo.save_to_bufferv("png", &[]).unwrap();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]);
+                let first = head.lines().next().unwrap_or_default();
+                let (mut status, mut kind) = (200, "application/json");
+                let body = if first.contains("small=1") {
+                    kind = "image/png";
+                    photo.clone()
+                } else if first.contains("trash/list") {
+                    json!({"items": [{"id": "a"}, {"id": "b"}]})
+                        .to_string()
+                        .into()
+                } else if first.contains("trash/count") {
+                    match *count.lock().unwrap() {
+                        Some(n) => json!({"count": n}).to_string().into(),
+                        None => {
+                            status = 500;
+                            b"{}".to_vec()
+                        }
+                    }
+                } else {
+                    json!({"folders": [{"name": "Hidden trip"}], "files": []})
+                        .to_string()
+                        .into()
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(&body);
+            }
+        });
+    }
+
+    /// Any label under `w` that has `words`.
+    fn says(w: &gtk4::Widget, words: &str) -> bool {
+        w.downcast_ref::<gtk4::Label>()
+            .is_some_and(|l| l.text().contains(words))
+            || std::iter::successors(w.first_child(), |c| c.next_sibling()).any(|c| says(&c, words))
+    }
+
+    fn has_class(w: &gtk4::Widget, class: &str) -> bool {
+        w.has_css_class(class)
+            || std::iter::successors(w.first_child(), |c| c.next_sibling())
+                .any(|c| has_class(&c, class))
+    }
+
+    pub fn run(base: &Ctx, win: &adw::ApplicationWindow) {
+        let path = std::env::temp_dir().join(format!("alp-files3-{}.sock", std::process::id()));
+        let count = Arc::new(Mutex::new(Some(3000)));
+        alpd(&path, count.clone());
+        let stack = gtk4::Stack::new();
+        win.set_content(Some(&stack));
+        let mut ctx = base.clone();
+        ctx.texts = Rc::new(
+            alp_screen::i18n::Texts::from_json(include_str!("../../../ui/live/i18n/en.json"))
+                .unwrap(),
+        );
+        ctx.client = Arc::new(alp_screen::api::Client::unix(&path));
+        ctx.stack = stack.clone();
+        let me = FilesUi::new(&ctx, || {});
+
+        // A small picture is kept at the tile's size, not the preview's.
+        let _tile = tile_picture(
+            &ctx,
+            &json!({"gallery": "a"}),
+            FileType::Photo,
+            gtk4::Label::new(None).upcast(),
+            (168, 112),
+        );
+        spin(|| SMALL.with_borrow(|m| !m.is_empty()));
+        let side = SMALL.with_borrow(|m| {
+            let t = m.values().next().unwrap().clone().unwrap();
+            t.width().max(t.height())
+        });
+        let tile = style::px(168) * stack.scale_factor();
+        assert!(side >= tile && side <= tile * 4 / 3, "kept {side} px");
+
+        // Columns inside the Secret folder, then the lock while alpd is
+        // still being asked.
+        me.inside.set(true);
+        me.set_layout(Layout::Columns);
+        me.query.borrow_mut().enter("Hidden trip");
+        me.load(true);
+        spin(|| !me.cols.borrow().is_empty());
+        assert!(!me.cols.borrow().is_empty(), "no column was read");
+        me.load(false);
+        let stale = me.col_key(&[]);
+        me.cols.borrow_mut().insert("old".into(), Vec::new());
+        me.load(true);
+        assert!(!me.cols.borrow().contains_key("old"), "old list kept");
+        me.cols.borrow_mut().insert(stale, Vec::new());
+        me.ask_column(Vec::new(), "late".into());
+        me.leave_secret();
+        let until = std::time::Instant::now();
+        spin(|| until.elapsed().as_millis() > 500);
+        assert!(me.cols.borrow().is_empty(), "names kept after the lock");
+        assert!(me.cols_path.borrow().is_empty());
+        assert!(!says(stack.upcast_ref(), "Hidden trip"), "name on the page");
+
+        // The recycle bin names how many it holds, not how many are listed.
+        me.open_bin();
+        spin(|| me.bin.first_child().is_some());
+        let bin: &gtk4::Widget = me.bin.upcast_ref();
+        assert!(says(bin, "2 of 3000"), "count of the cut list");
+        assert!(has_class(bin, "files-bin-empty"));
+        me.empty_bin();
+        spin(|| stack.child_by_name("trash").is_some());
+        let page = stack.child_by_name("trash").expect("warning page");
+        assert!(says(&page, "3000"), "the warning's count");
+        stack.remove(&page);
+
+        // No count: no number, and nothing to empty blindly.
+        *count.lock().unwrap() = None;
+        me.empty_bin();
+        let until = std::time::Instant::now();
+        spin(|| until.elapsed().as_millis() > 500);
+        assert!(
+            stack.child_by_name("trash").is_none(),
+            "warning without a count"
+        );
+        me.open_bin();
+        spin(|| me.bin.first_child().is_some());
+        assert!(!has_class(me.bin.upcast_ref(), "files-bin-empty"));
+        assert!(me.bin_count.get().is_none());
+
+        win.set_content(None::<&gtk4::Widget>);
+        let _ = std::fs::remove_file(&path);
     }
 }

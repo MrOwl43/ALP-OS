@@ -272,7 +272,7 @@ says so). The ALPHA 0.1 creation path (zero fill) is removed.
 - Creating an archive takes about a minute (checks) instead of up to an
   hour; the stick is written only as photos arrive.
 - No Btrfs snapshots or checksums on new archives (spec block 4 wants
-  snapshots): Immich's trash is the only undo in the alpha (160 days since 0.3, ADR 0063).
+  snapshots): Immich's trash is the only undo in the alpha (160 days since 0.3, ADR 0069).
   Revisit for the installed system (ADR 0009 stays for it).
 - File sizes, counts and dates on the backup disk are visible to someone
   holding the disk; names and contents are not.

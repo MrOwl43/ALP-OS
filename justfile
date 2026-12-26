@@ -24,6 +24,7 @@ check:
     python3 -I tests/ui/check-i18n.py
     tests/contracts/check-install-layout.sh
     tests/contracts/check-update-version.sh
+    tests/contracts/check-update-product.sh
     tests/ci/check-refcell-if-let.sh
     tests/e2e/t-e2e-01.sh --self-test
     tests/ci/check-snapshot-epoch.sh image/mkosi.conf
@@ -48,7 +49,7 @@ _build dir: _stage
     mkdir -p {{dir}}
     # Each output directory has its own package cache, so repro builds start clean.
     # At most one image build at a time on this machine (tests/lib/locks.sh).
-    tests/lib/locks.sh image-build mkosi -C image --profile={{profile}} --image-version="${ALP_IMAGE_VERSION:-$(tools/update-version.sh)}" --output-directory={{dir}} --package-cache-dir={{dir}}/pkgcache -f build
+    tests/lib/locks.sh image-build mkosi -C image --profile={{profile}} --image-version="${ALP_IMAGE_VERSION:-$(ALP_PROFILE={{profile}} tools/update-version.sh)}" --output-directory={{dir}} --package-cache-dir={{dir}}/pkgcache -f build
     # Hash only build artifacts (test results such as budget.json are not artifacts).
     cd {{dir}} && rm -f budget.json && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
 
@@ -178,7 +179,7 @@ test-vm-ui:
     tests/vm/t-term-01.sh {{image}}
 
 # T-IMMICH-01 (with T-PAIR-02), T-IMMICH-02 (the gallery on a new stick),
-# T-FORMAT-01 (the format test set) and T-LIVE-03 need the photo service.
+# T-FORMAT-01 (the format test set) need the photo service; T-LIVE-03 does not.
 test-vm-immich:
     tests/vm/t-immich-01.sh {{image}}
     tests/vm/t-immich-02.sh {{image}}
@@ -192,6 +193,11 @@ test-vm-update:
     tests/vm/t-upd-01.sh {{image}}
     ALP_IMAGE_VERSION=9.9.90 just _build {{out}}/next
     tests/vm/t-upd-02.sh {{image}} {{out}}/next/alp-os.raw 9.9.90
+
+# The same with the installed version running from a stick (ADR 0067): it must
+# pass before the first release of the installed version.
+test-vm-installed-update:
+    ALP_PROFILE=installed just test-vm-update
 
 # The installed version (ALP_PROFILE=installed, 0.2.8): T-INST-01 installs
 # onto a virtual disk next to a fake Windows disk that must stay untouched;
@@ -238,8 +244,19 @@ test-vm-installed-d:
 test-vm-installed-e:
     tests/vm/t-screen-04.sh {{image}} plain
 
+# installed-f: T-MIRROR-01, a disk of a two-disk archive drops out and comes
+# back (ADR 0063); three boots, on a runner of its own for the same reason.
+test-vm-installed-f:
+    tests/vm/t-mirror-01.sh {{image}}
+
+# installed-g: T-MIRROR-02, a broken disk of a two-disk archive is replaced
+# (ADR 0068), both are compared after a power cut, and a disk drops out while
+# files are copied; six boots.
+test-vm-installed-g:
+    tests/vm/t-mirror-02.sh {{image}}
+
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
-# format) and T-LIVE-06 (read-only Files): external disks, in their own CI job.
+# format) and T-LIVE-06 (read-only Files): external disks, CI group `storage`.
 test-vm-storage:
     tests/vm/t-live-04.sh {{image}}
     tests/vm/t-live-05.sh {{image}}

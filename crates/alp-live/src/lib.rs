@@ -5,6 +5,7 @@
 pub mod admin;
 pub mod archive;
 pub mod backlight;
+pub mod bin_files;
 pub mod chain;
 pub mod clock;
 pub mod diskadd;
@@ -42,6 +43,7 @@ pub mod prefs;
 pub mod qr;
 pub mod reboot_schedule;
 pub mod recovery;
+pub mod repair;
 pub mod secret;
 pub mod secret_move;
 pub mod sound;

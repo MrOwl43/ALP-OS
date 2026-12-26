@@ -162,6 +162,7 @@ impl ChainUi {
         );
         join_go.set_halign(gtk4::Align::Center);
         let join_back = flat(&ctx.t("common.back"));
+        join_back.add_css_class("way-back");
         let join_page = style::scroll(&style::panel(
             &[
                 style::hero("send-to-symbolic", Tone::Warn).upcast_ref(),
@@ -197,6 +198,7 @@ impl ChainUi {
         choose_list.append(&join);
         let choose_note = style::Note::new("bad", "");
         let choose_back = flat(&ctx.t("common.back"));
+        choose_back.add_css_class("way-back");
         let choose_page = style::scroll(&style::panel(
             &[
                 style::hero("send-to-symbolic", Tone::Warn).upcast_ref(),
@@ -294,6 +296,10 @@ impl ChainUi {
 
     /// The 8 words and the picture, shown once.
     fn show_seed(&self, v: &Value) {
+        // Answered after the lock: not shown ("Show the code" has them again).
+        if !self.ctx.open.get() {
+            return;
+        }
         for (i, l) in self.seed_words.iter().enumerate() {
             l.set_label(
                 v["words"]
@@ -309,7 +315,7 @@ impl ChainUi {
         self.ctx.stack.set_visible_child_name("chain-seed");
     }
 
-    fn wipe_seed(&self) {
+    pub fn wipe_seed(&self) {
         for l in &self.seed_words {
             l.set_label("");
         }

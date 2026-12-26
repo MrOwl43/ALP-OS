@@ -12,7 +12,7 @@ Usage: vmctl.py [--sock PATH] <command> ...
                            use after a click, the guest is slow
   key KEY [KEY ...]        press keys: ret esc tab left alt-left ctrl+alt+f2 ...
                            (QEMU key names; '+' or '-' joins a chord)
-  hold KEY SECS            hold one key down (for "hold Enter for two seconds")
+  hold KEY SECS            hold one key down (for "hold Enter for five seconds")
   drag X1 Y1 X2 Y2         press at X1,Y1, move to X2,Y2 in steps, release (sliders)
   type TEXT                type text (US keyboard, ASCII)
   click X Y [left|right]   click at pixel X,Y of the last screenshot's size

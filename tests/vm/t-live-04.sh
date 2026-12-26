@@ -7,7 +7,9 @@
 # Disks: the stick (overlay of the image), the computer's disk (virtio, one
 # ext4 partition, must stay byte-for-byte unchanged) and an EXTERNAL disk
 # (usb-storage, one ext4 partition) that holds a file of the user's own,
-# `keep-me.txt`, at its top and inside `ALPArchive/`.
+# `keep-me.txt`, inside `ALPArchive/`. A second one is put at the disk's top
+# once the archive is open: an encrypted archive is only made on a disk with
+# no files of its own there (archive.needs_whole, owner 2026-12-12).
 #
 # Boot 1 (one guest script, ok:/FAIL: lines):
 #   password setup (level 3, encrypted index);
@@ -16,7 +18,7 @@
 #     are unchanged, the disk is read-only again;
 #   archive/create again: the archive opens; a test file is written;
 #   reset with a wrong password: 403, nothing deleted;
-#   reset with the right password and the last-chance token
+#   reset with "erase_archive", the right password and the last-chance token
 #     (reset/confirm): 202, job "reset" ends "done"; lock.state "setup",
 #     archive.state "none"; then the computer restarts by itself (alpd's
 #     power.restart job; owner's 0.2.89 report), which ends this boot.
@@ -66,7 +68,6 @@ label: gpt
 start=2048, size=46137344, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$ext_uuid
 SFDISK
 mkdir -p "$work/seed/ALPArchive"
-echo keep-top >"$work/seed/keep-me.txt"
 echo keep-inside >"$work/seed/ALPArchive/keep-me.txt"
 mkfs.ext4 -q -F -d "$work/seed" -E offset=$((2048 * 512)) "$external" $((46137344 / 2))k
 
@@ -91,10 +92,11 @@ ext() { lsblk -nrpo NAME,PARTUUID | awk -v u=$ext_uuid 'tolower(\$2)==u{print \$
 # Look at the external disk read-only, from a private mount point.
 peek() { mkdir -p /run/rst-peek; mount -o ro "\$(ext)" /run/rst-peek 2>/dev/null || mount -o ro,norecovery "\$(ext)" /run/rst-peek; }
 unpeek() { umount /run/rst-peek 2>/dev/null || true; }
-# "Delete everything" with the single-use last-chance token (review S1).
+# "Start over" that erases the archive too (owner 2026-12-21: kept unless
+# chosen), with the single-use last-chance token (review S1).
 reset_all() { # password
-  t=\$(c -X POST \$A/reset/confirm -d "{\\"password\\":\\"\$1\\"}" | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
-  code -X POST \$A/reset -d "{\\"password\\":\\"\$1\\",\\"confirm\\":\\"\$t\\"}"
+  t=\$(c -X POST \$A/reset/confirm -d "{\\"password\\":\\"\$1\\",\\"erase_archive\\":true}" | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
+  code -X POST \$A/reset -d "{\\"password\\":\\"\$1\\",\\"confirm\\":\\"\$t\\",\\"erase_archive\\":true}"
 }
 # Wait (up to 60 s) for alpd's own restart after a reset: its power job.
 restarts() {
@@ -127,8 +129,8 @@ peek
 [ ! -e /run/rst-peek/ALPArchive/data ] && [ ! -e /run/rst-peek/ALPArchive/data.partial ] && [ ! -e /run/rst-peek/ALPArchive/gocryptfs.conf ] \
   && ok "no archive left on the disk after cancel" || bad "archive files left after cancel: \$(ls -A /run/rst-peek/ALPArchive | tr '\n' ' ')"
 nokeys "after cancel"
-[ "\$(cat /run/rst-peek/keep-me.txt)" = keep-top ] && [ "\$(cat /run/rst-peek/ALPArchive/keep-me.txt)" = keep-inside ] \
-  && ok "the user's files are unchanged after cancel" || bad "the user's files changed after cancel"
+[ "\$(cat /run/rst-peek/ALPArchive/keep-me.txt)" = keep-inside ] \
+  && ok "the user's file is unchanged after cancel" || bad "the user's file changed after cancel"
 unpeek
 
 # 2. Make the archive for real, then reset.
@@ -139,7 +141,9 @@ mountpoint -q /var/lib/alp-pool/files && ok "archive open after the second creat
 # says "creating" (seen once in CI), so wait for the job before the snapshot.
 for i in \$(seq 60); do c \$A/state | tr -d '\n' | grep -q '"state": *"creating"' || break; sleep 1; done
 snap OPEN
-echo reset-me > /var/lib/alp-pool/files/test.txt; sync
+echo reset-me > /var/lib/alp-pool/files/test.txt
+echo keep-top > /run/alp/host/keep-me.txt && ok "a file of the user's own is beside the archive" || bad "could not write beside the archive"
+sync
 # What a reset must forget too: setup finished, and a preference.
 c -X POST \$A/setup/progress -d '{"complete":true}' >/dev/null
 c -X POST \$A/prefs -d '{"idle_lock_seconds":900}' >/dev/null
@@ -220,8 +224,14 @@ out=$(tr -d '\r' <"$work/boot1.log" 2>/dev/null || true)
 res=$(sed -n '/RST-BEGIN/,/RST-END/p' <<<"$out" | grep -E '^(ok|FAIL):' || true)
 echo "$res"
 if ! grep -q 'RST-END' <<<"$out" || [[ -z $res ]]; then tail -n 40 "$work/boot1.out"; echo "FAIL: T-LIVE-04 boot 1" >&2; exit 1; fi
-restarted() { (( $1 != 0 )) && grep -q 'reboot: Restarting system' <<<"$2"; }
-if restarted "$status" "$out"; then echo "ok:   the computer restarted by itself after the reset"
+# The shutdown can end the probe first; the runner then stops QEMU (status 0)
+# before the kernel's last line. A shutdown after the probe's own end mark ($3)
+# counts as the restart (as in T-SCREEN-04). No pipe into grep -q: pipefail.
+restarted() {
+    if (( $1 != 0 )); then grep -q 'reboot: Restarting system' <<<"$2"
+    else grep -q 'Stopped target .*Graphical Interface' <<<"$(sed -n "/^$3/,\$p" <<<"$2")"; fi
+}
+if restarted "$status" "$out" RST-END; then echo "ok:   the computer restarted by itself after the reset"
 else tail -n 40 "$work/boot1.out"; echo "FAIL: T-LIVE-04 boot 1 did not end in a restart (runner status $status)" >&2; exit 1; fi
 
 # Boot 2: the same stick, after the restart.
@@ -312,7 +322,7 @@ ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="-/bin/bash -c 'echo $b64w | base64 -d | bash'"
 out3=$(tr -d '\r' <"$work/boot3.log" 2>/dev/null || true)
 res3=$(sed -n '/WIPE-BEGIN/,/WIPE-END/p' <<<"$out3" | grep -E '^(ok|FAIL):|wipe: ' || true)
 echo "$res3"
-if ! restarted "$status" "$out3" || ! grep -q 'WIPE-END' <<<"$out3"; then
+if ! restarted "$status" "$out3" WIPE-END || ! grep -q 'WIPE-END' <<<"$out3"; then
     tail -n 80 "$work/boot3.out"; echo "FAIL: T-LIVE-04 boot 3 did not end in a restart (runner status $status)" >&2; exit 1
 fi
 b64m=$(base64 -w0 <<<"$guest4")

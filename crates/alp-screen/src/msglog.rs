@@ -66,7 +66,7 @@ impl MsgLogUi {
         body.append(&sc);
         let back = gtk4::Button::builder()
             .label(ctx.t("common.back"))
-            .css_classes(["pill"])
+            .css_classes(["pill", "way-back"])
             .halign(gtk4::Align::End)
             .build();
         let page = col(0);

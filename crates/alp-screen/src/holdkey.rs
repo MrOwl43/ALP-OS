@@ -4,7 +4,7 @@
 //! it again. Pure model here; the GTK glue is `style::hold_to_confirm`.
 
 /// How long the key must be held.
-pub const HOLD_MS: u64 = 2000;
+pub const HOLD_MS: u64 = 5000;
 
 /// Slide value 0..=100 after the key was held `held_ms` milliseconds.
 pub fn value_after(held_ms: u64) -> f64 {
@@ -68,16 +68,16 @@ mod tests {
     }
 
     #[test]
-    fn fills_in_two_seconds() {
+    fn fills_in_five_seconds() {
         assert_eq!(value_after(0), 0.0);
-        assert_eq!(value_after(1000), 50.0);
-        assert_eq!(value_after(2000), 100.0);
+        assert_eq!(value_after(2500), 50.0);
+        assert_eq!(value_after(5000), 100.0);
         assert_eq!(value_after(9000), 100.0);
     }
 
     #[test]
     fn only_a_full_hold_confirms() {
-        assert!(!confirmed(1999));
-        assert!(confirmed(2000));
+        assert!(!confirmed(4999));
+        assert!(confirmed(5000));
     }
 }

@@ -2,6 +2,58 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+## Audit fixes 1-14 (2026-12-24, branch M/combined-0.3)
+
+- The second audit's must-fix and should-fix findings are fixed here. Photos: an export waits for the whole gallery list;
+  more camera formats, and files left on a card are counted; imports are announced to the gallery until it heard; imported
+  photos deleted for good leave the disk (ADR 0070). Restore: an unencrypted pool asks before its gallery comes back (ADR
+  0025); a first database start that was cut off begins again (ADR 0071). Screen: small pictures have a size limit, the
+  bin's count is honest, Secret names leave the Columns view. System: the CA stays on an early clock, phones cannot change
+  the password or make keys, a power cut between partitioning and marking, storage tests in CI (group `storage`).
+- **Before a release, on a real photo service:** import, bin, empty the bin: only that file may go (VERIFY list in ADR
+  0070). T-BIN-01 passes in CI (run 51560823717); the rest of the list is open. No VM test covers a cut in the first
+  database start or the restore question.
+- T-SCREEN-04 failed now and then ("A: the state says encrypted"): the test asked before the archive was finished; it
+  waits now.
+- T-LIVE-04 failed on its first run in CI: it asked for an encrypted archive on a disk with the user's own files, refused
+  since 2026-12-12. The test is changed. Its second run failed because the runner
+  stopped the VM while it was restarting (test changed). Its third failed because "start over" keeps the archive unless
+  `erase_archive` is sent (owner 2026-12-21): the test sends it now. T-LIVE-05 and 06 have not run in CI yet.
+- Import: after a `.ts`, `.mod` or `.dv` file every other file of that folder counted as unreadable, only in the image
+  (musl; came with fix 14, never in a build). Fixed, and CI runs the server's unit tests with musl too.
+- T-MIRROR-01 failed once in CI on 75310fe6: a kernel message landed inside the alert line the test reads. Both mirror
+  tests keep kernel messages off the console now.
+- Going on without the newest files is taken back when the first disk does not open writable (ADR 0068, third addendum).
+- Open: audit findings 15-20 wait for the owner; 16 must be fixed before a screen offers "Forget".
+
+## 0.3 with the audit fixes (2026-12-23, branch M/combined-0.3)
+
+- main (0.3) with M/audit-fixes-2 merged in: findings 1-9 and 11-19 now also hold on 0.3's own paths (adding a disk,
+  going back to one, delete pages, import/export, Secret folder, 12 words, new gallery restore). Not on main yet.
+- ADR 0051 is the folder layout; the planned restart is ADR 0053. "Encrypt later" stays switched off (ADR 0018).
+- Owner's decisions 2026-12-23: the next test image is 0.3 with these fixes, after the 0.2.95 checklist; build "replace a
+  broken disk" and then "Go on with one hard disk for now" (`docs/plans/replace-disk.md`, a smaller disk warns twice); keep
+  the "recovery words were replaced" warning 14 days, also after a restart and after Close; compare both disks after an
+  unclean stop, two-disk archives only, on `poolcheck.rs`; updates of installed computers wait for the rescue stick.
+- Merged 2026-12-23: replacing a broken disk with its screens (ADR 0068), comparing both disks after an unclean stop
+  (ADR 0063), and the fixes for the 0.2.95 notes (keyboard setup, pairing waits for the gallery, restart loop, logs).
+- **Do not merge to main yet:** the blocker of the second review ("back to one disk" could lose the newest files unseen)
+  is fixed here (ADR 0068) and its review check is done (one gap at closing, fixed); T-MIRROR-02 passed on CI 2026-12-24 (26eb2335).
+- Before that its part 6 failed: the test asked to go back to one disk when nothing was left to go back from (test
+  changed), and the check at the end waited an hour after a short repair (fixed in `poolcheck.rs`).
+- T-MIRROR-01 failed once in the same run: it counted a second reading that is meant to happen (test changed).
+- "Go on with one hard disk for now" is merged (ADR 0068, second addendum), reviewed once, its five findings fixed. No VM
+  test for it yet: wanted before a release.
+- Fixed 2026-12-23: smart search restarted the photo service while a gallery restore ran, so the restore hung
+  (T-IMMICH-03 round 3).
+- Owner's decision 2026-12-24: a first disk that missed files, then the new disk dies: the archive may go on, with a
+  warning. Built (ADR 0068, third addendum); no VM test. Still look-only: a normal mirror whose left disk is older.
+- Saying "No" to "Bring your old gallery back?" now warns first that it cannot be undone (screen and web page).
+- Merged main (5fcf8227, new screens; 1ad34777, PR 32) on 2026-12-24. On main T-SCREEN-01 fails: systemd's `WatchdogSec=` killed a healthy
+  screen every 45 s (its messages come from the session scope, not the unit). Here alp-screen ends itself when frozen
+  (`refresh.rs`); no test freezes a running screen yet. Main's ADR 0063 (gallery trash) is now ADR 0069.
+- Next: T-MIRROR-01 (CI group `installed-f`) once more, then a VM test for going on with one disk. No version bump, no image before the owner's 0.2.95 checklist is done.
+
 ## 0.3 (2026-12-21, branch claude/project-thread-fytyq7)
 
 - Base: M/combined-0.2.93 + M/term-decisions (holds all 0.2.89 work). Reference for screens:
@@ -25,6 +77,14 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
   `docs/qa/0.3-no-secrets-in-logs-tests.md`.
 - Next: put the wizard and offers into the 0.3 disk pages (S6/S7) once the demo is approved; then
   the other screens in plan order.
+
+## Audit fixes (2026-12-23, branch M/audit-fixes-2, draft PR #30 on #29)
+
+- Findings 1-5 are in M/audit-fixes (#29, CI green); 6-9, 11-19 in #30 (phone part: Alparchive-mobile #5 and #6).
+  Each group had one review and its corrections. New ADRs 0063-0067; new CI group `installed-update`.
+- Finding 10 (updates of installed computers) is a plan only: `docs/plans/installed-updates.md`; waits for the owner.
+- Finding 20 (unused code) waits: main has the 0.3 screens since 2026-12-23, so check what is unused there first.
+- Open: owner's 0.2.95 laptop checklist and upload test. No new image before that.
 
 ## 0.2.92 field fixes (2026-12-18, branch M/combined-0.2.93)
 
@@ -99,7 +159,7 @@ Decisions (owner, 2026-12-09 to 2026-12-12):
 - Two resets (plan in `resetplan.rs`): Reset ALP-OS Settings (yellow) and Delete everything (red). alpd checks the
   password in the same request; Delete everything also needs a single-use last-chance token (`reset/confirm`,
   switched on when the screen sends it).
-- Accessibility: names for every top bar button, 40 px targets, better contrast, hold Enter or Space for two seconds
+- Accessibility: names for every top bar button, 40 px targets, better contrast, hold Enter or Space for five seconds
   as a keyboard way to confirm a slide.
 
 Done in code: pure logic with tests (setup flow, resets, privacy line, overload, minimal lock screen, first screen,
@@ -161,6 +221,12 @@ run needed). VERIFY on the laptop: the shortcut reaches the screen under cage; t
   phone has no tunnel id (§18); any relay change needs the password.
 - Not yet: image build, VM tests (T-REMOTE-*, T-SCREEN-*, T-PAIR-01), a real phone. Open: QUIC
   congestion control (Cubic) is slow on lossy links; BBRv3 is experimental upstream (owner).
+- Owner decision 2026-12-22 (app branch M/bbr-one-sign-in, on M/gallery-starting): one forced
+  sign-in after the app update so each phone is one row. APKs build on the Mac
+  (`scripts/build-apk-local.sh`).
+- Owner decision 2026-12-23 (app branch M/upload-slow-link): back to Cubic, BBRv3 got stuck on a
+  busy processor. The same branch fixes uploads on a slow uplink (ADR 0033, last update); next: a
+  test on a real phone over mobile data. Home side of the audit fixes: M/audit-fixes.
 
 ## Local test VM, macOS and Windows (2026-12-22, branch M/vm-testing)
 
@@ -447,7 +513,7 @@ parity list all pass. Next, in this order of value:
   restore from an archive that is not encrypted (ADR 0025); links on a plain archive (immich.rs
   ensure_dir/bind follow them); clock set far ahead by the network (certificate dated in the future).
   alpd feature `update` (`state.update`, `update/check`, `update/apply`), Settings > About > Updates, release
-  job step "Update files (signed)" (rolling release tag `updates`; skipped until the Actions secret
+  job step "Update files (signed)" (rolling release tag `updates`, since ADR 0067 `updates-<product>`; skipped until the Actions secret
   `UPDATE_SIGNING_KEY` and `image/keys/update-signing.asc` exist: the owner needs steps for that). Still to
   do: restart button after an update, T-UPD-04 (power cut; T-UPD-03 rollback and T-UPD-05 bad signature
   pass in t-upd-02.sh, with the restart of an unhealthy counted start), bump

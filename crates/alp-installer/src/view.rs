@@ -287,6 +287,7 @@ mod tests {
         Context {
             delete_os: None,
             boot_disk: Some("sdc"),
+            sd_cards: &[],
             limits: Limits {
                 system_and_data_bytes: 64 * GB,
                 system_bytes: 32 * GB,

@@ -138,19 +138,21 @@ impl PhonesUi {
         // No pairing code before the archive is open: nothing would
         // answer the phone (laptop report 0.2.88; alpd refuses too).
         let can = alp_screen::model::setup::phones_can_connect(w);
-        if self.connect_phone.is_sensitive() != can {
-            self.connect_phone.set_sensitive(can);
-            let sub = if can {
-                crate::setup::app_note(&self.ctx.texts)
-            } else {
-                crate::setup::text(
-                    &self.ctx.texts,
-                    "set.addphone.noarchive",
-                    "Set up the disk for your photos first (Settings > Disk). Phones can connect once your archive is open.",
-                )
-            };
-            self.add.set_subtitle(&glib::markup_escape_text(&sub));
-        }
+        self.connect_phone.set_sensitive(can);
+        let t = &self.ctx.texts;
+        let sub = if !can {
+            crate::setup::text(
+                t,
+                "set.addphone.noarchive",
+                "Set up the disk for your photos first (Settings > Disk). Phones can connect once your archive is open.",
+            )
+        } else if let Some((key, message)) = alp_screen::model::pairing::wait(w) {
+            // The pairing page waits and shows the code by itself.
+            t.err(&key, &message)
+        } else {
+            crate::setup::app_note(t)
+        };
+        self.add.set_subtitle(&glib::markup_escape_text(&sub));
         let p = Phones::from_state(w);
         let zone = dialogs::zone_of(w);
         if self.last.borrow().as_ref() == Some(&(p.clone(), zone.clone())) {
@@ -194,12 +196,23 @@ impl PhonesUi {
             let r = crate::icon_row(
                 &glib::markup_escape_text(&set::device_line(&line, "", &unknown)),
                 "phone-symbolic",
-                Tone::Violet,
+                if d.pair_again.is_some() {
+                    Tone::Warn
+                } else {
+                    Tone::Violet
+                },
             );
             // Paired with the app before remote access: pair again for it.
             // Signed in too (one phone, one row, ADR 0033 §17): when it
             // last backed up. Otherwise it still has to sign in.
-            let sub = if p.remote.is_some() && !d.remote {
+            // Its certificate ends (or ended): that comes first.
+            let sub = if let Some(again) = &d.pair_again {
+                t.t(if again == "ended" {
+                    "dev.again.ended"
+                } else {
+                    "dev.again.soon"
+                })
+            } else if p.remote.is_some() && !d.remote {
                 t.t("remote.repair")
             } else if d.connected {
                 let when = d

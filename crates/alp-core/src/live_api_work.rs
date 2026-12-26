@@ -49,7 +49,7 @@ static ARRIVALS: Mutex<Arrivals> = Mutex::new(Arrivals {
 fn kind_of(job: &str) -> Option<Kind> {
     Some(match job {
         "archive.create" | "disk.prepare" | "disk.format" | "disk.add" => Kind::PrepareDisk,
-        "disk.leave" => Kind::OneDisk,
+        "disk.leave" | "disk.alone" => Kind::OneDisk,
         "archive.reopen" | "archive.recover" => Kind::OpenArchive,
         "archive.encrypt" => Kind::Encrypt,
         "disk.check" => Kind::CheckDisk,

@@ -177,14 +177,14 @@ impl SecretUi {
         if self.view.borrow().phase == Phase::Open {
             (self.on_open)();
         } else {
-            self.ctx.stack.set_visible_child_name(PAGE);
+            self.ctx.go(PAGE);
         }
     }
 
     /// To the page for another password; it draws itself when it shows.
     pub fn open_change(&self) {
         self.coming.set(Some(Show::Change));
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
     }
 
     fn visible(&self) -> bool {

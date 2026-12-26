@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use alp_crypto::hide::hide_bytes;
-use alp_hw::inspect;
+use alp_hw::inspect::blockdev::UNFINISHED_LABEL;
+use alp_hw::{DiskInfo, PartitionInfo, inspect};
 
 use crate::archive::STATE_DIR;
 use crate::fail::Fail;
@@ -1065,6 +1066,33 @@ fn mount() -> Result<(), String> {
     mount_dev(&format!("/dev/mapper/{MAPPER}"))
 }
 
+/// How much written data may wait in memory for the index's disk, in bytes.
+const MAX_UNWRITTEN: u64 = 16 << 20;
+
+/// Let at most [`MAX_UNWRITTEN`] wait for the disk of the index on `dev`
+/// (`sys` is `/sys/fs/btrfs`). By default Linux lets a fifth of the memory
+/// wait, and a small save that must be on the disk (fsync) waits behind all
+/// of it: while the photo service was unpacked onto a USB stick, the recovery
+/// words took about 5 minutes (0.2.95 laptop test; ADR 0015 addendum
+/// 2026-12-23). The stick is not slower for it.
+fn limit_unwritten(sys: &Path, dev: &str) -> Result<(), String> {
+    let dev = fs::canonicalize(dev).map_err(|e| format!("{dev}: {e}"))?;
+    let name = dev.file_name().unwrap_or_default();
+    let bdi = fs::read_dir(sys)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|f| f.path())
+        .find(|f| f.join("devices").join(name).exists())
+        .ok_or("the kernel does not list its file system")?
+        .join("bdi");
+    let set = |file: &str, v: String| {
+        fs::write(bdi.join(file), v).map_err(|e| format!("{file} not set: {e}"))
+    };
+    // Without strict_limit the limit counts only once much waits everywhere.
+    set("strict_limit", "1".into())?;
+    set("max_bytes", MAX_UNWRITTEN.to_string())
+}
+
 /// Mount the index filesystem on `dev` (the opened LUKS volume, or the plain
 /// partition of an unprotected stick) and make its folders.
 fn mount_dev(dev: &str) -> Result<(), String> {
@@ -1080,6 +1108,9 @@ fn mount_dev(dev: &str) -> Result<(), String> {
             MNT,
         ],
     )?;
+    if let Err(e) = limit_unwritten(Path::new("/sys/fs/btrfs"), dev) {
+        eprintln!("alp-live: saves to the index can be slow: {e}");
+    }
     for d in ["keys", "immich", "alp"] {
         fs::create_dir_all(path(d)).map_err(|e| e.to_string())?;
     }
@@ -2001,7 +2032,41 @@ pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// `alpctl live index …`: `check` (is open; for the unit) and `close`.
+/// The ESP that still carries the installer's "not finished" mark on a disk
+/// that is in use: the index `index` (PARTUUID) of this system is on it. No
+/// index yet: maybe a truly unfinished install, which keeps its mark.
+fn marked_esp<'a>(d: &'a DiskInfo, index: Option<&str>) -> Option<&'a str> {
+    let index = index?;
+    let has = |p: &&PartitionInfo| p.partition_uuid.eq_ignore_ascii_case(index);
+    d.partitions.iter().find(has)?;
+    d.partitions
+        .iter()
+        .find(|p| p.label == UNFINISHED_LABEL)
+        .map(|p| p.name.as_str())
+}
+
+/// The installer's last step, when a power cut came before it: the system
+/// works and is used, so its disk must not look unfinished (ADR 0064). Run at
+/// every healthy start (alp-healthy-report.service); nothing waits for it.
+fn clear_install_mark() -> Result<(), String> {
+    let r = inspect::inspect(&inspect::Roots::system());
+    let d = crate::target::system_disk(&r.disks).ok_or("the system disk was not found")?;
+    let Some(part) = marked_esp(d, configured().as_deref()) else {
+        return Ok(());
+    };
+    let n = fs::read_to_string(format!("/sys/class/block/{part}/partition"))
+        .map_err(|e| format!("{part}: {e}"))?;
+    // The kernel is not told: a name changes nothing it uses.
+    let disk = format!("/dev/{}", d.id.0);
+    run(
+        "sfdisk",
+        &["--no-tell-kernel", "--part-label", &disk, n.trim(), "esp"],
+    )
+    .map(|_| ())
+}
+
+/// `alpctl live index …`: `check` (is open; for the unit), `close`,
+/// `tpm-unlock` and `installed` ([`clear_install_mark`]).
 pub fn cli(args: &[&str]) -> i32 {
     let r = match args {
         ["check"] if is_open() => Ok(()),
@@ -2010,7 +2075,8 @@ pub fn cli(args: &[&str]) -> i32 {
         ["tpm-unlock"] => tpm_unlock().map(|done| {
             println!("{}", if done { "opened" } else { "nothing to do" });
         }),
-        _ => Err("usage: alpctl live index check | close | tpm-unlock".into()),
+        ["installed"] => clear_install_mark(),
+        _ => Err("usage: alpctl live index check | close | tpm-unlock | installed".into()),
     };
     match r {
         Ok(()) => 0,
@@ -2023,7 +2089,56 @@ pub fn cli(args: &[&str]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{UnlockStep, take_opening, unlock_steps};
+    use super::{UnlockStep, marked_esp, take_opening, unlock_steps};
+
+    #[test]
+    fn little_unwritten_data_may_wait_for_the_index_only() {
+        use std::fs;
+        let d = std::env::temp_dir().join(format!("alp-bdi-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for (fs_id, dev) in [("other", "sda1"), ("index", "sdc7")] {
+            fs::create_dir_all(d.join(fs_id).join("devices").join(dev)).unwrap();
+            fs::create_dir_all(d.join(fs_id).join("bdi")).unwrap();
+        }
+        // As /dev/mapper/alp-index: a link to the kernel's name.
+        fs::write(d.join("sdc7"), "").unwrap();
+        std::os::unix::fs::symlink("sdc7", d.join("alp-index")).unwrap();
+        super::limit_unwritten(&d, d.join("alp-index").to_str().unwrap()).unwrap();
+        let read = |f: &str| fs::read_to_string(d.join("index/bdi").join(f)).unwrap();
+        assert_eq!(read("strict_limit"), "1");
+        assert_eq!(read("max_bytes"), "16777216");
+        assert_eq!(fs::read_dir(d.join("other/bdi")).unwrap().count(), 0);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn only_a_system_in_use_loses_the_unfinished_mark() {
+        use alp_hw::{DiskId, DiskInfo, DiskTransport, PartitionInfo};
+        let part = |name: &str, label: &str| PartitionInfo {
+            name: name.into(),
+            partition_uuid: format!("uuid-{name}"),
+            type_uuid: String::new(),
+            label: label.into(),
+            size_bytes: 1,
+        };
+        let disk = |esp: &str| DiskInfo {
+            id: DiskId("sda".into()),
+            model: String::new(),
+            serial: None,
+            size_bytes: 1,
+            transport: DiskTransport::Sata,
+            rotational: false,
+            removable: false,
+            is_system_disk: true,
+            partitions: vec![part("sda1", esp), part("sda7", "alp-index")],
+        };
+        let d = disk("alp-installing");
+        assert_eq!(marked_esp(&d, Some("UUID-sda7")), Some("sda1"));
+        // No index made yet, or it is on another disk: the mark stays.
+        assert_eq!(marked_esp(&d, None), None);
+        assert_eq!(marked_esp(&d, Some("uuid-sdb1")), None);
+        assert_eq!(marked_esp(&disk("esp"), Some("uuid-sda7")), None);
+    }
 
     #[test]
     fn a_program_that_repeats_the_password_does_not_reach_the_log() {

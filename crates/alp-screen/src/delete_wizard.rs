@@ -312,7 +312,7 @@ pub mod text {
         "I have checked the recycle bin and there is nothing in it that I need";
     pub const STOP_TRASH: &str = "Files deleted from the recycle bin can never be brought back.";
     pub const SLIDE: &str = "Slide to confirm";
-    pub const HOLD_ENTER: &str = "Or hold Enter for two seconds";
+    pub const HOLD_ENTER: &str = "Or hold Enter for five seconds";
     pub const LIVE_TITLE: &str = "This computer needs the ALP-OS USB stick to start";
     pub const LIVE_ADVICE: &str = "Keep it safe and leave it plugged in.";
     pub const LIVE_TEXT: &str = "Your ALP-Archive will be on the internal disk.";

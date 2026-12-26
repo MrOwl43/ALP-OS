@@ -54,6 +54,10 @@ pub enum Stop {
     },
     /// The archive was closed.
     Archive,
+    /// The list of phone photos could not be read: nothing was copied.
+    List(String),
+    /// The list is read and nothing in it is wanted.
+    Nothing,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -115,7 +119,9 @@ impl Item {
                 v.push(one(immich::ORIGINALS, "-".into(), &f.name, f.size));
             }
         }
-        if let Some((name, at)) = f.live.as_deref().and_then(live) {
+        if let Some(id) = f.live.as_deref() {
+            // Not found: counted as not read, never silently left out.
+            let (name, at) = live(id).unwrap_or_else(|| (String::new(), "-".into()));
             // Beside its photo, under the photo's name.
             let ext = crate::filelist::extension(&name);
             let stem = f.name.rsplit_once('.').map_or(f.name.as_str(), |(s, _)| s);
@@ -598,6 +604,14 @@ fn why(s: &Stop) -> (&'static str, String) {
             "Your archive was closed. Open it and export once more; nothing is copied twice."
                 .into(),
         ),
+        Stop::List(e) => {
+            eprintln!("alpd: export: the list was not read: {e}");
+            (
+                "export.list",
+                "The list of your phone photos could not be read, so nothing was copied. Wait until the gallery is running and export again. The Imported, Documents and Other folders can be exported without it.".into(),
+            )
+        }
+        Stop::Nothing => ("export.nothing", "No files were found to export.".into()),
     }
 }
 
@@ -605,21 +619,44 @@ fn why(s: &Stop) -> (&'static str, String) {
 /// when no more are needed.
 pub type Files = Box<dyn FnMut(&mut dyn FnMut(File) -> bool) + Send>;
 
+/// How many files and how much that is, for who only knows it after a wait
+/// (the list of phone photos). `true` to the call: the person said stop.
+pub type Later = Box<dyn FnOnce(&dyn Fn() -> bool) -> Result<(u64, u64), String> + Send>;
+
+/// How much [`start`] copies.
+pub enum All {
+    Known(u64, u64),
+    Later(Later),
+}
+
+/// The wait of [`All::Later`] and the check after it.
+fn counted(all: All, cancel: &AtomicBool) -> Result<(u64, u64), Stop> {
+    let all = match all {
+        All::Known(files, bytes) => (files, bytes),
+        All::Later(wait) => wait(&|| cancel.load(Ordering::Relaxed)).map_err(|e| {
+            if cancel.load(Ordering::Relaxed) {
+                Stop::Asked
+            } else {
+                Stop::List(e)
+            }
+        })?,
+    };
+    if all.0 == 0 {
+        return Err(Stop::Nothing);
+    }
+    Ok(all)
+}
+
 /// Copy `files` (so many, so much) to the disk `media`. `secret`: they are in
 /// the Secret folder, with the caller's way into it.
-pub fn start(
-    media: &str,
-    all: (u64, u64),
-    mut files: Files,
-    secret: Option<Hold>,
-) -> Result<(), Fail> {
+pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> Result<(), Fail> {
     if !index::is_open() || !archive::is_open() {
         return Err(Fail::new(
             "archive.not_open",
             "Your archive is not ready. Check that all its disks are plugged in.",
         ));
     }
-    if all.0 == 0 {
+    if matches!(all, All::Known(0, _)) {
         return Err(Fail::new(
             "export.nothing",
             "No files were found to export.",
@@ -642,10 +679,13 @@ pub fn start(
             media: media.into(),
             label,
             secret: secret.is_some(),
-            at: At {
-                all_files: all.0,
-                all_bytes: all.1,
-                ..At::default()
+            at: match all {
+                All::Known(all_files, all_bytes) => At {
+                    all_files,
+                    all_bytes,
+                    ..At::default()
+                },
+                All::Later(_) => At::default(),
             },
             why: None,
             started: Instant::now(),
@@ -690,19 +730,22 @@ pub fn start(
             keep: &|| keep(&at_text),
             done: &done,
         };
-        let res = run(
-            &t,
-            all,
-            &mut |copy| {
-                files(&mut |f| {
-                    Item::of(&f, &top, &immich::asset_file)
-                        .into_iter()
-                        .all(&mut *copy)
-                })
-            },
-            &CANCEL,
-            &mut |at| update(|j| j.at = at),
-        );
+        let res = match counted(all, &CANCEL) {
+            Err(s) => Err((s, At::default())),
+            Ok(all) => run(
+                &t,
+                all,
+                &mut |copy| {
+                    files(&mut |f| {
+                        Item::of(&f, &top, &immich::asset_file)
+                            .into_iter()
+                            .all(&mut *copy)
+                    })
+                },
+                &CANCEL,
+                &mut |at| update(|j| j.at = at),
+            ),
+        };
         if look && let Some(d) = done.parent() {
             let _ = std::fs::remove_dir_all(d);
         }
@@ -1003,12 +1046,30 @@ mod tests {
             ("IMG 1.HEIC", "IMG 1.mov")
         );
         assert_eq!(v[1].at, Path::new("upload/a/c.mov"));
+        // The moving half is not found: an item still, so that it is
+        // counted as not copied.
+        f.live = Some("lost".into());
+        let v = Item::of(&f, archive::FILES_MNT, &live);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1].at, Path::new("-"));
         f.day = None;
         f.live = None;
         f.device = "../x".into();
         let v = Item::of(&f, archive::FILES_MNT, &live);
         assert_eq!(v[0].folder.components().count(), 1);
         assert!(!v[0].folder.to_string_lossy().contains('/'));
+    }
+
+    #[test]
+    fn an_export_waits_for_the_whole_list() {
+        let go = AtomicBool::new(false);
+        let later = |r: Result<(u64, u64), String>| All::Later(Box::new(move |_| r));
+        assert_eq!(counted(later(Ok((2, 7))), &go), Ok((2, 7)));
+        assert_eq!(counted(later(Ok((0, 0))), &go), Err(Stop::Nothing));
+        let failed = counted(later(Err("starting".into())), &go).unwrap_err();
+        assert_eq!(why(&failed).0, "export.list");
+        go.store(true, Ordering::Relaxed);
+        assert_eq!(counted(later(Err("stopped".into())), &go), Err(Stop::Asked));
     }
 
     #[test]

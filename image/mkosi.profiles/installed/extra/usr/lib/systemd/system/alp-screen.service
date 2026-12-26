@@ -66,10 +66,9 @@ ExecStartPre=!/bin/sh -c 'for i in $(seq 30); do for c in /dev/dri/card*; do [ -
 ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/alp-kiosk /usr/bin/cage -d -- /usr/lib/alp/alp-screen
 Restart=always
 RestartSec=3
-# No WatchdogSec= (field report 0.3.1): pam_systemd moves alp-screen out
-# of this unit into the logind session scope, and systemd takes
-# WATCHDOG=1 only from the unit's own processes, so every 45 s the screen
-# was restarted although it worked. A frozen screen needs another watcher.
+# No WatchdogSec=: alp-screen runs in the session scope (see below), so
+# systemd would not count its WATCHDOG=1. A frozen alp-screen ends itself
+# (refresh.rs, `watchdog`), and cage with it.
 # direct: a crash that is restarted does not pass through "failed", so
 # OnFailure= (the text screen) runs only once systemd gives up after
 # StartLimitBurst= starts. With the default (normal) every crash started

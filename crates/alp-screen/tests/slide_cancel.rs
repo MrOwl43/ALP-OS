@@ -25,7 +25,8 @@ fn every_screen_slide_has_a_big_cancel() {
         }
     }
     for p in files {
-        if p.extension().and_then(|x| x.to_str()) != Some("rs") {
+        // keytests.rs builds slides to test them; it is not a screen.
+        if p.extension().and_then(|x| x.to_str()) != Some("rs") || p.ends_with("keytests.rs") {
             continue;
         }
         let s = fs::read_to_string(&p).unwrap();

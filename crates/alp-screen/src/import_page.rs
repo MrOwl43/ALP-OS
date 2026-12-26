@@ -119,7 +119,7 @@ impl ImportUi {
                     let w = weak.clone();
                     move || {
                         if let Some(me) = w.upgrade() {
-                            me.ctx.stack.set_visible_child_name(PAGE);
+                            me.ctx.go(PAGE);
                         }
                     }
                 };
@@ -173,7 +173,7 @@ impl ImportUi {
             // "Save in" says where the files really go.
             self.draw(v);
         }
-        self.ctx.stack.set_visible_child_name(PAGE);
+        self.ctx.go(PAGE);
         if let Some(v) = v
             && (matches!(v.stage, Stage::Choose | Stage::Done { .. })
                 || (matches!(v.stage, Stage::Found { .. }) && v.secret != secret))
@@ -210,7 +210,7 @@ impl ImportUi {
         // The card is gone, or something else is done with it now: there is
         // nothing left to choose from.
         if self.picker.on_screen() && !matches!(v.stage, Stage::Found { .. }) {
-            self.ctx.stack.set_visible_child_name(PAGE);
+            self.ctx.go(PAGE);
         }
     }
 
@@ -321,7 +321,7 @@ impl ImportUi {
         )
         .upcast_ref()]);
         let work = |title: &str| {
-            let r = row("emblem-synchronizing-symbolic", Tone::Blue, title, "");
+            let r = row("view-refresh-symbolic", Tone::Blue, title, "");
             r.set_subtitle(&self.moving(&v.stage));
             r.add_suffix(&gtk4::Spinner::builder().spinning(true).build());
             *self.sub.borrow_mut() = Some(r.clone());
@@ -350,7 +350,11 @@ impl ImportUi {
                 }
                 add(boxed(&[work(&t.t("import3.looking")).upcast_ref()]).upcast_ref());
             }
-            Stage::Found { folders, known } => {
+            Stage::Found {
+                folders,
+                known,
+                left,
+            } => {
                 if let Some(m) = using {
                     let mut disks = vec![self.disk_row(m, v.sum)];
                     if let Some(r) = disks.first()
@@ -381,6 +385,12 @@ impl ImportUi {
                 if *known > 0 {
                     add(
                         style::text(&count(&t, "import3.known", *known), &["dim-label"], false)
+                            .upcast_ref(),
+                    );
+                }
+                if *left > 0 {
+                    add(
+                        style::text(&count(&t, "import3.left_out", *left), &["dim-label"], false)
                             .upcast_ref(),
                     );
                 }
@@ -425,6 +435,7 @@ impl ImportUi {
                 failed,
                 folder,
                 folders,
+                left,
             } => {
                 let title = if *files == 0 {
                     t.t("import3.done.none")
@@ -449,6 +460,9 @@ impl ImportUi {
                 }
                 if *failed > 0 {
                     sub.push(count(&t, "import3.failed", *failed));
+                }
+                if *left > 0 {
+                    sub.push(count(&t, "import3.left_out", *left));
                 }
                 let tone = if *failed > 0 { Tone::Warn } else { Tone::Ok };
                 let r = row("object-select-symbolic", tone, &title, &sub.join(" "));

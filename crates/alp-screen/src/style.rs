@@ -1495,57 +1495,90 @@ pub fn say(w: &impl IsA<gtk4::Accessible>, text: &str) {
     w.update_property(&[gtk4::accessible::Property::Label(text)]);
 }
 
-/// Keyboard path for a slide (review U6): hold Enter or Space for two
-/// seconds and the slide fills; releasing early empties it. The slide's own
-/// `value_changed` handlers then run exactly as for a drag.
-pub fn hold_to_confirm(slide: &gtk4::Scale) {
+#[cfg(test)]
+pub use held::press as held_press;
+#[cfg(test)]
+pub use held::watch as held_watch;
+
+/// Keyboard path for a slide (review U6): hold Enter or Space for
+/// [`holdkey::HOLD_MS`] and it fills. `set` gets 0..=100; `done` says it is
+/// confirmed already. Letting go early, the focus leaving or the page going
+/// away (a lock) empties it again, never confirms.
+pub fn hold_keys(
+    w: &impl IsA<gtk4::Widget>,
+    done: impl Fn() -> bool + 'static,
+    set: impl Fn(f64) + 'static,
+) {
     use alp_screen::holdkey;
+    let since: Rc<Cell<Option<std::time::Instant>>> = Rc::default();
+    let set = Rc::new(set);
     let key = gtk4::EventControllerKey::new();
-    let started: Rc<Cell<Option<std::time::Instant>>> = Rc::new(Cell::new(None));
     {
-        let s = slide.clone();
-        let started = started.clone();
+        let (since, set, weak) = (since.clone(), set.clone(), w.as_ref().downgrade());
         key.connect_key_pressed(move |_, k, _, _| {
-            if !matches!(
-                k,
-                gtk4::gdk::Key::Return | gtk4::gdk::Key::KP_Enter | gtk4::gdk::Key::space
-            ) {
+            use gtk4::gdk::Key;
+            if !matches!(k, Key::Return | Key::KP_Enter | Key::space) {
                 return glib::Propagation::Proceed;
             }
-            if started.get().is_none() && held::fresh() {
-                started.set(Some(std::time::Instant::now()));
-                let s = s.clone();
-                let started = started.clone();
-                glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
-                    let Some(t) = started.get() else {
-                        return glib::ControlFlow::Break;
-                    };
-                    let ms = t.elapsed().as_millis() as u64;
-                    s.set_value(holdkey::value_after(ms));
-                    if holdkey::confirmed(ms) {
-                        glib::ControlFlow::Break
-                    } else {
-                        glib::ControlFlow::Continue
-                    }
-                });
+            // Enter still down from the page before is not a new press.
+            if done() || since.get().is_some() || !held::fresh() {
+                return glib::Propagation::Stop;
             }
+            since.set(Some(std::time::Instant::now()));
+            // Never out of sight while it fills.
+            if let Some(w) = weak.upgrade() {
+                reveal(&w);
+            }
+            let (since, set, weak) = (since.clone(), set.clone(), weak.clone());
+            glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                let shown = weak.upgrade().is_some_and(|w| w.is_mapped());
+                let Some(t) = since.get().filter(|_| shown) else {
+                    since.set(None);
+                    return glib::ControlFlow::Break;
+                };
+                let ms = t.elapsed().as_millis() as u64;
+                if holdkey::confirmed(ms) {
+                    since.set(None);
+                    set(100.0);
+                    return glib::ControlFlow::Break;
+                }
+                set(holdkey::value_after(ms));
+                glib::ControlFlow::Continue
+            });
             glib::Propagation::Stop
         });
     }
+    let let_go = Rc::new(move || {
+        if since.take().is_some() {
+            set(0.0);
+        }
+    });
     {
-        let s = slide.clone();
-        key.connect_key_released(move |_, _, _, _| {
-            let early = started
-                .take()
-                .is_some_and(|t| !holdkey::confirmed(t.elapsed().as_millis() as u64));
-            if early {
-                s.set_value(0.0);
-            }
-        });
+        let f = let_go.clone();
+        key.connect_key_released(move |_, _, _, _| f());
     }
-    slide.add_controller(key);
+    let focus = gtk4::EventControllerFocus::new();
+    focus.connect_leave(move |_| let_go());
+    w.add_controller(key);
+    w.add_controller(focus);
+}
+
+/// [`hold_keys`] on a `GtkScale` slide: its own `value_changed` handlers run
+/// exactly as for a drag.
+pub fn hold_to_confirm(slide: &gtk4::Scale) {
+    let (a, b) = (slide.downgrade(), slide.downgrade());
+    hold_keys(
+        slide,
+        move || a.upgrade().is_some_and(|s| s.value() >= 100.0),
+        move |v| {
+            if let Some(s) = b.upgrade() {
+                s.set_value(v);
+            }
+        },
+    );
+    slide.add_css_class("hold");
     slide.update_property(&[gtk4::accessible::Property::Description(
-        "Or hold Enter for two seconds",
+        "Or hold Enter for five seconds",
     )]);
 }
 

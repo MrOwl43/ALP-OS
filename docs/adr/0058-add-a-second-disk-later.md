@@ -6,7 +6,7 @@
   `docs/qa/0.3-add-disk-tests.md` 1 to 4 pass
 - **Date:** 2026-12-22
 - **Changes:** ADR 0055, consequence "a second disk cannot be added later"; closes T82 except
-  replacing a broken disk
+  replacing a broken disk (ADR 0068)
 
 ## Context
 
@@ -65,12 +65,15 @@ terabytes, so a copy takes hours to days, on a computer that people use, turn of
     - Missing at the start: opened read-only, like a mirror with a missing disk. Connect it, or go
       back to one disk.
     - It breaks: go back to one disk, then add another.
+    - **The first disk drops out** (added 2026-12-23): then the newest files are on the new disk only. It is noted as in
+      ADR 0063, copying stops, and after the next open with both disks everything is read and the first one gets what it
+      missed. Until then the page and the alert say so, and going back to one disk is refused (`disk_add.behind`).
 11. **Going back to one disk** is possible until copying is done, with the password. The archive is
-    opened without the new disk and converted back to one copy of the data (metadata `dup`). The
+    opened without the new disk and converted back to one copy of the data (metadata `dup`, first and alone: ADR 0068). The
     other disk still holds parts of the files, encrypted if the archive is; the page says to format
     it before it is given away. Later, taking a finished mirror apart is not offered.
 12. **Trouble** is named with what to do: no room to work in on the first disk (3 GB, at most a tenth
-    of the disk; half empty pieces are packed first), a file on the first disk that cannot be read,
+    of the disk; half empty pieces of the data are packed first, never metadata: ADR 0068), a file on the first disk that cannot be read,
     the new disk refuses writes, anything else. It is tried again after an hour or when asked. Code
     ALP-STO-128.
 
@@ -87,8 +90,8 @@ terabytes, so a copy takes hours to days, on a computer that people use, turn of
   gallery restarts for it.
 - A disk that shows up as a copy of the archive's own (a cloned disk) stops the start: ALP-OS says to
   restart first.
-- Replacing a broken disk of a finished mirror is still open (T82).
+- Replacing a broken disk of a finished mirror: ADR 0068.
 - Proven with `crates/alp-storage/tests/grow_loop.rs` on real btrfs and files of 3 GB as disks: join,
   pause, restart, kill, unplug half way, back to one disk, join again, each file compared after every
-  step and from the second disk alone; and 14 power cuts at random moments. Not proven there:
-  dm-crypt (the machine's kernel has none), real disks and cables, and speed with terabytes.
+  step and from the second disk alone; 14 power cuts at random moments; and on dm-crypt (2026-12-23). Not proven
+  there: real disks and cables, and speed with terabytes.

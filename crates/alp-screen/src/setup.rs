@@ -253,6 +253,8 @@ pub struct SetupUi {
     /// page was answered.
     name: gtk4::Entry,
     named: Cell<bool>,
+    /// Signed in (`Ctx::open`): new recovery words are shown only then.
+    open: Rc<Cell<bool>>,
     // Password.
     pw1: gtk4::PasswordEntry,
     pw2: gtk4::PasswordEntry,
@@ -428,6 +430,8 @@ pub struct SetupUi {
     /// new archive (shared with it); forgotten when setup moves on.
     pub setup_pw: Rc<std::cell::RefCell<Option<Zeroizing<String>>>>,
     phone_note: style::Note,
+    /// Why no phone can be paired yet (the gallery is starting).
+    phone_wait: style::Note,
     /// "Your phone is connected" (a paired or backing-up phone): then
     /// Finish replaces "Connect" and "Skip".
     phone_ok: style::Note,
@@ -834,6 +838,7 @@ impl SetupUi {
         client: Arc<Client>,
         tx: mpsc::Sender<Msg>,
         stack: &gtk4::Stack,
+        open: Rc<Cell<bool>>,
     ) -> Rc<Self> {
         let t = &texts;
         let restore = crate::restore_page::RestoreUi::new(t);
@@ -1532,6 +1537,7 @@ impl SetupUi {
             &t.t("phone.step.row"),
             &t.t("phone.step.row.d"),
         );
+        let phone_wait = style::Note::new("warn", "");
         let phone_ok = style::Note::new("ok", "");
         let phone_done = main_button("go-next-symbolic", &t.t("common.continue"));
         phone_done.set_visible(false);
@@ -1553,6 +1559,7 @@ impl SetupUi {
                 &t.t("phone.step.sub"),
                 &[
                     narrow(&[&phone_row], 600).upcast_ref(),
+                    phone_wait.root.upcast_ref(),
                     phone_ok.root.upcast_ref(),
                     why_line(
                         t,
@@ -1707,6 +1714,8 @@ impl SetupUi {
             client,
             tx,
             stack: stack.clone(),
+            open,
+
             pw1,
             pw2,
             pw_go,
@@ -1747,6 +1756,7 @@ impl SetupUi {
             confirm_note,
             phone_connect,
             phone_note,
+            phone_wait,
             phone_ok,
             phone_done,
             phone_later: finish.clone(),
@@ -2817,6 +2827,12 @@ impl SetupUi {
     }
 
     /// Shows a page of the password step, set up for it.
+    /// The keyboard walk (keytests.rs) opens the answer pages one by one.
+    #[cfg(test)]
+    pub fn test_show(&self, page: PwPage) {
+        self.show_page(page);
+    }
+
     fn show_page(&self, page: PwPage) {
         match page {
             PwPage::Name => {
@@ -3886,10 +3902,25 @@ impl SetupUi {
         self.standalone.get() || self.setup_pw.borrow().is_none()
     }
 
+    /// "Making your recovery code...", and after 10 s why it can take longer.
+    fn say_making(&self) {
+        let making = self.texts.t("recovery.making");
+        self.rec_note.say("", &making);
+        let (line, slow) = (
+            self.rec_note.label.clone(),
+            self.texts.t("recovery.making.slow"),
+        );
+        gtk4::glib::timeout_add_seconds_local_once(10, move || {
+            if line.label() == making {
+                line.set_label(&slow);
+            }
+        });
+    }
+
     fn make_recovery(&self) {
         if self.install_words.get() && !self.standalone.get() {
             self.rec_make.set_sensitive(false);
-            self.rec_note.say("", &self.texts.t("recovery.making"));
+            self.say_making();
             self.call(|c| SetupMsg::RecoveryMade(c.post("live/install/words", &json!({}))));
             return;
         }
@@ -3906,7 +3937,7 @@ impl SetupUi {
         }
         self.rec_pw.set_text("");
         self.rec_make.set_sensitive(false);
-        self.rec_note.say("", &self.texts.t("recovery.making"));
+        self.say_making();
         self.call(move |c| {
             SetupMsg::RecoveryMade(
                 c.post_slow("live/recovery/create", &json!({"password": pw.as_str()})),
@@ -3999,6 +4030,9 @@ impl SetupUi {
     /// Settings > Password: the recovery pages, outside first-start setup.
     /// `answer` is a code just made by Replace (its words show at once).
     pub fn open_recovery(&self, answer: Option<Value>) {
+        if !self.open.get() {
+            return;
+        }
         self.standalone.set(true);
         self.rec_later_box.set_visible(true);
         self.rec_why.set_visible(false);
@@ -4042,7 +4076,7 @@ impl SetupUi {
     }
 
     /// Forget the words shown (also from the screen).
-    fn wipe_words(&self) {
+    pub fn wipe_words(&self) {
         for w in &self.rec_words {
             w.set_label("");
         }
@@ -4504,6 +4538,15 @@ impl SetupUi {
             )
         });
         let on = line.is_some();
+        let wait = alp_screen::model::pairing::wait(w).filter(|_| !on);
+        self.phone_wait
+            .set(&wait.map_or_else(String::new, |(key, message)| {
+                format!(
+                    "{} {}",
+                    self.texts.err(&key, &message),
+                    self.texts.t("phone.step.wait")
+                )
+            }));
         self.phone_ok.set(&line.unwrap_or_default());
         if self.phone_done.is_visible() != on {
             self.phone_done.set_visible(on);
@@ -4602,6 +4645,12 @@ impl SetupUi {
                         }
                     }
                 }
+            }
+            // Words that arrive after the lock are not shown. Nothing was
+            // replaced: the old ones work until new ones are typed back.
+            SetupMsg::RecoveryMade(Ok(_)) if !self.open.get() => {
+                self.rec_make.set_sensitive(true);
+                self.rec_note.set("");
             }
             SetupMsg::RecoveryMade(r) => {
                 self.rec_make.set_sensitive(true);

@@ -213,14 +213,13 @@ never passes it on, whether the switch works or not; Decision 3, point 4.)
    input chain decides as for a real device: 192.168.77.2 reaches TCP and UDP 20000 and
    pasta's 20002; 20100, and 20000 from 100.64.77.2, do not).
 3. **Size limit: a hard limit of 10 % of the pool, fixed when the home is made.** The home is
-   an ext4 file system in a sparse file `@apps/alp-user.img` (root's, 0600), `chattr +C`
-   (nodatacow) before its size is set, made with `mkfs.ext4 -m 0 -E
+   an ext4 file system in a sparse file `@apps/alp-user.img` (root's, 0600), made with `mkfs.ext4 -m 0 -E
    root_owner=58415:58415,lazy_itable_init=1,lazy_journal_init=1` and mounted with
    `loop,nosuid,nodev,noatime,discard,errors=remount-ro`. It takes from the pool only what the
    user stores (sparse; `discard` gives freed blocks back). At the limit the user's writes fail
    with "No space left on device" and nothing else is affected; the photos keep the rest of
    the pool. `@apps` is not snapshotted (no snapshots yet; spec block 4 plans them for the
-   user data, `@archive`), and nodatacow keeps a future snapshot from doubling the file. The size is never changed later
+   user data, `@archive`). The size is never changed later
    (a later "make it bigger" would be a new decision). Settings shows "Your space: X of Y
    used" from `user_shell.space` in alpd's state. T-SCREEN-02 fills the home and checks that
    the write fails with ENOSPC while the pool still has room and the photos still write.
@@ -236,8 +235,11 @@ never passes it on, whether the switch works or not; Decision 3, point 4.)
    - **Migration:** a home folder `@apps/alp-user` from a test build of this ADR (no real user
      data yet) is removed when the pool opens and replaced by the file. Only that one path is
      touched; `@archive`, `@immich` and every other subvolume are not.
-   - **Accepted:** the file is nodatacow, so btrfs keeps no checksums for its blocks (ext4
-     keeps its own metadata checksums). If the pool itself runs full before the home does,
+   - **Changed 2026-12-23:** the file was `chattr +C` (nodatacow) at first. Such a file has no
+     checksums, so after one disk of a mirror dropped out a repair cannot tell its old blocks
+     from the new ones (ADR 0063). New homes are copy-on-write; one made by a test build keeps
+     `+C` until the next "Start over" that erases the archive.
+   - **Accepted:** if the pool itself runs full before the home does,
      the home's writes fail with I/O errors and `errors=remount-ro` makes it read-only until
      the archive opens again; the photos are already stopped by the full pool then, and the
      health check warns well before.

@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use alp_live::importjob::Choice;
+use alp_live::repair::Repair;
 use alp_live::{
-    admin, archive, chain, clock, diskadd, disks, display, events, export, format, immich,
-    immich_restore, importjob, index, job, live, name, pairing, phonekeys, pool, poolcheck, prefs,
-    qr, reboot_schedule, recovery, secret, secret_move, sysbackup, update, wifi, wifidriver,
+    admin, archive, bin_files, chain, clock, diskadd, disks, display, events, export, format,
+    immich, immich_restore, importjob, index, job, live, name, pairing, phonekeys, pool, poolcheck,
+    prefs, qr, reboot_schedule, recovery, repair, secret, secret_move, sysbackup, update, wifi,
+    wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -237,6 +239,67 @@ impl FamilySync {
 /// screen offers Restart gallery (UX strategy 0.2.89).
 const GALLERY_STUCK_SECS: u64 = 600;
 
+/// Why no phone can be paired now (owner's 0.2.95 test: a phone paired
+/// before the photo service was up and never got its password): pairing
+/// starts only when the service answers and the phone password is ready.
+/// `gallery` is the cached `immich` block; `None`: pairing may start.
+fn gallery_wait(
+    paused: bool,
+    gallery: &Value,
+    phone_pw_ready: bool,
+    phone_pw_refused: bool,
+) -> Option<Fail> {
+    if paused {
+        return Some(Fail::new(
+            "space.full",
+            "There is no room left, so phones cannot save photos now. Make room or use a bigger disk.",
+        ));
+    }
+    // Waits for the person, not for the gallery (ADR 0025).
+    if gallery["restore_ask"] == true {
+        return Some(Fail::new(
+            "pair.gallery_ask",
+            "Your old gallery was found on the disk. Choose on Home (after setup) whether to bring it back. The code for your phone shows after that.",
+        ));
+    }
+    match gallery["state"].as_str() {
+        Some("ready") if phone_pw_ready => None,
+        // Up, but the family account was refused (tried again by itself):
+        // "still starting" would be wrong, and could stay for good.
+        Some("ready") if phone_pw_refused => Some(Fail::new(
+            "pair.password_late",
+            "The gallery is running, but it has not made the password for your phone yet. This computer tries again every 30 seconds, and the code for your phone shows as soon as it works. If this stays for 10 minutes, press Restart gallery on the gallery page (after setup).",
+        )),
+        state if state == Some("failed") || gallery["stuck"].as_bool() == Some(true) => {
+            Some(Fail::new(
+                "pair.gallery_stopped",
+                "The gallery did not start. Finish setup, then press Restart gallery on the gallery page. The code for your phone shows once the gallery is ready.",
+            ))
+        }
+        _ => Some(Fail::new(
+            "pair.gallery_starting",
+            "The gallery is still starting. This can take several minutes after the first start or an update. The code for your phone shows as soon as it is ready.",
+        )),
+    }
+}
+
+/// What an approved phone's status answer adds. Signing in needs the photo
+/// service: say how it is, so the app can wait instead of looping on 503.
+/// `sign_in` lets the app sign in by itself: the answer goes over the
+/// pinned connection to the one phone that holds this request's id and was
+/// approved on the screen; the password is never in the QR.
+fn approved_extras(v: &mut Value, gallery: &Value, phone_pw: Option<&str>) {
+    let st = &gallery["state"];
+    v["photo_service"] = if st.is_null() {
+        json!("unknown")
+    } else {
+        st.clone()
+    };
+    if let Some(p) = phone_pw {
+        v["sign_in"] = json!({"email": immich::FAMILY_EMAIL, "password": p});
+    }
+}
+
 /// How long the family worker waits after a refused try.
 const FAMILY_RETRY: Duration = Duration::from_secs(30);
 
@@ -254,6 +317,12 @@ struct PendingRecovery {
     /// The positions (1 to 15) the user must type back, chosen here.
     ask: [usize; 3],
     tries: u8,
+    /// Typed back and the valid code now; only the old one is not removed
+    /// yet ([`recovery::OLD_LEFT`]). Never thrown away any more.
+    confirmed: bool,
+    /// Words existed when this code was made: saving it replaces them (the
+    /// owner is warned; first words, as in setup, are no news).
+    replaces: bool,
 }
 
 /// The storage seam of the recovery code (`archive` in alpd).
@@ -546,7 +615,7 @@ pub struct Live {
     require_reset_confirm: bool,
     /// The archive disk's own health from the last background check
     /// (`healthy`, `wear`, `failing`; None: unknown). Set and cleared only
-    /// by that check (review R7).
+    /// by that check (review R7); no answer keeps what the disk said last.
     archive_health: Mutex<Option<&'static str>>,
     /// The storage calls behind the recovery code (replaced in unit tests).
     rec: RecoveryStore,
@@ -772,7 +841,7 @@ fn status_for(key: &str) -> u16 {
         | "password.change_busy"
         | "password.change_pending" => 409,
         "password.change_failed" => 500,
-        "disk.open" => 409,
+        "disk.open" | "encrypt.off" => 409,
         "prefs.invalid" | "setup.invalid" | "archive.name" => 422,
         "display.busy" | "display.no_pending" => 409,
         "clock.synced" | "clock.no_zone" => 409,
@@ -788,7 +857,10 @@ fn status_for(key: &str) -> u16 {
         "index.busy" => 409,
         "power.scheduled_skipped" => 409,
         "recovery.not_ready" | "recovery.old_archive" | "recovery.not_encrypted" => 409,
-        "recovery.exists" | "recovery.no_pending" => 409,
+        "recovery.exists"
+        | "recovery.no_pending"
+        | "recovery.old_left"
+        | "recovery.disk_missing" => 409,
         "recovery.expired" | "recovery.commit_gone" => 410,
         "recovery.commit_wrong" => 422,
         "disk.not_found" => 404,
@@ -808,7 +880,14 @@ fn status_for(key: &str) -> u16 {
         "ml.missing" => 404,
         "faces.picture" | "faces.failed" => 500,
         "phone.reset_gone" => 410,
-        "terminal.running" | "terminal.no_password" | "pair.no_archive" => 409,
+        "terminal.running"
+        | "terminal.no_password"
+        | "pair.no_archive"
+        | "pair.gallery_ask"
+        | "pair.gallery_starting"
+        | "pair.gallery_stopped"
+        | "pair.password_late"
+        | "space.full" => 409,
         "admin_shell.running" | "admin_shell.no_password" => 409,
         "admin_shell.unavailable" => 404,
         "admin_shell.failed" => 500,
@@ -840,6 +919,35 @@ struct UpdateCache {
     newer: Option<update::Newer>,
     error: Option<Fail>,
     job: Option<Job>,
+}
+
+impl UpdateCache {
+    /// Refused while an update job runs.
+    fn free(&self) -> Result<(), Fail> {
+        if Job::running(&self.job) {
+            return Err(Fail::new(
+                "update.busy",
+                "An update is already being checked or written.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Start a job, unless one or an install runs: both use the start files
+    /// on the stick, and the install has erased its disks by then.
+    fn claim(&mut self, installing: bool, id: &'static str, message: &str) -> Result<Job, Fail> {
+        self.free()?;
+        if installing {
+            return Err(Fail::new(
+                "install.busy",
+                "ALP-OS is being installed. Look for updates when it is finished.",
+            ));
+        }
+        let job = Job::start(id, "update", message, None);
+        self.job = Some(job.clone());
+        self.error = None;
+        Ok(job)
+    }
 }
 
 /// [`update::supported`], asked at most every 30 seconds (it reads the
@@ -1160,6 +1268,35 @@ fn battery_json(sys: &Path) -> Value {
     )
 }
 
+const UNUSABLE_ADDRESS: &str = "Your network gives this computer an address phones cannot use safely. Home addresses start with 192.168, 10, or 172.16 to 172.31: check the router, then try again.";
+
+/// The addresses for the pairing QR: only those the certificate names.
+fn qr_addresses(all: &[String]) -> Result<Vec<String>, Fail> {
+    let named = alp_live::tls::named(all);
+    if !named.is_empty() {
+        return Ok(named);
+    }
+    Err(Fail::new(
+        "pair.no_network",
+        if all.is_empty() {
+            "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first."
+        } else {
+            UNUSABLE_ADDRESS
+        },
+    ))
+}
+
+/// What a phone can be told to use: the first address the certificate
+/// names (wired first), the URLs of all of them, and whether the computer
+/// has addresses but none of them.
+fn phone_addresses(ports: &[live::Port]) -> (Option<String>, Vec<String>, bool) {
+    let all = live::addresses(ports);
+    let good = alp_live::tls::named(&all);
+    let urls = good.iter().map(|a| server_url(a)).collect();
+    let unusable = good.is_empty() && !all.is_empty();
+    (good.first().cloned(), urls, unusable)
+}
+
 /// `network.addresses` (T14): every home-network address, wired first.
 fn addresses_json(ports: &[live::Port]) -> Value {
     let mut v: Vec<&live::Port> = ports.iter().filter(|p| p.address.is_some()).collect();
@@ -1217,7 +1354,7 @@ impl Live {
             pairing: Mutex::new(pairing::Pairing::default()),
             prefs: Arc::new(Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH)))),
             prefs_file: prefs::PATH.into(),
-            clock_set: clock::set_base,
+            clock_set: clock::set_by_person,
             display_pending: Mutex::new(None),
             randr: display::randr,
             revert_after: Duration::from_secs(15),
@@ -2217,7 +2354,9 @@ impl Live {
             return Err(not_open());
         }
         let pw = password_field(req)?;
+        let start = Instant::now();
         self.check_password(&pw)?;
+        let checked = start.elapsed();
         let passphrase = zeroize::Zeroizing::new(
             b.get("passphrase")
                 .and_then(Value::as_str)
@@ -2245,15 +2384,24 @@ impl Live {
         if pending.take().is_some() {
             (self.rec.cancel)();
         }
+        let replaces = (self.rec.has)();
         let code = recovery::generate()?;
         let secret = code.unlock_secret(&passphrase);
         (self.rec.bind)(&secret).map_err(|e| recovery_fail(&e))?;
+        // How long the owner waited, and for what (0.2.95: about 5 minutes).
+        eprintln!(
+            "alpd: recovery code made: password check {} s, saving it {} s",
+            checked.as_secs(),
+            (start.elapsed() - checked).as_secs()
+        );
         let ask = recovery_positions()?;
         *pending = Some(PendingRecovery {
             made: Instant::now(),
             words: zeroize::Zeroizing::new(code.words().to_vec()),
             ask,
             tries: 0,
+            confirmed: false,
+            replaces,
         });
         let phrase = code.phrase();
         let qr_text = code.qr_text();
@@ -2390,7 +2538,7 @@ impl Live {
                 "No new recovery code is waiting. Your current code still works.",
             ));
         };
-        if p.made.elapsed() > RECOVERY_PENDING_FOR {
+        if p.made.elapsed() > RECOVERY_PENDING_FOR && !p.confirmed {
             *pending = None;
             (self.rec.cancel)();
             return Err(recovery_expired());
@@ -2403,7 +2551,7 @@ impl Live {
                 .unwrap_or_default();
             ct_eq(&w, &p.words[i - 1]) & ok
         });
-        if !right {
+        if !right && !p.confirmed {
             p.tries += 1;
             if p.tries >= RECOVERY_COMMIT_TRIES {
                 *pending = None;
@@ -2421,27 +2569,38 @@ impl Live {
         // The words' check (ADR 0054) goes first and comes back for the new
         // words, so it never belongs to words that no longer open.
         (self.rec.check_drop)().map_err(|e| recovery_fail(&e))?;
-        (self.rec.commit)().map_err(|e| recovery_fail(&e))?;
+        let done = (self.rec.commit)();
+        if let Err(e) = &done
+            && e != recovery::OLD_LEFT
+        {
+            return Err(recovery_fail(e));
+        }
         if let Err(e) = (self.rec.check_write)(&p.words) {
             // Without it a password change asks for all the words.
             eprintln!("alpd: the words' check was not kept: {e}");
         }
-        *pending = None;
+        let again = std::mem::replace(&mut p.confirmed, true);
         *lock(&self.recovery) = None;
-        // The date only, never the words (the (i) log reads the journal).
-        eprintln!("alpd: recovery code replaced");
-        // In the event log too, so the owner sees when the words changed
-        // (security review 2026-12-05, recovery-words replace).
-        events::record(events::Event {
-            at: events::now(),
-            kind: "recovery.replace",
-            disk: String::new(),
-            size_bytes: 0,
-            mode: None,
-            fs: None,
-            result: "done",
-            code: None,
-        });
+        if !again && p.replaces {
+            // The date only, never the words (the (i) log reads the journal).
+            eprintln!("alpd: recovery code replaced");
+            // In the event log too, so the owner sees when the words changed
+            // (security review 2026-12-05, recovery-words replace).
+            events::record(events::Event {
+                at: events::now(),
+                kind: "recovery.replace",
+                disk: String::new(),
+                size_bytes: 0,
+                mode: None,
+                fs: None,
+                result: "done",
+                code: None,
+            });
+        }
+        // The old code is not removed yet: kept waiting, so that asking
+        // again finishes it.
+        done.map_err(|e| recovery_fail(&e))?;
+        *pending = None;
         Ok(Response::json(200, &json!({})))
     }
 
@@ -2459,16 +2618,24 @@ impl Live {
         let mut p = lock(&self.pending_recovery);
         if p.as_ref()
             .is_some_and(|p| p.made.elapsed() > RECOVERY_PENDING_FOR)
+            && !p.take().is_some_and(|p| p.confirmed)
         {
-            *p = None;
             (self.rec.cancel)();
             self.recovery_expired.store(true, Ordering::SeqCst);
         }
     }
 
-    /// `POST archive/encrypt` (ADR 0018, T41): an unprotected stick becomes
-    /// encrypted with the ALP password (level 2: the console password).
+    /// `POST archive/encrypt` (ADR 0018, T41): only goes on with a run that
+    /// was cut off. New runs are refused (owner 2026-12-12, ADR 0036).
     fn archive_encrypt(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
+        // A run that stopped (power cut, a failure) can be started again.
+        if !encrypt_goes_on(index::encrypt_step().as_deref(), index::plain()) {
+            return Err(Fail::new(
+                "encrypt.off",
+                "Encrypting an archive that already has photos comes in a later version. Nothing was changed.",
+            ));
+        }
+        self.need_open()?;
         let b = body(req)?;
         let pw = zeroize::Zeroizing::new(
             field(&b, "password")?
@@ -2476,22 +2643,10 @@ impl Live {
                 .ok_or_else(|| Fail::new("request.json", "\"password\" must be text."))?
                 .to_string(),
         );
-        // A run that stopped (power cut, a failure) can be started again.
-        let retry = index::encrypt_step().is_some() && !index::plain();
-        if !index::plain() && !retry {
-            return Err(Fail::new(
-                "encrypt.not_plain",
-                "This ALPArchive is encrypted already.",
-            ));
-        }
         if archive::record().is_none() {
             return Err(not_open());
         }
-        if retry || index::protection() == "console" {
-            self.check_password(&pw)?;
-        } else {
-            index::check_password(&pw)?;
-        }
+        self.check_password(&pw)?;
         if Job::running(&lock(&self.archive_job)) || Self::copying() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
@@ -2663,6 +2818,8 @@ impl Live {
         }
         lock(&self.immich).at = None;
         if empty_trash {
+            // Imported files: noted now, erased once the service is done.
+            bin_files::look()?;
             immich::empty_trash()?;
             Ok(Response::json(200, &json!({})))
         } else {
@@ -2808,11 +2965,17 @@ impl Live {
         });
         // Its own thread: these wait for the photo service, the state
         // above must not (ADR 0025).
-        std::thread::spawn(|| {
+        let slow = Arc::clone(self);
+        std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 immich_restore::tick();
                 immich_restore::backup_tick();
+                // While the backup is at risk nothing is deleted.
+                if !slow.critical() {
+                    bin_files::tick();
+                }
+                immich::imports_tick();
             }
         });
         let me = Arc::clone(self);
@@ -2867,6 +3030,8 @@ impl Live {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
+                // A mirror's disk that dropped out while the archive is open.
+                repair::look();
                 // The cheap facts first: systemd and the disk list are asked
                 // only while the archive is set up, unlocked and closed.
                 let (index_open, set_up, open) = (
@@ -3317,20 +3482,18 @@ impl Live {
 
     /// T54: the archive disk's health (SMART, every 5 minutes) and the
     /// phone-upload pause while the status is critical (review R6, R7: set
-    /// by these checks only, cleared only when a later check passes).
+    /// by these checks only, cleared only when a later check passes: a disk
+    /// that does not answer did not pass, [`disks::ArchiveHealth`]).
     pub fn watch_status(self: &Arc<Self>) {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let mut paused_uploads = false;
             let mut n = 0u32;
+            let mut health = disks::ArchiveHealth::default();
             loop {
                 std::thread::sleep(Duration::from_secs(60));
                 if n.is_multiple_of(5) {
-                    let h = if archive::is_open() {
-                        disks::archive_disk_health()
-                    } else {
-                        None
-                    };
+                    let h = health.look(archive::is_open());
                     let mut cur = lock(&me.archive_health);
                     if *cur != h {
                         eprintln!("alpd: archive disk health: {}", h.unwrap_or("unknown"));
@@ -3482,6 +3645,26 @@ impl Live {
             "open"
         };
         setup_or_open(self.require_index, state)
+    }
+
+    /// [`gallery_wait`] for this computer, now.
+    fn gallery_wait_now(&self) -> Option<Fail> {
+        let paused = *lock(&self.paused);
+        let ready = immich::family_has_phone_password() && immich::phone_password().is_some();
+        let refused = lock(&self.family.last_error).is_some();
+        gallery_wait(paused, &lock(&self.immich).state, ready, refused)
+    }
+
+    /// The one rule for offering a pairing code (`pair/open`).
+    fn may_pair(&self) -> Result<(), Fail> {
+        let wait = self.gallery_wait_now();
+        // The photo service starts only with the archive: with none open,
+        // that is the thing to say (laptop report 0.2.88).
+        let state = lock(&self.immich).state["state"].clone();
+        if wait.is_none() || matches!(state.as_str(), None | Some("off")) {
+            self.need_archive_for_phones()?;
+        }
+        wait.map_or(Ok(()), Err)
     }
 
     /// Phones connect to the photo service, which (with nginx) starts
@@ -3713,7 +3896,9 @@ impl Live {
             "console/tty2" if post => body(req).and_then(|_| show_maintenance_login()),
             "terminal/start" if post && live_terminal::available() => self.terminal_start(req),
             "admin-shell/start" if post => self.admin_shell_start(req),
-            "user-shell/start" if post && live_user_shell::available() => self.user_shell_start(req),
+            "user-shell/start" if post && live_user_shell::available() => {
+                self.user_shell_start(req)
+            }
             "user-shell/stop" if post && live_user_shell::available() => body(req).map(|_| {
                 live_user_shell::stop();
                 Response::json(200, &json!({}))
@@ -3728,8 +3913,12 @@ impl Live {
                 live_terminal::stop();
                 Response::json(200, &json!({}))
             }),
-            "console/activity" if post => body(req)
-                .map(|_| Response::json(200, &json!({"idle_lock_seconds": self.idle_lock().as_secs()}))),
+            "console/activity" if post => body(req).map(|_| {
+                Response::json(
+                    200,
+                    &json!({"idle_lock_seconds": self.idle_lock().as_secs()}),
+                )
+            }),
             // T09: setup finished or left; kept on the stick so a restart
             // does not start setup again.
             "setup/finish" if post => body(req).and_then(|_| {
@@ -3740,9 +3929,11 @@ impl Live {
             "recovery/create" if post => self.need_open().and_then(|()| self.recovery_create(req)),
             "recovery/commit" if post => self.need_open().and_then(|()| self.recovery_commit(req)),
             // `discard` is the Live UI developer's name for it (docs/plans/live-ui-0.2.4.md).
-            "recovery/cancel" | "recovery/discard" if post => body(req).map(|_| self.recovery_cancel()),
+            "recovery/cancel" | "recovery/discard" if post => {
+                body(req).map(|_| self.recovery_cancel())
+            }
             "recovery/check" if post => self.need_open().and_then(|()| self.recovery_check(req)),
-            "archive/encrypt" if post => self.need_open().and_then(|()| self.archive_encrypt(req)),
+            "archive/encrypt" if post => self.archive_encrypt(req),
             "archive/recover" if post => self.need_open().and_then(|()| self.archive_recover(req)),
             "gallery/delete" if post => self
                 .need_open()
@@ -3759,7 +3950,10 @@ impl Live {
             // The recycle bin in Files (demo 0.38): what is in it, and Restore.
             "gallery/trash/list" if get => self.need_open().and_then(|()| {
                 let items = immich::trash_list()?;
-                Ok(Response::json(200, &json!({"items": items, "days": immich::TRASH_DAYS})))
+                Ok(Response::json(
+                    200,
+                    &json!({"items": items, "days": immich::TRASH_DAYS}),
+                ))
             }),
             "gallery/trash/restore" if post => self
                 .need_open()
@@ -3797,7 +3991,9 @@ impl Live {
                 Ok(Response::json(200, &candidates()))
             }),
             "archive/create" if post => self.need_open().and_then(|()| self.archive_create(req)),
-            "archive/create-pool" if post => self.need_open().and_then(|()| self.archive_create_pool(req)),
+            "archive/create-pool" if post => self
+                .need_open()
+                .and_then(|()| self.archive_create_pool(req)),
             "archive/name" if post => self.need_open().and_then(|()| self.archive_name(req)),
             // "Check all files for damage" (demo 0.28 Backup Disk).
             "archive/check" if post => self
@@ -3810,7 +4006,9 @@ impl Live {
                 poolcheck::ask_stop();
                 Response::json(200, &json!({}))
             }),
-            "archive/reopen-pool" if post => self.need_open().and_then(|()| self.archive_reopen_pool(req)),
+            "archive/reopen-pool" if post => self
+                .need_open()
+                .and_then(|()| self.archive_reopen_pool(req)),
             // A secret is only tried before this system has a password;
             // without one it only says which disks belong together.
             "archive/test-old" if post => self
@@ -3837,12 +4035,19 @@ impl Live {
             "clock/sync" if post => body(req).and_then(|_| {
                 clock::sync_now().map_err(|e| {
                     eprintln!("alpd: clock: {e}");
-                    Fail::new("clock.sync", "The time service could not be asked. Please try again.")
+                    Fail::new(
+                        "clock.sync",
+                        "The time service could not be asked. Please try again.",
+                    )
                 })?;
                 Ok(Response::json(202, &json!({"clock": clock_json()})))
             }),
             "clock/base" if post => self.clock_base(req),
             // UX strategy 0.2.89: the way out of a gallery that did not start.
+            "gallery/restart" if post && index::encrypting() => Err(Fail::new(
+                "encrypt.running",
+                "The archive is being encrypted. The photo service starts by itself when that is done.",
+            )),
             "gallery/restart" if post => {
                 // A loader that failed or never finished is restarted with
                 // the unpack unit (it brings the photo service along,
@@ -3850,7 +4055,11 @@ impl Live {
                 // are cleared first so nothing stays "failed".
                 let loader_done = immich::load_now().is_some_and(|l| l.state == "done");
                 systemctl(&["reset-failed", immich::UNIT, immich::IMAGES_UNIT]);
-                let unit = if loader_done { immich::UNIT } else { immich::IMAGES_UNIT };
+                let unit = if loader_done {
+                    immich::UNIT
+                } else {
+                    immich::IMAGES_UNIT
+                };
                 if !systemctl_ok(&["restart", "--no-block", unit]) {
                     eprintln!("alpd: gallery restart: systemctl restart {unit} was refused");
                 }
@@ -3893,9 +4102,9 @@ impl Live {
             "disks/rename" if post => self.need_open().and_then(|()| self.disks_rename(req)),
             "disks/check" if post => self.disks_check(req),
             "disks/prepare" if post => self.need_open().and_then(|()| self.disks_prepare(req)),
-            "disks/format/estimate" if post => {
-                self.need_open().and_then(|()| self.disks_format_estimate(req))
-            }
+            "disks/format/estimate" if post => self
+                .need_open()
+                .and_then(|()| self.disks_format_estimate(req)),
             "disks/format" if post => self.need_open().and_then(|()| self.disks_format(req)),
             // A second disk for the archive (ADR 0058, live_api_disk_add.rs).
             "archive/disk/add" if get => self.need_open().and_then(|()| self.disk_add_look()),
@@ -3907,6 +4116,7 @@ impl Live {
             "archive/disk/add/leave" if post => {
                 self.need_open().and_then(|()| self.disk_add_leave(req))
             }
+            "archive/disk/alone" if post => self.need_open().and_then(|()| self.disk_alone(req)),
             // Installing from the start stick (0.2.8): signed in, or first start
             // before a password (`need_install`); the
             // installer program checks the disks again before writing.
@@ -3933,6 +4143,9 @@ impl Live {
                     Ok(b)
                 })
                 .and_then(|b| {
+                    // Held until the install runs (see `update_start`).
+                    let u = lock(&self.update);
+                    u.free()?;
                     let v = live_install::start(&b)?;
                     // On this system's own storage: carried to the
                     // installed one with the settings (target.rs).
@@ -4058,15 +4271,12 @@ impl Live {
                     live_ml::available(),
                 )
             }),
-            p if p.starts_with("faces/") => self
-                .need_open()
-                .and_then(|()| {
-                    // Turning off and removing a person: the password and
-                    // its back-off, as for deleting photos.
-                    live_faces::Faces::live().handle(&p["faces/".len()..], req, |pw| {
-                        self.check_password(pw)
-                    })
-                }),
+            p if p.starts_with("faces/") => self.need_open().and_then(|()| {
+                // Turning off and removing a person: the password and
+                // its back-off, as for deleting photos.
+                live_faces::Faces::live()
+                    .handle(&p["faces/".len()..], req, |pw| self.check_password(pw))
+            }),
             "pair/v1/request" if post => body(req).and_then(|b| {
                 let (id, code) = lock(&self.pairing).request(&b)?;
                 Ok(Response::json(200, &json!({"id": id, "code": code})))
@@ -4074,39 +4284,32 @@ impl Live {
             "pair/v1/status" if post => body(req).map(|b| {
                 let id = b["id"].as_str().unwrap_or("");
                 let mut v = lock(&self.pairing).status(id);
-                // Pairing does not need the photo service, signing in does:
-                // say how it is, so the app can wait instead of looping on 503.
                 if v["state"] == "approved" {
-                    let st = lock(&self.immich).state["state"].clone();
-                    v["photo_service"] = if st.is_null() { json!("unknown") } else { st };
+                    let pw =
+                        immich::phone_password().filter(|_| immich::family_has_phone_password());
+                    let gallery = lock(&self.immich).state.clone();
+                    approved_extras(&mut v, &gallery, pw.as_ref().map(|p| p.as_str()));
                 }
                 Response::json(200, &v)
             }),
             "pair/open" if post => self.need_open().and_then(|()| body(req)).and_then(|_| {
-                // No QR before the archive is open: the photo service and
-                // its web server start only then, so a phone that scanned
-                // it could never connect (laptop report 0.2.88).
-                self.need_archive_for_phones()?;
-                let addrs = live::addresses(&live::ports());
-                if addrs.is_empty() {
-                    return Err(Fail::new(
-                        "pair.no_network",
-                        "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first.",
-                    ));
-                }
+                self.may_pair()?;
+                let addrs = qr_addresses(&live::addresses(&live::ports()))?;
                 // Never a QR the phone cannot use (0.2.5 field report): nginx
                 // must already send a certificate naming every address in it.
-                immich::certificate_for(&addrs).map_err(|e| {
-                    Fail::new("pair.certificate_not_served", e.message)
-                })?;
+                immich::certificate_for(&addrs)
+                    .map_err(|e| Fail::new("pair.certificate_not_served", e.message))?;
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
                 let uri = lock(&self.pairing).open(&addrs, &phone_name(), now)?;
-                Ok(Response::json(200, &json!({
-                    "uri": uri, "qr_svg": qr::svg(&uri),
-                    "expires_in": pairing::WINDOW.as_secs(),
-                })))
+                Ok(Response::json(
+                    200,
+                    &json!({
+                        "uri": uri, "qr_svg": qr::svg(&uri),
+                        "expires_in": pairing::WINDOW.as_secs(),
+                    }),
+                ))
             }),
             "pair/close" if post => body(req).map(|_| {
                 lock(&self.pairing).close();
@@ -4124,11 +4327,15 @@ impl Live {
                 Ok(Response::json(200, &json!({})))
             }),
             "pair/revoke" if post => self.need_open().and_then(|()| body(req)).and_then(|b| {
-                let serial = field(&b, "serial")?.as_str().unwrap_or_default().to_string();
-                pairing::revoke(&serial, &live::now_rfc3339())?;
+                let serial = field(&b, "serial")?
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let told = pairing::revoke(&serial, &live::now_rfc3339())?;
                 // Its photo-service sign-ins go too (ADR 0033 §17).
                 immich::sign_out_pairing(&serial);
                 lock(&self.immich).at = None;
+                told?;
                 Ok(Response::json(200, &json!({})))
             }),
             "pair/strict" if post => self.need_open().and_then(|()| body(req)).and_then(|b| {
@@ -4227,6 +4434,7 @@ impl Live {
             | "archive/disk/add/check"
             | "archive/disk/add/retry"
             | "archive/disk/add/leave"
+            | "archive/disk/alone"
             | "disks/format/estimate"
             | "disks/format"
             | "install/disks"
@@ -4397,25 +4605,15 @@ impl Live {
         // Asked fresh (not the state's 30 second memory): the slots are
         // made when the password is chosen.
         if !update::supported() {
-            return Err(Fail::new(
-                "update.unsupported",
-                "This stick has no room for a new version. Write the new version to the stick instead.",
-            ));
+            return Err(update::unsupported());
         }
         if Job::running(&lock(&self.archive_job)) {
             return Err(busy());
         }
+        // Asked with the slot held: `install/start` holds it too until its
+        // install runs, so never both.
         let mut u = lock(&self.update);
-        if Job::running(&u.job) {
-            return Err(Fail::new(
-                "update.busy",
-                "An update is already being checked or written.",
-            ));
-        }
-        let job = Job::start(id, "update", message, None);
-        u.job = Some(job.clone());
-        u.error = None;
-        Ok(job)
+        u.claim(live_install::running(), id, message)
     }
 
     fn update_end(&self, r: Result<&str, Fail>) {
@@ -4787,9 +4985,13 @@ impl Live {
     /// `pairing` (ADR 0017): the open window, phones waiting for approval,
     /// paired devices and the mode.
     fn pairing_json(&self) -> Value {
+        let wait = self.may_pair().err().map(|f| fail_json(&f));
         let mut p = lock(&self.pairing);
         let open = index::is_open();
         json!({
+            // Why `pair/open` would refuse now, for the pages that offer
+            // pairing (`null`: the gallery is ready).
+            "wait": wait,
             "window_seconds": p.window_left(),
             "pending": p.pending().iter().map(|r| json!({
                 "id": r.id, "name": r.name, "model": r.model, "os": r.os, "code": r.code,
@@ -4827,7 +5029,7 @@ impl Live {
             .collect();
         let address = live::main_address(&ports);
         let wifi_job = lock(&self.wifi_job).as_ref().map(Job::json);
-        let (immich_state, mut phone) = self.immich_info(address.as_deref());
+        let (immich_state, mut phone) = self.immich_info(phone_addresses(&ports).0.as_deref());
         let mut pairing_v = self.pairing_json();
         link_phones(&mut pairing_v, &mut phone);
         json!({
@@ -4884,6 +5086,8 @@ impl Live {
             "prefs": lock(&self.prefs).json(),
             "home_photos": if index::is_open() { live_wall::state() } else { Value::Null },
             "clock": clock_json(),
+            // What alpd did (the screen warns about the important ones).
+            "events": events::recent_json()["events"],
             "update": self.update_json(),
             "install": live_install::state_json(),
             "display": display::state_json(),
@@ -4950,6 +5154,23 @@ impl Live {
         // Installed system (ADR 0028): the pool's disks not connected now,
         // by the names the user saw in the installer (ALP-STO-001).
         let missing = pool::missing_disks();
+        let degraded = pool::is_degraded();
+        let rec = pool::record();
+        let saving = !degraded && rec.as_ref().is_some_and(|r| missing.len() <= r.can_lose());
+        let disk_error = disk_add::missing_fail(rec.as_ref(), &missing, degraded, repair::noted())
+            .unwrap_or_else(|| {
+                look_only_fail(&missing, pool::look_only()).or_else(|| {
+                    disk_missing_fail(
+                        &missing,
+                        pool::has_broken_disk(),
+                        degraded,
+                        saving,
+                        // With a disk missing it only says where the newest
+                        // photos may be: not when they are on what is left.
+                        repair::state().filter(|_| missing.is_empty() || !repair::left_is_newest()),
+                    )
+                })
+            });
         match archive::status() {
             archive::Status::Open {
                 place,
@@ -4972,9 +5193,7 @@ impl Live {
                 "size_bytes": size_bytes, "free_bytes": free_bytes,
                 "space": index::space_level(size_bytes, free_bytes, self.low_percent),
                 "job": job.as_ref().map(Job::json),
-                "error": disk_add::missing_fail(pool::record().as_ref(), &missing, pool::is_degraded())
-                    .unwrap_or_else(|| disk_missing_fail(&missing, pool::is_degraded(), pool::look_only()))
-                    .as_ref().map(fail_json),
+                "error": disk_error.as_ref().map(fail_json),
                 "missing_disks": missing,
                 "recovery": if self.has_recovery() { "set" } else { "none" },
                 "password_reopen": archive::password_reopen(),
@@ -4988,6 +5207,9 @@ impl Live {
                 // can be added now (`null`: it can).
                 "adding": diskadd::json(pool::record().as_ref()),
                 "add_disk_refused": diskadd::refusal_now(),
+                // The broken disk a new one can replace now (`null`: none).
+                "replaces": diskadd::replaces_now(),
+                "replaces_part": diskadd::replaces_part_now(),
                 // One disk or two, and whether damage can be repaired from
                 // a second copy (`null` without a pool: a folder on a disk).
                 // Nothing to say either while a disk of it is lost: that is
@@ -5099,7 +5321,8 @@ impl Live {
             }
             let since = *c.starting_since.get_or_insert_with(Instant::now);
             // Nobody started it (e.g. alpd restarted): start it, at
-            // most once a minute, never while paused for space.
+            // most once a minute, never while paused for space or while the
+            // archive is being copied (phones would write into the copy).
             if self.require_index
                 && since.elapsed() > Duration::from_secs(20)
                 && c.kicked
@@ -5120,7 +5343,7 @@ impl Live {
         if self.require_index
             && st == immich::State::Ready
             && index::lock_state() == "open"
-            && immich::family_key().is_none()
+            && !immich::family_has_phone_password()
             && !immich_restore::pending()
         {
             self.start_family_worker();
@@ -5806,6 +6029,7 @@ impl Live {
         disks::eject(&disk_id).map_err(|why| match why {
             "not_found" => format_refusal(archive::PrepareRefusal::NotFound),
             "locked" => disk_locked(),
+            "backup" => Fail::new("disk.open", "This disk holds your archive and is in use. Shut down the system before unplugging it."),
             "open" => Fail::new("disk.open", "This disk is open. Close it in Files first, then eject it."),
             _ => Fail::new("disk.eject_failed", "The disk could not be switched off. Wait a moment and try again, or shut down the system before unplugging it."),
         })?;
@@ -6621,15 +6845,7 @@ impl Live {
             self.check_password(pw)?;
         }
         let ports = live::ports();
-        let urls: Vec<String> = addresses_json(&ports)
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v["url"].as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let address = live::main_address(&ports);
+        let (address, urls, unusable) = phone_addresses(&ports);
         let paused = *lock(&self.paused);
         let st = if paused {
             immich::State::Off
@@ -6688,7 +6904,9 @@ impl Live {
             immich::State::Ready => ("ready", None),
         };
         let needs_password = false;
-        let reason = if address.is_none() {
+        let reason = if unusable {
+            Some(UNUSABLE_ADDRESS.to_string())
+        } else if address.is_none() {
             Some(
                 "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first."
                     .to_string(),
@@ -6744,7 +6962,10 @@ impl Live {
     fn power_off(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let scheduled = b.get("scheduled").and_then(Value::as_bool) == Some(true);
-        if scheduled && let Some(why) = reboot_schedule::skip_reason(&self.busy_for_restart()) {
+        if scheduled
+            && let Some(why) = reboot_schedule::skip_reason(&self.busy_for_restart())
+                .or_else(|| self.scheduled_not_due())
+        {
             // Said in the log (owner): the next time of the schedule tries again.
             eprintln!("alpd: scheduled restart skipped: {why}");
             return Err(Fail::new(
@@ -6772,6 +6993,23 @@ impl Live {
             202,
             &json!({"job": self.start_power(restart, open)}),
         ))
+    }
+
+    /// Why the timer fired without a restart being due (ADR 0053), or None:
+    /// then the scheduled time is noted and the restart goes on.
+    fn scheduled_not_due(&self) -> Option<String> {
+        let p = lock(&self.prefs).clone();
+        let Some(s) = &p.reboot else {
+            return Some("no restart is scheduled".into());
+        };
+        reboot_schedule::gate(
+            s,
+            clock::now(),
+            reboot_schedule::uptime_secs(),
+            reboot_schedule::local_in(p.time_zone.as_deref()),
+            &self.prefs_file.with_file_name(reboot_schedule::DONE_FILE),
+        )
+        .err()
     }
 
     /// What would make a scheduled restart wait (ADR 0053).
@@ -6967,6 +7205,16 @@ impl Live {
             }
         });
         drop(auth);
+        // After the ticket, so the next start's clock is not before it. A
+        // failing stick must not keep the computer from turning off.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            clock::remember();
+            let _ = tx.send(());
+        });
+        if rx.recv_timeout(Duration::from_secs(5)).is_err() {
+            eprintln!("alpd: clock: the time was not kept (the stick did not answer)");
+        }
         step(
             self,
             "saving",
@@ -7099,6 +7347,11 @@ fn recovery_expired() -> Fail {
     )
 }
 
+/// Is there an encryption that was cut off after the index was locked?
+fn encrypt_goes_on(step: Option<&str>, plain: bool) -> bool {
+    step.is_some() && !plain
+}
+
 /// The storage seam's answers as API errors.
 fn recovery_fail(e: &str) -> Fail {
     if e == recovery::NOT_OPEN {
@@ -7111,6 +7364,15 @@ fn recovery_fail(e: &str) -> Fail {
         Fail::new(
             "recovery.no_pending",
             "No new recovery code is waiting. Your current code still works.",
+        )
+    } else if e == recovery::OLD_LEFT {
+        Fail::new("recovery.old_left", e)
+    } else if let Some(names) = e.strip_prefix(recovery::DISK_MISSING) {
+        Fail::new(
+            "recovery.disk_missing",
+            format!(
+                "A disk of your archive is not connected or cannot be read: {names}. Connect it, then try again; if it is connected, restart the server first. Nothing was changed, so recovery words you already had still work."
+            ),
         )
     } else if e == recovery::NOT_READY {
         Fail::new(
@@ -7436,7 +7698,8 @@ fn reset_running() -> Fail {
 /// An installed computer (or one not known to run from the stick): its
 /// pool and record would stay, still open with the recovery words, and the
 /// next setup could not finish (no key, no installer seed). The owner's
-/// decision (0.2.89 report, option A): refused, reinstall instead.
+/// decision (0.2.89 report, option A): refused. The installer does not take
+/// a disk that holds ALP-OS either, so nothing is advised instead.
 ///
 /// A pool on the stick needs no flag any more (owner decision 2026-12-21):
 /// without `erase_archive` it is kept ([`keep_refusal`]), with it erased.
@@ -7444,7 +7707,7 @@ fn reset_allowed(on_stick: Option<bool>) -> Result<(), Fail> {
     if on_stick != Some(true) {
         return Err(Fail::new(
             "reset.installed",
-            "Start over is not available on an installed ALPArchive, so nothing was deleted. To start over, reinstall from the USB stick.",
+            "Start over works only while ALP-OS runs from the USB stick. An installed ALP-OS cannot be started over yet. Nothing was deleted.",
         ));
     }
     Ok(())
@@ -7943,47 +8206,98 @@ fn list_names(names: &[String]) -> String {
     }
 }
 
+/// `lost`: the archive was restored without a disk that is lost for good.
+/// When the disk that is left is not connected either, that comes first.
+fn look_only_fail(missing: &[String], lost: bool) -> Option<Fail> {
+    (lost && missing.is_empty()).then(|| {
+        Fail::new(
+            "archive.look_only",
+            "A disk of this archive is lost. You can look at your files and copy them to another disk, but nothing new is saved here. When you have copied everything, choose Start over to set up a new archive.",
+        )
+        .with_code("ALP-STO-001")
+    })
+}
+
 /// The open pool with disks not connected (ALP-STO-001): it is read-only
 /// until they are back (alp_storage::pool::Opened::Degraded). A disk
 /// connected again leaves the pool read-only until the next start
 /// (`degraded`), so the alert stays, saying to restart.
 ///
-/// `lost`: the archive was restored without a disk that is lost for good.
-fn disk_missing_fail(missing: &[String], degraded: bool, lost: bool) -> Option<Fail> {
-    if lost && missing.is_empty() {
+/// A mirror whose disk dropped out while it was open goes on saving
+/// (`saving`), without a second copy; it stays an alert, also with the disk
+/// back, until the copy is repaired (`repair`, ADR 0063).
+///
+/// `broken`: a listed disk is connected, but could not be read when the
+/// archive was opened (ADR 0065).
+fn disk_missing_fail(
+    missing: &[String],
+    broken: bool,
+    degraded: bool,
+    saving: bool,
+    repair: Option<Repair>,
+) -> Option<Fail> {
+    if missing.is_empty() {
+        let (key, text) = match (degraded, repair) {
+            (true, _) => (
+                "archive.disk_missing",
+                "A disk of your archive was missing when the server started, so new photos are not saved. Every disk is connected now: restart the server.",
+            ),
+            (false, None) => return None,
+            (false, Some(Repair::Needed)) => (
+                "archive.disk_repair",
+                "A disk of your archive stopped working for a while and may miss some photos. New photos are still saved, but maybe without a second copy. Restart the server with every disk connected: it then repairs the second copy.",
+            ),
+            (false, Some(Repair::Running)) => (
+                "archive.disk_repair",
+                "The second copy of your photos is being repaired, because a disk of your archive stopped working for a while. This can take hours. You can use everything meanwhile; keep every disk connected.",
+            ),
+            (false, Some(Repair::Failed)) => (
+                "archive.disk_repair",
+                "The second copy of your photos could not be repaired. New photos are still saved, but maybe without a second copy. Restart the server to try again. If this message comes back, a disk may be failing: save the log for help.",
+            ),
+        };
+        return Some(Fail::new(key, text).with_code("ALP-STO-001"));
+    }
+    let newest = if repair.is_some() {
+        // Opened with the disk that had dropped out before.
+        " The newest photos may be on that disk only."
+    } else {
+        ""
+    };
+    if broken && !saving {
+        let (n, cable, end) = if missing.len() == 1 {
+            ("A disk", "this disk's cable", "the disk is")
+        } else {
+            ("Disks", "these disks' cables", "the disks are")
+        };
         return Some(
             Fail::new(
-                "archive.look_only",
-                "A disk of this archive is lost. You can look at your files and copy them to another disk, but nothing new is saved here. When you have copied everything, choose Start over to set up a new archive.",
+                "archive.disk_missing",
+                format!(
+                    "{n} of your archive cannot be read: {}. Your photos can still be viewed from the other disk, but new photos are not saved.{newest} Turn the server off, check {cable}, then start it again. If this message comes back, {end} broken: copy your photos to another place soon.",
+                    list_names(missing)
+                ),
             )
             .with_code("ALP-STO-001"),
         );
-    }
-    if missing.is_empty() {
-        return degraded.then(|| {
-            Fail::new(
-                "archive.disk_missing",
-                "A disk of your archive was missing when the server started, so new photos are not saved. Every disk is connected now: restart the server.",
-            )
-            .with_code("ALP-STO-001")
-        });
     }
     let (n, it) = if missing.len() == 1 {
         ("A disk of your archive is missing", "it")
     } else {
         ("Disks of your archive are missing", "them")
     };
-    Some(
-        Fail::new(
-            "archive.disk_missing",
-            format!(
-                "{n}: {}. Your photos can still be viewed, but new photos are not saved until {it} {} back. Connect {it} again, then restart the server.",
-                list_names(missing),
-                if missing.len() == 1 { "is" } else { "are" },
-            ),
+    let names = list_names(missing);
+    let text = if saving {
+        format!(
+            "{n}: {names}. New photos are still saved, but without a second copy. Connect {it} again, then restart the server: it then repairs the second copy."
         )
-        .with_code("ALP-STO-001"),
-    )
+    } else {
+        format!(
+            "{n}: {names}. Your photos can still be viewed, but new photos are not saved until {it} {} back.{newest} Connect {it} again, then restart the server.",
+            if missing.len() == 1 { "is" } else { "are" },
+        )
+    };
+    Some(Fail::new("archive.disk_missing", text).with_code("ALP-STO-001"))
 }
 
 fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
@@ -8368,6 +8682,18 @@ fn locked_view(v: &mut Value, hide: &[&str]) {
         }
     }
     v["chain"]["chain_id"] = Value::Null;
+    // Only what the lock page's banner shows: no disks, models or sizes.
+    if let Some(events) = v["events"].as_array_mut() {
+        events.retain(|e| {
+            matches!(
+                e["kind"].as_str(),
+                Some("recovery.replace" | "password.change" | "encryption.on" | "admin_shell")
+            )
+        });
+        for e in events {
+            *e = json!({"at": e["at"], "kind": e["kind"], "result": e["result"]});
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -9022,6 +9348,71 @@ mod tests {
         );
     }
 
+    /// Owner's 0.2.95 test: no pairing code while the photo service is
+    /// still starting; the pairing pages say so and ask again.
+    #[test]
+    fn no_pairing_code_before_the_gallery_is_ready() {
+        let l = live("pair-gallery");
+        lock(&l.immich).state = json!({"state": "starting"});
+        let (s, v) = call(&l, "POST", "pair/open", "{}");
+        assert_eq!(
+            (s, v["error"]["key"].as_str()),
+            (409, Some("pair.gallery_starting")),
+            "{v}"
+        );
+        assert_eq!(
+            l.state(true)["pairing"]["wait"]["key"],
+            "pair.gallery_starting"
+        );
+        let key =
+            |paused, gallery: Value, pw| gallery_wait(paused, &gallery, pw, false).map(|f| f.key);
+        let ready = json!({"state": "ready"});
+        assert_eq!(key(false, ready.clone(), true), None);
+        // Up, but the phone password is not made yet.
+        assert_eq!(
+            key(false, ready.clone(), false),
+            Some("pair.gallery_starting")
+        );
+        // The password was refused: said, not "still starting" for good.
+        assert_eq!(
+            gallery_wait(false, &ready, false, true).map(|f| f.key),
+            Some("pair.password_late")
+        );
+        assert!(gallery_wait(false, &ready, true, true).is_none());
+        assert_eq!(key(true, ready, true), Some("space.full"));
+        // The old gallery waits for an answer: not "still starting" for good.
+        let ask = json!({"state": "starting", "restoring": true, "restore_ask": true});
+        assert_eq!(key(false, ask, false), Some("pair.gallery_ask"));
+        for k in [
+            "space.full",
+            "pair.gallery_ask",
+            "pair.gallery_stopped",
+            "pair.password_late",
+        ] {
+            assert_eq!(status_for(k), 409);
+        }
+        for bad in [
+            json!({"state": "failed"}),
+            json!({"state": "starting", "stuck": true}),
+        ] {
+            assert_eq!(key(false, bad, false), Some("pair.gallery_stopped"));
+        }
+    }
+
+    /// The approved phone gets its sign-in over the pinned connection.
+    #[test]
+    fn an_approved_phone_gets_its_sign_in_once_the_password_is_made() {
+        let mut v = json!({"state": "approved"});
+        approved_extras(&mut v, &json!({"state": "ready"}), Some("cake-1234"));
+        assert_eq!(v["sign_in"]["password"], "cake-1234");
+        assert_eq!(v["sign_in"]["email"], immich::FAMILY_EMAIL);
+        assert_eq!(v["photo_service"], "ready");
+        let mut v = json!({"state": "approved"});
+        approved_extras(&mut v, &Value::Null, None);
+        assert!(v.get("sign_in").is_none());
+        assert_eq!(v["photo_service"], "unknown");
+    }
+
     /// The gallery proxy's question: never answered to a browser (it sends
     /// `Sec-Fetch-Site` or `Origin`), only to GET, and without a family
     /// key there is nothing to give (the test machine has none).
@@ -9144,6 +9535,22 @@ mod tests {
             Some("disk_add.none")
         );
         assert_eq!(call(&l, "GET", "archive/disk/add/leave", "").0, 405);
+        // Going on with one disk: the password first, then a disk that is lost.
+        for (pw, why) in [
+            ("no", "password.wrong"),
+            ("right password", "disk_add.folder"),
+        ] {
+            let b = json!({"password": pw, "lost": "u"}).to_string();
+            let said = call(&l, "POST", "archive/disk/alone", &b);
+            assert_eq!(key(&said).1, Some(why));
+        }
+        // Also with the newest photos given up: only a disk that is gone.
+        let b = json!({"password": "right password", "lost": "u", "accept_loss": true});
+        assert_eq!(
+            key(&call(&l, "POST", "archive/disk/alone", &b.to_string())).1,
+            Some("disk_add.disks_changed")
+        );
+        assert_eq!(call(&l, "GET", "archive/disk/alone", "").0, 405);
         assert!(lock(&l.archive_job).is_none(), "no job was started");
         let locked = Live::new(chain::Store::new(
             std::env::temp_dir().join("alpd-add-locked"),
@@ -9636,6 +10043,7 @@ mod tests {
 
     #[test]
     fn the_words_check_goes_before_a_commit_and_comes_back_after_it() {
+        let _events = lock(&RECOVERY_EVENTS);
         let l = Arc::new(Live {
             rec: RecoveryStore {
                 has: || false,
@@ -9677,8 +10085,154 @@ mod tests {
         assert_eq!(*lock(&CHECK_LOG), ["drop", "commit", "write 12"]);
     }
 
+    /// Held by the tests that save recovery words: they share the event log.
+    static RECOVERY_EVENTS: Mutex<()> = Mutex::new(());
+
+    fn replaced_events() -> usize {
+        events::recent_json()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "recovery.replace")
+            .count()
+    }
+
+    /// The first words (setup) raise no warning; replacing them does.
+    #[test]
+    fn only_replacing_the_words_is_a_warning() {
+        static HAS: AtomicU8 = AtomicU8::new(0);
+        let _events = lock(&RECOVERY_EVENTS);
+        let l = Arc::new(Live {
+            rec: RecoveryStore {
+                has: || HAS.load(Ordering::SeqCst) == 1,
+                bind: |_| Ok(()),
+                commit: || {
+                    HAS.store(1, Ordering::SeqCst);
+                    Ok(())
+                },
+                cancel: || {},
+                check_drop: || Ok(()),
+                check_write: |_| Ok(()),
+            },
+            ..Arc::try_unwrap(live("rfirst")).ok().unwrap()
+        });
+        let save = |body: &str| {
+            let (s, c) = call(&l, "POST", "recovery/create", body);
+            assert_eq!(s, 200);
+            let m: serde_json::Map<String, Value> = c["check"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| {
+                    let i = n.as_u64().unwrap() as usize;
+                    (i.to_string(), c["words"][i - 1].clone())
+                })
+                .collect();
+            let answer = json!({"words": m}).to_string();
+            assert_eq!(call(&l, "POST", "recovery/commit", &answer).0, 200);
+        };
+        let before = replaced_events();
+        save(r#"{"password": "right password"}"#);
+        assert_eq!(replaced_events(), before, "first words: no warning");
+        save(r#"{"password": "right password", "replace": true}"#);
+        assert_eq!(replaced_events(), before + 1);
+    }
+
+    /// Signed out, the state carries only what the lock page's banner shows.
+    #[test]
+    fn a_locked_state_hides_the_event_details() {
+        let mut v = json!({"events": [
+            {"at": 1, "kind": "disk.format", "disk": "SanDisk", "size_bytes": 5,
+             "mode": "quick", "fs": "exfat", "result": "done", "code": null},
+            {"at": 2, "kind": "admin_shell", "disk": "", "size_bytes": 0,
+             "mode": null, "fs": null, "result": "started", "code": null}]});
+        locked_view(&mut v, &[]);
+        assert_eq!(
+            v["events"],
+            json!([{"at": 2, "kind": "admin_shell", "result": "started"}])
+        );
+    }
+
+    /// Confirmed, but the old code could not be removed (a disk went away):
+    /// the answer says to keep the new words, nothing calls them thrown
+    /// away afterwards, and asking again finishes it.
+    #[test]
+    fn confirmed_words_are_the_ones_to_keep() {
+        let _events = lock(&RECOVERY_EVENTS);
+        static LEFT: AtomicU8 = AtomicU8::new(1);
+        static CANCELS: AtomicU8 = AtomicU8::new(0);
+        let l = Arc::new(Live {
+            rec: RecoveryStore {
+                has: || true,
+                bind: |_| Ok(()),
+                commit: || match LEFT.load(Ordering::SeqCst) {
+                    0 => Ok(()),
+                    _ => Err(recovery::OLD_LEFT.into()),
+                },
+                cancel: || {
+                    CANCELS.fetch_add(1, Ordering::SeqCst);
+                },
+                check_drop: || Ok(()),
+                check_write: |_| Ok(()),
+            },
+            ..Arc::try_unwrap(live("roldleft")).ok().unwrap()
+        });
+        let new = || {
+            let (s, c) = call(
+                &l,
+                "POST",
+                "recovery/create",
+                r#"{"password": "right password", "replace": true}"#,
+            );
+            assert_eq!(s, 200);
+            let m: serde_json::Map<String, Value> = c["check"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| {
+                    let i = n.as_u64().unwrap() as usize;
+                    (i.to_string(), c["words"][i - 1].clone())
+                })
+                .collect();
+            json!({"words": m}).to_string()
+        };
+        let late = || {
+            if let Some(p) = lock(&l.pending_recovery).as_mut() {
+                p.made = Instant::now()
+                    .checked_sub(RECOVERY_PENDING_FOR + Duration::from_secs(1))
+                    .unwrap();
+            }
+        };
+        let right = new();
+        let (s, e) = call(&l, "POST", "recovery/commit", &right);
+        assert_eq!((s, &e["error"]["key"]), (409, &json!("recovery.old_left")));
+        assert!(
+            e["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("keep the new ones")
+        );
+        // Late, and asked again with the disk back: finished, not expired.
+        late();
+        LEFT.store(0, Ordering::SeqCst);
+        assert_eq!(call(&l, "POST", "recovery/commit", &right).0, 200);
+        // Left alone until its time is over: forgotten without a word.
+        LEFT.store(1, Ordering::SeqCst);
+        let right = new();
+        assert_eq!(call(&l, "POST", "recovery/commit", &right).0, 409);
+        late();
+        l.expire_pending_recovery();
+        assert!(lock(&l.pending_recovery).is_none());
+        assert_eq!(CANCELS.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            key(&call(&l, "POST", "recovery/commit", &right)).1,
+            Some("recovery.no_pending")
+        );
+    }
+
     #[test]
     fn recovery_create_needs_the_password_and_two_steps() {
+        let _events = lock(&RECOVERY_EVENTS);
         let l = Arc::new(Live {
             rec: TEST_STORE,
             ..Arc::try_unwrap(live("rcreate")).ok().unwrap()
@@ -9770,6 +10324,21 @@ mod tests {
                 .any(|e| e["kind"] == "recovery.replace" && e["result"] == "done"),
             "replacing the words is logged"
         );
+        // The state carries it in the shape the screen's test reads.
+        let screen: Value = serde_json::from_str(include_str!(
+            "../../alp-screen/tests/data/state-events.json"
+        ))
+        .unwrap();
+        let (_, st) = call(&l, "GET", "state", "");
+        let mut sent = st["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "recovery.replace")
+            .expect("the state carries the event")
+            .clone();
+        sent["at"] = screen[0]["at"].clone();
+        assert_eq!(sent, screen[0]);
         assert_eq!(
             key(&call(&l, "POST", "recovery/commit", &answer(true))),
             (409, Some("recovery.no_pending"))
@@ -9873,6 +10442,23 @@ mod tests {
         assert_eq!(STORE.load(Ordering::SeqCst), 1);
     }
 
+    /// Encrypting an archive in place is switched off (owner 2026-12-12):
+    /// a new run is refused before anything is asked or changed.
+    #[test]
+    fn encrypt_later_is_refused() {
+        let l = live("encrypt-off");
+        let b = r#"{"password": "alpha-test-password-1"}"#;
+        assert_eq!(
+            key(&call(&l, "POST", "archive/encrypt", b)),
+            (409, Some("encrypt.off"))
+        );
+        assert!(lock(&l.archive_job).is_none(), "no job was started");
+        // Only a run that was cut off goes on.
+        assert!(encrypt_goes_on(Some("archive"), false));
+        assert!(!encrypt_goes_on(Some("index"), true));
+        assert!(!encrypt_goes_on(None, false));
+    }
+
     #[test]
     fn serious_archive_needs_the_password() {
         let l = live("serious");
@@ -9952,6 +10538,33 @@ mod tests {
         let l = live("reset-gone");
         let r = call(&l, "POST", "phone/reset", "{}");
         assert_eq!(key(&r), (410, Some("phone.reset_gone")));
+    }
+
+    #[test]
+    fn phones_are_told_only_addresses_the_certificate_names() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            qr_addresses(&a(&["100.64.0.9", "192.168.1.5"])).unwrap(),
+            a(&["192.168.1.5"])
+        );
+        let why = |v: &[&str]| qr_addresses(&a(v)).unwrap_err().message;
+        assert_eq!(why(&["100.64.0.9"]), UNUSABLE_ADDRESS);
+        assert!(why(&[]).contains("not on your home network"));
+        let port = |wifi, a: &str| live::Port {
+            name: "p".into(),
+            wifi,
+            carrier: true,
+            address: Some(a.into()),
+        };
+        let (a, urls, unusable) =
+            phone_addresses(&[port(false, "100.64.0.9"), port(true, "192.168.1.5")]);
+        assert_eq!(a.as_deref(), Some("192.168.1.5"));
+        assert_eq!((urls.len(), unusable), (1, false));
+        assert_eq!(
+            phone_addresses(&[port(false, "100.64.0.9")]),
+            (None, vec![], true)
+        );
+        assert_eq!(phone_addresses(&[]), (None, vec![], false));
     }
 
     #[test]
@@ -10113,6 +10726,22 @@ mod tests {
     }
 
     #[test]
+    fn a_timer_that_fires_at_the_wrong_time_restarts_nothing() {
+        let l = live("scheduled-not-due");
+        lock(&l.prefs)
+            .apply(&json!({"reboot_schedule":
+                {"every": "once", "time": "03:00", "date": "2000-01-01"}}))
+            .unwrap();
+        let (s, e) = call(&l, "POST", "power/off", r#"{"scheduled": true}"#);
+        assert_eq!(
+            (s, e["error"]["key"].as_str()),
+            (409, Some("power.scheduled_skipped")),
+            "{e}"
+        );
+        assert!(lock(&l.power_job).is_none(), "no shutdown started");
+    }
+
+    #[test]
     fn job_progress_is_live_and_cancel_stops_it() {
         let l = live("job-cancel");
         let (s, e) = call(&l, "POST", "archive/cancel", "{}");
@@ -10233,6 +10862,9 @@ mod tests {
     #[test]
     fn storage_seam_errors_map_to_api_keys() {
         assert_eq!(recovery_fail(recovery::NOT_OPEN).key, "archive.not_open");
+        let gone = recovery_fail(&format!("{}WDC X", recovery::DISK_MISSING));
+        assert_eq!(gone.key, "recovery.disk_missing");
+        assert!(gone.message.contains("WDC X"), "{}", gone.message);
         let old = recovery_fail(recovery::OLD_ARCHIVE);
         assert_eq!(
             (status_for(old.key), old.key, old.message.as_str()),
@@ -10407,14 +11039,15 @@ mod tests {
 
     #[test]
     fn a_missing_pool_disk_is_named() {
-        assert!(disk_missing_fail(&[], false, false).is_none());
-        let back = disk_missing_fail(&[], true, false).unwrap();
+        assert!(disk_missing_fail(&[], false, false, true, None).is_none());
+        let back = disk_missing_fail(&[], false, true, false, None).unwrap();
         assert!(
             back.message.contains("restart the server"),
             "{}",
             back.message
         );
-        let f = disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], true, false).unwrap();
+        let f =
+            disk_missing_fail(&["WDC WD20 X1 (2.0 TB)".into()], false, true, false, None).unwrap();
         assert_eq!(
             (f.key, f.code, f.level()),
             ("archive.disk_missing", Some("ALP-STO-001"), "now")
@@ -10426,7 +11059,7 @@ mod tests {
             f.message
         );
         assert!(f.message.contains("until it is back"), "{}", f.message);
-        let two = disk_missing_fail(&["A".into(), "B".into()], true, false).unwrap();
+        let two = disk_missing_fail(&["A".into(), "B".into()], false, true, false, None).unwrap();
         assert!(
             two.message
                 .starts_with("Disks of your archive are missing: A and B."),
@@ -10437,14 +11070,68 @@ mod tests {
             list_names(&["A".into(), "B".into(), "C".into()]),
             "A, B and C"
         );
+        // Connected, but not readable: named the same way, and "connect it
+        // again" would be no help.
+        let bad = disk_missing_fail(&["A".into(), "B".into()], true, true, false, None).unwrap();
+        assert!(
+            bad.message
+                .starts_with("Disks of your archive cannot be read: ")
+        );
+        assert!(bad.message.contains("the disks are broken"));
+        let bad = disk_missing_fail(&["WDC X".into()], true, true, false, None).unwrap();
+        assert_eq!((bad.key, bad.code), (f.key, f.code));
+        assert!(
+            bad.message
+                .starts_with("A disk of your archive cannot be read: WDC X.")
+                && bad.message.contains("not saved")
+                && !bad.message.contains("Connect it"),
+            "{}",
+            bad.message
+        );
         // It reaches the home screen as an alert.
         let st = json!({"archive": {"error": fail_json(&f)}});
         assert_eq!(alerts(&st, None)[0]["code"], "ALP-STO-001");
-        let f = disk_missing_fail(&[], true, true).unwrap();
+        assert!(look_only_fail(&[], false).is_none());
+        let f = look_only_fail(&[], true).unwrap();
         assert_eq!(f.key, "archive.look_only");
         // The disk that is left is not connected: that comes first.
-        let f = disk_missing_fail(&["A".into()], false, true).unwrap();
-        assert_eq!(f.key, "archive.disk_missing");
+        assert!(look_only_fail(&["A".into()], true).is_none());
+    }
+
+    /// A mirror goes on saving with one disk, so the alert never says that
+    /// photos are not saved, and it stays until the copy is repaired.
+    #[test]
+    fn a_dropped_mirror_disk_is_an_alert_until_repaired() {
+        let gone = ["WDC X".to_string()];
+        let say = |missing: &[String], degraded, saving, repair| {
+            let f = disk_missing_fail(missing, false, degraded, saving, repair).unwrap();
+            assert_eq!(f.code, Some("ALP-STO-001"));
+            f.message
+        };
+        let out = say(&gone, false, true, Some(Repair::Needed));
+        assert!(
+            out.contains("WDC X") && out.contains("still saved"),
+            "{out}"
+        );
+        assert!(!out.contains("not saved"), "{out}");
+        // Also in the seconds before the drop is noted.
+        assert_eq!(say(&gone, false, true, None), out);
+        let back = say(&[], false, true, Some(Repair::Needed));
+        assert!(back.contains("Restart the server"), "{back}");
+        let runs = say(&[], false, true, Some(Repair::Running));
+        assert!(
+            runs.contains("being repaired") && !runs.contains("estart"),
+            "{runs}"
+        );
+        let failed = say(&[], false, true, Some(Repair::Failed));
+        assert!(failed.contains("could not be repaired"), "{failed}");
+        // Started without the disk, or an archive on one disk: not saved.
+        let old = say(&gone, true, false, Some(Repair::Needed));
+        assert!(
+            old.contains("not saved") && old.contains("newest photos"),
+            "{old}"
+        );
+        assert!(say(&gone, false, false, None).contains("not saved"));
     }
 
     #[test]
@@ -10979,13 +11666,14 @@ mod tests {
     #[test]
     fn start_over_runs_only_from_the_stick() {
         // Owner's decision (0.2.89, option A): an installed computer, or one
-        // not known to run from the stick, reinstalls instead.
+        // not known to run from the stick, is refused. Reinstalling is no
+        // advice: the installer refuses a disk that holds ALP-OS.
         assert!(reset_allowed(Some(true)).is_ok());
         for on_stick in [Some(false), None] {
             let f = reset_allowed(on_stick).unwrap_err();
             assert_eq!((f.key, status_for(f.key)), ("reset.installed", 409));
             assert!(
-                f.message.contains("reinstall from the USB stick"),
+                f.message.contains("Nothing was deleted") && !f.message.contains("reinstall"),
                 "{}",
                 f.message
             );
@@ -11072,6 +11760,23 @@ mod tests {
         assert_ne!(keep, reset_binding(true, Some(&plan)));
         assert_eq!(reset_binding(true, Some(&plan)), pool::plan_binding(&plan));
         assert_eq!(reset_binding(true, None), RESET_CONFIRM_ID);
+    }
+
+    #[test]
+    fn an_install_and_an_update_never_run_together() {
+        let l = live("install-or-update");
+        let start =
+            |l: &Arc<Live>| call(l, "POST", "install/start", "{}").1["error"]["key"].clone();
+        lock(&l.update).claim(false, "update.check", "…").unwrap();
+        assert_eq!(start(&l), "update.busy");
+        // The check ended: the install is looked at (this one names no disk).
+        lock(&l.update).job = None;
+        assert_eq!(start(&l), "request.invalid");
+        let e = lock(&l.update)
+            .claim(true, "update.apply", "…")
+            .unwrap_err();
+        assert_eq!(e.key, "install.busy");
+        assert!(lock(&l.update).job.is_none());
     }
 
     #[test]

@@ -40,6 +40,9 @@ struct Reading {
     /// The gallery is being read; so many photos so far on the first time.
     now: Option<u64>,
     looked: Option<Instant>,
+    /// When the last good look began, and the last bad one with why.
+    good: Option<Instant>,
+    bad: Option<(Instant, String)>,
     whole: Option<Instant>,
     /// Our number and the gallery's differed at the last look too.
     differs: bool,
@@ -48,6 +51,8 @@ struct Reading {
 static READING: Mutex<Reading> = Mutex::new(Reading {
     now: None,
     looked: None,
+    good: None,
+    bad: None,
     whole: None,
     differs: false,
 });
@@ -71,25 +76,61 @@ pub fn each(say: &mut dyn FnMut(filelist::File)) {
     filelist::each(&catalog(), &gallery(), say);
 }
 
-/// Bring the gallery's list up to date, beside.
-fn refresh() {
+/// Bring the gallery's list up to date, beside. `again`: however new the
+/// last look is. `false`: the photo service is not there to ask.
+fn refresh(again: bool) -> bool {
     {
         let mut r = reading();
-        if r.now.is_some() || r.looked.is_some_and(|t| t.elapsed() < FRESH) || !immich::ping() {
-            return;
+        if r.now.is_some() || (!again && r.looked.is_some_and(|t| t.elapsed() < FRESH)) {
+            return true;
+        }
+        if !immich::ping() {
+            return false;
         }
         r.now = Some(0);
     }
     std::thread::spawn(|| {
+        let began = Instant::now();
         let res = alp_live::job::caught(read_gallery)
             .unwrap_or_else(|| Err("it stopped because of an error".into()));
         let mut r = reading();
         r.now = None;
         r.looked = Some(Instant::now());
-        if let Err(e) = res {
-            eprintln!("alpd: files: the gallery's list was not read: {e}");
+        match res {
+            Ok(()) => r.good = Some(began),
+            Err(e) => {
+                eprintln!("alpd: files: the gallery's list was not read: {e}");
+                r.bad = Some((began, e));
+            }
         }
     });
+    true
+}
+
+/// Wait until the whole list as of now is here: an export takes nothing
+/// from a part of it. `stop`: asked while waiting.
+fn whole_list(stop: &dyn Fn() -> bool) -> Result<(), String> {
+    let asked = Instant::now();
+    loop {
+        if stop() {
+            return Err("stopped".into());
+        }
+        {
+            let r = reading();
+            if r.good.is_some_and(|t| t >= asked) {
+                return Ok(());
+            }
+            if let Some((_, e)) = r.bad.as_ref().filter(|(t, _)| *t >= asked) {
+                return Err(e.clone());
+            }
+        }
+        // A look that began before the person asked may miss the newest
+        // photos: after it, another one.
+        if !refresh(true) {
+            return Err("the photo service is not running".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// The gallery's list is being read for the first time (long for a large
@@ -119,7 +160,11 @@ fn read_gallery() -> Result<(), String> {
     }
     reading().whole = Some(Instant::now());
     l.read_all(&now, &mut ask, &mut |n| {
-        reading().now = Some(n);
+        // Only for a look of `refresh`: who else reads (`fresh`) never
+        // ends a count, and a count left over stops every later look.
+        if let Some(m) = reading().now.as_mut() {
+            *m = n;
+        }
         index::is_open() && archive::is_open()
     })
 }
@@ -336,7 +381,7 @@ pub fn fresh() -> Result<(), String> {
 pub fn list(b: &Value) -> Result<Response, Fail> {
     let a = ask(b)?;
     let groups = groups(&b["groups"], &filter)?;
-    refresh();
+    refresh(false);
     let p = filelist::page(&a, &mut |say| each(say));
     // The picker shows a small picture of each: which of the archive's own
     // files does the gallery have one of?
@@ -420,16 +465,38 @@ pub fn sum(a: &Ask, each: filelist::Each) -> (u64, u64) {
     (n, bytes)
 }
 
+/// Are phone photos among what may be wanted? Not from these folders and
+/// kinds, so those can be exported also while the gallery does not run.
+fn needs_gallery(w: &Wanted) -> bool {
+    // No account in the gallery: no phone ever backed up to it.
+    if immich::family_key().is_none() {
+        return false;
+    }
+    let Wanted::Found(a) = w else {
+        return true;
+    };
+    let folder = a.path.first().map(String::as_str);
+    let own = [
+        layout::IMPORTED,
+        Kind::Document.folder(),
+        Kind::Other.folder(),
+    ];
+    !folder.is_some_and(|f| own.contains(&f))
+        && !matches!(a.kind, Some(Kind::Document | Kind::Other))
+}
+
 /// `POST files/export/find {path, search, kind, device}` or `{picked}`: what
-/// an export would copy. `chosen`: as the page counts.
+/// an export would copy. `chosen`: as the page counts. `reading`: the list of
+/// phone photos is not whole yet, the numbers are only so far.
 pub fn export_find(b: &Value) -> Result<Response, Fail> {
     let w = Wanted::read(b)?;
-    refresh();
+    refresh(false);
+    let reading = needs_gallery(&w) && !gallery().complete();
     let (files, bytes, chosen) = w.sum();
     if matches!(w, Wanted::Picked(_)) {
         return Ok(Response::json(
             200,
-            &json!({"files": files, "bytes": bytes, "chosen": chosen}),
+            &json!({"files": files, "bytes": bytes, "chosen": chosen, "reading": reading}),
         ));
     }
     let mut devices = std::collections::BTreeSet::new();
@@ -440,7 +507,7 @@ pub fn export_find(b: &Value) -> Result<Response, Fail> {
     });
     Ok(Response::json(
         200,
-        &json!({"files": files, "bytes": bytes, "devices": devices}),
+        &json!({"files": files, "bytes": bytes, "devices": devices, "reading": reading}),
     ))
 }
 
@@ -450,11 +517,22 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
     let media = text(b, "media")?
         .ok_or_else(|| Fail::new("request.json", "\"media\" is missing."))?
         .to_string();
-    let w = Wanted::read(b)?;
-    let (files, bytes, _) = w.sum();
+    let w = std::sync::Arc::new(Wanted::read(b)?);
+    // Counted and copied from the whole list only: the copy waits for it.
+    let all = if needs_gallery(&w) {
+        let w = w.clone();
+        export::All::Later(Box::new(move |stop| {
+            whole_list(stop)?;
+            let (files, bytes, _) = w.sum();
+            Ok((files, bytes))
+        }))
+    } else {
+        let (files, bytes, _) = w.sum();
+        export::All::Known(files, bytes)
+    };
     export::start(
         &media,
-        (files, bytes),
+        all,
         Box::new(move |copy| {
             let mut go_on = true;
             w.each(&mut |f| {

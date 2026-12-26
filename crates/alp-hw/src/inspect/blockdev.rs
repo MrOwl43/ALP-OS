@@ -19,8 +19,9 @@ use crate::{HwError, Result};
 
 /// The disk list could not be read (stream D range, `errors/catalog.toml`).
 pub const CODE_DISK_LIST: &str = "ALP-INST-400";
-/// ESP label of a system disk while the installer writes it; the last
-/// install step sets it back to `esp` (crates/alp-installer exec.rs).
+/// ESP label of a system disk while the installer writes it: partitioning
+/// creates it (image/install-layout/system/10-esp.conf), the last install
+/// step renames it `esp` (crates/alp-installer exec.rs).
 pub const UNFINISHED_LABEL: &str = "alp-installing";
 
 // ------------------------------------------------------------ GPT types
@@ -137,12 +138,11 @@ pub enum Transport {
     Sata,
     Nvme,
     Usb,
-    /// SD card in a built-in reader (or an MMC device that is not known
-    /// to be built in).
+    /// Memory card in the computer's own reader ([`Context::sd_cards`]).
     Mmc,
     /// Built-in eMMC memory, soldered on the board (cheap laptops and mini
-    /// PCs keep Windows there): an internal disk. Told from an SD card by
-    /// its hardware boot areas (`mmcblkNboot0`), which only eMMC has.
+    /// PCs keep Windows there): an internal disk. Also any `mmcblk` disk the
+    /// kernel does not call an SD card (ADR 0064).
     Emmc,
     Virtio,
     Other,
@@ -217,6 +217,7 @@ impl Disk {
         match self.transport {
             Transport::Mmc => "card",
             Transport::Usb => "usb",
+            Transport::Emmc => "ssd",
             _ if self.removable => "usb",
             _ if self.rotational => "hdd",
             _ => "ssd",
@@ -232,8 +233,13 @@ impl Disk {
     }
 
     /// Stays in the computer: not USB, not a memory card, not removable.
+    /// eMMC always does (lsblk before util-linux 2.41 calls it hot-pluggable).
     pub fn is_internal(&self) -> bool {
-        !self.removable && !matches!(self.transport, Transport::Usb | Transport::Mmc)
+        match self.transport {
+            Transport::Emmc => true,
+            Transport::Usb | Transport::Mmc => false,
+            _ => !self.removable,
+        }
     }
 }
 
@@ -353,22 +359,29 @@ fn mounted_tree(v: &Value) -> bool {
 
 /// Kernel names that are not connected disks, even when lsblk calls them
 /// `disk` (zram does), and eMMC hardware boot areas.
-fn not_a_disk(name: &str) -> bool {
+pub(super) fn not_a_disk(name: &str) -> bool {
     ["loop", "zram", "ram", "nbd", "md", "dm-", "sr", "fd"]
         .iter()
         .any(|p| name.starts_with(p))
         || (name.starts_with("mmcblk") && (name.contains("boot") || name.ends_with("rpmb")))
 }
 
-fn transport(tran: &str, name: &str) -> Transport {
+/// lsblk calls eMMC and memory cards both `mmc`: a card is what the kernel
+/// calls one (`sd_cards`), anything else is the computer's own memory.
+fn transport(tran: &str, name: &str, sd_cards: &[String]) -> Transport {
+    if tran == "mmc" || name.starts_with("mmcblk") {
+        return if sd_cards.iter().any(|c| c == name) {
+            Transport::Mmc
+        } else {
+            Transport::Emmc
+        };
+    }
     match tran {
         "sata" | "ata" => Transport::Sata,
         "nvme" => Transport::Nvme,
         "usb" => Transport::Usb,
-        "mmc" => Transport::Mmc,
         "virtio" => Transport::Virtio,
         _ if name.starts_with("nvme") => Transport::Nvme,
-        _ if name.starts_with("mmcblk") => Transport::Mmc,
         _ if name.starts_with("vd") => Transport::Virtio,
         _ => Transport::Other,
     }
@@ -397,9 +410,9 @@ fn partition(v: &Value) -> Partition {
     }
 }
 
-fn disk(v: &Value) -> Disk {
+fn disk(v: &Value, sd_cards: &[String]) -> Disk {
     let name = text(v, "name");
-    let transport = transport(&text(v, "tran").to_ascii_lowercase(), &name);
+    let transport = transport(&text(v, "tran").to_ascii_lowercase(), &name, sd_cards);
     let model = text(v, "model")
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -407,6 +420,7 @@ fn disk(v: &Value) -> Disk {
     let model = match (model.is_empty(), transport) {
         (false, _) => model,
         (true, Transport::Mmc) => "Memory card".into(),
+        (true, Transport::Emmc) => "Built-in memory".into(),
         (true, _) => "Unknown disk".into(),
     };
     Disk {
@@ -434,8 +448,9 @@ fn disk(v: &Value) -> Disk {
 }
 
 /// Every connected disk in `lsblk --json --bytes --tree` output, in lsblk's
-/// order. Refuses (`ALP-INST-400`) output that is not lsblk's JSON.
-pub fn parse_lsblk(json: &str) -> Result<Vec<Disk>> {
+/// order. `sd_cards`: see [`Context::sd_cards`]. Refuses (`ALP-INST-400`)
+/// output that is not lsblk's JSON.
+pub fn parse_lsblk(json: &str, sd_cards: &[String]) -> Result<Vec<Disk>> {
     let fail = |detail: String| HwError {
         code: CODE_DISK_LIST,
         detail,
@@ -445,23 +460,10 @@ pub fn parse_lsblk(json: &str) -> Result<Vec<Disk>> {
         .get("blockdevices")
         .and_then(Value::as_array)
         .ok_or_else(|| fail("lsblk JSON has no blockdevices array".into()))?;
-    let names: Vec<String> = list.iter().map(|d| text(d, "name")).collect();
     Ok(list
         .iter()
         .filter(|d| text(d, "type") == "disk" && !not_a_disk(&text(d, "name")))
-        .map(|v| {
-            let mut d = disk(v);
-            // Review of 967a375: eMMC is inside the computer, so Live never
-            // erases it.
-            if d.transport == Transport::Mmc && names.contains(&format!("{}boot0", d.name)) {
-                d.transport = Transport::Emmc;
-                d.removable = false;
-                if d.model == "Memory card" {
-                    d.model = "Built-in memory".into();
-                }
-            }
-            d
-        })
+        .map(|d| disk(d, sd_cards))
         .collect())
 }
 
@@ -560,16 +562,20 @@ fn partition_systems(p: &Partition, windows_disk: bool, out: &mut Vec<System>) {
 
 /// An install of ALP-OS that stopped before its last step: the ESP still
 /// carries [`UNFINISHED_LABEL`], every partition is one the installer makes,
-/// and nothing is encrypted (a finished system's index and archive are
-/// LUKS; an unfinished one never got that far). The next try may erase it
-/// (strong confirmation), instead of the disk being greyed out for good.
+/// and its index and photo partitions are still blank. The next try may
+/// erase it (strong confirmation), instead of the disk being greyed out for
+/// good. The mark alone proves nothing: a power cut right before the last
+/// step leaves it on a system that works, and its first start then puts an
+/// index and photos there, encrypted or not. A partition udev could not
+/// read has no label either, so it is not "ours" and the disk stays greyed.
 pub fn unfinished_install(d: &Disk) -> bool {
     let ours = |p: &Partition| {
         let l = p.label.as_str();
         (l == UNFINISHED_LABEL && gpt(p) == Some(ESP))
             || (l.starts_with("alp-os_") && in_list(gpt(p), LINUX_SYSTEM))
             || (l == "_empty" && in_list(gpt(p), LINUX_SYSTEM))
-            || matches!(l, "alp-state" | "alp-index" | "alp-data")
+            || l == "alp-state"
+            || (matches!(l, "alp-index" | "alp-data") && p.fstype.is_empty())
             || (l == "ALP-REPORT" && gpt(p) == Some(LINUX_GENERIC))
     };
     d.table == "gpt"
@@ -679,6 +685,9 @@ pub struct Context<'a> {
     /// Kernel name of the disk ALP-OS runs from (from `alp_hw::inspect`),
     /// or `None` when it was not found.
     pub boot_disk: Option<&'a str>,
+    /// Kernel names of the memory cards (from `alp_hw::inspect::sd_cards`);
+    /// lsblk cannot tell them from built-in eMMC.
+    pub sd_cards: &'a [String],
     pub limits: Limits,
     /// 0.3: the one disk with Windows or macOS on the computer's own disk
     /// that the person confirmed in the delete wizard (popup, STOP, LAST
@@ -1028,7 +1037,7 @@ pub fn assess(disks: Vec<Disk>, ctx: &Context) -> Vec<Assessed> {
 
 /// Parse lsblk's JSON and assess every disk.
 pub fn discover(lsblk_json: &str, ctx: &Context) -> Result<Vec<Assessed>> {
-    Ok(assess(parse_lsblk(lsblk_json)?, ctx))
+    Ok(assess(parse_lsblk(lsblk_json, ctx.sd_cards)?, ctx))
 }
 
 /// The program and arguments that list every signature on a whole disk
@@ -1055,7 +1064,7 @@ pub fn discover_probed(
     ctx: &Context,
     probe: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Result<Vec<Assessed>> {
-    let mut disks = parse_lsblk(lsblk_json)?;
+    let mut disks = parse_lsblk(lsblk_json, ctx.sd_cards)?;
     for d in disks.iter_mut().filter(|d| d.looks_empty()) {
         if !probe(&d.name).is_some_and(|j| d.fill_from_wipefs(&j)) {
             d.fstype = UNREAD.into();
@@ -1090,6 +1099,7 @@ mod tests {
         Context {
             delete_os: None,
             boot_disk: boot,
+            sd_cards: &[],
             limits: Limits {
                 system_and_data_bytes: 64 * GB,
                 system_bytes: 32 * GB,
@@ -1273,7 +1283,7 @@ mod tests {
             let j = serde_json::json!({"blockdevices": [{
                 "name": "sdx", "path": "/dev/sdx", "type": "disk", "size": 1_000_000_000_000u64,
                 "tran": tran, "rm": rm, "hotplug": hotplug, "rota": true, "ro": false}]});
-            parse_lsblk(&j.to_string()).unwrap().remove(0)
+            parse_lsblk(&j.to_string(), &[]).unwrap().remove(0)
         };
         assert!(one("sata", false, true).is_internal());
         assert!(one("nvme", false, true).is_internal());
@@ -1284,12 +1294,20 @@ mod tests {
 
     #[test]
     fn sd_cards_are_listed_with_a_role_or_a_reason() {
-        let l = run("sd-card", Some("sdb"));
+        let cards = ["mmcblk0".to_string(), "mmcblk1".to_string()];
+        let mut c = ctx(Some("sdb"));
+        // A card in the reader holds photos only.
+        c.sd_cards = &cards;
+        let l = discover(fixture("sd-card"), &c).unwrap();
+        assert_eq!(l[0].disk.model, "Memory card");
+        assert_eq!(usable(&l, "mmcblk0").0, vec![Role::Data]);
+        c.sd_cards = &cards[1..];
+        let l = discover(fixture("sd-card"), &c).unwrap();
         let names: Vec<_> = l.iter().map(|a| a.disk.name.as_str()).collect();
         // eMMC boot areas are not disks.
         assert_eq!(names, vec!["mmcblk0", "sdb", "sdc", "mmcblk1"]);
-        // mmcblk0 has hardware boot areas: built-in eMMC, inside the
-        // computer (Live never erases it); mmcblk1 has none: a card.
+        // The kernel does not call mmcblk0 a card: built-in eMMC, inside
+        // the computer (Live never erases it).
         let emmc = &l[0].disk;
         assert_eq!(emmc.transport, Transport::Emmc);
         assert_eq!(emmc.model, "Built-in memory");
@@ -1369,6 +1387,36 @@ mod tests {
         assert_eq!((d.kind(), d.long_term()), ("usb", false));
         d.transport = Transport::Mmc;
         assert_eq!(d.kind(), "card");
+        d.transport = Transport::Emmc;
+        d.removable = true; // util-linux before 2.41 says hot-pluggable
+        assert_eq!((d.kind(), d.is_internal()), ("ssd", true));
+    }
+
+    #[test]
+    fn windows_on_built_in_emmc_is_refused_like_on_any_internal_disk() {
+        // The Windows laptop of the fixture, with eMMC instead of NVMe.
+        let json = fixture("windows")
+            .replace("nvme0n1", "mmcblk0")
+            .replace("\"tran\": \"nvme\"", "\"tran\": \"mmc\"");
+        let l = discover(&json, &ctx(Some("sda"))).unwrap();
+        assert_eq!(l[0].disk.transport, Transport::Emmc);
+        assert_eq!(
+            reason_of(&l, "mmcblk0"),
+            Reason::HoldsSystem(System::Windows)
+        );
+        // The same on a memory card: may be erased after the warning.
+        let cards = ["mmcblk0".to_string()];
+        let mut c = ctx(Some("sda"));
+        c.sd_cards = &cards;
+        let l = discover(&json, &c).unwrap();
+        assert_eq!(usable(&l, "mmcblk0").0, vec![Role::Data]);
+        // Blank eMMC takes the system, as every internal disk does.
+        let json = fixture("blank").replace("sda", "mmcblk0");
+        let l = discover(&json, &ctx(Some("sdz"))).unwrap();
+        assert_eq!(usable(&l, "mmcblk0").0[0], Role::SystemAndData);
+        // ALP-OS running from its own eMMC never offers that disk.
+        let l = discover(&json, &ctx(Some("mmcblk0"))).unwrap();
+        assert_eq!(reason_of(&l, "mmcblk0"), Reason::BootStick);
     }
 
     #[test]
@@ -1440,6 +1488,38 @@ mod tests {
         let l = discover(&unfinished, &ctx(Some("sdc"))).unwrap();
         let (_, contents) = usable(&l, "sda");
         assert!(contents.will_erase_files(), "strong confirmation");
+        // The power was cut before the last step only: the system works and
+        // holds an index or photos, without encryption too. The last one
+        // is a partition nothing could be read about.
+        let with = |parts: &[(&str, &str)]| {
+            let mut d = l
+                .iter()
+                .find(|a| a.disk.name == "sda")
+                .unwrap()
+                .disk
+                .clone();
+            let blank = d.partitions.last().unwrap().clone();
+            d.partitions
+                .extend(parts.iter().map(|(label, fstype)| Partition {
+                    label: (*label).into(),
+                    fstype: (*fstype).into(),
+                    ..blank.clone()
+                }));
+            assess(vec![d], &ctx(Some("sdc")))
+        };
+        for parts in [
+            [("alp-index", "btrfs"), ("alp-data", "btrfs")],
+            [("alp-index", ""), ("alp-data", "btrfs")],
+            [("alp-index", "btrfs"), ("alp-data", "")],
+            [("alp-index", ""), ("", "")],
+        ] {
+            assert_eq!(
+                reason_of(&with(&parts), "sda"),
+                Reason::HoldsSystem(System::AlpOs),
+                "{parts:?}"
+            );
+        }
+        usable(&with(&[("alp-index", ""), ("alp-data", "")]), "sda");
         // The mark alone is not enough: something encrypted stays greyed.
         let luks = fixture("alp").replacen(
             "\"partlabel\": \"esp\"",
@@ -1512,7 +1592,7 @@ mod tests {
     #[test]
     fn broken_output_is_refused_with_the_installer_code() {
         for bad in ["", "not json", "{}", "{\"blockdevices\": 3}"] {
-            assert_eq!(parse_lsblk(bad).unwrap_err().code, "ALP-INST-400");
+            assert_eq!(parse_lsblk(bad, &[]).unwrap_err().code, "ALP-INST-400");
         }
     }
 
