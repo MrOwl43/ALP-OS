@@ -444,21 +444,27 @@ pub fn check(
 pub fn finish() -> Result<(), Fail> {
     {
         let g = session();
-        if !g
-            .as_ref()
-            .is_some_and(|s| matches!(s.phase, Phase::Ready | Phase::Done))
-        {
-            return Err(Fail::new(
-                "install.not_ready",
-                "Your archive is not ready yet.",
-            ));
+        match g.as_ref().map(|s| s.phase) {
+            // Already closed: nothing to do, and no helper call during which a
+            // new install could claim the session.
+            Some(Phase::Done) => return Ok(()),
+            Some(Phase::Ready) => {}
+            _ => {
+                return Err(Fail::new(
+                    "install.not_ready",
+                    "Your archive is not ready yet.",
+                ));
+            }
         }
     }
     helper(&["finish"], "", &mut |_| {}).map_err(fail_of)?;
     if let Some(s) = session().as_mut() {
-        s.password = Zeroizing::new(String::new());
-        s.code = None;
-        s.phase = Phase::Done;
+        // Only the session that asked: a new install may have replaced it.
+        if s.phase == Phase::Ready {
+            s.password = Zeroizing::new(String::new());
+            s.code = None;
+            s.phase = Phase::Done;
+        }
     }
     Ok(())
 }
@@ -522,6 +528,13 @@ mod tests {
         set_phase_for_test(Some(Phase::Failed));
         claim_for_install().unwrap();
         assert_eq!(state_json(), Value::Null);
+        // Finishing a closed session does nothing; a failed one is refused.
+        set_phase_for_test(Some(Phase::Done));
+        finish().unwrap();
+        assert_eq!(state_json()["state"], "done");
+        set_phase_for_test(Some(Phase::Failed));
+        assert_eq!(finish().unwrap_err().key, "install.not_ready");
+        set_phase_for_test(None);
     }
 
     #[test]
