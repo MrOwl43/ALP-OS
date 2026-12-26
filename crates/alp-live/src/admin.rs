@@ -46,6 +46,12 @@ pub fn set_password(password: &str) -> Result<(), String> {
     let l = line(&String::from_utf8_lossy(&o.stdout))
         .filter(|_| o.status.success())
         .ok_or("mkpasswd gave no hash")?;
+    // One change at a time: two calls must not write the same temporary file
+    // (one could rename it while the other still writes).
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = WRITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = pwd_file();
     let tmp = format!("{path}.tmp");
     let mut f = fs::OpenOptions::new()
