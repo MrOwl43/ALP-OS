@@ -251,6 +251,22 @@ impl Boot {
     }
 }
 
+impl Boot {
+    /// Writes everything to the boot partition and takes it off, reporting
+    /// a failure. Done before an update is called finished: the drop below
+    /// stays as the clean-up of every other way out.
+    fn finish(&self) -> Result<(), Fail> {
+        let sync = run("sync", &["-f", BOOT]);
+        let off = run("umount", &[BOOT]);
+        sync.and(off).map(drop).map_err(|e| {
+            Fail::new(
+                "update.failed",
+                format!("The update could not be written to the start disk: {e}."),
+            )
+        })
+    }
+}
+
 impl Drop for Boot {
     fn drop(&mut self) {
         let _ = run("sync", &["-f", BOOT]);
@@ -464,6 +480,8 @@ pub fn apply(version: &str, say: &mut dyn FnMut(u8)) -> Result<(), Fail> {
     if !status.success() {
         return Err(sysupdate_failed(tail.join("\n")));
     }
+    // Only now is it written for sure.
+    _boot.finish()?;
     say(100);
     Ok(())
 }
