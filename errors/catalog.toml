@@ -143,8 +143,8 @@ technician = "Boot counting reached zero for the new UKI and systemd-boot starte
 [ALP-BOOT-002]
 severity = "action"
 title = "The USB stick is still connected"
-action = "Remove the ALP-OS USB stick, then restart the server so it starts from its own disk."
-technician = "The root filesystem's partition is on another disk than the ESP in LoaderDevicePartUUID: the install stick and the installed disk carry the same root partition UUIDs, and udev took the stick's. State is taken from the disk that started (alp_hw::inspect). Logs: lsblk -o NAME,PARTUUID; bootctl status."
+action = "Shut down the computer, take out the ALP-OS USB stick, then turn the computer on again."
+technician = "The root filesystem's partition is on another disk than the ESP in LoaderDevicePartUUID: the install stick and the installed disk carry the same root partition UUIDs, and the rule that keeps to the disk that started (61-alp-own-root.rules, ADR 0088) could not tell them apart. State is taken from the disk that started (alp_hw::inspect). Logs: lsblk -o NAME,PARTUUID; bootctl status."
 
 # ----------------------------------------------------------------- UPD
 

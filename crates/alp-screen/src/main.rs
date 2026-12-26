@@ -150,6 +150,7 @@ struct Ui {
     fileman: Rc<fileman::FileManUi>,
     /// Home's "too hot" in the bottom bar.
     home_heat: gtk4::Box,
+    home_stick: StickNote,
     lock_alert: Rc<lockalert::LockAlert>,
     home_alert: Rc<lockalert::LockAlert>,
     reminders: Rc<messages::Reminders>,
@@ -173,6 +174,7 @@ struct LockUi {
     sign_in: gtk4::Button,
     error: style::Note,
     heat: gtk4::Box,
+    stick: StickNote,
     tiles: LockTiles,
     /// The live activity graphs (shown when chosen in Settings > Display).
     activity: gtk4::Widget,
@@ -410,16 +412,16 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     // The bottom bar of every page, with nothing to press here. A wrong
     // password is told in it: a note above the field moved the whole page
     // (ADR 0083).
-    let foot = style::foot_bar(gtk4::Box::default().upcast_ref());
+    let heat = heat_note(texts);
+    let stick = StickNote::new(texts, &std::rc::Rc::default());
+    let foot = note_bar(&heat, &stick, None);
     error.root.add_css_class("in-bar");
     error.root.set_valign(gtk4::Align::Center);
     error
         .label
         .set_natural_wrap_mode(gtk4::NaturalWrapMode::None);
     error.label.set_max_width_chars(60);
-    let heat = heat_note(texts);
     foot.prepend(&error.root);
-    foot.prepend(&heat);
     page.append(&foot);
     page.add_css_class("lock-page");
     let ui = LockUi {
@@ -431,6 +433,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
         sign_in,
         error,
         heat,
+        stick,
         tiles,
         activity: activity.root.clone().upcast(),
     };
@@ -453,6 +456,78 @@ fn heat_note(texts: &Texts) -> gtk4::Box {
     l.set_max_width_chars(70);
     b.append(&l);
     b
+}
+
+/// "The computer started from the start stick" in the middle of the bottom
+/// bar, until the person closes it or the computer starts again (the owner's
+/// decision, ADR 0088). Closed in one bar is closed in all of them.
+#[derive(Clone)]
+struct StickNote {
+    root: gtk4::Box,
+    closed: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl StickNote {
+    fn new(texts: &Texts, closed: &std::rc::Rc<std::cell::Cell<bool>>) -> Self {
+        let root = gtk4::Box::builder()
+            .spacing(style::px(10))
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .css_classes(["heat-note", "stick-note"])
+            .visible(false)
+            .build();
+        root.append(&style::glyph("alp:usb", Tone::Warn, 26));
+        let l = style::text(&texts.t("status.stick.bar"), &[], false);
+        l.set_max_width_chars(54);
+        root.append(&l);
+        let x = gtk4::Button::builder()
+            .child(&style::icon("window-close-symbolic", 20))
+            .css_classes(["flat", "circular"])
+            .valign(gtk4::Align::Center)
+            .tooltip_text(texts.t("common.close"))
+            .build();
+        x.update_property(&[gtk4::accessible::Property::Label(&texts.t("common.close"))]);
+        let (r, c) = (root.downgrade(), closed.clone());
+        x.connect_clicked(move |_| {
+            c.set(true);
+            if let Some(r) = r.upgrade() {
+                r.set_visible(false);
+            }
+        });
+        root.append(&x);
+        Self {
+            root,
+            closed: closed.clone(),
+        }
+    }
+
+    fn words(&self) -> Option<gtk4::Label> {
+        self.root.first_child()?.next_sibling().and_downcast()
+    }
+
+    fn update(&self, w: &serde_json::Value) {
+        self.root
+            .set_visible(!self.closed.get() && w["hardware"]["root_elsewhere"] == true);
+    }
+}
+
+/// A bottom bar with "too hot" at the start, the start stick's message in
+/// the middle and `end`. The messages never push `end` away.
+fn note_bar(heat: &gtk4::Box, stick: &StickNote, end: Option<&gtk4::Widget>) -> gtk4::Box {
+    let row = gtk4::CenterBox::builder().shrink_center_last(false).build();
+    row.set_start_widget(Some(heat));
+    row.set_center_widget(Some(&stick.root));
+    row.set_end_widget(end);
+    if let Some(e) = end {
+        e.set_valign(gtk4::Align::Center);
+    }
+    let bar = style::foot_bar(row.upcast_ref());
+    // As wide as its lines need, or the bar could not centre it; set last,
+    // because a bottom bar asks for one long line.
+    if let Some(l) = stick.words() {
+        l.set_natural_wrap_mode(gtk4::NaturalWrapMode::Word);
+    }
+    bar
 }
 
 /// Draw the orange banners from the message list. The rows are copied
@@ -618,9 +693,9 @@ fn build(app: &adw::Application) {
     status.add_ask(home_alert.widget());
     status.add_ask(&reminders.root);
     home_bars.append(&behind);
-    let home_foot = style::foot_bar(lock_btn.upcast_ref());
     let home_heat = heat_note(&texts);
-    home_foot.prepend(&home_heat);
+    let home_stick = StickNote::new(&texts, &lock.stick.closed);
+    let home_foot = note_bar(&home_heat, &home_stick, Some(lock_btn.upcast_ref()));
     home_bars.append(&home_foot);
     style::settle(&home_bars);
     stack.add_named(&home_bars, Some("home"));
@@ -699,6 +774,7 @@ fn build(app: &adw::Application) {
         syslog,
         fileman,
         home_heat,
+        home_stick,
         lock_alert,
         home_alert,
         reminders,
@@ -1636,6 +1712,9 @@ fn handle(ui: &Ui, m: Msg) {
             for h in [&ui.home_heat, &ui.lock.heat] {
                 h.set_visible(w["system"]["too_hot"] == true);
             }
+            for s in [&ui.home_stick, &ui.lock.stick] {
+                s.update(&w);
+            }
             let s = Screen::from_state(&w);
             *ui.last_bar.borrow_mut() = Some(model::bar::Bar::from_state(&w));
             {
@@ -2425,9 +2504,10 @@ fn no_message_moves_the_tiles(ctx: &dialogs::Ctx, win: &adw::ApplicationWindow, 
     let status = status_window::StatusWin::new(&ctx.texts, &over, &room);
     let alert = lockalert::LockAlert::new(ctx);
     status.add_ask(alert.widget());
-    let foot = style::foot_bar(gtk4::Button::with_label("Lock").upcast_ref());
     let heat = heat_note(&ctx.texts);
-    foot.prepend(&heat);
+    let stick = StickNote::new(&ctx.texts, &std::rc::Rc::default());
+    let lock = gtk4::Button::with_label("Lock");
+    let foot = note_bar(&heat, &stick, Some(lock.upcast_ref()));
     let home = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     home.append(&over);
     home.append(&foot);
@@ -2450,9 +2530,29 @@ fn no_message_moves_the_tiles(ctx: &dialogs::Ctx, win: &adw::ApplicationWindow, 
     status.show_msgs(&list, 0);
     status.sync_asks();
     heat.set_visible(true);
+    let started = |stick: bool| serde_json::json!({"hardware": {"root_elsewhere": stick}});
+    stick.update(&started(true));
     wait();
     let after = (at(tiles.tiles.upcast_ref()), at(foot.upcast_ref()));
     assert_eq!(before, after, "a message moved the tiles or the bottom bar");
+    // The start stick's message: in the middle, and gone once it is closed.
+    heat.set_visible(false);
+    wait();
+    let (x, _, wide) = at(stick.root.upcast_ref()).expect("the message is there");
+    let (from, _, all) = at(foot.upcast_ref()).expect("the bar is there");
+    let off = (x + wide / 2.0) - (from + all / 2.0);
+    assert!(off.abs() < 20.0, "{off} off the middle of the bar");
+    stick.update(&started(false));
+    assert!(!stick.root.is_visible());
+    stick.update(&started(true));
+    let close = stick.root.last_child().and_downcast::<gtk4::Button>();
+    close.expect("a button to close it").emit_clicked();
+    assert!(!stick.root.is_visible());
+    stick.update(&started(true));
+    assert!(!stick.root.is_visible(), "closed, and it came back");
+    wait();
+    let after = (at(tiles.tiles.upcast_ref()), at(foot.upcast_ref()));
+    assert_eq!(before, after, "closing the message moved something");
     both.set_visible_child_name("page");
     wait();
     let before = at(own.upcast_ref());

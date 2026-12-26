@@ -188,6 +188,7 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 /* The bar keeps its height, whatever is told in it (ADR 0083). */
 .footbar .note.in-bar { padding: 6px 12px; }
 .footbar .heat-note label { font-size: 11.5pt; font-weight: 600; }
+.footbar .stick-note button { min-width: 40px; min-height: 40px; padding: 0; color: @a_txt; }
 .footbar .error { color: @a_crt; }
 .footbar .dim-label { color: @a_sub; font-size: 11pt; font-weight: normal; }
 .footbar .dim-label.strong { color: @a_txt; font-weight: 600; }
