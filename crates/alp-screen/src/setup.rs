@@ -170,6 +170,9 @@ pub enum SetupMsg {
     Committed(Result<Value, ApiError>),
     /// Skip (recovery) or finish: the answer only matters when it failed.
     Saved(Result<Value, ApiError>),
+    /// `install/finish` answered: a failure is shown on the loading page,
+    /// where the person waits (audit K083-01).
+    InstallFinished(Result<Value, ApiError>),
     /// Setup v3: `install/start` answered (the job then shows in the state).
     InstallStarted(Result<Value, ApiError>),
     /// Setup v3: `install/prepare` answered.
@@ -2663,7 +2666,9 @@ impl SetupUi {
                 }
                 if *prep == Prep::Ready && !self.finish_sent.get() {
                     self.finish_sent.set(true);
-                    self.call(|c| SetupMsg::Saved(c.post("live/install/finish", &json!({}))));
+                    self.call(|c| {
+                        SetupMsg::InstallFinished(c.post("live/install/finish", &json!({})))
+                    });
                 }
             }
             Prep::Failed(why) => {
@@ -4731,6 +4736,18 @@ impl SetupUi {
                         self.install_back.set(true);
                         self.pool_retry.set_visible(true);
                     }
+                }
+            }
+            SetupMsg::InstallFinished(r) => {
+                if let Err(e) = r {
+                    // Same way out as a failed preparation: say why, and Back.
+                    self.show_loading();
+                    self.ms.at(None);
+                    self.ms.percent(None);
+                    self.pool_line.say("bad", &error_text(t, &e));
+                    style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
+                    self.install_back.set(true);
+                    self.pool_retry.set_visible(true);
                 }
             }
             SetupMsg::Saved(r) => {
