@@ -348,7 +348,12 @@ fn installer_takes(d: &Disk, page: Page, action: &Value) -> bool {
 /// USB disk, the first archive disk or the disk chosen for ALP-OS, and
 /// never one that would need deleting.
 pub fn second_disks(disks: &[Disk], first: &str, system: Option<&str>) -> Vec<Card> {
+    // Inside the computer only: an external hard disk (its kind says "HDD")
+    // is plugged in from outside too (audit K060-01).
     empty_ones(cards_for(disks, Page::FullArchive, system), first)
+        .into_iter()
+        .filter(|c| !c.outside)
+        .collect()
 }
 
 fn empty_ones(cards: Cards, first: &str) -> Vec<Card> {
@@ -1046,8 +1051,13 @@ mod tests {
         let mut usb = d[1].clone();
         usb.name = "sdf".into();
         usb.kind = "usb".into();
+        // An empty external hard disk: its kind is "hdd", but it is on USB.
+        let mut outside = d[1].clone();
+        outside.name = "sdg".into();
+        outside.usb = true;
         d.push(extra);
         d.push(usb);
+        d.push(outside);
         let names = |v: Vec<Card>| v.into_iter().map(|c| c.disk).collect::<Vec<_>>();
         assert_eq!(names(second_disks(&d, "sda", None)), ["sde"]);
         assert_eq!(names(second_disks(&d, "sde", None)), ["sda"]);
