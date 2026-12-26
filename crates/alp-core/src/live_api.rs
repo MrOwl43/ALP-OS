@@ -3374,6 +3374,7 @@ impl Live {
                 if open && !was_open {
                     std::thread::spawn(secret::tidy);
                     importjob::list_cut(None);
+                    wifi::renew_quirks();
                 }
                 was_open = open;
                 if secret::is_mounted() && live_admin_shell::at_a_console() {

@@ -18,7 +18,9 @@ to the full). Adds to ADR 0051 (import).
    system's journal is written once for several), each read back and named, every folder synced once, and only then the lines
    in the catalog and the notes. The order per file is the same as before: contents, name, lists. A power cut loses at most
    the group that was being copied; those files are imported again, none is noted that is not there.
-2. When the person stops, what was copied by then is finished first, except a single very long video.
+2. When the person stops, what was copied by then is finished first, for at most 8 seconds, except a single
+   very long video. When the disk fails after files got their names, the note about their folders stays, so they get on the
+   list at the next try.
 3. `PowerSaveDisable=*` in iwd's settings, also in the file that switches WPA3 off (it stands in place of the image's). A card
    that refuses it says so in the log and works as before (iwd, `netdev_disable_ps_cb`).
 

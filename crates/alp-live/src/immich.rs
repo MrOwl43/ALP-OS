@@ -2541,14 +2541,15 @@ pub fn start_smart_search(all: bool) -> Result<bool, Fail> {
 }
 
 /// How many photos wait for the photo service's smart search (0: it is not
-/// busy). `None` when it does not say (not set up, not answering, or an
+/// busy), and how many jobs before it, which bring it more. `None` when it does not say (not set up, not answering, or an
 /// answer of another shape).
-pub fn smart_search_left() -> Option<u64> {
+pub fn smart_search_left() -> Option<(u64, u64)> {
     let k = kept_admin_key()?;
     let r = call("GET", "/jobs", &api_key_header(&k), None).ok()?;
-    r.json()
-        .filter(|_| r.status == 200)
-        .and_then(|v| queue_left(&v, "smartSearch"))
+    r.json().filter(|_| r.status == 200).and_then(|v| {
+        let before = queue_left(&v, "metadataExtraction")? + queue_left(&v, "thumbnailGeneration")?;
+        Some((queue_left(&v, "smartSearch")?, before))
+    })
 }
 
 /// `GET /jobs`: `{<queue>: {"jobCounts": {"active": n, "waiting": n, ...}}}`

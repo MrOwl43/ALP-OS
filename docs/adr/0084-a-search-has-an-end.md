@@ -46,10 +46,15 @@ stood in the first ten of nearly every right-to-left search (16 of 16 in 0.3.5, 
 1. Searches in that script lose the average of the same 12 searches in that script, and have their own measure
    (`Spec::fits_rtl`), because the models put every photo farther from them.
 2. The photo service tries each photo once. A photo that came while the model server was off, starting or too hot was never
-   found. alpd asks for those left out five minutes after each start and then every hour, when nothing waits
-   (`Ml::ask_for_missed`).
+   found. alpd asks for those left out five minutes after each start and then after an hour, two, four and so on
+   to once a day, when nothing waits (`Ml::ask_for_missed`).
 3. "Job is already running" (400) is no failure any more. Before, turning on failed while the photo service was busy with the
-   first photos, was tried three times more and then stayed off.
-4. The screen says how many photos were looked at.
+   first photos, was tried three times more and then stayed off; a failure is now tried again
+   for good, at the end once a day.
+4. The screen says how many photos were looked at, once all of them are ready to be.
 
 T-GALLERY-01 measures both scripts with both models at each run and fails when they find much less.
+
+Measured there on 2026-12-26 (160 public photos, 16 topics): of the first ten of each right-to-left search 69 % are right with
+the small model (46 % before) and 78 % with the medium one (53 % before); no photo is in more than 3 of the 16 searches. 88 of
+119 and 116 of 151 photos shown are of the topic. Searches from left to right are as before (79 % and 86 %).

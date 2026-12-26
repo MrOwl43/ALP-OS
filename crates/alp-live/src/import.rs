@@ -1510,18 +1510,51 @@ fn put(p: &Places, tmp: &Path, at: &Path) -> std::io::Result<()> {
 }
 
 /// Makes these files or folders safe on the disk, some at a time: a file
-/// system writes its journal once for all that wait together.
-fn sync_each(all: &[&Path]) -> std::io::Result<()> {
+/// system writes its journal once for all that wait together. `false`: not
+/// all of them, for `end` said so.
+fn sync_each(all: &[&Path], end: &(dyn Fn() -> bool + Sync)) -> std::io::Result<bool> {
     std::thread::scope(|s| {
         let part = all.len().div_ceil(SYNCS).max(1);
         let each: Vec<_> = (all.chunks(part))
-            .map(|c| s.spawn(move || c.iter().try_for_each(|p| fs::File::open(p)?.sync_all())))
+            .map(|c| {
+                s.spawn(move || {
+                    for p in c {
+                        if end() {
+                            return Ok(false);
+                        }
+                        fs::File::open(p)?.sync_all()?;
+                    }
+                    Ok(true)
+                })
+            })
             .collect();
-        each.into_iter().try_for_each(|t| {
-            t.join()
-                .unwrap_or_else(|_| Err(std::io::Error::other("a copy was not made safe")))
-        })
+        let mut whole = true;
+        for t in each {
+            whole &= t
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("a copy was not made safe")))?;
+        }
+        Ok(whole)
     })
+}
+
+/// The person stopped some seconds ago: those who wait for the import's end
+/// (turning off, locking the Secret folder) wait 20.
+struct Late<'a> {
+    cancel: &'a AtomicBool,
+    since: std::sync::OnceLock<std::time::Instant>,
+}
+
+impl Late<'_> {
+    fn is(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+            && self
+                .since
+                .get_or_init(std::time::Instant::now)
+                .elapsed()
+                .as_secs()
+                >= 8
+    }
 }
 
 /// A copy that has no name in the archive yet ([`Work::fetch`]).
@@ -1716,11 +1749,30 @@ struct Work<'a> {
     done: List,
     at: At,
     free: &'a dyn Fn() -> u64,
+    /// Bytes copied before the disk is waited for.
+    group: u64,
+    /// Files got their names and are on no list yet.
+    unlisted: bool,
 }
 
 /// Import everything on the list [`scan`] wrote. `free`: bytes free in the
 /// archive now. `day`: a file's own date as a day in the server's time zone.
 pub fn run(
+    p: &Places,
+    source: &Source,
+    meta: &mut dyn Meta,
+    free: &dyn Fn() -> u64,
+    day: &dyn Fn(i64) -> Day,
+    cancel: &AtomicBool,
+    say: &mut dyn FnMut(At),
+) -> Result<At, (Stop, At)> {
+    run_by(GROUP, p, source, meta, free, day, cancel, say)
+}
+
+/// [`run`], waiting for the disk after `group` bytes.
+#[allow(clippy::too_many_arguments)]
+fn run_by(
+    group: u64,
     p: &Places,
     source: &Source,
     meta: &mut dyn Meta,
@@ -1758,6 +1810,8 @@ pub fn run(
         done: List::open(&notes.done()).map_err(start)?,
         at,
         free,
+        group,
+        unlisted: false,
     };
     let res = w.all(&notes, &known, source, meta, day, say);
     let kept = w.keep(&notes);
@@ -1818,6 +1872,10 @@ impl Work<'_> {
     fn keep(&mut self, notes: &Notes) -> std::io::Result<()> {
         self.catalog.keep()?;
         self.done.keep()?;
+        if self.unlisted {
+            // They are looked for where this note says ([`list_cut`]).
+            return Ok(());
+        }
         match fs::remove_file(notes.open()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -1928,7 +1986,7 @@ impl Work<'_> {
                     break;
                 }
             }
-            if waits >= GROUP {
+            if waits >= self.group {
                 self.finish(&mut group, &pair, &wants, &found, &mut numbers)?;
                 waits = 0;
             }
@@ -1958,16 +2016,32 @@ impl Work<'_> {
         let m = src.metadata().map_err(|_| Copy::Unread)?;
         let done = i.done(mark(&mut src, m.len()).map_err(|_| Copy::Unread)?);
         let tmp = self.p.archive.join(STAGING).join(format!("copy{n}"));
+        let got = self.fetch_to(tmp.clone(), (i, pl), (&mut src, &m), done, &mut at, say);
+        if !matches!(got, Ok(Some(_))) {
+            // Half of a very long video would take the room of the next ones.
+            let _ = fs::remove_file(&tmp);
+        }
+        got
+    }
+
+    fn fetch_to<'a>(
+        &mut self,
+        tmp: PathBuf,
+        (i, pl): (&'a Item, &'a layout::Placement),
+        (src, m): (&mut fs::File, &fs::Metadata),
+        done: String,
+        at: &mut At,
+        say: &mut dyn FnMut(At),
+    ) -> Result<Option<Copied<'a>>, Copy> {
         let mut out = fs::File::create(&tmp).map_err(Copy::written)?;
-        let (sha, size) = pass(&mut src, Some(&mut out), self.cancel, &mut |n| {
+        let (sha, size) = pass(src, Some(&mut out), self.cancel, &mut |n| {
             at.bytes += n;
-            say(at);
+            say(*at);
         })?;
         if size != m.len() {
             return Err(Copy::Unread);
         }
         if self.has(&sha, size)? {
-            let _ = fs::remove_file(&tmp);
             self.done.add(&done).map_err(Copy::written)?;
             return Ok(None);
         }
@@ -2019,13 +2093,25 @@ impl Work<'_> {
             Copy::Unread => Stop::Archive("a copy cannot be read".into()),
         };
         let group = std::mem::take(group);
-        // Quick, so it is not left half done when the person stops; one very
-        // long video is.
+        // Quick, so it is not left half done when the person stops, unless the
+        // disk is very slow; one very long video is.
         let on = AtomicBool::new(false);
         let all = group.iter().map(|c| c.size).sum::<u64>();
         let cancel = if all <= 2 * GROUP { &on } else { self.cancel };
-        sync_each(&group.iter().map(|c| c.tmp.as_path()).collect::<Vec<_>>())
-            .map_err(|e| stop(Copy::written(e)))?;
+        let late = Late {
+            cancel: self.cancel,
+            since: std::sync::OnceLock::new(),
+        };
+        let safe = sync_each(
+            &group.iter().map(|c| c.tmp.as_path()).collect::<Vec<_>>(),
+            &|| late.is(),
+        )
+        .map_err(|e| stop(Copy::written(e)))?;
+        if !safe {
+            return Err(Stop::Asked);
+        }
+        // Until the lists have them.
+        self.unlisted = !group.is_empty();
         let mut named: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
         let mut long = false;
         // What the lists get once the names are safe: a power cut leaves no
@@ -2034,6 +2120,10 @@ impl Work<'_> {
         let mut res = Ok(());
         let mut at = self.at;
         for c in &group {
+            if late.is() {
+                res = Err(Stop::Asked);
+                break;
+            }
             let key = pair(&c.pl.folder, c.i);
             let names = wants.get(&key).cloned().unwrap_or_default();
             let number = numbers.get(&key).or(found.get(&c.i.path)).copied();
@@ -2074,8 +2164,9 @@ impl Work<'_> {
             new.push((c, to));
         }
         let folders: Vec<PathBuf> = named.iter().map(|f| self.p.archive.join(f)).collect();
-        sync_each(&folders.iter().map(PathBuf::as_path).collect::<Vec<_>>())
-            .and_then(|()| if long { (self.p.settle)() } else { Ok(()) })
+        let folders: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
+        sync_each(&folders, &|| false)
+            .and_then(|_| if long { (self.p.settle)() } else { Ok(()) })
             .and_then(|()| {
                 new.iter().try_for_each(|(c, to)| {
                     if let Some(to) = to {
@@ -2085,6 +2176,7 @@ impl Work<'_> {
                 })
             })
             .map_err(|e| stop(Copy::written(e)))?;
+        self.unlisted = false;
         self.at = at;
         res
     }
@@ -2117,8 +2209,17 @@ impl Work<'_> {
         let at = folder.join(numbered(&name, number.unwrap_or(1)));
         let mine = self.p.archive.join(&at);
         if fs::symlink_metadata(&mine).is_ok_and(|m| m.is_file() && m.len() == size) {
-            let there = fs::File::open(&mine).map_err(Copy::written);
-            if pass(&mut there?, None, cancel, &mut |_| {})?.0 == *sha {
+            // One that cannot be read is another one.
+            let same = match fs::File::open(&mine).map_err(|_| Copy::Unread) {
+                Ok(mut there) => pass(&mut there, None, cancel, &mut |_| {}),
+                Err(e) => Err(e),
+            };
+            let same = match same {
+                Ok(there) => there.0 == *sha,
+                Err(Copy::Unread) => false,
+                Err(e) => return Err(e),
+            };
+            if same {
                 if nameless(&self.p.archive, &at) {
                     remove_file(&self.p.archive, &at)
                         .and_then(|()| put(self.p, &c.tmp, &at))
@@ -2705,6 +2806,72 @@ mod tests {
         assert_eq!(t.has().len(), 1);
         assert_eq!(t.run(ROOM).unwrap().files, 1);
         assert_eq!(t.has().len(), 2);
+    }
+
+    /// The names are there, and then the disk fails before they are listed.
+    #[test]
+    fn an_error_after_the_names_leaves_no_file_off_the_list() {
+        let mut t = Disk::new("unlisted");
+        let long = format!("{}.jpg", "x".repeat(LONG_NAME));
+        for n in ["IMG_1.jpg", "IMG_2.jpg", &long] {
+            t.put(n, n);
+        }
+        t.scan();
+        // Fails once there is a long name: after the group was named.
+        static AT: Mutex<Option<PathBuf>> = Mutex::new(None);
+        *AT.lock().unwrap() = Some(t.p.archive.join(AUG).join(&long));
+        t.p.settle = || match &*AT.lock().unwrap() {
+            Some(p) if p.exists() => Err(std::io::Error::other("test")),
+            _ => Ok(()),
+        };
+        assert!(matches!(t.run(ROOM), Err((Stop::Archive(_), _))));
+        assert_eq!(t.has().len(), 3);
+        assert_eq!(fs::read_to_string(&t.p.catalog).unwrap_or_default(), "");
+        *AT.lock().unwrap() = None;
+        let at = t.run(ROOM).unwrap();
+        assert_eq!((at.same, at.photos), (3, 0));
+        assert_eq!(t.has().len(), 3);
+        let list = fs::read_to_string(&t.p.catalog).unwrap();
+        assert_eq!(list.lines().filter(|l| !l.is_empty()).count(), 3, "{list}");
+    }
+
+    /// A pair keeps one number when the disk is waited for between its files,
+    /// and the same photo in two groups is kept once.
+    #[test]
+    fn groups_end_anywhere() {
+        let t = Disk::new("groups");
+        t.put("a/IMG_1.jpg", "one");
+        t.put("b/IMG_1.CR2", "raw of two");
+        t.put("b/IMG_1.jpg", "two");
+        t.put("c/IMG_9.jpg", "one");
+        t.scan();
+        let mut last = At::default();
+        let at = run_by(
+            1,
+            &t.p,
+            &Source::Import {
+                from: "CARD".into(),
+                by_cable_camera: false,
+            },
+            &mut Canon,
+            &|| ROOM,
+            &|_| Day::new(2024, 1, 5).unwrap(),
+            &AtomicBool::new(false),
+            &mut |at| {
+                assert!(at.bytes >= last.bytes && at.files >= last.files);
+                last = at;
+            },
+        )
+        .unwrap();
+        assert_eq!((at.photos, at.same, last), (3, 1, at));
+        assert_eq!(
+            t.has(),
+            [
+                format!("{AUG}/IMG_1 (2).CR2"),
+                format!("{AUG}/IMG_1 (2).jpg"),
+                format!("{AUG}/IMG_1.jpg"),
+            ]
+        );
     }
 
     /// `cargo test -p alp-live --release import_speed -- --ignored --nocapture`,

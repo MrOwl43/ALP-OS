@@ -112,8 +112,9 @@ pub trait Sys: Send + Sync {
     fn restart_photos(&self) -> bool;
     /// `false`: a run is going on already, nothing was started.
     fn index(&self, all: bool) -> Result<bool, String>;
-    /// How many photos wait to be looked at; `None`: it does not say.
-    fn left(&self) -> Option<u64>;
+    /// How many photos wait to be looked at, and how many jobs come before
+    /// that; `None`: it does not say.
+    fn left(&self) -> Option<(u64, u64)>;
     fn read(&self, path: &str) -> Option<String>;
     fn write(&self, path: &str, text: &str, mode: u32) -> Result<(), String>;
     fn remove(&self, path: &str);
@@ -176,7 +177,7 @@ impl Sys for Real {
     fn index(&self, all: bool) -> Result<bool, String> {
         immich::start_smart_search(all).map_err(|f| f.message)
     }
-    fn left(&self) -> Option<u64> {
+    fn left(&self) -> Option<(u64, u64)> {
         immich::smart_search_left()
     }
     fn read(&self, path: &str) -> Option<String> {
@@ -205,24 +206,30 @@ pub struct Ml {
     /// the first start the photo service is often still busy (QA 0.3.0 #8).
     retry: Arc<Mutex<(usize, Option<Instant>)>>,
     /// When the tick asks next for the photos that were left out
-    /// ([`Ml::ask_for_missed`]); `None`: now.
-    ask_at: Arc<Mutex<Option<Instant>>>,
+    /// ([`Ml::ask_for_missed`]; `None`: now), and how often it asked since the
+    /// start or a new photo, and how many photos there were then.
+    ask_at: Arc<Mutex<(Option<Instant>, u32, u64)>>,
 }
 
 /// How long until the photos that were left out are asked for again. The
 /// photo service tries each photo once: one that came while the model server
 /// was off, starting or too hot was never found again.
 const MISSED_EVERY: Duration = Duration::from_secs(3600);
+/// It is asked half as often each time while no photo came, down to this: a
+/// photo that never works out does not keep a quiet computer busy.
+const MISSED_LAST: Duration = Duration::from_secs(24 * 3600);
 /// The same after a start, and while the photo service is busy.
 const MISSED_SOON: Duration = Duration::from_secs(300);
 
 /// Waits before the tick turns smart search on again after a failure; the
 /// last one again and again, so that it never stays off by itself.
-pub const RETRY_AFTER: [Duration; 4] = [
+pub const RETRY_AFTER: [Duration; 6] = [
     Duration::from_secs(120),
     Duration::from_secs(300),
     Duration::from_secs(900),
     Duration::from_secs(3600),
+    Duration::from_secs(4 * 3600),
+    Duration::from_secs(24 * 3600),
 ];
 
 static LIVE: LazyLock<Ml> = LazyLock::new(|| Ml::new(Arc::new(Real)));
@@ -235,7 +242,7 @@ impl Ml {
             failed: Arc::new(Mutex::new(None)),
             held: Arc::new(Mutex::new(None)),
             retry: Arc::new(Mutex::new((0, None))),
-            ask_at: Arc::new(Mutex::new(None)),
+            ask_at: Arc::new(Mutex::new((None, 0, 0))),
         }
     }
 
@@ -243,12 +250,20 @@ impl Ml {
     /// photo service has nothing to look at.
     fn ask_for_missed(&self) {
         let mut at = lock(&self.ask_at);
-        if at.is_some_and(|t| Instant::now() < t) {
+        if at.0.is_some_and(|t| Instant::now() < t) {
             return;
         }
         let wait = match self.sys.left() {
-            Some(0) => match self.sys.index(false) {
-                Ok(true) => MISSED_EVERY,
+            // One that does not answer would leave them all out again.
+            Some((0, 0)) if self.sys.ping() => match self.sys.index(false) {
+                Ok(true) => {
+                    let kept = self.sys.photos_kept().unwrap_or(at.2);
+                    if kept != at.2 {
+                        (at.1, at.2) = (0, kept);
+                    }
+                    at.1 += 1;
+                    (MISSED_EVERY * (1 << (at.1 - 1).min(5))).min(MISSED_LAST)
+                }
                 Ok(false) => MISSED_SOON,
                 Err(e) => {
                     eprintln!("alpd: smart search: photos left out were not asked for: {e}");
@@ -257,7 +272,7 @@ impl Ml {
             },
             _ => MISSED_SOON,
         };
-        *at = Instant::now().checked_add(wait);
+        at.0 = Instant::now().checked_add(wait);
     }
 
     /// The tick may try again now: a failure, and its wait is past. Clears the failure when it may.
@@ -391,7 +406,7 @@ impl Ml {
                 Ok(o) => {
                     eprintln!("alpd: smart search: {o:?}");
                     *lock(&retry) = (0, None);
-                    *lock(&ask_at) = Instant::now().checked_add(MISSED_SOON);
+                    *lock(&ask_at) = (Instant::now().checked_add(MISSED_SOON), 0, 0);
                     if let Some(w) = w {
                         w.done();
                     }
@@ -445,8 +460,12 @@ impl Ml {
             Phase::Failed
         } else if !self.sys.ping() {
             Phase::Starting
-        } else if let Some(left) = self.sys.left().filter(|n| *n > 0) {
-            if let Some(kept) = self.sys.photos_kept() {
+        } else if let Some(left) = self.sys.left().filter(|n| n.0 > 0) {
+            // While others are still made ready, "done" would be too many.
+            let (left, before) = left;
+            if before == 0
+                && let Some(kept) = self.sys.photos_kept()
+            {
                 st.total = Some(kept);
                 st.done = Some(kept.saturating_sub(left));
             }
@@ -954,14 +973,14 @@ mod tests {
             if self.index_fails.load(Ordering::SeqCst) {
                 return Err("no".into());
             }
-            if self.left() != Some(0) {
+            if self.left() != Some((0, 0)) {
                 return Ok(false);
             }
             self.did(if all { "index all" } else { "index new" });
             Ok(true)
         }
-        fn left(&self) -> Option<u64> {
-            Some(self.left.load(Ordering::SeqCst))
+        fn left(&self) -> Option<(u64, u64)> {
+            Some((self.left.load(Ordering::SeqCst), 0))
         }
         fn read(&self, p: &str) -> Option<String> {
             lock(&self.files).get(p).cloned()
@@ -1008,12 +1027,12 @@ mod tests {
             assert!(ml.may_retry());
             assert!(lock(&ml.failed).is_none());
         }
-        // Then every hour: it never stays off by itself.
+        // Then every day: it never stays off by itself.
         *lock(&ml.failed) = Some("no".into());
-        lock(&ml.retry).1 = ago(3500);
+        lock(&ml.retry).1 = ago(23 * 3600);
         assert!(!ml.may_retry());
         assert!(lock(&ml.failed).is_some());
-        lock(&ml.retry).1 = ago(3601);
+        lock(&ml.retry).1 = ago(24 * 3600 + 1);
         assert!(ml.may_retry());
     }
 
@@ -1023,19 +1042,33 @@ mod tests {
     fn photos_left_out_are_asked_for_again() {
         let f = Fake::new(true);
         let ml = Ml::new(f.clone());
+        f.start_server();
+        lock(&f.log).clear();
         f.left.store(3, Ordering::SeqCst);
         ml.ask_for_missed();
         assert!(f.log().is_empty());
-        let wait = |ml: &Ml| lock(&ml.ask_at).unwrap() - Instant::now();
+        let wait = |ml: &Ml| lock(&ml.ask_at).0.unwrap() - Instant::now();
         assert!(wait(&ml) <= MISSED_SOON);
         f.left.store(0, Ordering::SeqCst);
         ml.ask_for_missed();
         assert!(f.log().is_empty(), "not before it is time");
-        *lock(&ml.ask_at) = None;
+        lock(&ml.ask_at).0 = None;
         ml.ask_for_missed();
         ml.ask_for_missed();
         assert_eq!(f.log(), ["index new"]);
-        assert!(wait(&ml) > MISSED_SOON);
+        assert!(wait(&ml) > MISSED_SOON && wait(&ml) <= MISSED_EVERY);
+        // Less and less often while nothing changes.
+        for _ in 0..8 {
+            lock(&ml.ask_at).0 = None;
+            ml.ask_for_missed();
+        }
+        assert!(wait(&ml) > MISSED_LAST / 2 && wait(&ml) <= MISSED_LAST);
+        // Not to a model server that does not answer.
+        lock(&f.log).clear();
+        f.server.store(false, Ordering::SeqCst);
+        lock(&ml.ask_at).0 = None;
+        ml.ask_for_missed();
+        assert!(f.log().is_empty());
     }
 
     /// The photo service was busy with the first photos: turning on was a
@@ -1046,6 +1079,9 @@ mod tests {
         f.left.store(1, Ordering::SeqCst);
         assert_eq!(run_on(f.as_ref(), 5, &SMALL, &NoGate), Ok(Outcome::Done));
         assert!(f.has(MODEL_PATH) && f.has(ENABLED_PATH));
+        // Right only while the models' numbers differ in length: the photo
+        // service empties its table for another length, not for another name.
+        assert_ne!(SMALL.dims, MEDIUM.dims);
         let st = Ml::new(f).status(Some(&SMALL));
         assert_eq!(
             (st.phase, st.done, st.total),

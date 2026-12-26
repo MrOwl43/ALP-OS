@@ -343,6 +343,27 @@ fn set_wpa3_off(driver: Option<&str>) -> std::io::Result<()> {
     fs::File::open(IWD_DIR)?.sync_all()
 }
 
+/// A WPA3 switch-off that an earlier version wrote stands in place of the
+/// image's settings without what they say: it is written again. iwd reads it
+/// at its next start.
+pub fn renew_quirks() {
+    if let Some(d) = fs::read_to_string(IWD_QUIRKS)
+        .ok()
+        .and_then(|t| old_quirks(&t))
+        && let Err(e) = set_wpa3_off(Some(&d))
+    {
+        eprintln!("alpd: the Wi-Fi settings were not renewed: {e}");
+    }
+}
+
+/// The driver in a settings file that is not as [`quirks_text`] writes it.
+fn old_quirks(text: &str) -> Option<String> {
+    let d = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("SaeDisable="))?;
+    (plain_driver(d) && text != quirks_text(d)).then(|| d.to_string())
+}
+
 /// Restart iwd (it reads main.conf only at start) and wait up to 15 s for
 /// a station again; then scan so the network is known. Returns the
 /// wireless interface, which iwd may have made again.
@@ -695,6 +716,10 @@ mod tests {
         assert!(!quirks_say_wpa3_off(own));
         assert_eq!(t.lines().filter(|l| !l.starts_with('#')).count(), 3);
         assert!(quirks_say_wpa3_off(&t));
+        assert_eq!(old_quirks(&t), None);
+        let old = "# Written\n[DriverQuirks]\nSaeDisable=brcmfmac\n";
+        assert_eq!(old_quirks(old).as_deref(), Some("brcmfmac"));
+        assert_eq!(old_quirks("[DriverQuirks]\nSaeDisable=*\n"), None);
         assert!(!quirks_say_wpa3_off("[DriverQuirks]\nDefaultInterface=x\n"));
     }
 
