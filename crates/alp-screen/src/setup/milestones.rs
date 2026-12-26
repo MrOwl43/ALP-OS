@@ -15,6 +15,15 @@ struct Row {
     words: gtk4::Label,
 }
 
+/// How wide `l` is in the letters of the step at work.
+fn heavy_width(l: &gtk4::Label) -> i32 {
+    let p = l.create_pango_layout(Some(&l.text()));
+    let mut d = p.context().font_description().unwrap_or_default();
+    d.set_weight(gtk4::pango::Weight::Semibold);
+    p.set_font_description(Some(&d));
+    p.pixel_size().0 + 1
+}
+
 pub struct Milestones {
     pub root: gtk4::Box,
     rows: Vec<Row>,
@@ -24,13 +33,19 @@ pub struct Milestones {
 
 impl Milestones {
     pub fn new(names: &[String]) -> Self {
+        let list = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(10))
+            .halign(gtk4::Align::Center)
+            .css_classes(["milestones"])
+            .build();
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(10))
             .halign(gtk4::Align::Center)
             .width_request(style::px(460))
-            .css_classes(["milestones"])
             .build();
+        root.append(&list);
         let rows = names
             .iter()
             .map(|name| {
@@ -45,9 +60,12 @@ impl Milestones {
                 dot.add_named(&style::icon("object-select-symbolic", 16), Some("done"));
                 line.append(&dot);
                 let words = style::text(name, &[], false);
-                words.set_hexpand(true);
+                // The list stands in the middle by its longest line. The one
+                // at work is heavier: room for that is kept, or every step
+                // would push the list to the side.
+                words.connect_map(|l| l.set_width_request(heavy_width(l)));
                 line.append(&words);
-                root.append(&line);
+                list.append(&line);
                 Row {
                     root: line,
                     dot,
@@ -61,7 +79,7 @@ impl Milestones {
             .margin_top(style::px(8))
             .visible(false)
             .build();
-        let percent = style::text("", &["heading"], false);
+        let percent = style::text("", &["heading"], true);
         percent.set_visible(false);
         root.append(&bar);
         root.append(&percent);

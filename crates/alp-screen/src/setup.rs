@@ -1082,7 +1082,7 @@ impl SetupUi {
                 "Saving your password and your choices. This can take up to 30 seconds; setup goes on by itself.",
             ),
             &["dim-label"],
-            false,
+            true,
         ));
         stack.add_named(
             &page(
@@ -3906,7 +3906,7 @@ impl SetupUi {
     /// "Making your recovery code...", and after 10 s why it can take longer.
     fn say_making(&self) {
         let making = self.texts.t("recovery.making");
-        self.rec_note.say("", &making);
+        self.rec_note.wait(&making);
         let (line, slow) = (
             self.rec_note.label.clone(),
             self.texts.t("recovery.making.slow"),
@@ -4017,8 +4017,7 @@ impl SetupUi {
             );
         }
         self.confirm_go.set_sensitive(false);
-        self.confirm_note
-            .say("", &self.texts.t("recovery.confirming"));
+        self.confirm_note.wait(&self.texts.t("recovery.confirming"));
         let body = json!({ "words": words });
         let path = if self.install_words.get() && !self.standalone.get() {
             "live/install/words/commit"

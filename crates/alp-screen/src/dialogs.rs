@@ -292,7 +292,7 @@ fn ask_password_with(
             }
             busy.set(true);
             go.set_sensitive(false);
-            note.say("", &ctx.t("pw.working"));
+            note.wait(&ctx.t("pw.working"));
             let (ctx2, dialog, entry, go, note, busy, then) = (
                 ctx.clone(),
                 dialog.clone(),
@@ -651,7 +651,7 @@ pub struct DangerHandle {
 impl DangerHandle {
     /// The action started: say so and lock the way back.
     pub fn working(&self) {
-        self.note.say("", &self.working);
+        self.note.wait(&self.working);
         if let Some(c) = self.cancel.upgrade() {
             c.set_sensitive(false);
         }

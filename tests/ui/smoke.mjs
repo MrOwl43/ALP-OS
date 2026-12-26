@@ -401,7 +401,7 @@ for (const q of ["", "&features=recovery_commit,events"]) {
   const p3 = await open("&screen=settings&noclock=1&sync=fail");
   await p3.click(".setcat:has-text('Time & Language')"); await p3.waitForTimeout(250);
   await p3.click(".setrow:has-text('Date and time') button:has-text('Sync now')");
-  await p3.waitForSelector("text=No time server answered", { timeout: 8000 });
+  await p3.waitForSelector("text=The internet did not give the time", { timeout: 8000 });
   await done(p3, "clock-sync-fail");
   // d. The first setup screen opens the same window.
   const p4 = await open("&screen=welcome");

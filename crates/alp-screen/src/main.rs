@@ -150,7 +150,9 @@ struct Ui {
     fileman: Rc<fileman::FileManUi>,
     /// Home's "too hot" in the bottom bar.
     home_heat: gtk4::Box,
-    home_stick: StickNote,
+    home_stick: BarNote,
+    /// Over every page.
+    away: BarNote,
     lock_alert: Rc<lockalert::LockAlert>,
     home_alert: Rc<lockalert::LockAlert>,
     reminders: Rc<messages::Reminders>,
@@ -174,7 +176,7 @@ struct LockUi {
     sign_in: gtk4::Button,
     error: style::Note,
     heat: gtk4::Box,
-    stick: StickNote,
+    stick: BarNote,
     tiles: LockTiles,
     /// The live activity graphs (shown when chosen in Settings > Display).
     activity: gtk4::Widget,
@@ -413,7 +415,7 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     // password is told in it: a note above the field moved the whole page
     // (ADR 0083).
     let heat = heat_note(texts);
-    let stick = StickNote::new(texts, &std::rc::Rc::default());
+    let stick = BarNote::stick(texts, &std::rc::Rc::default());
     let foot = note_bar(&heat, &stick, None);
     error.root.add_css_class("in-bar");
     error.root.set_valign(gtk4::Align::Center);
@@ -458,17 +460,22 @@ fn heat_note(texts: &Texts) -> gtk4::Box {
     b
 }
 
-/// "The computer started from the start stick" in the middle of the bottom
-/// bar, until the person closes it or the computer starts again (the owner's
-/// decision, ADR 0088). Closed in one bar is closed in all of them.
+/// A message in the middle of the bottom bar with an X, until the person
+/// closes it or it is over. Closed in one bar is closed in all of them.
 #[derive(Clone)]
-struct StickNote {
+struct BarNote {
     root: gtk4::Box,
     closed: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
-impl StickNote {
-    fn new(texts: &Texts, closed: &std::rc::Rc<std::cell::Cell<bool>>) -> Self {
+impl BarNote {
+    fn new(
+        texts: &Texts,
+        icon: &str,
+        tone: Tone,
+        words: &str,
+        closed: &std::rc::Rc<std::cell::Cell<bool>>,
+    ) -> Self {
         let root = gtk4::Box::builder()
             .spacing(style::px(10))
             .halign(gtk4::Align::Center)
@@ -476,8 +483,8 @@ impl StickNote {
             .css_classes(["heat-note", "stick-note"])
             .visible(false)
             .build();
-        root.append(&style::glyph("alp:usb", Tone::Warn, 26));
-        let l = style::text(&texts.t("status.stick.bar"), &[], false);
+        root.append(&style::glyph(icon, tone, 26));
+        let l = style::text(&texts.t(words), &[], false);
         l.set_max_width_chars(54);
         root.append(&l);
         let x = gtk4::Button::builder()
@@ -501,19 +508,48 @@ impl StickNote {
         }
     }
 
+    /// "The computer started from the start stick", until the computer starts
+    /// again (the owner's decision, ADR 0088).
+    fn stick(texts: &Texts, closed: &std::rc::Rc<std::cell::Cell<bool>>) -> Self {
+        Self::new(texts, "alp:usb", Tone::Warn, "status.stick.bar", closed)
+    }
+
+    /// "The backup disk is not plugged in", over the bottom bar of every
+    /// screen (the owner's decision, 2026-12-26, ADR 0092).
+    fn disk(texts: &Texts) -> Self {
+        let n = Self::new(
+            texts,
+            "alp:disk",
+            Tone::Bad,
+            "status.disk.bar",
+            &std::rc::Rc::default(),
+        );
+        n.root.add_css_class("over-bar");
+        n.root.set_valign(gtk4::Align::End);
+        n.root.set_margin_bottom(style::px(13));
+        if let Some(l) = n.words() {
+            l.set_natural_wrap_mode(gtk4::NaturalWrapMode::None);
+            l.set_max_width_chars(70);
+        }
+        n
+    }
+
     fn words(&self) -> Option<gtk4::Label> {
         self.root.first_child()?.next_sibling().and_downcast()
     }
 
-    fn update(&self, w: &serde_json::Value) {
-        self.root
-            .set_visible(!self.closed.get() && w["hardware"]["root_elsewhere"] == true);
+    /// `again`: once it is over, the next time is told anew.
+    fn show(&self, on: bool, again: bool) {
+        if again && !on {
+            self.closed.set(false);
+        }
+        self.root.set_visible(on && !self.closed.get());
     }
 }
 
 /// A bottom bar with "too hot" at the start, the start stick's message in
 /// the middle and `end`. The messages never push `end` away.
-fn note_bar(heat: &gtk4::Box, stick: &StickNote, end: Option<&gtk4::Widget>) -> gtk4::Box {
+fn note_bar(heat: &gtk4::Box, stick: &BarNote, end: Option<&gtk4::Widget>) -> gtk4::Box {
     let row = gtk4::CenterBox::builder().shrink_center_last(false).build();
     row.set_start_widget(Some(heat));
     row.set_center_widget(Some(&stick.root));
@@ -694,7 +730,8 @@ fn build(app: &adw::Application) {
     status.add_ask(&reminders.root);
     home_bars.append(&behind);
     let home_heat = heat_note(&texts);
-    let home_stick = StickNote::new(&texts, &lock.stick.closed);
+    let away = BarNote::disk(&texts);
+    let home_stick = BarNote::stick(&texts, &lock.stick.closed);
     let home_foot = note_bar(&home_heat, &home_stick, Some(lock_btn.upcast_ref()));
     home_bars.append(&home_foot);
     style::settle(&home_bars);
@@ -775,6 +812,7 @@ fn build(app: &adw::Application) {
         fileman,
         home_heat,
         home_stick,
+        away,
         lock_alert,
         home_alert,
         reminders,
@@ -1362,6 +1400,19 @@ fn build(app: &adw::Application) {
     over.set_child(Some(&shell));
     ui.set.adv.attach_windows(&over);
     ui.inst.cover_all(&over);
+    over.add_overlay(&ui.away.root);
+    // A wrong password is told in the lock page's bar, and comes first.
+    let seen = |on: bool| {
+        let away = ui.away.root.downgrade();
+        move |_: &gtk4::Box| {
+            if let Some(a) = away.upgrade() {
+                a.set_opacity(if on { 1.0 } else { 0.0 });
+                a.set_can_target(on);
+            }
+        }
+    };
+    ui.lock.error.root.connect_map(seen(false));
+    ui.lock.error.root.connect_unmap(seen(true));
     // Ctrl+Alt+R (demo 0.36): over everything else.
     {
         let c = ctx.clone();
@@ -1713,8 +1764,9 @@ fn handle(ui: &Ui, m: Msg) {
                 h.set_visible(w["system"]["too_hot"] == true);
             }
             for s in [&ui.home_stick, &ui.lock.stick] {
-                s.update(&w);
+                s.show(w["hardware"]["root_elsewhere"] == true, false);
             }
+            ui.away.show(model::disk_away(&w), true);
             let s = Screen::from_state(&w);
             *ui.last_bar.borrow_mut() = Some(model::bar::Bar::from_state(&w));
             {
@@ -2505,7 +2557,7 @@ fn no_message_moves_the_tiles(ctx: &dialogs::Ctx, win: &adw::ApplicationWindow, 
     let alert = lockalert::LockAlert::new(ctx);
     status.add_ask(alert.widget());
     let heat = heat_note(&ctx.texts);
-    let stick = StickNote::new(&ctx.texts, &std::rc::Rc::default());
+    let stick = BarNote::stick(&ctx.texts, &std::rc::Rc::default());
     let lock = gtk4::Button::with_label("Lock");
     let foot = note_bar(&heat, &stick, Some(lock.upcast_ref()));
     let home = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -2530,8 +2582,7 @@ fn no_message_moves_the_tiles(ctx: &dialogs::Ctx, win: &adw::ApplicationWindow, 
     status.show_msgs(&list, 0);
     status.sync_asks();
     heat.set_visible(true);
-    let started = |stick: bool| serde_json::json!({"hardware": {"root_elsewhere": stick}});
-    stick.update(&started(true));
+    stick.show(true, false);
     wait();
     let after = (at(tiles.tiles.upcast_ref()), at(foot.upcast_ref()));
     assert_eq!(before, after, "a message moved the tiles or the bottom bar");
@@ -2542,17 +2593,29 @@ fn no_message_moves_the_tiles(ctx: &dialogs::Ctx, win: &adw::ApplicationWindow, 
     let (from, _, all) = at(foot.upcast_ref()).expect("the bar is there");
     let off = (x + wide / 2.0) - (from + all / 2.0);
     assert!(off.abs() < 20.0, "{off} off the middle of the bar");
-    stick.update(&started(false));
+    stick.show(false, false);
     assert!(!stick.root.is_visible());
-    stick.update(&started(true));
+    stick.show(true, false);
     let close = stick.root.last_child().and_downcast::<gtk4::Button>();
     close.expect("a button to close it").emit_clicked();
     assert!(!stick.root.is_visible());
-    stick.update(&started(true));
+    stick.show(true, false);
     assert!(!stick.root.is_visible(), "closed, and it came back");
     wait();
     let after = (at(tiles.tiles.upcast_ref()), at(foot.upcast_ref()));
     assert_eq!(before, after, "closing the message moved something");
+    // The unplugged disk: closed until it was back and went away again.
+    let away = BarNote::disk(&ctx.texts);
+    away.show(true, true);
+    assert!(away.root.get_visible());
+    let close = away.root.last_child().and_downcast::<gtk4::Button>();
+    close.expect("a button to close it").emit_clicked();
+    away.show(true, true);
+    assert!(!away.root.get_visible(), "closed, and it came back");
+    away.show(false, true);
+    away.show(true, true);
+    assert!(away.root.get_visible(), "unplugged again, and not told");
+    waits_stay_in_the_middle(&both, wait);
     both.set_visible_child_name("page");
     wait();
     let before = at(own.upcast_ref());
@@ -2560,6 +2623,53 @@ fn no_message_moves_the_tiles(ctx: &dialogs::Ctx, win: &adw::ApplicationWindow, 
     wait();
     assert!(note.root.is_mapped());
     assert_eq!(before, at(own.upcast_ref()), "a message moved the page");
+}
+
+/// What waits stands in the middle, and a page that grows past the window
+/// (its scroll bar comes) does not push it aside (the owner, 2026-12-26).
+#[cfg(test)]
+fn waits_stay_in_the_middle(both: &gtk4::Stack, wait: &dyn Fn()) {
+    // The bar's place is said in the style sheet.
+    style::install(&style::Theme::DEFAULT);
+    both.root().inspect(|r| r.add_css_class("alp"));
+    let at = |w: &gtk4::Widget| w.compute_bounds(both).map(|r| (r.x(), r.y(), r.width()));
+    let title = style::text("One moment, please", &["title-1"], true);
+    let note = style::Note::new("", "");
+    let list = gtk4::Box::builder()
+        .height_request(3000)
+        .visible(false)
+        .build();
+    let steps = setup::milestones::Milestones::new(&["Opening".into(), "A longer step".into()]);
+    let page = style::scroll(&style::panel(
+        &[
+            title.upcast_ref(),
+            note.root.upcast_ref(),
+            steps.root.upcast_ref(),
+            list.upcast_ref(),
+        ],
+        8000,
+    ));
+    both.add_named(&page, Some("waits"));
+    both.set_visible_child_name("waits");
+    note.wait("Looking for networks...");
+    wait();
+    let middle = |w: &gtk4::Widget| at(w).map_or(0.0, |(x, _, wide)| x + wide / 2.0);
+    let (icon, words) = (note.root.first_child(), note.root.last_child());
+    let (icon, words) = (icon.expect("an icon"), words.expect("words"));
+    let (from, (x, _, wide)) = (at(&icon).expect("there").0, at(&words).expect("there"));
+    let half = middle(both.upcast_ref());
+    assert!(((from + x + wide) / 2.0 - half).abs() < 4.0, "a wait aside");
+    let list_of = steps.root.first_child().expect("the steps");
+    let all = [title.upcast_ref::<gtk4::Widget>(), &list_of];
+    let before = all.map(middle);
+    assert!(before.iter().all(|m| (m - half).abs() < 2.0), "{before:?}");
+    steps.at(Some(1));
+    list.set_visible(true);
+    wait();
+    assert_eq!(before, all.map(middle), "the scroll bar pushed the middle");
+    note.set("said");
+    wait();
+    assert!(at(&icon).expect("there").0 < 100.0, "a message is no wait");
 }
 
 fn home_layout(tiles: &home3::Home3) -> (gtk4::ScrolledWindow, adw::Clamp) {

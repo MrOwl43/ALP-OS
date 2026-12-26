@@ -317,7 +317,7 @@ impl NetworkUi {
                     if let Some(pw) = pw {
                         body["password"] = json!(pw.as_str());
                     }
-                    note.say("", &u.ctx.t("net.ip.working"));
+                    note.wait(&u.ctx.t("net.ip.working"));
                     let (u2, d, note, fields, go) = (
                         u.clone(),
                         d.clone(),

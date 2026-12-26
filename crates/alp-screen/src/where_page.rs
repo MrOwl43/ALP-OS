@@ -911,7 +911,7 @@ impl WhereUi {
     fn make_on(&self, partuuid: String) {
         self.busy.set(true);
         self.create.set_sensitive(false);
-        self.note.say("", &self.texts.t("progress.step.preparing"));
+        self.note.wait(&self.texts.t("progress.step.preparing"));
         let mut body = json!({"partuuid": partuuid});
         let pw = if self.locked.get() {
             // Cloned, not taken: the recovery step uses it too, so it

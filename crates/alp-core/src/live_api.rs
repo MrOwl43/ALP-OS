@@ -3265,10 +3265,20 @@ impl Live {
         }
         let me = Arc::clone(self);
         std::thread::spawn(move || {
+            let mut away = 0u32;
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 // A mirror's disk that dropped out while the archive is open.
                 repair::look();
+                // Every disk is unplugged: a phone must not be told that a
+                // photo is saved. At the second look, so a disk that only
+                // resets does not stop anything; the archive starts the photo
+                // service when it opens again.
+                away = if pool::all_gone() { away + 1 } else { 0 };
+                if away >= 2 && !me.archive_busy() && !immich::unit_inactive() {
+                    eprintln!("alpd: the archive's disk is unplugged; stopping the photo service");
+                    systemctl(&["stop", immich::UNIT]);
+                }
                 // The cheap facts first: systemd and the disk list are asked
                 // only while the archive is set up, unlocked and closed.
                 let (index_open, set_up, open) = (
@@ -5529,7 +5539,18 @@ impl Live {
                     )
                 })
             });
-        match archive::status() {
+        let status = archive::status();
+        let folder_gone =
+            rec.is_none() && archive::folder_gone(&status, archive::partitions().len());
+        let disk_error = if folder_gone || pool::all_gone() {
+            // Only a one-disk archive that ALP-OS prepared is opened again
+            // by itself (`pool::plugged_anew`).
+            let by_itself = rec.as_ref().is_some_and(|r| r.members.len() == 1);
+            Some(disk_away_fail(&missing, by_itself))
+        } else {
+            disk_error
+        };
+        match status {
             archive::Status::Open {
                 place,
                 size_bytes,
@@ -7852,7 +7873,7 @@ fn recovery_fail(e: &str) -> Fail {
         Fail::new(
             "recovery.disk_missing",
             format!(
-                "A disk of your archive is not connected or cannot be read: {names}. Connect it, then try again; if it is connected, restart the server first. Nothing was changed, so recovery words you already had still work."
+                "A disk of your archive is not connected or cannot be read: {names}. Connect it, then try again; if it is connected, restart the computer first. Nothing was changed, so recovery words you already had still work."
             ),
         )
     } else if e == recovery::NOT_READY {
@@ -8637,7 +8658,7 @@ enum Opening {
 /// `alp-live-archive.service`).
 const OPENING_LIMIT_SECS: u64 = 180;
 
-const OPEN_TOO_LONG: &str = "The archive did not open within 3 minutes, so ALPArchive stopped trying. A disk may be failing or very slow. Restart the server; if this happens again, check the disks.";
+const OPEN_TOO_LONG: &str = "The archive did not open within 3 minutes, so ALPArchive stopped trying. A disk may be failing or very slow. Restart the computer; if this happens again, check the disks.";
 
 /// Tries after an opening that took too long.
 #[derive(Default)]
@@ -8762,6 +8783,41 @@ fn look_only_fail(missing: &[String], lost: bool) -> Option<Fail> {
     })
 }
 
+/// The archive is open, but every disk of it was unplugged. What was read a
+/// moment ago may still open from memory, so the words do not wait for a
+/// file that fails.
+fn disk_away_fail(names: &[String], by_itself: bool) -> Fail {
+    let (what, it) = match names {
+        [] => (
+            "The disk of your archive is not connected.".to_string(),
+            "it",
+        ),
+        [one] => (
+            format!("The disk of your archive is not connected: {one}."),
+            "it",
+        ),
+        all => (
+            format!(
+                "The disks of your archive are not connected: {}.",
+                list_names(all)
+            ),
+            "them",
+        ),
+    };
+    let then = if by_itself {
+        "again: the archive then opens by itself."
+    } else {
+        "again, then restart the computer."
+    };
+    Fail::new(
+        "archive.disk_away",
+        format!(
+            "{what} Your photos cannot be opened and new photos are not saved. Connect {it} {then}"
+        ),
+    )
+    .with_code("ALP-STO-001")
+}
+
 /// The open pool with disks not connected (ALP-STO-001): it is read-only
 /// until they are back (alp_storage::pool::Opened::Degraded). A disk
 /// connected again leaves the pool read-only until the next start
@@ -8784,12 +8840,12 @@ fn disk_missing_fail(
         let (key, text) = match (degraded, repair) {
             (true, _) => (
                 "archive.disk_missing",
-                "A disk of your archive was missing when the server started, so new photos are not saved. Every disk is connected now: restart the server.",
+                "A disk of your archive was missing when the computer started, so new photos are not saved. Every disk is connected now: restart the computer.",
             ),
             (false, None) => return None,
             (false, Some(Repair::Needed)) => (
                 "archive.disk_repair",
-                "A disk of your archive stopped working for a while and may miss some photos. New photos are still saved, but maybe without a second copy. Restart the server with every disk connected: it then repairs the second copy.",
+                "A disk of your archive stopped working for a while and may miss some photos. New photos are still saved, but maybe without a second copy. Restart the computer with every disk connected: it then repairs the second copy.",
             ),
             (false, Some(Repair::Running)) => (
                 "archive.disk_repair",
@@ -8797,7 +8853,7 @@ fn disk_missing_fail(
             ),
             (false, Some(Repair::Failed)) => (
                 "archive.disk_repair",
-                "The second copy of your photos could not be repaired. New photos are still saved, but maybe without a second copy. Restart the server to try again. If this message comes back, a disk may be failing: save the log for help.",
+                "The second copy of your photos could not be repaired. New photos are still saved, but maybe without a second copy. Restart the computer to try again. If this message comes back, a disk may be failing: save the log for help.",
             ),
         };
         return Some(Fail::new(key, text).with_code("ALP-STO-001"));
@@ -8818,7 +8874,7 @@ fn disk_missing_fail(
             Fail::new(
                 "archive.disk_missing",
                 format!(
-                    "{n} of your archive cannot be read: {}. Your photos can still be viewed from the other disk, but new photos are not saved.{newest} Turn the server off, check {cable}, then start it again. If this message comes back, {end} broken: copy your photos to another place soon.",
+                    "{n} of your archive cannot be read: {}. Your photos can still be viewed from the other disk, but new photos are not saved.{newest} Turn the computer off, check {cable}, then start it again. If this message comes back, {end} broken: copy your photos to another place soon.",
                     list_names(missing)
                 ),
             )
@@ -8833,11 +8889,11 @@ fn disk_missing_fail(
     let names = list_names(missing);
     let text = if saving {
         format!(
-            "{n}: {names}. New photos are still saved, but without a second copy. Connect {it} again, then restart the server: it then repairs the second copy."
+            "{n}: {names}. New photos are still saved, but without a second copy. Connect {it} again, then restart the computer: it then repairs the second copy."
         )
     } else {
         format!(
-            "{n}: {names}. Your photos can still be viewed, but new photos are not saved until {it} {} back.{newest} Connect {it} again, then restart the server.",
+            "{n}: {names}. Your photos can still be viewed, but new photos are not saved until {it} {} back.{newest} Connect {it} again, then restart the computer.",
             if missing.len() == 1 { "is" } else { "are" },
         )
     };
@@ -11807,11 +11863,35 @@ mod tests {
     }
 
     #[test]
+    fn an_unplugged_archive_says_what_to_do() {
+        let one = disk_away_fail(&["WDC X".into()], true);
+        assert_eq!(
+            (one.key, one.code, one.level()),
+            ("archive.disk_away", Some("ALP-STO-001"), "now")
+        );
+        assert_eq!(
+            one.message,
+            "The disk of your archive is not connected: WDC X. Your photos cannot be opened and new photos are not saved. Connect it again: the archive then opens by itself."
+        );
+        let two = disk_away_fail(&["A".into(), "B".into()], false).message;
+        assert!(two.contains("are not connected: A and B."), "{two}");
+        assert!(
+            two.ends_with("Connect them again, then restart the computer."),
+            "{two}"
+        );
+        let folder = disk_away_fail(&[], false).message;
+        assert!(
+            folder.starts_with("The disk of your archive is not connected. "),
+            "{folder}"
+        );
+    }
+
+    #[test]
     fn a_missing_pool_disk_is_named() {
         assert!(disk_missing_fail(&[], false, false, true, None).is_none());
         let back = disk_missing_fail(&[], false, true, false, None).unwrap();
         assert!(
-            back.message.contains("restart the server"),
+            back.message.contains("restart the computer"),
             "{}",
             back.message
         );
@@ -11886,7 +11966,7 @@ mod tests {
         // Also in the seconds before the drop is noted.
         assert_eq!(say(&gone, false, true, None), out);
         let back = say(&[], false, true, Some(Repair::Needed));
-        assert!(back.contains("Restart the server"), "{back}");
+        assert!(back.contains("Restart the computer"), "{back}");
         let runs = say(&[], false, true, Some(Repair::Running));
         assert!(
             runs.contains("being repaired") && !runs.contains("estart"),

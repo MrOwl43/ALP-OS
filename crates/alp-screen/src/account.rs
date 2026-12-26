@@ -718,7 +718,7 @@ impl AccountUi {
             );
             let pass = Zeroizing::new(pp.text().to_string());
             go2.set_sensitive(false);
-            note.say("", &ctx2.t("rcheck.working"));
+            note.wait(&ctx2.t("rcheck.working"));
             let body = if strong && !pass.is_empty() {
                 json!({"recovery_key": joined.as_str(), "passphrase": pass.as_str()})
             } else {
@@ -1004,7 +1004,7 @@ impl AccountUi {
             }
             _ => {
                 if let Some(m) = j["message"].as_str() {
-                    self.run_line.say("", m);
+                    self.run_line.wait(m);
                 }
             }
         }

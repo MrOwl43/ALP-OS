@@ -450,7 +450,7 @@ impl SecretUi {
                 return;
             }
             go.set_sensitive(false);
-            me.note.say("", &me.ctx.t("secret.opening"));
+            me.note.wait(&me.ctx.t("secret.opening"));
             let (me2, go, e) = (me.clone(), go.clone(), e.clone());
             me.send(
                 "live/secret/unlock",
@@ -508,7 +508,7 @@ impl SecretUi {
             let (o, n) = (take(&old), take(&new));
             let _ = take(&twice);
             b.set_sensitive(false);
-            me.note.say("", &me.ctx.t("secret.opening"));
+            me.note.wait(&me.ctx.t("secret.opening"));
             let (me2, b) = (me.clone(), b.clone());
             me.send(
                 "live/secret/password",

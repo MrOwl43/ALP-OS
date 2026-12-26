@@ -782,7 +782,7 @@ impl PairUi {
     /// "Check connection": asks alpd what a phone meets, line by line.
     fn check(self: &Rc<Self>) {
         let n = &self.im.check_note;
-        n.say("", &self.texts.t("conn.checking"));
+        n.wait(&self.texts.t("conn.checking"));
         while let Some(c) = self.im.check_lines.first_child() {
             self.im.check_lines.remove(&c);
         }

@@ -77,7 +77,7 @@ pub fn set_relay(url: &str, addresses: &[String]) -> Result<(), Fail> {
         if !relay_ok(url) {
             return Err(Fail::new(
                 "tunnel.relay",
-                "The relay address must start with https:// and name a server.",
+                "The relay address must start with https:// and then a name, like https://relay.example.",
             ));
         }
         let tmp = path.with_extension("relay.new");
@@ -120,7 +120,7 @@ pub fn check_relay(url: &str) -> Result<(), Fail> {
     if !relay_ok(url) {
         return Err(Fail::new(
             "tunnel.relay",
-            "The relay address must start with https:// and name a server.",
+            "The relay address must start with https:// and then a name, like https://relay.example.",
         ));
     }
     if !available() {

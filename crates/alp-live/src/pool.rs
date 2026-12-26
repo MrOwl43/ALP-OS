@@ -429,6 +429,18 @@ pub(crate) fn plugged_anew() -> Option<String> {
     )
 }
 
+/// Every disk of the open archive is unplugged: nothing can be read from it
+/// or saved to it, although it is still mounted.
+pub fn all_gone() -> bool {
+    record().is_some_and(|r| {
+        nothing_left(r.members.iter().map(|u| by_partuuid(u).is_some())) && top_is_there()
+    })
+}
+
+fn nothing_left(mut here: impl ExactSizeIterator<Item = bool>) -> bool {
+    here.len() > 0 && !here.any(|h| h)
+}
+
 /// `now`, unless it is the one the pool was opened with or nobody knows.
 fn another_plug(opened: &str, now: Option<String>) -> Option<String> {
     now.filter(|n| !opened.trim().is_empty() && opened.trim() != n)
@@ -2780,6 +2792,14 @@ mod tests {
 
     /// A restart in between reads the same; an ALP-OS from before sees a
     /// mirror with a disk missing, whose disk that has everything it opens.
+    #[test]
+    fn the_archive_is_gone_only_without_any_disk() {
+        assert!(nothing_left([false].into_iter()));
+        assert!(nothing_left([false, false].into_iter()));
+        assert!(!nothing_left([false, true].into_iter()));
+        assert!(!nothing_left([].into_iter()));
+    }
+
     #[test]
     fn a_disk_plugged_in_again_is_another_plug() {
         let now = |s: &str| Some(s.to_string());

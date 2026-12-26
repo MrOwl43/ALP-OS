@@ -189,6 +189,9 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 .footbar .note.in-bar { padding: 6px 12px; }
 .footbar .heat-note label { font-size: 11.5pt; font-weight: 600; }
 .footbar .stick-note button { min-width: 40px; min-height: 40px; padding: 0; color: @a_txt; }
+.over-bar { background-color: @a_cr; border: 1px solid @a_line; border-radius: 12px; padding: 3px 8px 3px 14px; }
+.over-bar label { font-size: 11.5pt; font-weight: 600; color: @a_crt; }
+.over-bar button { min-width: 40px; min-height: 40px; padding: 0; color: @a_crt; }
 .footbar .error { color: @a_crt; }
 .footbar .dim-label { color: @a_sub; font-size: 11pt; font-weight: normal; }
 .footbar .dim-label.strong { color: @a_txt; font-weight: 600; }
@@ -488,6 +491,8 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .home-scroll .glass.edge-warn { border-color: #f5c211; }
 .home-scroll button.tile-btn:hover .glass, .home-scroll button.tile-btn:active .glass { background-color: alpha(@a_surf2, 0.8); }
 
+/* The bar of a centred page stands in its margin (`scroll`). */
+scrolledwindow.centred > scrollbar.vertical { margin-left: -20px; }
 /* Notes: a soft colour with a stripe in front */
 .note { border-radius: 10px; padding: 9px 12px; background-color: @a_hb; color: @a_txt;
   border-left: 4px solid #3584e4; }
@@ -2331,8 +2336,32 @@ impl Note {
         }
     }
 
+    /// Something is at work: `s` stands in the middle, as every waiting
+    /// line does (owner, 2026-12-26), until something else is said.
+    pub fn wait(&self, s: &str) {
+        self.kind("");
+        self.set(s);
+        self.middle(true);
+    }
+
+    /// Icon and words together in the middle, or from the start edge.
+    fn middle(&self, on: bool) {
+        self.icon.set_hexpand(on);
+        self.icon.set_halign(if on {
+            gtk4::Align::End
+        } else {
+            gtk4::Align::Fill
+        });
+        self.label.set_halign(if on {
+            gtk4::Align::Start
+        } else {
+            gtk4::Align::Fill
+        });
+    }
+
     /// Shows `s` (hidden when empty).
     pub fn set(&self, s: &str) {
+        self.middle(false);
         self.label.set_label(s);
         self.root.set_visible(!s.is_empty());
     }
@@ -2789,13 +2818,20 @@ pub fn scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
     // only while the pointer moves), with a shade at the edge where more
     // follows: with large text, choices below the edge were missed (QA 0.3
     // layout #3).
-    gtk4::ScrolledWindow::builder()
+    let sw = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .overlay_scrolling(false)
         .css_classes(["undershoot-top", "undershoot-bottom"])
         .child(child)
         .vexpand(true)
-        .build()
+        .build();
+    // A centred column has a margin wide enough for the bar. The bar stands
+    // in it and takes no room, or everything in the middle would jump to the
+    // side when the page grows past the window (a list that arrives).
+    if child.is::<adw::Clamp>() {
+        sw.add_css_class("centred");
+    }
+    sw
 }
 
 /// `main` with room for messages over its lower edge: they come and go and

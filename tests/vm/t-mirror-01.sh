@@ -126,7 +126,7 @@ expect "1: the alert names the disk and says photos are still saved" '^M1-ALERT-
 refuse "1: it never says photos are not saved" '^M1-ALERT-OUT .*not saved' "$out"
 expect "1: files are still written" '^M1-WRITTEN yes' "$out"
 expect "1: the disk is back" '^M1-BACK yes' "$out"
-expect "1: the alert stays and asks for a restart" '^M1-ALERT-BACK .*Restart the server' "$out"
+expect "1: the alert stays and asks for a restart" '^M1-ALERT-BACK .*Restart the computer' "$out"
 (( fail == 0 )) || { echo "FAIL: T-MIRROR-01" >&2; exit 1; }
 
 read -r -d '' guest <<GUEST || true

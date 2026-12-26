@@ -539,7 +539,7 @@ impl RemoteUi {
         let Some(pw) = pw.map(Zeroizing::new) else {
             return;
         };
-        self.msg.say("", &self.ctx.t("remote.relay.checking"));
+        self.msg.wait(&self.ctx.t("remote.relay.checking"));
         self.check.set_sensitive(false);
         let me = self.clone();
         let sent = relay.clone();

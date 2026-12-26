@@ -1096,7 +1096,7 @@ fn tell_nginx(systemctl: &str) -> Result<(), Fail> {
     told.then_some(()).ok_or_else(|| {
         Fail::new(
             "pair.reload",
-            "The phone was taken off the list, but the web server could not be told, so the phone may still get in. Restart the computer now.",
+            "The phone was taken off the list, but the part that lets phones in could not be told, so the phone may still get in. Restart the computer now.",
         )
     })
 }

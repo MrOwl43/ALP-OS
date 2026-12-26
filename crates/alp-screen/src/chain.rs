@@ -450,7 +450,7 @@ impl ChainUi {
                 .collect()
         });
         self.join_go.set_sensitive(false);
-        self.join_note.say("", &self.ctx.t("chain.join.waiting"));
+        self.join_note.wait(&self.ctx.t("chain.join.waiting"));
         let list: Vec<Zeroizing<String>> = words;
         let me = self.clone();
         self.ctx.run(

@@ -347,7 +347,7 @@ pub fn ensure(addresses: &[String]) -> Result<(), NotServed> {
         );
     }
     Err(NotServed {
-        message: "Phones cannot connect safely yet: the server's certificate does not match this network address. Restart the computer with Wi-Fi or the cable connected, then try again.".into(),
+        message: "Phones cannot connect safely yet: this computer's certificate does not match this network address. Restart the computer with Wi-Fi or the cable connected, then try again.".into(),
         served,
     })
 }

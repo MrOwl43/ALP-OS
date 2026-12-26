@@ -3260,6 +3260,12 @@ pub fn status() -> Status {
     })
 }
 
+/// The disk of an open archive in a folder is unplugged (`parts`: what is
+/// plugged in now). An empty list means that nobody could look.
+pub fn folder_gone(status: &Status, parts: usize) -> bool {
+    matches!(status, Status::Open { place: None, .. }) && parts > 0
+}
+
 /// The partitions the archive is on (lower case): the pool's members (a
 /// photos disk erased by ALP-OS, or a two-disk copy), else Live's folder
 /// archive. The pool first, as in [`status`] and [`close`]. Empty without

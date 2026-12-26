@@ -1143,7 +1143,7 @@ impl StartUi {
         if self.looking.get() {
             return;
         }
-        self.wifi_note.say("", &self.texts.t("net.wifi.looking"));
+        self.wifi_note.wait(&self.texts.t("net.wifi.looking"));
         self.look_quiet();
     }
 
@@ -1626,10 +1626,10 @@ impl WifiDlg {
             ));
         }
         let spin = gtk4::Spinner::new();
-        let status = style::text("", &[], false);
-        status.set_hexpand(true);
+        let status = style::text("", &[], true);
         let work = gtk4::Box::builder()
             .spacing(style::px(12))
+            .halign(gtk4::Align::Center)
             .visible(false)
             .build();
         work.append(&spin);

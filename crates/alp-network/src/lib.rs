@@ -211,14 +211,14 @@ fn dns_ok(a: IpAddr) -> bool {
 }
 
 fn dns_of(b: &Value) -> Result<Vec<IpAddr>, Invalid> {
-    const WRONG: &str = "Each DNS server must be an address like 192.168.1.1 or 1.1.1.1.";
+    const WRONG: &str = "Each DNS address must look like 192.168.1.1 or 1.1.1.1.";
     let list = match b.get("dns") {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Array(a)) => a,
         Some(_) => return Err(bad("dns", WRONG)),
     };
     if list.len() > MAX_DNS {
-        return Err(bad("dns", "Enter at most three DNS servers."));
+        return Err(bad("dns", "Enter at most three DNS addresses."));
     }
     let mut out: Vec<IpAddr> = Vec::new();
     for v in list {
@@ -230,7 +230,7 @@ fn dns_of(b: &Value) -> Result<Vec<IpAddr>, Invalid> {
             .filter(|a| dns_ok(*a))
             .ok_or_else(|| bad("dns", WRONG))?;
         if out.contains(&a) {
-            return Err(bad("dns", "The same DNS server is listed twice."));
+            return Err(bad("dns", "The same DNS address is listed twice."));
         }
         out.push(a);
     }
@@ -251,7 +251,7 @@ pub fn parse_request(b: &Value, port: Option<Mac>) -> Result<Settings, Invalid> 
     if matches!(ipv4, Ipv4::Manual(_)) && dns.is_empty() {
         return Err(bad(
             "dns",
-            "Enter at least one DNS server, for example your router's address.",
+            "Enter at least one DNS address, for example your router's address.",
         ));
     }
     Ok(Settings { ipv4, dns })

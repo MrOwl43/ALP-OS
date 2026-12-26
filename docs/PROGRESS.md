@@ -23,6 +23,10 @@ out, time limits add up, and the small ones. Open: B13 and B14 for a log of a re
 menu's ALP-OS icon picks the way by the firmware, and a start that fails early restarts, three times at most. The start stick's
 message is in the bottom bar (owner's yes, also for the new pictures). Open: `alp-start.efi` has not run on any computer.
 
+**From the test of 0.3.5 on a real computer (2026-12-26, ADR 0092):** an unplugged archive disk is told in the bottom bar of
+every screen and stops the photo service; waiting words and centred pages stay in the middle; no text says "server".
+Only a real disk proves the unplugging.
+
 **Search and transfers (2026-12-26):** right-to-left searches repaired and measured with the real models at each run of T-GALLERY-01
 (ADR 0084); import waits for the disk once a group, Wi-Fi does not save power (ADR 0091). Open: the speed of a phone's backup was
 never measured on a real computer.

@@ -104,6 +104,14 @@ pub struct Alert {
     pub code: Option<String>,
 }
 
+/// The archive's disk is unplugged: nothing opens and nothing is saved
+/// (the owner, 2026-12-26: told in the bottom bar of every screen).
+pub fn disk_away(w: &Value) -> bool {
+    let a = &w["archive"];
+    let named = a["missing_disks"].as_array().is_some_and(|d| !d.is_empty());
+    a["error"]["key"] == "archive.disk_away" || (a["state"] == "missing" && named)
+}
+
 /// The icon for a state that needs a look: too hot has its own (owner,
 /// 2026-12-24).
 pub fn attention_icon(w: &Value) -> &'static str {
@@ -2528,6 +2536,21 @@ mod tests {
 
     /// Owner report 0.2.93: right after a restart and sign-in the archive
     /// is opened (seconds); the home said "Something needs your attention".
+    #[test]
+    fn an_unplugged_archive_disk_is_told_everywhere() {
+        let of = |a: Value| super::disk_away(&json!({"archive": a}));
+        assert!(of(json!({"state": "open", "missing_disks": ["WDC"],
+            "error": {"key": "archive.disk_away"}})));
+        assert!(of(json!({"state": "open", "missing_disks": [],
+            "error": {"key": "archive.disk_away"}})));
+        assert!(of(json!({"state": "missing", "missing_disks": ["WDC"]})));
+        // A mirror goes on with its other disk, and a damaged one is not away.
+        assert!(!of(json!({"state": "open", "missing_disks": ["WDC"],
+            "error": {"key": "archive.disk_missing"}})));
+        assert!(!of(json!({"state": "missing", "missing_disks": []})));
+        assert!(!of(json!({"state": "open", "error": null})));
+    }
+
     #[test]
     fn an_opening_archive_is_no_warning() {
         let w = json!({"archive": {"state": "opening", "error": null}, "status": {"level": "ok"}});
