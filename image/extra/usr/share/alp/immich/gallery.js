@@ -85,8 +85,9 @@
   // The words are those of ui/live/i18n/en.json, search4.* .
   const SAY = {
     off: ["Smart search is off", "It finds photos by what is in them. You can turn it on in Settings, or search by file name now.", "Turn it on in Settings"],
-    none: ["Smart search is not ready yet", "It has not looked at any photo yet. The first ones are searchable in a few minutes.", "See how far it is"],
+    none: ["Smart search is not ready yet", "It has not looked at any photo yet.", "See how far it is"],
     stopped: ["Smart search is not ready yet", "The scan was stopped before it looked at any photo. Start it in Settings, or search by file name now.", "See how far it is"],
+    soon: "The first ones are searchable in a few minutes.",
     name: "Search by file name",
     some: "Searched {done} of {total} photos so far.",
     halted: "The scan is stopped.",
@@ -117,7 +118,7 @@
   function draw() {
     const t = find.told;
     const kind = find.words === null || !t ? "" : { off: "off", none: t.stopped ? "stopped" : "none", some: "some" }[t.state] || "";
-    const now = kind && `${kind} ${t.done} ${t.total} ${t.stopped} ${t.failed} ${find.words}`;
+    const now = kind && `${kind} ${t.done} ${t.total} ${t.stopped} ${t.failed} ${t.soon} ${find.words}`;
     const old = document.getElementById("alp-search");
     if (now === find.drawn && (!now || old)) return;
     // The line stands under what was typed; that part comes a moment later.
@@ -139,6 +140,8 @@
       return;
     }
     const [title, text, main] = SAY[kind];
+    // No time is promised while nothing goes on.
+    const more = kind !== "none" ? "" : t.failed ? ` ${SAY.failed}` : t.soon ? ` ${SAY.soon}` : "";
     const row = make("div", "");
     const go = make("button", main, settings);
     go.className = "main";
@@ -146,7 +149,7 @@
       location.href = "/search?query=" + encodeURIComponent(JSON.stringify({ originalFileName: find.words }));
     }));
     const inner = make("div", "");
-    inner.append(make("h2", title), make("p", text), row);
+    inner.append(make("h2", title), make("p", text + more), row);
     box.append(inner);
     document.body.append(box);
   }

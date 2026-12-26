@@ -231,6 +231,8 @@ pub(crate) fn disk_gone(w: &Value) -> bool {
         .as_array()
         .is_some_and(|a| !a.is_empty())
         || ar["state"].as_str() == Some("missing")
+        // Back, but the archive is not opened again yet.
+        || ar["error"]["code"].as_str() == Some("archive.disk_away")
 }
 
 pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
@@ -249,9 +251,6 @@ pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
         Some(Line::key("home3.sub.gallery"))
     } else if g == GalleryState::Ask {
         Some(Line::key("home3.gallery.ask"))
-    } else if crate::search_view::failed(w) {
-        // What and since when: smart search's own entry below.
-        Some(Line::words(String::new()))
     } else {
         // Anything else alpd counts as needing the person: its own words.
         let level = w["status"]["level"].as_str().unwrap_or("ok");
@@ -264,6 +263,9 @@ pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
                     .filter(|m| !m.is_empty())
                     .map_or_else(|| Line::key("home.see.errors"), |m| Line::words(m.into())),
             )
+        } else if crate::search_view::failed(w) {
+            // What and since when: smart search's own entry below.
+            Some(Line::words(String::new()))
         } else {
             None
         }
@@ -847,6 +849,13 @@ mod tests {
             Some("The disk is nearly full.")
         );
         assert_eq!(h.banner.icon, crate::model::ATTENTION_ICON);
+        // A failed smart search never stands in front of it.
+        w["search"] = json!({"available": true, "on": true, "phase": "failed"});
+        let h = home_view(&w, NOW, Local::default());
+        assert_eq!(
+            h.banner.sub.words.as_deref(),
+            Some("The disk is nearly full.")
+        );
         // Too hot has its own sign, unless the banner says something else.
         w["status"] = json!({"level": "now", "key": "system.too_hot", "message": "Hot."});
         let hot = home_view(&w, NOW, Local::default());
@@ -862,6 +871,8 @@ mod tests {
             "home.see.errors"
         );
         w["status"] = json!({"level": "note", "message": "fyi"});
+        assert!(home_view(&w, NOW, Local::default()).banner.attention);
+        w["search"] = Value::Null;
         assert!(!home_view(&w, NOW, Local::default()).banner.attention);
     }
 

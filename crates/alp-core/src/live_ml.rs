@@ -206,7 +206,11 @@ impl Sys for Real {
             match self.health() {
                 Some(r) => match r.files {
                     Files::Ok => return Ok(()),
-                    Files::Bad => return Err(r.error.unwrap_or_default()),
+                    Files::Bad => {
+                        // It checks them once: only a new start looks again.
+                        systemctl_ok(&["stop", UNIT]);
+                        return Err(r.error.unwrap_or_default());
+                    }
                     Files::Checking => wait = Duration::from_secs(600),
                 },
                 None if self.server_failed() => break,
@@ -314,7 +318,7 @@ impl Pace {
             Some((_, last)) if done > *last => self.grew = Some(s.at),
             _ => {}
         }
-        if s.idle() {
+        if s.idle() || s.waiting.is_some_and(|w| w.paused) {
             // The time without work is no part of the speed.
             self.seen.clear();
         }
@@ -483,33 +487,40 @@ impl Ml {
         }
         lock(&self.seen)
             .clone()
-            .filter(|s| s.at.elapsed() < 2 * STALE + s.took)
+            // Until its successor is there: that starts late and takes long
+            // on a slow computer.
+            .filter(|s| s.at.elapsed() < 2 * STALE + s.took * 7)
     }
 
     /// Photos that can be looked at and were not are asked for: at once when
     /// there are other ones than the last time, else more and more rarely.
     fn ask_for_missed(&self, s: &Seen) {
-        let mut a = lock(&self.asked);
-        let due = a.next.is_none_or(|t| Instant::now() >= t);
+        // The lock is let go while the photo service is asked, which can take
+        // long: the state answer reads it.
+        let was = *lock(&self.asked);
+        let due = was.next.is_none_or(|t| Instant::now() >= t);
         // A server that does not answer would leave them all out again.
         if !s.healthy() || !s.idle() {
             if due {
-                a.wait(MISSED_SOON);
+                lock(&self.asked).wait(MISSED_SOON);
             }
             return;
         }
         let open = s.looked.map(|l| l.open);
         if open == Some(0) {
+            let mut a = lock(&self.asked);
             *a = Asked::default();
             return a.wait(MISSED_EVERY);
         }
-        let new = open.is_some() && a.open != open;
+        let new = open.is_some() && was.open != open;
         if !new && !due {
             return;
         }
-        match self.sys.index(false) {
+        let asked = self.sys.index(false);
+        let mut a = lock(&self.asked);
+        match asked {
             Ok(true) => {
-                a.tries = if new { 1 } else { a.tries + 1 };
+                a.tries = if new { 1 } else { was.tries + 1 };
                 a.open = open;
                 let wait = (MISSED_EVERY * (1 << (a.tries - 1).min(5))).min(MISSED_LAST);
                 a.wait(wait);
@@ -922,11 +933,7 @@ impl Ml {
             eprintln!(
                 "alpd: smart search: {CODE_FAILED}: the model server ended again and again; it is tried again later"
             );
-            *lock(&self.failed) = Some(ENDED.into());
-            let mut r = lock(&self.retry);
-            r.at = Some(Instant::now());
-            r.fell = r.at;
-            return;
+            return self.fell(ENDED);
         }
         // Turning on failed: all of it again, a few times, later.
         // (The lock is let go first: may_retry takes it again.)
@@ -981,6 +988,14 @@ impl Ml {
         }
     }
 
+    /// The model server is given up for now; the tick tries it again later.
+    fn fell(&self, why: &str) {
+        *lock(&self.failed) = Some(why.into());
+        let mut r = lock(&self.retry);
+        r.at = Some(Instant::now());
+        r.fell = r.at;
+    }
+
     /// Smart search runs: a look now and then, and what follows from it.
     fn follow(&self) {
         let every = match lock(&self.seen).as_ref() {
@@ -999,6 +1014,14 @@ impl Ml {
         let Some(s) = lock(&self.seen).clone() else {
             return;
         };
+        // Started again by systemd, and its files cannot be used now: it does
+        // not look at them again by itself.
+        if let Some(h) = s.health.as_ref().filter(|h| h.files == Files::Bad) {
+            let why = h.error.clone().unwrap_or_default();
+            eprintln!("alpd: smart search: {CODE_FAILED}: {why}; it is tried again later");
+            self.sys.stop_server();
+            return self.fell(&why);
+        }
         self.keep_scan(&s);
         if scan(self.sys.as_ref()) == Scan::Goes {
             self.ask_for_missed(&s);
@@ -1066,7 +1089,10 @@ fn scan(sys: &dyn Sys) -> Scan {
 /// Tells the photo service that the scan goes on.
 fn go_on(sys: &dyn Sys) -> Result<(), String> {
     sys.pause(false)?;
-    sys.remove(SCAN_PATH);
+    // Stopped by the person meanwhile: that stays, and the tick tells it.
+    if scan(sys) != Scan::Stopped {
+        sys.remove(SCAN_PATH);
+    }
     Ok(())
 }
 
@@ -1087,6 +1113,8 @@ fn gallery_state(s: &Status) -> Value {
         "state": state,
         "done": s.done,
         "total": s.total,
+        // Photos are being looked at, or soon: only then "in a few minutes".
+        "soon": matches!(s.phase, Phase::Starting | Phase::Indexing),
         "stopped": s.stopped,
         "failed": s.phase == Phase::Failed,
     })
@@ -1768,6 +1796,7 @@ mod tests {
         assert_eq!(s(&st), "none");
         (st.done, st.phase) = (Some(4), Phase::Indexing);
         assert_eq!(s(&st), "some");
+        assert_eq!(gallery_state(&st)["soon"], true);
         // Those left never work out: nothing more comes.
         st.phase = Phase::Ready;
         assert_eq!(s(&st), "all");
@@ -1791,6 +1820,30 @@ mod tests {
         run_on(f.as_ref(), 6, &SMALL, &NoGate).unwrap();
         assert_eq!(name(7), SMALL.immich_name);
         assert!(model_here(f.as_ref(), Some(3), MEM, true).is_none());
+    }
+
+    /// It checks its files once: a server that runs on with bad ones would
+    /// never be tried again.
+    #[test]
+    fn a_server_with_bad_files_is_stopped_and_tried_later() {
+        let f = Fake::new(true);
+        f.server.store(true, Ordering::SeqCst);
+        f.damaged.store(true, Ordering::SeqCst);
+        let ml = Ml::new(f.clone());
+        ml.follow();
+        assert_eq!(f.log(), ["stop"]);
+        assert!(lock(&ml.failed).is_some() && lock(&ml.retry).at.is_some());
+    }
+
+    #[test]
+    fn a_stop_that_comes_while_the_scan_is_started_stays() {
+        let f = Fake::new(true);
+        f.write(SCAN_PATH, "start\n", 0o600).unwrap();
+        go_on(f.as_ref()).unwrap();
+        assert!(!f.has(SCAN_PATH));
+        f.write(SCAN_PATH, "stopped\n", 0o600).unwrap();
+        go_on(f.as_ref()).unwrap();
+        assert!(scan(f.as_ref()) == Scan::Stopped);
     }
 
     /// Started, ended, started, ended: the waits grow all the same.

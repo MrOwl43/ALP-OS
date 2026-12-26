@@ -357,6 +357,11 @@ impl Record {
         (place, self.data_profile != "single" && !self.replacing())
     }
 
+    /// Its disk is unplugged and plugged in again: it opens by itself then.
+    pub fn opens_again(&self) -> bool {
+        self.members.len() == 1 && self.adding.is_none() && self.lost == 0
+    }
+
     /// How many member disks may be missing with the data still whole:
     /// one for the mirrored profiles, none otherwise.
     pub fn can_lose(&self) -> usize {
@@ -396,23 +401,6 @@ pub fn record() -> Option<Record> {
 /// at each disk anew.
 const BROKEN: &str = "/run/alp/pool-broken";
 
-/// The disk of a one-disk pool as plugged in when the pool was opened
-/// ([`crate::archive::disk_key`]). In RAM, like the plug-in itself.
-const PLUGGED: &str = "/run/alp/pool-opened.disk";
-
-fn note_plugged(rec: &Record) {
-    let keys: Vec<String> = rec.members.iter().filter_map(|u| plugged(u)).collect();
-    if let Err(e) = fs::write(PLUGGED, keys.join("\n")) {
-        eprintln!("ALP-OS: {PLUGGED}: {e}");
-    }
-}
-
-/// The disk with partition `uuid` as plugged in now.
-fn plugged(uuid: &str) -> Option<String> {
-    let disk = disk_of_part(by_partuuid(uuid)?.strip_prefix("/dev/")?)?;
-    Some(crate::archive::disk_key(&disk))
-}
-
 /// The archive's only disk was away for a moment (a loose cable, a USB
 /// reset) and is back, while the archive is still open on what is gone: every
 /// read of it fails, and only opening it again helps. The answer is the disk
@@ -420,30 +408,10 @@ fn plugged(uuid: &str) -> Option<String> {
 /// and the restart is a decision of ADR 0067.
 pub(crate) fn plugged_anew() -> Option<String> {
     let rec = record()?;
-    if rec.members.len() != 1 || rec.adding.is_some() || rec.lost > 0 || !top_is_there() {
+    if !rec.opens_again() || !top_is_there() {
         return None;
     }
-    another_plug(
-        &fs::read_to_string(PLUGGED).unwrap_or_default(),
-        plugged(&rec.members[0]),
-    )
-}
-
-/// Every disk of the open archive is unplugged: nothing can be read from it
-/// or saved to it, although it is still mounted.
-pub fn all_gone() -> bool {
-    record().is_some_and(|r| {
-        nothing_left(r.members.iter().map(|u| by_partuuid(u).is_some())) && top_is_there()
-    })
-}
-
-fn nothing_left(mut here: impl ExactSizeIterator<Item = bool>) -> bool {
-    here.len() > 0 && !here.any(|h| h)
-}
-
-/// `now`, unless it is the one the pool was opened with or nobody knows.
-fn another_plug(opened: &str, now: Option<String>) -> Option<String> {
-    now.filter(|n| !opened.trim().is_empty() && opened.trim() != n)
+    crate::plug::plugged_anew(&rec.members[0])
 }
 
 /// Names of the pool's disks that cannot be used now (empty without a
@@ -1627,7 +1595,7 @@ pub fn open() -> Result<Opened, String> {
     crate::poolcheck::opening(&rec);
     let opened = open_recorded(&rec);
     if anew && opened.is_ok() {
-        note_plugged(&rec);
+        crate::plug::archive_opened();
     }
     // Not mounted, or only to look: nothing is written to it.
     if !top_is_there() || is_degraded() {
@@ -2358,6 +2326,7 @@ pub fn close() -> Result<(), String> {
     }
     pool::close(rec.members.len().max(pool::MAPPINGS), TOP_MNT, &mut System)
         .map_err(|e| e.to_string())?;
+    crate::plug::archive_closed();
     // Not after an unclean stop with nothing opened since.
     if was_open {
         crate::poolcheck::closed();
@@ -2792,25 +2761,6 @@ mod tests {
 
     /// A restart in between reads the same; an ALP-OS from before sees a
     /// mirror with a disk missing, whose disk that has everything it opens.
-    #[test]
-    fn the_archive_is_gone_only_without_any_disk() {
-        assert!(nothing_left([false].into_iter()));
-        assert!(nothing_left([false, false].into_iter()));
-        assert!(!nothing_left([false, true].into_iter()));
-        assert!(!nothing_left([].into_iter()));
-    }
-
-    #[test]
-    fn a_disk_plugged_in_again_is_another_plug() {
-        let now = |s: &str| Some(s.to_string());
-        assert_eq!(another_plug("sdb-7\n", now("sdb-7")), None);
-        assert_eq!(another_plug("sdb-7", None), None);
-        // Opened by an earlier version, or nothing could be written: unknown.
-        assert_eq!(another_plug("", now("sdb-9")), None);
-        assert_eq!(another_plug("sdb-7", now("sdb-9")), now("sdb-9"));
-        assert_eq!(another_plug("sdb-7", now("sdc-9")), now("sdc-9"));
-    }
-
     #[test]
     fn a_replacement_is_in_the_record_and_safe_to_go_back_from() {
         let mut rec = mirror();

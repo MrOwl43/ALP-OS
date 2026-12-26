@@ -103,6 +103,7 @@ impl ScanBar {
 }
 
 /// The button that stops or starts the scan.
+#[derive(Clone)]
 struct ScanButton {
     b: gtk4::Button,
     does: Rc<Cell<Option<Press>>>,
@@ -447,7 +448,8 @@ impl SmartSearchRow {
             style::set_strong(&self.say, &say);
             *self.said.borrow_mut() = say;
         }
-        if let Some(b) = self.press.borrow().as_ref() {
+        let b = self.press.borrow().clone();
+        if let Some(b) = b {
             b.show(&self.ctx, v.press);
         }
         if s.on {

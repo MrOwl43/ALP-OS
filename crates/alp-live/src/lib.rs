@@ -40,6 +40,7 @@ pub mod pairing;
 pub mod phonekeys;
 pub mod phonelogin;
 pub mod pick;
+pub mod plug;
 pub mod pool;
 pub mod poolcheck;
 pub mod prefs;

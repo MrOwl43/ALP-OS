@@ -252,6 +252,16 @@ pub fn unit_inactive() -> bool {
     unit_show().is_some_and(|o| start_needed(&o, archive))
 }
 
+/// The unit runs or is starting: there is something to stop.
+pub fn unit_running() -> bool {
+    unit_show().is_some_and(|o| {
+        matches!(
+            show_value(&o, "ActiveState"),
+            Some("active" | "activating" | "reloading")
+        )
+    })
+}
+
 /// `systemctl show` output of the unit: is it down and due a start? Not
 /// when a skipped start still has its reason (the archive is not mounted).
 pub fn start_needed(show: &str, archive_mounted: bool) -> bool {

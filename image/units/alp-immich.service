@@ -25,6 +25,9 @@ Wants=nginx.service
 Before=nginx.service
 ConditionPathIsMountPoint=/var/lib/alp-index
 ConditionPathIsMountPoint=/var/lib/alp-pool/files
+# Every disk of the archive was unplugged: its mount is dead until the
+# archive is opened again (ADR 0092, plug.rs).
+ConditionPathExists=!/run/alp/archive-disk-gone
 
 [Service]
 Type=oneshot

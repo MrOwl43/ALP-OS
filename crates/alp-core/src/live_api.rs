@@ -14,8 +14,8 @@ use alp_live::repair::Repair;
 use alp_live::{
     admin, archive, bin_files, chain, clock, diskadd, disks, display, events, export, format,
     immich, immich_restore, importjob, index, job, live, name, pairing, phonekeys, phonelogin,
-    pool, poolcheck, prefs, qr, reboot_schedule, recovery, repair, secret, secret_move, sysbackup,
-    update, wifi, wifidriver,
+    plug, pool, poolcheck, prefs, qr, reboot_schedule, recovery, repair, secret, secret_move,
+    sysbackup, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -3272,10 +3272,11 @@ impl Live {
                 repair::look();
                 // Every disk is unplugged: a phone must not be told that a
                 // photo is saved. At the second look, so a disk that only
-                // resets does not stop anything; the archive starts the photo
-                // service when it opens again.
-                away = if pool::all_gone() { away + 1 } else { 0 };
-                if away >= 2 && !me.archive_busy() && !immich::unit_inactive() {
+                // resets does not stop anything. Kept until the archive opens
+                // again, which starts the photo service: the mount stays dead
+                // when the disk is back.
+                away = plug::look(away);
+                if plug::gone() && !me.archive_busy() && immich::unit_running() {
                     eprintln!("alpd: the archive's disk is unplugged; stopping the photo service");
                     systemctl(&["stop", immich::UNIT]);
                 }
@@ -3347,10 +3348,14 @@ impl Live {
     /// May alpd start the photo service on its own now? Never while a job
     /// owns the archive: Start over and encrypting stop the photo service
     /// first, and one that came back a moment later would open the disks
-    /// again while they are being closed. `jobs`: the job slot, held by the
+    /// again while they are being closed. Nor onto the mount of a disk that
+    /// was unplugged. `jobs`: the job slot, held by the
     /// caller until the start is asked for (a job takes it to begin).
     fn photos_may_start(&self, jobs: &Option<Job>) -> bool {
-        !Job::running(jobs) && lock(&self.power_job).is_none() && !index::encrypting()
+        !Job::running(jobs)
+            && lock(&self.power_job).is_none()
+            && !index::encrypting()
+            && !plug::gone()
     }
 
     /// Ask for the photo service unless [`Self::photos_may_start`] says no.
@@ -5549,12 +5554,8 @@ impl Live {
                 })
             });
         let status = archive::status();
-        let folder_gone =
-            rec.is_none() && archive::folder_gone(&status, archive::partitions().len());
-        let disk_error = if folder_gone || pool::all_gone() {
-            // Only a one-disk archive that ALP-OS prepared is opened again
-            // by itself (`pool::plugged_anew`).
-            let by_itself = rec.as_ref().is_some_and(|r| r.members.len() == 1);
+        let disk_error = if plug::gone() {
+            let by_itself = rec.as_ref().is_some_and(pool::Record::opens_again);
             Some(disk_away_fail(&missing, by_itself))
         } else {
             disk_error

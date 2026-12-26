@@ -237,7 +237,8 @@ pub fn view(s: &Status, card: Option<&Card>, clock: Clock) -> View {
                 "search4.fail.d"
             })];
             if let Some(secs) = s.again {
-                let (_, at) = clock(i64::try_from(secs).unwrap_or(0));
+                let (day, at) = clock(i64::try_from(secs).unwrap_or(0));
+                let at = day.map_or(at.clone(), |d| format!("{at}, {d}"));
                 v.say
                     .push(Line::with("search4.fail.again", &[("time", at)]));
             }
@@ -270,15 +271,21 @@ pub fn view(s: &Status, card: Option<&Card>, clock: Clock) -> View {
             }
         }
         Phase::Ready => {
-            v.head = key("search4.ready");
-            v.tone = Tone::Ok;
+            // "Every photo" only when that was counted.
+            let all = s.count.is_some_and(|(done, total)| done == total);
+            if all {
+                v.head = key("search4.ready");
+                v.tone = Tone::Ok;
+            } else {
+                v.head = key("search4.home.done");
+            }
             v.say = vec![key("search4.ready.d")];
             v.bar = Bar::Done;
             v.press = Some(Press::Again);
             // Only today's: an old one is no news.
             v.finished = s
                 .last
-                .filter(|_| s.missing.is_none())
+                .filter(|_| all)
                 .map(|secs| clock(ago(secs)))
                 .and_then(|(day, at)| day.is_none().then_some(at));
         }
@@ -532,6 +539,8 @@ mod tests {
             say,
             "Smart search stopped five times. Your photos are safe. It tries again by itself at 17:40."
         );
+        let s = status(json!({"phase": "failed", "again_secs": 86400}));
+        assert!(says(&s, None).1.ends_with("at 17:00, 24 Dec."));
         // Another reason, and nobody knows when: neither is made up.
         let (_, say) = says(&status(json!({"phase": "failed"})), None);
         assert_eq!(say, "Smart search did not start. Your photos are safe.");
@@ -552,8 +561,14 @@ mod tests {
         let s = status(json!({"phase": "ready", "done": 12640, "last_secs": 90000}));
         assert_eq!(view(&s, None, &at).finished, None);
         // Not "all", when some could not be read.
-        let s = status(json!({"phase": "ready", "missing": 3, "last_secs": 60}));
-        assert_eq!(view(&s, None, &at).finished, None);
+        for more in [
+            json!({"phase": "ready", "missing": 3, "last_secs": 60}),
+            json!({"phase": "ready", "done": null, "last_secs": 60}),
+        ] {
+            let v = view(&status(more), None, &at);
+            assert_eq!((v.finished, v.tone), (None, Tone::Plain));
+            assert_eq!(text(&v.head), "Scan finished");
+        }
     }
 
     #[test]
@@ -667,6 +682,6 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 12);
+        assert_eq!(n, 13);
     }
 }

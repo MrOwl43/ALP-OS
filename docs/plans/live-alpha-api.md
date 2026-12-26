@@ -1663,7 +1663,7 @@ and an open index (`409 locked`). Code: `crates/alp-core/src/live_ml.rs`; the ro
 - `state.search`: the same object for Home, from a look that may be a little older; only for a
   signed-in screen, `null` while the index is closed.
 - `GET gallery/search` (the gallery's page, as `/alp-search` on 8412): `{"state": "off"|"none"|
-  "some"|"all"|"unknown", "done", "total", "stopped", "failed"}`.
+  "some"|"all"|"unknown", "done", "total", "soon", "stopped", "failed"}`.
 - No password: nothing is lost either way, and Advanced asked for it on the way in.
 - On by default once, at the first start where `available` (owner, 2026-12-22); a person's
   choice is kept (`/var/lib/alp-index/alp/ml/chosen`).
