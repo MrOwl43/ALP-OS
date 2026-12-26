@@ -290,27 +290,51 @@ pub fn set_by_person(zone: Option<&str>) -> Result<(), String> {
 /// earlier answer since this start is undone first, so answering twice
 /// never moves the clock twice. Refused once the network set the clock.
 pub fn set_base(zone: Option<&str>) -> Result<(), String> {
+    // Read, move and note as one step: two calls must not read the same old
+    // offset and then move a clock the other one already moved.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if synced() {
         return Err("the clock is already set from the network".into());
     }
-    let before = applied().unwrap_or(0);
+    let had = applied();
+    let before = had.unwrap_or(0);
     let floor = floor();
     let raw = now().saturating_add_signed(-moved(before, floor));
     let offset = match zone {
         Some(z) => zone_offset(z, raw)?,
         None => 0,
     };
+    let note = |o: i64| -> Result<(), String> {
+        if let Some(dir) = Path::new(BASE).parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        fs::write(BASE, format!("{o}\n")).map_err(|e| e.to_string())
+    };
     if moved(offset, floor) != moved(before, floor) {
         // The network may have set the clock while the offset was read.
         if synced() {
             return Err("the clock is already set from the network".into());
         }
-        set_clock(based(raw, offset, floor))?;
+        // Noted first: if it cannot be, the clock is not moved at all; if
+        // the clock cannot be moved, the old note is put back.
+        note(offset)?;
+        if let Err(e) = set_clock(based(raw, offset, floor)) {
+            match had {
+                Some(h) => {
+                    let _ = note(h);
+                }
+                None => {
+                    let _ = fs::remove_file(BASE);
+                }
+            }
+            return Err(e);
+        }
+        return Ok(());
     }
-    if let Some(dir) = Path::new(BASE).parent() {
-        let _ = fs::create_dir_all(dir);
-    }
-    fs::write(BASE, format!("{offset}\n")).map_err(|e| e.to_string())
+    note(offset)
 }
 
 /// At start: the answer kept on the stick ("the hardware clock holds local
