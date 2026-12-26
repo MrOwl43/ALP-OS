@@ -107,6 +107,9 @@ jobs:
       - run: tests/ci/t-updfiles-01.sh
       # T-OWNROOT-01: an installed system takes its root from its own disk.
       - run: tests/ci/t-ownroot-01.sh
+      # T-EARLYSTART-01: a start that fails early starts again, and the menu's
+      # one icon keeps the way that worked.
+      - run: tests/ci/t-earlystart-01.sh
       # T-SCROLL-01: the scroll direction, with a stand-in for libinput.
       - run: tests/ci/t-scroll-01.sh
       # T-BOOTLOAD-01: the loading screen in the real Plymouth, in a window.
@@ -173,7 +176,7 @@ jobs:
       - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
         with:
           tool: shellcheck@0.11.0
-      - run: shellcheck --version && shellcheck tests/vm/*.sh tests/ci/*.sh tests/contracts/*.sh tests/e2e/*.sh tests/lib/*.sh image/fileman/*.sh image/dialogs/*.sh
+      - run: shellcheck --version && shellcheck tests/vm/*.sh tests/ci/*.sh tests/contracts/*.sh tests/e2e/*.sh tests/lib/*.sh image/fileman/*.sh image/dialogs/*.sh tools/build-start.sh image/early-start/alp-early-start
       - run: tests/ci/check-snapshot-epoch.sh image/mkosi.conf
       - run: tests/ci/check-live-tls.sh
       - run: tests/ci/check-immich-load.sh

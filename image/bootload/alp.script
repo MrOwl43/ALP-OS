@@ -15,10 +15,11 @@ WIDE = 34;   # characters of a step's text and its dots
 
 # Everything the functions share has to have a place here first.
 art.x = 0; sheet[0] = 0; look.x = 0; order[0] = 0;
-glyph = NULL; page = NULL;
+glyph = NULL; page = NULL; words = NULL;
 zoom = 1; folder = "1/"; left = 0; top = 0; drawn = -1;
 ink = 0;
 open = 0;
+failed = "";
 shown = 0;
 now = 0;
 moved = 0;
@@ -52,6 +53,16 @@ fun load ()
   sheet[0] = picture ("glyphs.png");
   sheet[1] = picture ("glyphs-ok.png");
   glyph = NULL;
+  words = NULL;
+  if (failed != "")
+    {
+      words.title = picture ("failed.png");
+      if (failed == "end") words.title = picture ("failed3.png");
+      words.text = picture ("help.png");
+      if (failed == "try1") words.text = picture ("try1.png");
+      if (failed == "try2") words.text = picture ("try2.png");
+      if (failed == "try3") words.text = picture ("try3.png");
+    }
 }
 
 fun letter (green, c)
@@ -134,6 +145,7 @@ fun details ()
 
 fun bar ()
 {
+  if (failed != "") return;
   length = Math.Int (px (420) * shown);
   if (length < px (8)) length = px (8);
   if (length == drawn) return;
@@ -152,6 +164,18 @@ fun layout ()
 {
   left = Window.GetX () + Math.Int ((w - px (1366)) / 2);
   top = Window.GetY () + Math.Int ((h - px (768)) / 2);
+  if (failed != "")
+    {
+      page = NULL;
+      look.track = NULL; look.fill = NULL; look.cap = NULL; look.panel = NULL;
+      look.logo.SetImage (art.logo[0]);
+      look.title.SetImage (words.title);
+      look.text.SetImage (words.text);
+      put (look.logo, 608, 170, 1);
+      put (look.title, 233, 349, 1);
+      put (look.text, 233, 404, 1);
+      return;
+    }
   look.logo.SetImage (art.logo[open]);
   look.panel.SetImage (art.panel[open]);
   if (open)
@@ -181,8 +205,11 @@ fun refresh ()
       w = Window.GetWidth ();
       h = Window.GetHeight ();
       load ();
-      look.title.SetImage (art.title);
-      look.track.SetImage (art.track);
+      if (failed == "")
+        {
+          look.title.SetImage (art.title);
+          look.track.SetImage (art.track);
+        }
       layout ();
     }
   # Up to the last ready step quickly, then slowly towards the next one.
@@ -213,11 +240,26 @@ fun ready (name)
 
 fun key (text)
 {
-  if (text == "d" || text == "D")
+  if (failed == "" && (text == "d" || text == "D"))
     {
       open = 1 - open;
       layout ();
     }
+}
+
+# The start failed: image/early-start/alp-early-start says which page. Any
+# other program's message has no place here.
+fun message (text)
+{
+  if (text == "alp:try1") failed = "try1";
+  else if (text == "alp:try2") failed = "try2";
+  else if (text == "alp:try3") failed = "try3";
+  else if (text == "alp:end") failed = "end";
+  else if (text == "alp:stop") failed = "stop";
+  else return;
+  look.text = Sprite ();
+  load ();
+  layout ();
 }
 
 Window.SetBackgroundTopColor (1, 1, 1);
@@ -233,3 +275,4 @@ Plymouth.SetRefreshFunction (refresh);
 Plymouth.SetBootProgressFunction (progress);
 Plymouth.SetUpdateStatusFunction (ready);
 Plymouth.SetKeyboardInputFunction (key);
+Plymouth.SetDisplayMessageFunction (message);

@@ -20,7 +20,10 @@ confidence-threshold = 0.9
 # only widens Apache-2.0.
 # libloading (ISC, a permissive licence like MIT): `ort`'s way to open Debian's
 # ONNX Runtime library at run time for the face models (alp-faces, ADR 0052).
+# ucs2 (MPL-2.0, whose files may be part of an AGPL program, MPL section 3.3):
+# text for the firmware, needed by the `uefi` crate (alp-start, ADR 0090).
 exceptions = [
+    { allow = ["MPL-2.0"], crate = "ucs2" },
     { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "target-lexicon" },
     { allow = ["ISC"], crate = "libloading" },
 ]

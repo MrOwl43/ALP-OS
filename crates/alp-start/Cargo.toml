@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "alp-start"
+description = "The start file behind the ALP-OS icon: picks the way this computer starts (ADR 0090)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# As the workspace, except that one call is marked `allow` (main.rs, look_at).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+# The firmware's own interface, for the start file only; everything that is
+# decided is in lib.rs, which needs nothing (rust-osdev's crate; MIT OR Apache-2.0).
+[target.'cfg(target_os = "uefi")'.dependencies]
+uefi = { version = "=0.42.0", features = ["alloc", "global_allocator", "panic_handler"] }

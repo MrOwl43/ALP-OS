@@ -44,7 +44,7 @@ what did not and why.
   (block 8, local console, rule 1), and ALP-OS runs without a screen.
 - **B1** (a start that fails before the system is there waits for ever) and
   **B4** (a disk with encrypted Linux cannot be chosen and does not say why)
-  need the owner's decision.
+  need the owner's decision (given since, see below).
 - **B13** and **B14** are only possible: no evidence from a real computer yet.
 
 ## What proves it

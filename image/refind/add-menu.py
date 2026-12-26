@@ -6,13 +6,15 @@ Runs after image/older-macs/add-entry.py (mkosi.conf.d order). rEFInd
 (the author's release 0.14.2, fetched and checked by tools/fetch-refind.sh
 into refind/build/) becomes the firmware's fallback
 start file EFI/BOOT/BOOTX64.EFI; systemd-boot stays in EFI/systemd/ and is
-the "ALP-OS" entry, so the newest version, boot counting and the automatic
+behind the "ALP-OS" entry, so the newest version, boot counting and the automatic
 step back after a failed update work as before. Its own menu is skipped
-(loader.conf timeout 0; a key held at start still shows it).
+(loader.conf timeout 0; a key held at start still shows it). Between the two
+runs EFI/BOOT/alp-start.efi (crates/alp-start, ADR 0090): it picks
+systemd-boot's entry for older Macs by itself on a computer that needs it.
 
-Entries: ALP-OS (systemd-boot), ALP-OS (older Macs), safe graphics and
-start errors only (the kernel and initrd of the older-Macs entry, started by
-rEFInd with each UKI profile's command line), Windows and macOS on the
+Entries: ALP-OS, safe graphics and start errors only (the kernel and initrd
+of the older-Macs entry, started by rEFInd with each UKI profile's command
+line), Windows and macOS on the
 computer's other disks (found by rEFInd), and the firmware settings tool.
 10 seconds, any key stops the count, the last choice starts by itself.
 
@@ -200,12 +202,9 @@ def conf(cmd_default, extra):
         "",
     ]
     out = "\n".join(text) + "\n"
-    out += entry("ALP-OS", "os_alp.png", "\\EFI\\systemd\\systemd-bootx64.efi",
+    out += entry("ALP-OS", "os_alp.png", "\\EFI\\BOOT\\alp-start.efi",
                  quiet="splash" in cmd_default.split())
     files = {}
-    files["mac.conf"] = entry("ALP-OS (older Macs)", "os_alpmac.png", kernel,
-                 f"{cmd_default} initrd={initrd}",
-                 quiet="splash" in cmd_default.split())
     files["safe.conf"] = entry("ALP-OS (safe graphics)", "os_safe.png", kernel,
                  f"{extra['safe-graphics']} initrd={initrd}")
     files["errors.conf"] = entry("ALP-OS (show start errors only)", "os_errors.png", kernel,
@@ -225,6 +224,9 @@ def main():
     if not os.path.isfile(efi):
         fail(f"{efi} missing: run tools/fetch-refind.sh (or ALP_BOOT_MENU=classic)")
     outdir = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("OUTPUTDIR", "/work/out")
+    start = os.path.join(BUILD, "alp-start.efi")
+    if not os.path.isfile(start):
+        fail(f"{start} missing: just _stage builds it (crates/alp-start)")
     raws = sorted(
         os.path.join(outdir, n) for n in os.listdir(outdir)
         if n.endswith(".raw") and os.path.isfile(os.path.join(outdir, n))
@@ -237,6 +239,8 @@ def main():
     have = om.mtools("mdir", "-b", "-i", esp, "::/EFI/systemd", capture=True).lower()
     if "systemd-bootx64.efi" not in have:
         fail("systemd-boot is not in EFI/systemd")
+    if os.path.basename(om.ENTRY) not in om.mtools("mdir", "-b", "-i", esp, "::/loader/entries", capture=True):
+        fail(f"{om.ENTRY} is not on the boot partition")
     ukis = [l.strip() for l in om.mtools("mdir", "-b", "-i", esp, "::/EFI/Linux", capture=True).splitlines()
             if l.strip().lower().endswith(".efi")]
     if len(ukis) != 1:
@@ -278,6 +282,7 @@ def main():
         om.mtools("mcopy", "-o", "-i", esp, loader, "::/loader/loader.conf")
         om.mtools("mmd", "-i", esp, "::/EFI/BOOT/icons")
         om.mtools("mcopy", "-o", "-i", esp, efi, "::/EFI/BOOT/BOOTX64.EFI")
+        om.mtools("mcopy", "-o", "-i", esp, start, "::/EFI/BOOT/alp-start.efi")
         for name in sorted(menu):
             om.mtools("mcopy", "-o", "-i", esp, os.path.join(tmp, name), f"::/EFI/BOOT/{name}")
         with open(os.path.join(SRC, "extra/usr/lib/alp/release")) as f:
@@ -293,7 +298,7 @@ def main():
         lic = os.path.join(BUILD, "COPYING")
         if os.path.isfile(lic):
             om.mtools("mcopy", "-o", "-i", esp, lic, "::/EFI/BOOT/refind-COPYING.txt")
-    print(f"boot-menu: rEFInd menu with {2 + len(extra)} ALP-OS entries")
+    print(f"boot-menu: rEFInd menu with {1 + len(extra)} ALP-OS entries")
 
 
 if __name__ == "__main__":

@@ -4,4 +4,5 @@ channel = "1.99.0"
 components = ["rustfmt", "clippy"]
 profile = "minimal"
 # Static build for programs that run in the image (ADR 0007).
-targets = ["x86_64-unknown-linux-musl"]
+# And the start file of the boot menu's icon (ADR 0090).
+targets = ["x86_64-unknown-linux-musl", "x86_64-unknown-uefi"]

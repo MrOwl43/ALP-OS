@@ -113,4 +113,28 @@ sys.exit(not (abs(w - want) <= 4 and abs(middle - screen / 2) <= 3))
 PY
     echo "  ok: ${size%:*}"
 done
+# A start that failed (ADR 0090): the page of each message, nothing left of
+# the bar and the details, and other programs' messages change nothing.
+ink() { convert "$tmp/$1.png" -crop "$2" +repage -format '%[fx:int((1-mean)*w*h+0.5)]' info:; }
+rm -f "$tmp/tty"
+run 1366x768
+xdotool key d; sleep 0.5
+timeout 3 plymouth display-message --text="something else"; sleep 0.5
+shot other
+[[ $(pixel other 370 440) == FAFBFC ]] || bad "a strange message changed the page"
+last=''
+for page in try1 try2 try3 stop end; do
+    timeout 3 plymouth display-message --text="alp:$page"; sleep 0.7
+    xdotool key d; sleep 0.3
+    shot "failed-$page"
+    [[ $(pixel "failed-$page" 640 245) == 3584E4 ]] || bad "$page: no logo"
+    (( $(ink "failed-$page" 900x40+233+349) > 500 && $(ink "failed-$page" 900x87+233+404) > 500 )) || bad "$page: no words"
+    (( $(ink "failed-$page" 1366x268+0+500) == 0 )) || bad "$page: something of the details is left"
+    now=$(convert "$tmp/failed-$page.png" -format '%#' info:)
+    [[ $now != "$last" ]] || bad "$page: the same page as before"
+    last=$now
+done
+[[ $(grep -ciE 'parse|error|backtrace' "$tmp/log") == 0 ]] || { cat "$tmp/log" >&2; bad "Plymouth reported a fault"; }
+end
+echo "  ok: the pages of a start that failed"
 echo "PASS: T-BOOTLOAD-01"

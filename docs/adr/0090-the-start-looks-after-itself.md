@@ -1,0 +1,58 @@
+# ADR 0090: The start picks its way and tries again by itself
+
+Date: 2026-12-26. Status: accepted (the owner's requirement of that day: a computer that gets stuck early has to restart, and the
+system picks the kind of start by the firmware, so that nobody has to choose on an old MacBook). The new pictures and words wait for
+the owner's yes. Nothing here has run on a computer yet.
+
+## Problem
+
+1. The menu had two icons for one system: ALP-OS, and "ALP-OS (older Macs)" (ADR 0030). A person with an old MacBook had to know
+   which. The wrong one stops with a kernel panic or a dead screen.
+2. A start that failed before the system was there (no root disk, a broken root) ended in systemd's emergency shell. The root account
+   is locked, so nobody can use it, and the loading screen was gone. The computer stood there for ever (review finding B1).
+
+## Decision: one icon
+
+1. The icon starts `EFI/BOOT/alp-start.efi` (crates/alp-start). It chooses, then hands over to systemd-boot as before. rEFInd cannot
+   choose by firmware, nor can systemd-boot 257; so this is a small program of our own, with rust-osdev's `uefi` crate (MIT or
+   Apache-2.0; its `ucs2` is MPL-2.0).
+2. **First time:** Apple's firmware from before UEFI 2 (it reports EFI 1.10) takes the older Macs' entry. Every other computer, newer Macs
+   too, takes the normal way: only that one can be updated in place (ADR 0087).
+3. **After that:** what is remembered decides. The variable `AlpStart` in the computer's own firmware holds the way tried last. When the
+   system is up, `alp-early-start started` marks it as good, and from then on nothing is written at a start. A way that never got there is
+   followed by the other one. It is kept in the computer because the stick goes from one computer to another.
+4. The older Macs' way is named to systemd-boot by `LoaderEntryOneShot`, not stored beyond this start. systemd-boot keeps its try
+   counters for the normal way (ADR 0026).
+5. Variables that cannot be read or written: the firmware's kind still decides, every time.
+6. An installed disk has no icon menu; there the installer still makes the older Macs' entry the default when setup ran through it (ADR 0030).
+
+## Decision: three more tries
+
+1. `emergency.service` runs `alp-early-start stuck` in place of the shell, in the start file and in the system. It shows
+   "ALP-OS could not start", waits 30 seconds and restarts. After three restarts it says what a person can do and waits.
+2. In the start file `alp-early-watch.service` does the same when the system is not there after five minutes (a hang, not a failure). Nothing
+   there writes to a disk, so a restart breaks nothing. The system disk is given up after 90 seconds, far below that.
+3. Each try is a firmware variable (`AlpTry1` to `AlpTry3`): there may be no disk to write on. Each has its own name because Linux
+   protects an existing variable of ours against writing. They are deleted when alpd runs. **Where they cannot be written there is no
+   restart.** A firmware that says "written" and forgets it at power-off would go on restarting; none is known.
+4. "Show start errors only" never restarts, its last lines are for a photo (as `panic=0` there).
+5. With a new version that does not start, three failed starts use up systemd-boot's counter, and the next one takes the version before. The
+   three restarts just reach that.
+
+The watch and the emergency unit are a restart without asking. The owner's rule against restarts by themselves is about the running
+system; this is the exception given for a start that never got there.
+
+## Not covered
+
+- A computer that freezes before Linux runs, or a kernel that hangs without a panic: nothing of ours runs then. A person has to switch it
+  off; the next start then takes the other way (one icon, 3).
+- A system that is up as far as systemd but hangs before the screen: a new version is given up after 15 minutes (ADR 0089), an older one waits.
+- The older Macs' way still cannot be updated in place (ADR 0087).
+
+## What proves it
+
+T-EARLYSTART-01 (counting, no loop, the way that is kept, what the image build puts where, the start program is built),
+T-BOOTMENU-01 (three icons, the build stops without the start program), T-BOOTLOAD-01 (the pages in the real Plymouth), the unit tests
+of alp-start (the choice). `tests/ci/check-start-file.sh` looks into every finished image. **Not run anywhere yet:**
+alp-start.efi itself. That needs a computer or an emulator's firmware; the entries for finding faults do not go through it, so they still
+start when it fails.

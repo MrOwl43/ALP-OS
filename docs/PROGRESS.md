@@ -11,13 +11,17 @@ for the build. Open: a computer refused to start once; no cause found, its log i
 **Review fixes for 0.3.6 (2026-12-25, merged):** every finding of the outside code review is fixed or
 its reason to stay is written down (ADR 0087). Only unit tests, the display test and stand-ins ran. Real hardware has to show: the
 screen waking on a laptop and over DisplayPort, a USB disk that hangs or drops out, a full disk, the older MacBook, memory on a
-4 to 8 GB computer, an NVIDIA card. Open: the owner's yes for the new words (one of them, the start stick, is not in the code yet).
+4 to 8 GB computer, an NVIDIA card. Open: the owner's yes for the new words.
 
 **An installed system starts from its own disk (2026-12-25, ADR 0088):** the start stick may stay in. Tested with the real udev and
 virtual disks; a real image build and T-INST-01 have to show it in the start file, real computers the firmware part.
 
 **Boot and base review (2026-12-25, ADR 0089):** the installer reads the copied system back, safe graphics leaves NVIDIA's driver
-out, time limits add up, and the small ones. Open: B1 and B4 wait for the owner; B13 and B14 for a log of a real computer.
+out, time limits add up, and the small ones. Open: B13 and B14 for a log of a real computer.
+
+**Since then (2026-12-26):** setup can erase a disk with encrypted Linux (B4, in ADR 0089). ADR 0090 (B1 and the owner's new wish): the
+menu's one ALP-OS icon picks the way by the firmware, and a start that fails early restarts, three times at most. The start stick's
+message is in the bottom bar (owner's yes). Open: the owner's yes for the new pictures; `alp-start.efi` has not run on any computer.
 
 **Earlier (2026-12-24): read `docs/plans/0.3-handoff-0.3.3.md` first** (0.3.3 test builds,
 what the owner still tests, open items), then `docs/plans/0.3-boot-next.md` (next boot steps).

@@ -2,6 +2,7 @@
 # 0065 — A white boot menu with icons (rEFInd in front of systemd-boot)
 
 - **Status:** Accepted 2026-12-24 (owner approved the demo, /boot-demo; test build 0.3.3)
+- **Changed by:** ADR 0090 (2026-12-26): one ALP-OS icon that picks the way; no "older Macs" icon
 - **Changes:** spec block 2 menu (systemd-boot stays the boot manager behind it)
 - **Spec reference:** block 2 (boot, updates, rollback)
 

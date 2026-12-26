@@ -50,6 +50,7 @@ _build dir: _stage
     # Each output directory has its own package cache, so repro builds start clean.
     # At most one image build at a time on this machine (tests/lib/locks.sh).
     tests/lib/locks.sh image-build mkosi -C image --profile={{profile}} --image-version="${ALP_IMAGE_VERSION:-$(tools/update-version.sh)}" --output-directory={{dir}} --package-cache-dir={{dir}}/pkgcache -f build
+    tests/ci/check-start-file.sh {{dir}}/alp-os.raw
     # Hash only build artifacts (test results such as budget.json are not artifacts).
     cd {{dir}} && rm -f budget.json && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
 
@@ -75,6 +76,8 @@ _stage:
         {{just_executable()}} _stage-gpu; fi
     # The boot menu's rEFInd (ADR 0065; ALP_BOOT_MENU=classic: text menu).
     tools/fetch-refind.sh
+    # What its ALP-OS icon starts: picks the way for this computer (ADR 0090).
+    tools/build-start.sh
     rm -rf target/alp-image-tree
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpctl target/alp-image-tree/usr/bin/alpctl
     install -D -m 0755 target/x86_64-unknown-linux-musl/release/alpd target/alp-image-tree/usr/bin/alpd

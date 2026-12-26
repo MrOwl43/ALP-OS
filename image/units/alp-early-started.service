@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=The start reached the system: forget the tries, keep the way that worked
+# ADR 0090. alpd runs and the screen was given its turn; nothing waits for this.
+After=alpd.service alp-screen.service
+ConditionPathIsDirectory=/sys/firmware/efi/efivars
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/alp/alp-early-start started

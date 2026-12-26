@@ -3,6 +3,7 @@
 resolver = "3"
 members = [
     "crates/alp-core",
+    "crates/alp-start",
     "crates/alp-storage",
     "crates/alp-crypto",
     "crates/alp-network",

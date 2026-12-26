@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=Start again when the system is not there after five minutes
+DefaultDependencies=no
+# Going on to the system ends it.
+Conflicts=initrd-switch-root.target shutdown.target
+Before=initrd-switch-root.target shutdown.target
+
+[Service]
+ExecStart=/usr/lib/alp/alp-early-start watch
+StandardOutput=journal+console
+StandardError=journal+console

@@ -52,6 +52,14 @@ svg{display:block;width:100%;height:100%}
   const row = (style) => `<div class="m" style="${style}">${[...CHARS].map((c) => `<i>${c}</i>`).join('')}</div>`;
   await shot('glyphs.png', 8 * CHARS.length, 20, row(''));
   await shot('glyphs-ok.png', 8 * CHARS.length, 20, row('color:#1e8e3e;font-weight:700'));
+  // A start that failed (ADR 0090).
+  const big = (t) => `<div style="font-size:27px;font-weight:700;line-height:40px;text-align:center;white-space:nowrap;color:#2d3036">${t}</div>`;
+  const small = (t) => `<div style="font-size:18px;line-height:29px;text-align:center;color:#5b616b">${t}</div>`;
+  await shot('failed.png', 900, 40, big('ALP-OS could not start'));
+  await shot('failed3.png', 900, 40, big('ALP-OS could not start after 3 tries'));
+  for (const n of [1, 2, 3])
+    await shot(`try${n}.png`, 900, 87, small(`It will try again by itself in 30 seconds. Try ${n} of 3.`));
+  await shot('help.png', 900, 87, small('Switch the computer off, check that its disks and cables are connected well, then switch it on again.<br>If this page comes back, start from the ALP-OS USB stick.'));
   await p.close();
 }
 await b.close();
