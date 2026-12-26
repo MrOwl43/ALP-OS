@@ -149,6 +149,8 @@ pub fn start(console: Console, pts: u32) -> Result<(), Fail> {
     let unit = unit_name(pts);
     let failed_start = |what: &str| {
         eprintln!("alpd: admin shell: {what}");
+        // A half-written start ticket is never left behind.
+        let _ = fs::remove_file(TICKET);
         stop_all();
         record_end("did not start");
         failed()
