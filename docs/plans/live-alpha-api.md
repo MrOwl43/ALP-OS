@@ -608,7 +608,7 @@ Served by `alpd` on `http://127.0.0.1:8411` only (console listener,
 
 ```json
 { "error": { "key": "wifi.password_refused",
-             "message": "The network did not accept this password. Please check it and try again. If your router uses WPA3 only, …",
+             "message": "The network answered, but signing in did not work…",
              "code": null } }
 ```
 
@@ -772,7 +772,7 @@ when the port has an address (up to about 60 s).
 Errors: `400 wifi.password_length` (8–63 characters), `400 wifi.enterprise`
 (work or school login), `400 wifi.wep`, `404 wifi.not_found`,
 `409 wifi.no_device`, `409 wifi.busy`. Failed job keys:
-`wifi.password_refused`, `wifi.no_address`, `wifi.failed`.
+`wifi.password_refused`, `wifi.no_answer`, `wifi.no_address`, `wifi.failed`.
 
 ### `GET /api/v1/live/archive/candidates` → 200
 

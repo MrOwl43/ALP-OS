@@ -27,6 +27,9 @@ message is in the bottom bar (owner's yes, also for the new pictures). Open: `al
 every screen and stops the photo service; waiting words and centred pages stay in the middle; no text says "server".
 Only a real disk proves the unplugging.
 
+**Wi-Fi on 2.4 GHz (2026-12-26, ADR 0093):** reported refused with the right password while 5 GHz joins. Cause not known (no log). A third,
+oldest way to sign in is tried, the password is blamed only when it was checked, and the saved report has the reason. Open: that router.
+
 **Search and transfers (2026-12-26):** right-to-left searches repaired and measured with the real models at each run of T-GALLERY-01
 (ADR 0084); import waits for the disk once a group, Wi-Fi does not save power (ADR 0091). Open: the speed of a phone's backup was
 never measured on a real computer.

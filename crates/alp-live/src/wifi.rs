@@ -139,8 +139,12 @@ pub fn device() -> Option<String> {
 /// `iwctl` waits for iwd without a limit; the console state asks it on
 /// every poll, so a busy iwd must not hold the state up (T28).
 fn iwctl(args: &[&str]) -> String {
+    iwctl_for(10, args)
+}
+
+fn iwctl_for(secs: u32, args: &[&str]) -> String {
     Command::new("timeout")
-        .args(["10", "iwctl"])
+        .args([&secs.to_string(), "iwctl"])
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -246,29 +250,146 @@ fn join_state(out: &str, ssid: &str) -> Join {
     }
 }
 
+/// Why a join failed, as far as iwd's own log says it. iwd ends every failed
+/// sign-in in the same state ("disconnected"), whether the password was wrong
+/// or the network never answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// The network answered, and the sign-in with the password did not
+    /// finish. A wrong password looks exactly like this; so does a computer
+    /// and a router that do not understand each other.
+    SignIn,
+    /// The network did not answer or turned the computer away before any
+    /// password was checked.
+    BeforePassword,
+    /// Not in iwd's list of networks.
+    NotFound,
+    /// The network does not offer this way of signing in; nothing was sent.
+    NotThisWay,
+    /// iwd did not say.
+    Unknown,
+}
+
+/// The reasons of the 802.11 standard for a sign-in that broke off at the
+/// password: 2 (not valid any more), 14 (check failed), 15 (time ran out
+/// between the four messages), 17 (the router described itself differently)
+/// and 23 (802.1X failed).
+const SIGN_IN_REASONS: [u32; 5] = [2, 14, 15, 17, 23];
+/// Status 15: "authentication rejected, challenge failed" (a WPA3 sign-in).
+const SIGN_IN_STATUS: u32 = 15;
+/// Status 1 is "unspecified": iwd also uses it for its own errors.
+const NO_STATUS: u32 = 1;
+
+/// Read iwd's answer to `connect` and what it logged during the try (its
+/// `event:` lines, iwd src/iwd.h `iwd_notice`). The last event counts.
+fn why(answer: &str, log: &str) -> Why {
+    if answer.contains("Invalid network name") {
+        return Why::NotFound;
+    }
+    if answer.contains("not supported") {
+        return Why::NotThisWay;
+    }
+    let number = |l: &str, word: &str| {
+        let rest = l.split_once(word)?.1.trim_start();
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        rest[..end].parse::<u32>().ok()
+    };
+    log.lines()
+        .rev()
+        .find_map(|l| {
+            if l.contains("event: connect-failed") {
+                let sign_in = match (number(l, "reason:"), number(l, "status:")) {
+                    (Some(r), _) => SIGN_IN_REASONS.contains(&r),
+                    (_, Some(s)) if s != NO_STATUS => s == SIGN_IN_STATUS,
+                    // An event before this one may say more.
+                    _ => return None,
+                };
+                return Some(if sign_in {
+                    Why::SignIn
+                } else {
+                    Why::BeforePassword
+                });
+            }
+            [
+                "authentication-timeout",
+                "association-timeout",
+                "connect-timeout",
+            ]
+            .iter()
+            .any(|e| l.contains(&format!("event: {e}")))
+            .then_some(Why::BeforePassword)
+        })
+        .unwrap_or(Why::Unknown)
+}
+
+/// iwd's journal: the place where it ends now, or (`after`) what came since.
+fn iwd_log(after: Option<&str>) -> String {
+    let since = after.map(|c| format!("--after-cursor={c}"));
+    let mut args = vec!["10", "journalctl", "-b", "--no-pager", "-u", "iwd.service"];
+    match &since {
+        Some(c) => args.extend([c.as_str(), "-o", "cat"]),
+        None => args.extend(["-n", "1", "--show-cursor", "-o", "cat"]),
+    }
+    Command::new("timeout")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+fn cursor(out: &str) -> Option<&str> {
+    out.lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("-- cursor: "))
+}
+
 /// Ask iwd to join `ssid`. `iwctl station connect` waits for iwd's answer,
-/// so a refused password (iwd back to "disconnected") is known at once;
+/// so a failed sign-in (iwd back to "disconnected") is known at once;
 /// otherwise this waits up to 20 s for "connected". (0.2.7 laptop test: a
-/// wrong password took a full minute to report.)
-fn try_join(dev: &str, ssid: &str) -> bool {
-    iwctl(&["station", dev, "connect", ssid]);
+/// wrong password took a full minute to report.) `how` names the try in the
+/// log; no network name and no password goes there.
+fn try_join(dev: &str, ssid: &str, how: &str) -> Result<(), Why> {
+    let before = iwd_log(None);
+    let connect = || iwctl_for(30, &["station", dev, "connect", ssid]);
+    let mut answer = connect();
+    // A crowded band can leave the network out of one search.
+    if why(&answer, "") == Why::NotFound {
+        iwctl(&["station", dev, "scan"]);
+        sleep(Duration::from_secs(5));
+        answer = connect();
+    }
     let mut refused = 0;
     for _ in 0..20 {
         match join_state(&iwctl(&["station", dev, "show"]), ssid) {
-            Join::Joined => return true,
+            Join::Joined => {
+                eprintln!("alp: Wi-Fi joined ({how})");
+                return Ok(());
+            }
             // Twice in a row, so a state between two steps is not taken
             // for an answer.
             Join::Refused => {
                 refused += 1;
                 if refused >= 2 {
-                    return false;
+                    break;
                 }
             }
             Join::Working => refused = 0,
         }
         sleep(Duration::from_secs(1));
     }
-    false
+    let log = cursor(&before).map_or_else(String::new, |c| iwd_log(Some(c)));
+    let w = why(&answer, &log);
+    let last = log.lines().rev().find(|l| {
+        l.contains("event: connect-failed") || (l.contains("event: ") && l.contains("-timeout"))
+    });
+    eprintln!(
+        "alp: Wi-Fi did not join ({how}): {w:?}; iwd said: {}",
+        last.unwrap_or("nothing")
+    );
+    Err(w)
 }
 
 /// iwd's settings override, on the stick next to the remembered networks.
@@ -296,16 +417,59 @@ pub fn plain_driver(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
 }
 
-/// iwd main.conf text that turns WPA3 (SAE) off for one driver. iwd then
-/// joins mixed WPA2/WPA3 networks with WPA2 and cannot join WPA3-only ones
-/// (iwd.config(5), `[DriverQuirks].SaeDisable`, iwd 3.5 or later). It stands
-/// in place of the image's file, so it keeps what that one says too.
-pub fn quirks_text(driver: &str) -> String {
-    format!(
-        "# Written by ALPArchive: this computer's Wi-Fi did not finish WPA3 sign-in,\n\
-         # so iwd uses WPA2 with it (iwd.config(5), DriverQuirks).\n\
-         [DriverQuirks]\nPowerSaveDisable=*\nSaeDisable={driver}\n"
-    )
+/// How iwd talks to the network with one driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// As iwd does it by itself.
+    Normal,
+    /// Without WPA3 (iwd.config(5), `[DriverQuirks].SaeDisable`, iwd 3.5 or
+    /// later): mixed WPA2/WPA3 networks are joined with WPA2, WPA3-only ones
+    /// cannot be.
+    Wpa2,
+    /// WPA2 the oldest way: also without protected management frames
+    /// (`[General].ManagementFrameProtection=0`), and the sign-in messages go
+    /// over the network interface instead of the kernel's newer channel
+    /// (`ForcePae`: "some drivers do not properly support
+    /// ControlPortOverNL80211 even though they advertise support for it").
+    /// Many routers' 2.4 GHz radios and older chips know only this way
+    /// (ADR 0093).
+    Oldest,
+}
+
+/// iwd main.conf text for a mode other than [`Mode::Normal`]. It stands in
+/// place of the image's file, so it keeps what that one says too.
+fn quirks_text(driver: &str, mode: Mode) -> String {
+    let mut t = String::from(
+        "# Written by ALPArchive: this computer's Wi-Fi did not finish the newer\n\
+         # sign-in, so iwd uses WPA2 with it (iwd.config(5), DriverQuirks).\n",
+    );
+    if mode == Mode::Oldest {
+        t += "[General]\nManagementFrameProtection=0\n";
+    }
+    t += &format!("[DriverQuirks]\nPowerSaveDisable=*\nSaeDisable={driver}\n");
+    if mode == Mode::Oldest {
+        t += &format!("ForcePae={driver}\n");
+    }
+    t
+}
+
+/// The mode a settings file stands for.
+fn mode_of(text: &str) -> Mode {
+    if !quirks_say_wpa3_off(text) {
+        Mode::Normal
+    } else if text
+        .lines()
+        .any(|l| l.trim_start().starts_with("ForcePae="))
+    {
+        Mode::Oldest
+    } else {
+        Mode::Wpa2
+    }
+}
+
+/// The mode in use.
+fn mode_now() -> Mode {
+    fs::read_to_string(IWD_QUIRKS).map_or(Mode::Normal, |t| mode_of(&t))
 }
 
 /// WPA3 is switched off for this computer's Wi-Fi.
@@ -319,15 +483,15 @@ pub fn quirks_say_wpa3_off(text: &str) -> bool {
         .any(|l| l.trim_start().starts_with("SaeDisable="))
 }
 
-/// Switch WPA3 off for `driver` (Some) or back on (None), on the stick.
-fn set_wpa3_off(driver: Option<&str>) -> std::io::Result<()> {
+/// Keep `mode` for `driver` on the stick; iwd reads it at its next start.
+fn set_mode(driver: &str, mode: Mode) -> std::io::Result<()> {
     crate::archive::state_ready().map_err(std::io::Error::other)?;
-    let Some(d) = driver else {
+    if mode == Mode::Normal {
         return match fs::remove_file(IWD_QUIRKS) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => fs::File::open(IWD_DIR)?.sync_all(),
         };
-    };
+    }
     let tmp = Path::new(IWD_DIR).join(".alp-main.tmp");
     // A file left by an earlier, broken write keeps its mode: start anew.
     let _ = fs::remove_file(&tmp);
@@ -337,7 +501,7 @@ fn set_wpa3_off(driver: Option<&str>) -> std::io::Result<()> {
         .truncate(true)
         .mode(0o644)
         .open(&tmp)?;
-    f.write_all(quirks_text(d).as_bytes())?;
+    f.write_all(quirks_text(driver, mode).as_bytes())?;
     f.sync_all()?;
     fs::rename(&tmp, IWD_QUIRKS)?;
     fs::File::open(IWD_DIR)?.sync_all()
@@ -347,21 +511,22 @@ fn set_wpa3_off(driver: Option<&str>) -> std::io::Result<()> {
 /// image's settings without what they say: it is written again. iwd reads it
 /// at its next start.
 pub fn renew_quirks() {
-    if let Some(d) = fs::read_to_string(IWD_QUIRKS)
+    if let Some((d, mode)) = fs::read_to_string(IWD_QUIRKS)
         .ok()
         .and_then(|t| old_quirks(&t))
-        && let Err(e) = set_wpa3_off(Some(&d))
+        && let Err(e) = set_mode(&d, mode)
     {
         eprintln!("alpd: the Wi-Fi settings were not renewed: {e}");
     }
 }
 
 /// The driver in a settings file that is not as [`quirks_text`] writes it.
-fn old_quirks(text: &str) -> Option<String> {
+fn old_quirks(text: &str) -> Option<(String, Mode)> {
     let d = text
         .lines()
         .find_map(|l| l.trim().strip_prefix("SaeDisable="))?;
-    (plain_driver(d) && text != quirks_text(d)).then(|| d.to_string())
+    let mode = mode_of(text);
+    (plain_driver(d) && text != quirks_text(d, mode)).then(|| (d.to_string(), mode))
 }
 
 /// Restart iwd (it reads main.conf only at start) and wait up to 15 s for
@@ -387,26 +552,52 @@ fn restart_iwd(dev: &str) -> String {
     device().unwrap_or_else(|| dev.to_string())
 }
 
-/// What a second try changes: switch WPA3 off when it was on, and back on
-/// when an earlier switch-off is in place (a WPA3-only network needs it).
-pub fn second_try_wpa3_off(now_off: bool) -> bool {
-    !now_off
+/// The ways still to try when the first one, `now`, did not join. A WPA3-only
+/// network needs an earlier switch-off undone; every other one the older ways.
+fn other_ways(now: Mode) -> [Mode; 2] {
+    match now {
+        Mode::Normal => [Mode::Wpa2, Mode::Oldest],
+        Mode::Wpa2 => [Mode::Normal, Mode::Oldest],
+        Mode::Oldest => [Mode::Normal, Mode::Wpa2],
+    }
 }
 
-/// The message when neither way joined a password network.
-pub const REFUSED: &str = "The network did not accept this password. Please check it and try again. \
-If your router uses WPA3 only, this computer's Wi-Fi may not support WPA3: \
-setting the router to WPA2/WPA3 (mixed), or using a network cable, will help.";
+/// The network answered, but no way to sign in finished. This cannot say
+/// "wrong password": iwd sees the same thing when the computer and the
+/// router do not understand each other.
+pub const REFUSED: &str = "The network answered, but signing in did not work. Check the password first. \
+If it is right, this computer's Wi-Fi and the router do not work together on this network: \
+try the router's other network (5 GHz or 2.4 GHz), or use a network cable.";
+
+/// No password was checked.
+pub const NO_ANSWER: &str = "This computer could not reach the network well enough to sign in. \
+The password was not checked. Move closer to the router, try the router's other network \
+(5 GHz or 2.4 GHz), or use a network cable.";
+
+/// The message for the whole attempt. That the password was checked, or was
+/// not, is only said when iwd said so.
+fn told(all: &[Why]) -> crate::fail::Fail {
+    use crate::fail::Fail;
+    let tried = || all.iter().filter(|w| **w != Why::NotThisWay);
+    if all.contains(&Why::SignIn) {
+        Fail::new("wifi.password_refused", REFUSED)
+    } else if tried().next().is_none() || all.contains(&Why::Unknown) {
+        Fail::new("wifi.failed", FAILED)
+    } else {
+        Fail::new("wifi.no_answer", NO_ANSWER)
+    }
+}
+
+const FAILED: &str = "ALPArchive could not join this network. Please try again.";
 
 /// Store the password (psk) and ask iwd to connect. If a password network
-/// does not join, try once more the other way: with WPA3 switched off for
-/// this computer's Wi-Fi driver (some drivers say they can do WPA3 but do
-/// not finish its sign-in; iwd then uses WPA2 on a mixed network), or with
-/// an earlier switch-off undone. The way that joins is kept on the stick;
-/// if neither joins, the earlier setting is put back, and so is the password
-/// that was kept for this network: a mistyped one never replaces the one
-/// that works. `progress` gets a message for the screen. Ok carries a note
-/// when WPA3 was switched off.
+/// does not join, the other ways ([`other_ways`]) are tried in turn: some
+/// drivers say they can do WPA3 but do not finish its sign-in, and some
+/// 2.4 GHz networks and older chips only finish the oldest one. The way that
+/// joins is kept on the stick; if none joins, the earlier setting is put
+/// back, and so is the password that was kept for this network: a mistyped
+/// one never replaces the one that works. `progress` gets a message for the
+/// screen. Ok carries a note when WPA3 was switched off.
 pub fn connect(
     dev: &str,
     net: &Network,
@@ -447,50 +638,50 @@ fn join(
     if net.security == "psk" {
         write_psk(&net.ssid, password).map_err(stored)?;
     }
-    if try_join(dev, &net.ssid) {
-        return Ok(None);
-    }
-    if net.security != "psk" {
-        return Err(Fail::new(
-            "wifi.failed",
-            "ALPArchive could not join this network. Please try again.",
-        ));
-    }
-    let refused = || Fail::new("wifi.password_refused", REFUSED);
-    let Some(driver) = driver_name(dev) else {
-        return Err(refused());
+    let was = mode_now();
+    let mut whys = match try_join(dev, &net.ssid, &format!("{was:?}")) {
+        Ok(()) => return Ok(None),
+        Err(w) => vec![w],
     };
-    let was_off = wpa3_off();
-    let off = second_try_wpa3_off(was_off);
+    if net.security != "psk" {
+        return Err(Fail::new("wifi.failed", FAILED));
+    }
+    let Some(driver) = driver_name(dev) else {
+        return Err(told(&whys));
+    };
     progress("Trying again in another way…");
-    eprintln!(
-        "alp: Wi-Fi did not join; trying again with WPA3 {} for driver {driver}",
-        if off { "off" } else { "on" }
-    );
-    if set_wpa3_off(off.then_some(driver.as_str())).is_err() {
-        return Err(refused());
+    let mut dev = dev.to_string();
+    for mode in other_ways(was) {
+        if let Err(e) = set_mode(&driver, mode) {
+            eprintln!("alp: Wi-Fi: the setting for {mode:?} could not be kept ({e})");
+            break;
+        }
+        dev = restart_iwd(&dev);
+        // iwd may have rewritten the network file after the failed try.
+        write_psk(&net.ssid, password).map_err(stored)?;
+        match try_join(&dev, &net.ssid, &format!("{mode:?}, driver {driver}")) {
+            Ok(()) => {
+                return Ok(match mode {
+                    Mode::Normal => None,
+                    Mode::Wpa2 => Some(
+                        "Connected with WPA2: this computer's Wi-Fi could not finish WPA3 sign-in."
+                            .to_string(),
+                    ),
+                    Mode::Oldest => Some("Connected with the older WPA2 sign-in.".to_string()),
+                });
+            }
+            Err(w) => whys.push(w),
+        }
     }
-    let dev2 = restart_iwd(dev);
-    // iwd may have rewritten the network file after the failed try.
-    write_psk(&net.ssid, password).map_err(stored)?;
-    if try_join(&dev2, &net.ssid) {
+    eprintln!("alp: Wi-Fi did not join in any way; the earlier setting is put back");
+    if let Err(e) = set_mode(&driver, was) {
         eprintln!(
-            "alp: Wi-Fi joined with WPA3 {}",
-            if off { "off" } else { "on" }
-        );
-        return Ok(off.then(|| {
-            "Connected with WPA2: this computer's Wi-Fi could not finish WPA3 sign-in.".to_string()
-        }));
-    }
-    eprintln!("alp: Wi-Fi did not join either way; the earlier setting is put back");
-    if let Err(e) = set_wpa3_off(was_off.then_some(driver.as_str())) {
-        eprintln!(
-            "alp: Wi-Fi: the earlier WPA3 setting could not be put back ({e}); WPA3 stays {}",
-            if off { "off" } else { "on" }
+            "alp: Wi-Fi: the earlier setting could not be put back ({e}); it stays {:?}",
+            mode_now()
         );
     }
-    restart_iwd(&dev2);
-    Err(refused())
+    restart_iwd(&dev);
+    Err(told(&whys))
 }
 
 /// Interactive setup: scan, choose a network by number, type the password.
@@ -702,7 +893,7 @@ mod tests {
 
     #[test]
     fn quirks_turn_wpa3_off_for_one_driver() {
-        let t = quirks_text("brcmfmac");
+        let t = quirks_text("brcmfmac", Mode::Wpa2);
         assert!(t.contains("\n[DriverQuirks]\nPowerSaveDisable=*\nSaeDisable=brcmfmac\n"));
         // What the image's file says goes on.
         let own = include_str!("../../../image/extra/etc/iwd/main.conf");
@@ -718,15 +909,81 @@ mod tests {
         assert!(quirks_say_wpa3_off(&t));
         assert_eq!(old_quirks(&t), None);
         let old = "# Written\n[DriverQuirks]\nSaeDisable=brcmfmac\n";
-        assert_eq!(old_quirks(old).as_deref(), Some("brcmfmac"));
+        assert_eq!(old_quirks(old), Some(("brcmfmac".into(), Mode::Wpa2)));
+        // The oldest way says everything the others say, and stays itself.
+        let oldest = quirks_text("b43", Mode::Oldest);
+        assert!(set(own).iter().all(|l| set(&oldest).contains(l)));
+        assert!(oldest.contains("[General]\nManagementFrameProtection=0\n[DriverQuirks]\n"));
+        assert!(oldest.ends_with("SaeDisable=b43\nForcePae=b43\n"));
+        assert_eq!(old_quirks(&oldest), None);
+        assert_eq!(mode_of(&oldest), Mode::Oldest);
+        assert_eq!(mode_of(&t), Mode::Wpa2);
+        assert_eq!(mode_of(own), Mode::Normal);
         assert_eq!(old_quirks("[DriverQuirks]\nSaeDisable=*\n"), None);
         assert!(!quirks_say_wpa3_off("[DriverQuirks]\nDefaultInterface=x\n"));
     }
 
     #[test]
-    fn second_try_goes_the_other_way() {
-        assert!(second_try_wpa3_off(false));
-        assert!(!second_try_wpa3_off(true));
+    fn every_way_to_sign_in_is_tried_once() {
+        for now in [Mode::Normal, Mode::Wpa2, Mode::Oldest] {
+            let mut all = other_ways(now).to_vec();
+            assert!(!all.contains(&now));
+            all.push(now);
+            for m in [Mode::Normal, Mode::Wpa2, Mode::Oldest] {
+                assert!(all.contains(&m), "{now:?} never tries {m:?}");
+            }
+        }
+    }
+
+    /// Lines as iwd 3.9 writes them (src/iwd.h `iwd_notice`, station.c,
+    /// netdev.c).
+    #[test]
+    fn iwd_says_how_far_a_sign_in_came() {
+        let try_ = "event: connect-info, ssid: Home, bss: 02:00:00:00:00:01, signal: -60, load: 9/255\n\
+                    event: state, old: disconnected, new: connecting\n";
+        let end = "event: state, old: connecting, new: disconnected\n";
+        let is = |answer: &str, event: &str| why(answer, &format!("{try_}{event}{end}"));
+        let no = "Operation failed";
+        assert_eq!(is(no, "event: connect-failed, reason: 15\n"), Why::SignIn);
+        assert_eq!(is(no, "event: connect-failed, reason: 2\n"), Why::SignIn);
+        assert_eq!(is(no, "event: connect-failed, status: 15\n"), Why::SignIn);
+        let before = Why::BeforePassword;
+        assert_eq!(is(no, "event: connect-failed, status: 17\n"), before);
+        assert_eq!(is(no, "event: connect-failed, reason: 5\n"), before);
+        assert_eq!(is(no, "event: authentication-timeout, \n"), before);
+        assert_eq!(
+            is(
+                no,
+                "event: association-timeout, \nevent: connect-failed, status: 1\n"
+            ),
+            before
+        );
+        assert_eq!(is(no, "event: connect-failed, status: 1\n"), Why::Unknown);
+        assert_eq!(is(no, ""), Why::Unknown);
+        assert_eq!(why("Invalid network name 'Home'", ""), Why::NotFound);
+        assert_eq!(why("Operation not supported", ""), Why::NotThisWay);
+        assert_eq!(cursor("event: x\n-- cursor: s=ab;i=1\n"), Some("s=ab;i=1"));
+    }
+
+    #[test]
+    fn the_password_is_named_only_when_it_was_tried() {
+        use Why::*;
+        let key = |w: &[Why]| told(w).key;
+        assert_eq!(
+            key(&[BeforePassword, SignIn, SignIn]),
+            "wifi.password_refused"
+        );
+        assert_eq!(key(&[BeforePassword, BeforePassword]), "wifi.no_answer");
+        assert_eq!(
+            key(&[NotFound, NotThisWay, BeforePassword]),
+            "wifi.no_answer"
+        );
+        assert_eq!(key(&[Unknown, BeforePassword]), "wifi.failed");
+        assert_eq!(key(&[NotThisWay]), "wifi.failed");
+        // The screen's texts are the same words.
+        let en = include_str!("../../../ui/live/i18n/en.json");
+        assert!(en.contains(&format!("\"err.wifi.password_refused\": \"{REFUSED}\"")));
+        assert!(en.contains(&format!("\"err.wifi.no_answer\": \"{NO_ANSWER}\"")));
     }
 
     #[test]

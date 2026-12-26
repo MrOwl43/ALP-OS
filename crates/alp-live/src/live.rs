@@ -1266,6 +1266,21 @@ pub fn save_boot_log() -> Result<(), String> {
 #[cfg(test)]
 mod boot_log_tests {
     #[test]
+    fn the_wifi_part_takes_the_kernels_wifi_lines() {
+        for l in [
+            "kernel: wlan0: deauthenticating from 02:00:00:00:00:01 by local choice (Reason: 15=4WAY_HANDSHAKE_TIMEOUT)",
+            "kernel: b43-phy0: Loading firmware version 784.2",
+            "kernel: cfg80211: Loaded X.509 cert",
+        ] {
+            assert!(kernel_line_wifi(l, "wlan0"), "{l}");
+        }
+        assert!(!kernel_line_wifi(
+            "kernel: sd 2:0:0:0: [sdb] Attached SCSI disk",
+            "wlan0"
+        ));
+    }
+
+    #[test]
     fn the_stick_is_not_written_every_minute_for_ever() {
         let due = super::boot_log_due;
         assert!(due(Some(40), None, false));
@@ -1483,7 +1498,46 @@ fn wifi_diag() -> String {
             "200",
         ],
     );
+    // How each try to join ended (wifi.rs, `try_join`), and what the kernel's
+    // Wi-Fi side said: a sign-in that got lost shows only there.
+    let log = |unit: &[&str]| {
+        let mut args = vec!["-b", "--no-pager", "-o", "short-iso", "-n", "20000"];
+        args.extend(unit);
+        out("journalctl", &args)
+    };
+    t += "\n-- alpd: tries to join --\n";
+    t += &last_lines(
+        &log(&["-u", "alpd.service"]),
+        |l| l.contains("alp: Wi-Fi"),
+        60,
+    );
+    t += "\n-- kernel --\n";
+    t += &last_lines(&log(&["-k"]), |l| kernel_line_wifi(l, &dev), 120);
+    t += "\n";
     t
+}
+
+/// A kernel line about the wireless interface, its driver or its channels.
+fn kernel_line_wifi(line: &str, dev: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    l.contains(&format!("{dev}:"))
+        || [
+            "80211",
+            "b43",
+            "brcm",
+            "iwlwifi",
+            "ath9k",
+            "ath10k",
+            "ath11k",
+            "ath12k",
+            "mt76",
+            "mt79",
+            "rtw",
+            "rtl8",
+            "regulatory",
+        ]
+        .iter()
+        .any(|w| l.contains(w))
 }
 
 /// Save the diagnosis on the stick's ALP-REPORT drive; returns its name.

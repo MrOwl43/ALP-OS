@@ -162,7 +162,7 @@
     }
     if (prepStart && Date.now() - prepStart > (fast ? 300 : 4000)) { prepStart = 0; prepared = true; W.archive.job = { id: "disk.prepare", state: "done", step: "done", percent: 100, message: "The disk is ready.", error: null }; }
     if (W.network.job && W.network.job.state === "running" && Date.now() - W.network.job.t > (fast ? 200 : 1800)) {
-      if (W.network.job.bad) { W.network.job = { id: "wifi.connect", state: "failed", step: "joining", percent: null, error: { key: "wifi.password_refused", message: "The network did not accept this password. Please check it and try again." } }; }
+      if (W.network.job.bad) { W.network.job = { id: "wifi.connect", state: "failed", step: "joining", percent: null, error: { key: "wifi.password_refused", message: "The network answered, but signing in did not work. Check the password first. If it is right, this computer's Wi-Fi and the router do not work together on this network: try the router's other network (5 GHz or 2.4 GHz), or use a network cable." } }; }
       else { online("wifi"); W.network.job = { id: "wifi.connect", state: "done", step: "address", percent: 100, error: null }; }
     }
     if (pairStart && !W.phone.paired && Date.now() - pairStart > (fast ? 800 : 9000)) W.phone.paired = true;
