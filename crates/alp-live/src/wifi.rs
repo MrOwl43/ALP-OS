@@ -298,12 +298,13 @@ pub fn plain_driver(name: &str) -> bool {
 
 /// iwd main.conf text that turns WPA3 (SAE) off for one driver. iwd then
 /// joins mixed WPA2/WPA3 networks with WPA2 and cannot join WPA3-only ones
-/// (iwd.config(5), `[DriverQuirks].SaeDisable`, iwd 3.5 or later).
+/// (iwd.config(5), `[DriverQuirks].SaeDisable`, iwd 3.5 or later). It stands
+/// in place of the image's file, so it keeps what that one says too.
 pub fn quirks_text(driver: &str) -> String {
     format!(
         "# Written by ALPArchive: this computer's Wi-Fi did not finish WPA3 sign-in,\n\
          # so iwd uses WPA2 with it (iwd.config(5), DriverQuirks).\n\
-         [DriverQuirks]\nSaeDisable={driver}\n"
+         [DriverQuirks]\nPowerSaveDisable=*\nSaeDisable={driver}\n"
     )
 }
 
@@ -681,8 +682,18 @@ mod tests {
     #[test]
     fn quirks_turn_wpa3_off_for_one_driver() {
         let t = quirks_text("brcmfmac");
-        assert!(t.contains("\n[DriverQuirks]\nSaeDisable=brcmfmac\n"));
-        assert_eq!(t.lines().filter(|l| !l.starts_with('#')).count(), 2);
+        assert!(t.contains("\n[DriverQuirks]\nPowerSaveDisable=*\nSaeDisable=brcmfmac\n"));
+        // What the image's file says goes on.
+        let own = include_str!("../../../image/extra/etc/iwd/main.conf");
+        let set = |t: &str| {
+            t.lines()
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert!(set(own).iter().all(|l| set(&t).contains(l)), "{own}");
+        assert!(!quirks_say_wpa3_off(own));
+        assert_eq!(t.lines().filter(|l| !l.starts_with('#')).count(), 3);
         assert!(quirks_say_wpa3_off(&t));
         assert!(!quirks_say_wpa3_off("[DriverQuirks]\nDefaultInterface=x\n"));
     }

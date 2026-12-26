@@ -37,6 +37,10 @@ use crate::pick::{Picked, last_group, short};
 const BLOCK: usize = 1 << 20;
 /// Files read for metadata, and placed, in one go.
 const BATCH: usize = 250;
+/// Bytes copied before the disk is waited for ([`Work::finish`]).
+const GROUP: u64 = 256 << 20;
+/// Files the disk is asked to make safe at the same time.
+const SYNCS: usize = 8;
 /// Room that always stays free in the archive.
 pub const KEEP_FREE: u64 = 2 << 30;
 /// Unfinished copies, in the archive (so the last step is only a new name).
@@ -1505,6 +1509,32 @@ fn put(p: &Places, tmp: &Path, at: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Makes these files or folders safe on the disk, some at a time: a file
+/// system writes its journal once for all that wait together.
+fn sync_each(all: &[&Path]) -> std::io::Result<()> {
+    std::thread::scope(|s| {
+        let part = all.len().div_ceil(SYNCS).max(1);
+        let each: Vec<_> = (all.chunks(part))
+            .map(|c| s.spawn(move || c.iter().try_for_each(|p| fs::File::open(p)?.sync_all())))
+            .collect();
+        each.into_iter().try_for_each(|t| {
+            t.join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("a copy was not made safe")))
+        })
+    })
+}
+
+/// A copy that has no name in the archive yet ([`Work::fetch`]).
+struct Copied<'a> {
+    i: &'a Item,
+    pl: &'a layout::Placement,
+    tmp: PathBuf,
+    sha: String,
+    size: u64,
+    /// Its line in the notes ([`Item::done`]).
+    done: String,
+}
+
 /// Is the archive's file `at` still these bytes?
 pub(crate) fn same_as(
     archive: &Path,
@@ -1866,56 +1896,69 @@ impl Work<'_> {
                     .into_owned(),
             );
         }
-        for (i, pl) in items.iter().zip(&plan.placements) {
-            let before = self.at.bytes;
-            let key = pair(&pl.folder, i);
-            let names = wants.get(&key).cloned().unwrap_or_default();
-            let number = numbers.get(&key).or(found.get(&i.path)).copied();
-            match self.one(i, pl, &names, number, say) {
-                Ok(Some(n)) => {
-                    numbers.insert(key, n);
-                    match Kind::of(&i.path.to_string_lossy()) {
-                        Kind::Photo => self.at.photos += 1,
-                        Kind::Video => self.at.videos += 1,
-                        _ => {}
-                    }
+        let mut group: Vec<Copied> = Vec::new();
+        let mut waits = 0u64;
+        let mut res = Ok(());
+        for (n, (i, pl)) in items.iter().zip(&plan.placements).enumerate() {
+            let shown = At {
+                bytes: self.at.bytes + waits,
+                ..self.at
+            };
+            match self.fetch(i, pl, n, shown, say) {
+                Ok(Some(c)) => {
+                    waits += i.size;
+                    group.push(c);
                 }
-                Ok(None) => self.at.same += 1,
+                Ok(None) => {
+                    self.at.same += 1;
+                    self.at.files += 1;
+                    self.at.bytes += i.size;
+                }
                 Err(Copy::Unread) => {
                     if !alive(&self.p.source) {
-                        return Err(Stop::SourceGone);
+                        res = Err(Stop::SourceGone);
+                        break;
                     }
                     self.at.failed += 1;
+                    self.at.files += 1;
+                    self.at.bytes += i.size;
                 }
                 Err(Copy::Stop(s)) => {
-                    self.at.bytes = before;
-                    return Err(s);
+                    res = Err(s);
+                    break;
                 }
             }
-            self.at.files += 1;
-            self.at.bytes = before + i.size;
-            say(self.at);
+            if waits >= GROUP {
+                self.finish(&mut group, &pair, &wants, &found, &mut numbers)?;
+                waits = 0;
+            }
+            say(At {
+                bytes: self.at.bytes + waits,
+                ..self.at
+            });
         }
+        // Also when it stops: what was copied by then counts.
+        let last = self.finish(&mut group, &pair, &wants, &found, &mut numbers);
+        res.and(last)?;
+        say(self.at);
         Ok(())
     }
 
-    /// One file. `Some(number)`: copied, under that number. `None`: the
-    /// archive has it already.
-    fn one(
+    /// One file, copied beside the archive's folders ([`STAGING`]) and not
+    /// safe on the disk yet ([`Work::finish`]). `None`: the archive has it.
+    fn fetch<'a>(
         &mut self,
-        i: &Item,
-        pl: &layout::Placement,
-        names: &[String],
-        number: Option<u32>,
+        i: &'a Item,
+        pl: &'a layout::Placement,
+        n: usize,
+        mut at: At,
         say: &mut dyn FnMut(At),
-    ) -> Result<Option<u32>, Copy> {
-        let folder = pl.folder.as_path();
+    ) -> Result<Option<Copied<'a>>, Copy> {
         let mut src = open_file(&self.p.source, &i.path).map_err(|_| Copy::Unread)?;
         let m = src.metadata().map_err(|_| Copy::Unread)?;
         let done = i.done(mark(&mut src, m.len()).map_err(|_| Copy::Unread)?);
-        let tmp = self.p.archive.join(STAGING).join("copy");
+        let tmp = self.p.archive.join(STAGING).join(format!("copy{n}"));
         let mut out = fs::File::create(&tmp).map_err(Copy::written)?;
-        let mut at = self.at;
         let (sha, size) = pass(&mut src, Some(&mut out), self.cancel, &mut |n| {
             at.bytes += n;
             say(at);
@@ -1923,14 +1966,8 @@ impl Work<'_> {
         if size != m.len() {
             return Err(Copy::Unread);
         }
-        if let Some(at) = self
-            .catalog
-            .find(&self.p.archive, &sha, size)
-            .map_err(Copy::written)?
-            .filter(|at| !nameless(&self.p.archive, at))
-        {
-            // Before the file counts as done.
-            seen_again(&self.p.archive, &at).map_err(Copy::written)?;
+        if self.has(&sha, size)? {
+            let _ = fs::remove_file(&tmp);
             self.done.add(&done).map_err(Copy::written)?;
             return Ok(None);
         }
@@ -1941,43 +1978,154 @@ impl Work<'_> {
         if let Some(o) = self.p.owner {
             std::os::unix::fs::fchown(&out, Some(o), Some(o)).map_err(Copy::written)?;
         }
-        out.sync_all().map_err(Copy::written)?;
-        drop(out);
+        Ok(Some(Copied {
+            i,
+            pl,
+            tmp,
+            sha,
+            size,
+            done,
+        }))
+    }
+
+    /// Does the archive have these bytes? Then they are wanted there now.
+    fn has(&mut self, sha: &str, size: u64) -> Result<bool, Copy> {
+        let at = self
+            .catalog
+            .find(&self.p.archive, sha, size)
+            .map_err(Copy::written)?
+            .filter(|at| !nameless(&self.p.archive, at));
+        if let Some(at) = &at {
+            // Before the file counts as done.
+            seen_again(&self.p.archive, at).map_err(Copy::written)?;
+        }
+        Ok(at.is_some())
+    }
+
+    /// The copies of a group become the archive's: all of them safe on the
+    /// disk first, then checked and named one by one, then the names safe,
+    /// and only then noted as done. Each step waits for the disk once and
+    /// not once a file (ADR 0091).
+    fn finish(
+        &mut self,
+        group: &mut Vec<Copied>,
+        pair: &dyn Fn(&Path, &Item) -> (PathBuf, String),
+        wants: &HashMap<(PathBuf, String), Vec<String>>,
+        found: &HashMap<PathBuf, u32>,
+        numbers: &mut HashMap<(PathBuf, String), u32>,
+    ) -> Result<(), Stop> {
+        let stop = |e: Copy| match e {
+            Copy::Stop(s) => s,
+            Copy::Unread => Stop::Archive("a copy cannot be read".into()),
+        };
+        let group = std::mem::take(group);
+        // Quick, so it is not left half done when the person stops; one very
+        // long video is.
+        let on = AtomicBool::new(false);
+        let all = group.iter().map(|c| c.size).sum::<u64>();
+        let cancel = if all <= 2 * GROUP { &on } else { self.cancel };
+        sync_each(&group.iter().map(|c| c.tmp.as_path()).collect::<Vec<_>>())
+            .map_err(|e| stop(Copy::written(e)))?;
+        let mut named: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+        let mut long = false;
+        // What the lists get once the names are safe: a power cut leaves no
+        // line about a file that is not there.
+        let mut new: Vec<(&Copied, Option<PathBuf>)> = Vec::new();
+        let mut res = Ok(());
+        let mut at = self.at;
+        for c in &group {
+            let key = pair(&c.pl.folder, c.i);
+            let names = wants.get(&key).cloned().unwrap_or_default();
+            let number = numbers.get(&key).or(found.get(&c.i.path)).copied();
+            // The same photo twice in this group.
+            let twin = |(o, to): &(&Copied, Option<PathBuf>)| {
+                to.is_some() && (&o.sha, o.size) == (&c.sha, c.size)
+            };
+            let placed = if new.iter().any(twin) {
+                let _ = fs::remove_file(&c.tmp);
+                Ok((None, None))
+            } else {
+                self.place(c, &names, number, cancel)
+                    .map(|(n, to)| (n, Some(to)))
+            };
+            let to = match placed {
+                Ok((Some(n), to)) => {
+                    numbers.insert(key, n);
+                    long |= to.as_deref().is_some_and(is_long);
+                    named.insert(c.pl.folder.clone());
+                    match Kind::of(&c.i.path.to_string_lossy()) {
+                        Kind::Photo => at.photos += 1,
+                        Kind::Video => at.videos += 1,
+                        _ => {}
+                    }
+                    to
+                }
+                Ok((None, to)) => {
+                    at.same += 1;
+                    to
+                }
+                Err(e) => {
+                    res = Err(stop(e));
+                    break;
+                }
+            };
+            at.files += 1;
+            at.bytes += c.i.size;
+            new.push((c, to));
+        }
+        let folders: Vec<PathBuf> = named.iter().map(|f| self.p.archive.join(f)).collect();
+        sync_each(&folders.iter().map(PathBuf::as_path).collect::<Vec<_>>())
+            .and_then(|()| if long { (self.p.settle)() } else { Ok(()) })
+            .and_then(|()| {
+                new.iter().try_for_each(|(c, to)| {
+                    if let Some(to) = to {
+                        self.catalog.add(&c.sha, c.size, c.pl.day, to)?;
+                    }
+                    self.done.add(&c.done)
+                })
+            })
+            .map_err(|e| stop(Copy::written(e)))?;
+        self.at = at;
+        res
+    }
+
+    /// A safe copy gets its name: its number and its place. Without a number:
+    /// it was there under that name already.
+    fn place(
+        &mut self,
+        c: &Copied,
+        names: &[String],
+        number: Option<u32>,
+        cancel: &AtomicBool,
+    ) -> Result<(Option<u32>, PathBuf), Copy> {
+        let folder = c.pl.folder.as_path();
+        let (sha, size) = (&c.sha, c.size);
         // The finished copy, read again through the archive.
-        let again = fs::File::open(&tmp).map_err(Copy::written);
-        let back = pass(&mut again?, None, self.cancel, &mut |_| {})?;
-        if back != (sha.clone(), size) {
+        let again = fs::File::open(&c.tmp).map_err(Copy::written);
+        let back = pass(&mut again?, None, cancel, &mut |_| {})?;
+        if (&back.0, back.1) != (sha, size) {
             return Err(Copy::Stop(Stop::Archive(
                 "a copy did not read back as it was written".into(),
             )));
         }
         make_folder(self.p, folder, &self.p.archive.join(STAGING)).map_err(Copy::written)?;
         let to = self.p.archive.join(folder);
-        let name = i.path.file_name().unwrap_or_default().to_string_lossy();
+        let name = c.i.path.file_name().unwrap_or_default().to_string_lossy();
         let taken = |n: u32, x: &str| fs::symlink_metadata(to.join(numbered(x, n))).is_ok();
         // A power cut after the new name and before our notes: this very
         // file is there under its name, so it is only noted.
-        let mine = to.join(numbered(&name, number.unwrap_or(1)));
+        let at = folder.join(numbered(&name, number.unwrap_or(1)));
+        let mine = self.p.archive.join(&at);
         if fs::symlink_metadata(&mine).is_ok_and(|m| m.is_file() && m.len() == size) {
             let there = fs::File::open(&mine).map_err(Copy::written);
-            if pass(&mut there?, None, self.cancel, &mut |_| {})?.0 == sha {
-                let at = folder.join(numbered(&name, number.unwrap_or(1)));
+            if pass(&mut there?, None, cancel, &mut |_| {})?.0 == *sha {
                 if nameless(&self.p.archive, &at) {
                     remove_file(&self.p.archive, &at)
-                        .and_then(|()| put(self.p, &tmp, &at))
+                        .and_then(|()| put(self.p, &c.tmp, &at))
                         .map_err(Copy::written)?;
                 }
                 seen_again(&self.p.archive, &at).map_err(Copy::written)?;
-                self.catalog
-                    .add(
-                        &sha,
-                        size,
-                        pl.day,
-                        &folder.join(numbered(&name, number.unwrap_or(1))),
-                    )
-                    .and_then(|()| self.done.add(&done))
-                    .map_err(Copy::written)?;
-                return Ok(None);
+                return Ok((None, at));
             }
         }
         let n = match number {
@@ -1986,13 +2134,9 @@ impl Work<'_> {
                 .find(|n| !taken(*n, &name) && names.iter().all(|x| !taken(*n, x)))
                 .unwrap_or(1),
         };
-        let new = numbered(&name, n);
-        put(self.p, &tmp, &folder.join(&new)).map_err(Copy::written)?;
-        self.catalog
-            .add(&sha, size, pl.day, &folder.join(&new))
-            .and_then(|()| self.done.add(&done))
-            .map_err(Copy::written)?;
-        Ok(Some(n))
+        let at = folder.join(numbered(&name, n));
+        fs::rename(&c.tmp, self.p.archive.join(&at)).map_err(Copy::written)?;
+        Ok((Some(n), at))
     }
 
     /// An edit file (`.xmp`) that comes after its photo was imported goes
@@ -2540,6 +2684,7 @@ mod tests {
         t.put("b.jpg", "two");
         t.scan();
         let cancel = AtomicBool::new(false);
+        let mut one = 0;
         let res = run(
             &t.p,
             &Source::Inbox,
@@ -2548,7 +2693,9 @@ mod tests {
             &|_| Day::new(2024, 1, 5).unwrap(),
             &cancel,
             &mut |at| {
-                if at.files == 1 {
+                // The second time: the first file is read to its end.
+                one += u32::from(at.bytes == 3);
+                if one == 2 {
                     cancel.store(true, Ordering::Relaxed);
                 }
             },
@@ -2558,6 +2705,24 @@ mod tests {
         assert_eq!(t.has().len(), 1);
         assert_eq!(t.run(ROOM).unwrap().files, 1);
         assert_eq!(t.has().len(), 2);
+    }
+
+    /// `cargo test -p alp-live --release import_speed -- --ignored --nocapture`,
+    /// with TMPDIR on the disk to measure.
+    #[test]
+    #[ignore = "a measurement"]
+    fn import_speed() {
+        let t = Disk::new("speed");
+        for n in 0..300u32 {
+            let body: String = std::iter::repeat_n(format!("{n:07} "), 3 << 17).collect();
+            t.put(&format!("IMG_{n}.jpg"), &body);
+        }
+        t.scan();
+        std::process::Command::new("sync").status().unwrap();
+        let now = std::time::Instant::now();
+        assert_eq!(t.run(ROOM + (2 << 30)).unwrap().photos, 300);
+        let s = now.elapsed().as_secs_f64();
+        println!("300 photos of 3 MB in {s:.1} s, {:.0} MB/s", 943.7 / s);
     }
 
     #[test]

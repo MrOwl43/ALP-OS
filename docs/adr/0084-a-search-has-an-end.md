@@ -37,3 +37,19 @@ service's file would have to be made again for every version.
 - A search for something that is not there says that nothing was found.
 - Some photos that fit only a little are no longer shown. `fits` is the one number to change.
 - Letters without a meaning still find some photos.
+
+## Right-to-left searches (2026-12-26)
+
+What the English searches have in common is not what the others have in common: with the English average taken away, one photo
+stood in the first ten of nearly every right-to-left search (16 of 16 in 0.3.5, 12 of 16 with the average above). So:
+
+1. Searches in that script lose the average of the same 12 searches in that script, and have their own measure
+   (`Spec::fits_rtl`), because the models put every photo farther from them.
+2. The photo service tries each photo once. A photo that came while the model server was off, starting or too hot was never
+   found. alpd asks for those left out five minutes after each start and then every hour, when nothing waits
+   (`Ml::ask_for_missed`).
+3. "Job is already running" (400) is no failure any more. Before, turning on failed while the photo service was busy with the
+   first photos, was tried three times more and then stayed off.
+4. The screen says how many photos were looked at.
+
+T-GALLERY-01 measures both scripts with both models at each run and fails when they find much less.
