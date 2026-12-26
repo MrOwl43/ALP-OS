@@ -73,6 +73,17 @@ if curl -s -m 2 http://127.0.0.1:3003/ping >/dev/null && sudo -u nobody curl -s 
     bad "another user reaches the model server"
 fi
 
+say "how much a search finds"
+sed '/^#/d;/^document/d;/^night/d' tools/ml/topics.txt >"$w/topics"
+printf '%s\n' "people people - Quality_images_of_people Portrait_photographs" "night night - Night_photography Fireworks Night" \
+    "document document - Receipts Invoices Handwritten_documents" "boat boat - Quality_images_of_boats Quality_images_of_ships Boats" \
+    "airplane airplane - Quality_images_of_aircraft Airplanes" "wedding wedding - Weddings Brides" "baby baby - Babies Infants" "guitar guitar - Guitars Acoustic_guitars" >>"$w/topics"
+python3 tools/ml/fetch-public-photos.py out/cut-photos --per-topic 10 --topics "$w/topics"
+sudo python3 tools/ml/search-cut.py out/cut-photos "$SMALL" || bad "the small model finds too little"
+server "$MEDIUM"
+sudo python3 tools/ml/search-cut.py out/cut-photos "$MEDIUM" || bad "the medium model finds too little"
+server "$SMALL"
+
 say "photos"
 printf '%s\n' "dog dog - Quality_images_of_dogs" "car car - Quality_images_of_automobiles" \
     "beach beach - Quality_images_of_beaches" "flower flowers - Quality_images_of_flowers" \

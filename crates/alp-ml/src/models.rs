@@ -29,6 +29,9 @@ pub struct Spec {
     /// How near a photo has to be to what was typed (`search`), chosen on 160
     /// public photos of 16 topics with `tools/ml/search-cut.py` (ADR 0084).
     pub fits: f32,
+    /// The same for the right-to-left script the search knows: the model puts
+    /// every photo farther from words in it.
+    pub fits_rtl: f32,
     /// Numbers per embedding; must match the photo service's table.
     pub dims: usize,
     pub vision: ModelInfo,
@@ -78,6 +81,7 @@ pub const SMALL: Spec = Spec {
     dir: "siglip2-base-224",
     side: 224,
     fits: 0.030,
+    fits_rtl: 0.018,
     dims: 768,
     vision: ModelInfo {
         name: "SigLIP2 base patch16 224, picture side, uint8",
@@ -121,6 +125,7 @@ pub const MEDIUM: Spec = Spec {
     dir: "siglip2-large-256",
     side: 256,
     fits: 0.036,
+    fits_rtl: 0.022,
     dims: 1024,
     vision: ModelInfo {
         name: "SigLIP2 large patch16 256, picture side, uint8",

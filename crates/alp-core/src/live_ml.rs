@@ -110,8 +110,10 @@ pub trait Sys: Send + Sync {
     /// The model server answers (after its start).
     fn wait_server_ready(&self) -> bool;
     fn restart_photos(&self) -> bool;
-    fn index(&self, all: bool) -> Result<(), String>;
-    fn indexing(&self) -> Option<bool>;
+    /// `false`: a run is going on already, nothing was started.
+    fn index(&self, all: bool) -> Result<bool, String>;
+    /// How many photos wait to be looked at; `None`: it does not say.
+    fn left(&self) -> Option<u64>;
     fn read(&self, path: &str) -> Option<String>;
     fn write(&self, path: &str, text: &str, mode: u32) -> Result<(), String>;
     fn remove(&self, path: &str);
@@ -171,11 +173,11 @@ impl Sys for Real {
     fn restart_photos(&self) -> bool {
         immich::restart_server()
     }
-    fn index(&self, all: bool) -> Result<(), String> {
+    fn index(&self, all: bool) -> Result<bool, String> {
         immich::start_smart_search(all).map_err(|f| f.message)
     }
-    fn indexing(&self) -> Option<bool> {
-        immich::smart_search_busy()
+    fn left(&self) -> Option<u64> {
+        immich::smart_search_left()
     }
     fn read(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
@@ -202,13 +204,25 @@ pub struct Ml {
     /// when last. The tick tries again a few times ([`RETRY_AFTER`]): at
     /// the first start the photo service is often still busy (QA 0.3.0 #8).
     retry: Arc<Mutex<(usize, Option<Instant>)>>,
+    /// When the tick asks next for the photos that were left out
+    /// ([`Ml::ask_for_missed`]); `None`: now.
+    ask_at: Arc<Mutex<Option<Instant>>>,
 }
 
-/// Waits before the tick turns smart search on again after a failure.
-pub const RETRY_AFTER: [Duration; 3] = [
+/// How long until the photos that were left out are asked for again. The
+/// photo service tries each photo once: one that came while the model server
+/// was off, starting or too hot was never found again.
+const MISSED_EVERY: Duration = Duration::from_secs(3600);
+/// The same after a start, and while the photo service is busy.
+const MISSED_SOON: Duration = Duration::from_secs(300);
+
+/// Waits before the tick turns smart search on again after a failure; the
+/// last one again and again, so that it never stays off by itself.
+pub const RETRY_AFTER: [Duration; 4] = [
     Duration::from_secs(120),
     Duration::from_secs(300),
     Duration::from_secs(900),
+    Duration::from_secs(3600),
 ];
 
 static LIVE: LazyLock<Ml> = LazyLock::new(|| Ml::new(Arc::new(Real)));
@@ -221,18 +235,37 @@ impl Ml {
             failed: Arc::new(Mutex::new(None)),
             held: Arc::new(Mutex::new(None)),
             retry: Arc::new(Mutex::new((0, None))),
+            ask_at: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// The tick may try again now: a failure, a wait not yet used up and
-    /// past. Clears the failure when it may.
+    /// The photos that were left out are asked for, when it is time and the
+    /// photo service has nothing to look at.
+    fn ask_for_missed(&self) {
+        let mut at = lock(&self.ask_at);
+        if at.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        let wait = match self.sys.left() {
+            Some(0) => match self.sys.index(false) {
+                Ok(true) => MISSED_EVERY,
+                Ok(false) => MISSED_SOON,
+                Err(e) => {
+                    eprintln!("alpd: smart search: photos left out were not asked for: {e}");
+                    MISSED_SOON
+                }
+            },
+            _ => MISSED_SOON,
+        };
+        *at = Instant::now().checked_add(wait);
+    }
+
+    /// The tick may try again now: a failure, and its wait is past. Clears the failure when it may.
     fn may_retry(&self) -> bool {
         let mut r = lock(&self.retry);
         let (tries, at) = *r;
-        let due = match (RETRY_AFTER.get(tries), at) {
-            (Some(wait), Some(at)) => at.elapsed() >= *wait,
-            _ => false,
-        };
+        let wait = RETRY_AFTER[tries.min(RETRY_AFTER.len() - 1)];
+        let due = at.is_some_and(|at| at.elapsed() >= wait);
         if due {
             *r = (tries + 1, None);
             *lock(&self.failed) = None;
@@ -332,12 +365,13 @@ impl Ml {
     /// itself (`live_api_work.rs`). No line while the photo service does
     /// not run: then nothing long happens now.
     fn spawn_on(&self, rating: u8, model: Spec) {
-        let (sys, working, failed, held, retry) = (
+        let (sys, working, failed, held, retry, ask_at) = (
             self.sys.clone(),
             self.working.clone(),
             self.failed.clone(),
             self.held.clone(),
             self.retry.clone(),
+            self.ask_at.clone(),
         );
         std::thread::spawn(move || {
             let w = lock(&held)
@@ -356,6 +390,8 @@ impl Ml {
                 }
                 Ok(o) => {
                     eprintln!("alpd: smart search: {o:?}");
+                    *lock(&retry) = (0, None);
+                    *lock(&ask_at) = Instant::now().checked_add(MISSED_SOON);
                     if let Some(w) = w {
                         w.done();
                     }
@@ -409,7 +445,11 @@ impl Ml {
             Phase::Failed
         } else if !self.sys.ping() {
             Phase::Starting
-        } else if self.sys.indexing() == Some(true) {
+        } else if let Some(left) = self.sys.left().filter(|n| *n > 0) {
+            if let Some(kept) = self.sys.photos_kept() {
+                st.total = Some(kept);
+                st.done = Some(kept.saturating_sub(left));
+            }
             Phase::Indexing
         } else {
             Phase::Ready
@@ -484,7 +524,11 @@ impl Ml {
             self.sys.photos_running(),
             self.sys.server_active(),
         ) {
-            Tick::Nothing => {}
+            Tick::Nothing => {
+                if on && self.sys.server_active() {
+                    self.ask_for_missed();
+                }
+            }
             Tick::Stop => {
                 eprintln!(
                     "alpd: smart search: stopping the model server (switch off or no photo service)"
@@ -675,7 +719,12 @@ pub fn run_on(
                 if !sys.wait_photos_ready() {
                     return Err("the photo service did not answer after its restart".into());
                 }
-                sys.index(all)?;
+                // A run going on already is no failure: a new model emptied
+                // the photo service's numbers at its restart, so it looks at
+                // every photo, and the tick asks for those it leaves out.
+                if !sys.index(all)? {
+                    eprintln!("alpd: smart search: the photo service is looking at photos already");
+                }
             }
             Step::RememberModel(name) => sys.write(MODEL_PATH, &format!("{name}\n"), 0o600)?,
             Step::StopServer | Step::Forget => {}
@@ -834,6 +883,8 @@ mod tests {
         silent: AtomicBool,
         log: Mutex<Vec<String>>,
         index_fails: AtomicBool,
+        /// Photos that wait in the photo service.
+        left: std::sync::atomic::AtomicU64,
         restoring: AtomicBool,
         /// The model server starts and ends at once.
         server_dies: AtomicBool,
@@ -899,15 +950,18 @@ mod tests {
             self.did("restart");
             true
         }
-        fn index(&self, all: bool) -> Result<(), String> {
+        fn index(&self, all: bool) -> Result<bool, String> {
             if self.index_fails.load(Ordering::SeqCst) {
                 return Err("no".into());
             }
+            if self.left() != Some(0) {
+                return Ok(false);
+            }
             self.did(if all { "index all" } else { "index new" });
-            Ok(())
+            Ok(true)
         }
-        fn indexing(&self) -> Option<bool> {
-            Some(false)
+        fn left(&self) -> Option<u64> {
+            Some(self.left.load(Ordering::SeqCst))
         }
         fn read(&self, p: &str) -> Option<String> {
             lock(&self.files).get(p).cloned()
@@ -941,7 +995,7 @@ mod tests {
     static PANEL: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn a_failed_turn_on_is_tried_again_later_a_few_times() {
+    fn a_failed_turn_on_is_tried_again_later() {
         let ml = Ml::new(Fake::new(true));
         let ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs));
         // No failure: nothing to try again.
@@ -954,11 +1008,49 @@ mod tests {
             assert!(ml.may_retry());
             assert!(lock(&ml.failed).is_none());
         }
-        // Used up: it stays failed until the person switches.
+        // Then every hour: it never stays off by itself.
         *lock(&ml.failed) = Some("no".into());
-        lock(&ml.retry).1 = ago(3600);
+        lock(&ml.retry).1 = ago(3500);
         assert!(!ml.may_retry());
         assert!(lock(&ml.failed).is_some());
+        lock(&ml.retry).1 = ago(3601);
+        assert!(ml.may_retry());
+    }
+
+    /// The photo service tries each photo once: those it left out are asked
+    /// for again, never while it is busy, and not every 30 seconds.
+    #[test]
+    fn photos_left_out_are_asked_for_again() {
+        let f = Fake::new(true);
+        let ml = Ml::new(f.clone());
+        f.left.store(3, Ordering::SeqCst);
+        ml.ask_for_missed();
+        assert!(f.log().is_empty());
+        let wait = |ml: &Ml| lock(&ml.ask_at).unwrap() - Instant::now();
+        assert!(wait(&ml) <= MISSED_SOON);
+        f.left.store(0, Ordering::SeqCst);
+        ml.ask_for_missed();
+        assert!(f.log().is_empty(), "not before it is time");
+        *lock(&ml.ask_at) = None;
+        ml.ask_for_missed();
+        ml.ask_for_missed();
+        assert_eq!(f.log(), ["index new"]);
+        assert!(wait(&ml) > MISSED_SOON);
+    }
+
+    /// The photo service was busy with the first photos: turning on was a
+    /// failure, and after three of them search stayed off.
+    #[test]
+    fn a_busy_photo_service_is_no_failure_and_says_how_far_it_is() {
+        let f = Fake::new(true);
+        f.left.store(1, Ordering::SeqCst);
+        assert_eq!(run_on(f.as_ref(), 5, &SMALL, &NoGate), Ok(Outcome::Done));
+        assert!(f.has(MODEL_PATH) && f.has(ENABLED_PATH));
+        let st = Ml::new(f).status(Some(&SMALL));
+        assert_eq!(
+            (st.phase, st.done, st.total),
+            (Phase::Indexing, Some(0), Some(1))
+        );
     }
 
     #[test]

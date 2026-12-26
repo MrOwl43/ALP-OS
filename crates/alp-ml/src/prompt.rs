@@ -9,9 +9,10 @@
 /// Searches longer than this many words are left as they are.
 pub const MAX_WORDS: usize = 4;
 
-/// A right-to-left script that has a known sentence below.
-fn rtl_known(c: char) -> bool {
-    ('\u{0590}'..='\u{05FF}').contains(&c)
+/// Is `text` in the right-to-left script that has a known sentence below?
+#[must_use]
+pub fn rtl_known(text: &str) -> bool {
+    text.chars().any(|c| ('\u{0590}'..='\u{05FF}').contains(&c))
 }
 
 /// The sentence for `text`, or `text` itself when it is long, already a
@@ -23,7 +24,7 @@ pub fn wrap(text: &str) -> String {
     if words == 0 || words > MAX_WORDS {
         return text.to_string();
     }
-    if t.chars().any(rtl_known) {
+    if rtl_known(t) {
         if t.starts_with("תמונה") {
             return text.to_string();
         }

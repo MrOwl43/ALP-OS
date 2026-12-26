@@ -2518,8 +2518,9 @@ pub fn restart_server() -> bool {
 /// photo (after a model change), else only photos not done yet. With
 /// alpd's own key: the family key has no job rights (review H2). Same call
 /// as the restore's thumbnail run (`PUT /jobs/<queue>`, job.controller.ts,
-/// v3.3.3).
-pub fn start_smart_search(all: bool) -> Result<(), Fail> {
+/// v3.3.3). `Ok(false)`: a run is going on already, so nothing was started
+/// (queue.service.ts answers 400 then).
+pub fn start_smart_search(all: bool) -> Result<bool, Fail> {
     let k = kept_admin_key().ok_or_else(|| failed("the gallery is not set up yet"))?;
     let r = call(
         "PUT",
@@ -2528,7 +2529,9 @@ pub fn start_smart_search(all: bool) -> Result<(), Fail> {
         Some(&json!({"command": "start", "force": all})),
     )?;
     if (200..300).contains(&r.status) {
-        Ok(())
+        Ok(true)
+    } else if r.status == 400 && String::from_utf8_lossy(&r.body).contains("already running") {
+        Ok(false)
     } else {
         Err(failed(format!(
             "the photo service did not start smart search (answer {})",
@@ -2537,24 +2540,25 @@ pub fn start_smart_search(all: bool) -> Result<(), Fail> {
     }
 }
 
-/// Is the photo service's smart search run busy? `None` when it does not
-/// say (not set up, not answering, or an answer of another shape).
-pub fn smart_search_busy() -> Option<bool> {
+/// How many photos wait for the photo service's smart search (0: it is not
+/// busy). `None` when it does not say (not set up, not answering, or an
+/// answer of another shape).
+pub fn smart_search_left() -> Option<u64> {
     let k = kept_admin_key()?;
     let r = call("GET", "/jobs", &api_key_header(&k), None).ok()?;
     r.json()
         .filter(|_| r.status == 200)
-        .and_then(|v| queue_busy(&v, "smartSearch"))
+        .and_then(|v| queue_left(&v, "smartSearch"))
 }
 
 /// `GET /jobs`: `{<queue>: {"jobCounts": {"active": n, "waiting": n, ...}}}`
 /// (pure). VERIFY the shape against v3.3.3 on a box.
-pub fn queue_busy(jobs: &Value, queue: &str) -> Option<bool> {
+pub fn queue_left(jobs: &Value, queue: &str) -> Option<u64> {
     let c = &jobs[queue]["jobCounts"];
     let n = |k: &str| c[k].as_u64();
     // While it starts, the photo service keeps its queues paused.
     let later = n("delayed").unwrap_or(0) + n("paused").unwrap_or(0);
-    Some(n("active")? + n("waiting")? + later > 0)
+    Some(n("active")? + n("waiting")? + later)
 }
 
 /// After `user@50000.service` stopped: undo the binds, forget the
@@ -3517,10 +3521,10 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&d);
         let jobs = json!({"smartSearch": {"jobCounts": {"active": 0, "waiting": 3}}});
-        assert_eq!(super::queue_busy(&jobs, "smartSearch"), Some(true));
+        assert_eq!(super::queue_left(&jobs, "smartSearch"), Some(3));
         let idle = json!({"smartSearch": {"jobCounts": {"active": 0, "waiting": 0}}});
-        assert_eq!(super::queue_busy(&idle, "smartSearch"), Some(false));
-        assert_eq!(super::queue_busy(&json!({}), "smartSearch"), None);
+        assert_eq!(super::queue_left(&idle, "smartSearch"), Some(0));
+        assert_eq!(super::queue_left(&json!({}), "smartSearch"), None);
     }
 
     #[test]

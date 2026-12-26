@@ -234,6 +234,7 @@ jobs:
           path: |
             out/ml-models
             out/gallery-photos
+            out/cut-photos
           key: gallery-${{ hashFiles('image/ml/models.lock', 'tests/ci/t-gallery-01.sh') }}
           restore-keys: gallery-
       - run: cargo build --release --locked -p alp-ml --features onnx
