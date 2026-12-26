@@ -277,6 +277,11 @@ pub fn apply(s: Option<&Schedule>, zone: Option<&str>) -> Result<(), String> {
             .stderr(std::process::Stdio::null())
             .status();
     };
+    // One change at a time: an older retry must never stop a newer timer.
+    static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = CHANGING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (timer, service) = (format!("{UNIT}.timer"), format!("{UNIT}.service"));
     let clear = || {
         // Both: systemd-run makes the two, and refuses ("already loaded")
@@ -286,7 +291,16 @@ pub fn apply(s: Option<&Schedule>, zone: Option<&str>) -> Result<(), String> {
     };
     clear();
     let Some(s) = s else {
-        return Ok(());
+        // Off means off: a stop that did not work is not reported as done.
+        let active = std::process::Command::new("systemctl")
+            .args(["is-active", "--quiet", &timer])
+            .status()
+            .is_ok_and(|st| st.success());
+        return if active {
+            Err("the scheduled restart could not be switched off".into())
+        } else {
+            Ok(())
+        };
     };
     let args = run_args(s, zone_for_timer(zone));
     // A stopped transient unit is unloaded by systemd shortly after, not
