@@ -10,8 +10,8 @@
       The initrd carries each kernel module (basename, '-' and '_' alike) or
       file (its whole path without the first '/').
       The initrd is mkosi's concatenation of cpio archives, some zstd
-      compressed (microcode raw, base initrd and modules initrd zstd),
-      with zero padding between them.
+      compressed (base initrd and modules initrd zstd; microcode and this
+      image's own raw), with zero padding between them.
   check-uki.py older-macs <uki> <entry.conf> <kernel> <initrd>
       The "ALP-OS (older Macs)" boot menu entry (ADR 0030,
       image/older-macs/add-entry.py) starts the same kernel, initrd and
@@ -110,12 +110,18 @@ ZSTD = b"\x28\xb5\x2f\xfd"
 
 
 def initrd_names(initrd):
-    """Names in mkosi's initrd: uncompressed cpio archives first (microcode),
-    then zstd compressed ones, possibly with zero padding between them."""
-    names, pos = cpio_names(initrd)
+    """Names in mkosi's initrd: uncompressed cpio archives (microcode, and
+    this image's own: loading screen, own root, early start) and zstd
+    compressed ones, in any order, possibly with zero padding between them."""
+    names, pos = [], 0
     while initrd[pos:].strip(b"\0"):
         while initrd[pos] == 0:
             pos += 1
+        more, end = cpio_names(initrd[pos:])
+        if more:
+            names += more
+            pos += end
+            continue
         end = frame_end(initrd, pos)
         if end is None:
             sys.exit(f"FAIL: initrd: neither an archive nor a whole zstd frame at byte {pos}"

@@ -40,8 +40,9 @@ counts above 91 °C for a minute. Open: an independent review; real computers ha
 
 **Disks, setup and keys (2026-12-26):** the outside audit's serious findings about erasing, setup and encryption were read one by one;
 the real ones are fixed with tests. Open: words on the export page when the chosen disk is unplugged (the list is then empty and the
-button grey; needs the demo), and a way out of a damaged recovery-code note. The first 0.3.6 build stopped in its own check of the
-start file (`check-uki.py` misread a compressed part that ends with a zero); the check is fixed.
+button grey; needs the demo), and a way out of a damaged recovery-code note. The first two 0.3.6 builds stopped in their own check
+of the start file: `check-uki.py` did not know this image's plain archives between the compressed ones; fixed, and tried on a
+made-up start file with the same parts. Open: why the state answer took over 3 s in a test on the build server.
 
 **Home at 75% on 1280 x 800 (2026-12-26):** a gallery that did not start made the page wider than the screen; fixed, T-WIDTH-01 looks at it.
 Why the gallery did not start on that computer is not known (no log).

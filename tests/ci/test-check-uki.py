@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """tests/vm/check-uki.py reads every initrd that mkosi can write: a zstd frame
-that ends with a zero just before the zero padding (one image in many, it
-stopped a build), and one that has the zstd magic inside its data."""
+that ends with a zero just before the zero padding, one that has the zstd
+magic inside its data, and plain archives between compressed ones (this
+image's own: it stopped two builds)."""
 import importlib.util
 import pathlib
 import random
@@ -44,8 +45,9 @@ for _ in range(20000):
 else:
     sys.exit("FAIL: no frame that ends with a zero was made")
 second = zstd(cpio("two", b"y" * 300000), "--no-check")
-initrd = padded(cpio("raw", b"u")) + padded(first) + b"\0" * 512 + second
-assert uki.initrd_names(initrd) == ["raw", "one", "two"]
+initrd = padded(cpio("raw", b"u")) + padded(first) + b"\0" * 512
+initrd += cpio("own", b"o") + cpio("own2", b"") + second
+assert uki.initrd_names(initrd) == ["raw", "one", "own", "own2", "two"]
 for broken in (initrd[:-1], initrd + b"junk"):
     try:
         uki.initrd_names(broken)

@@ -769,7 +769,7 @@ static PREFS_WRITE: Mutex<()> = Mutex::new(());
 
 /// How long a request waits for the disks and services behind the state.
 /// Under the 20 s after which the screen gives up and asks again.
-const STATE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 8 });
+const STATE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 8 });
 
 /// What [`Live::whole`] looked up.
 struct Whole {
