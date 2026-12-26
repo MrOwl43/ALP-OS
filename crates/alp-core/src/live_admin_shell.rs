@@ -227,6 +227,9 @@ fn watch(c: &Console, unit: &str, pts: u32, started: Instant) {
     // Never leave a session nobody watches: try until it is gone (outside
     // TURN, so a console lock never waits on this). RUNNING stays set
     // meanwhile, so no new session can start.
+    // Once at least, whatever the questions above answered: a question that
+    // timed out is not the same as a unit that has ended (audit K001-01).
+    stop_all();
     while any_active() {
         stop_all();
         if any_active() {
