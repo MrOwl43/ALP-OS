@@ -55,3 +55,12 @@ run on files with and without faults. The image build stops when one of the
 three programs is missing. The limits of B6-B8 were counted, not timed. Not
 proven here: that the installer reads the right disk with the stick still in; an
 install on a real computer shows it (journal: `veritysetup`).
+
+## Since then
+
+2026-12-26, owner: a disk with **encrypted Linux (B4)** can be erased by setup,
+after the same three warning screens as a disk with files. ALP-OS cannot look
+inside, so the first screen says that instead of naming a system. An encrypted
+partition with our archive's label that does not look like our archive stays
+refused: it may be a damaged archive with photos in it. LVM and RAID stay
+refused as well. **B1** is ADR 0090.

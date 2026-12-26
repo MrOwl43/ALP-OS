@@ -27,6 +27,8 @@ pub enum Loss {
     Os(String),
     Files,
     OldArchive,
+    /// Encrypted by another system: ALP-OS cannot say what is in it.
+    Encrypted,
     Unknown,
     /// Settings > Gallery > Empty the recycle bin (demo 0.31): how many
     /// photos and videos are in it (`None`: not known).
@@ -35,7 +37,7 @@ pub enum Loss {
 
 impl Loss {
     /// From the offer's `loss` (`windows`, `macos`, `files`,
-    /// `old_archive`, `unknown`); `destroy` actions have none and lose an
+    /// `old_archive`, `encrypted`, `unknown`); `destroy` actions have none and lose an
     /// old archive.
     pub fn from_offer(action: &Value) -> Loss {
         match (action["do"].as_str(), action["loss"].as_str()) {
@@ -44,6 +46,7 @@ impl Loss {
             (_, Some("macos")) => Loss::Os("macOS".into()),
             (_, Some("files")) => Loss::Files,
             (_, Some("old_archive")) => Loss::OldArchive,
+            (_, Some("encrypted")) => Loss::Encrypted,
             _ => Loss::Unknown,
         }
     }
@@ -240,7 +243,7 @@ impl Wizard {
             Loss::Os(os) => format!("{os} from {}", self.disk),
             Loss::Files => format!("all files on {}", self.disk),
             Loss::OldArchive => format!("the old ALP-Archive on {}", self.disk),
-            Loss::Unknown => format!("everything on {}", self.disk),
+            Loss::Encrypted | Loss::Unknown => format!("everything on {}", self.disk),
             Loss::PhotoTrash(n) => Self::trash_words(*n),
         }
     }
@@ -254,7 +257,7 @@ impl Wizard {
             Loss::Os(os) => format!("*{os}* from *{disk}*"),
             Loss::Files => format!("*all files* on *{disk}*"),
             Loss::OldArchive => format!("*the old ALP-Archive* on *{disk}*"),
-            Loss::Unknown => format!("*everything* on *{disk}*"),
+            Loss::Encrypted | Loss::Unknown => format!("*everything* on *{disk}*"),
             Loss::PhotoTrash(n) => format!("*{}*", Self::trash_words(*n)),
         }
     }
@@ -289,6 +292,12 @@ impl Wizard {
                 format!(
                     "You are about to permanently delete *{}*. Without this step they would be removed automatically after 160 days. This cannot be undone.",
                     Self::trash_words(*n)
+                ),
+            ),
+            Loss::Encrypted => (
+                "ENCRYPTED DATA found on this hard disk".into(),
+                format!(
+                    "There may be a Linux system or files on it. ALP-OS cannot look inside. You are about to delete *everything on {disk}*. This cannot be undone."
                 ),
             ),
             Loss::Unknown => (
@@ -404,6 +413,11 @@ mod tests {
         let w = Wizard::from_offer(&f, "WD Elements").unwrap();
         assert_eq!(w.what(), "all files on WD Elements");
         assert!(w.popup().1.contains("WD Elements"));
+        let e = json!({"do": "delete", "loss": "encrypted", "confirm": ["popup", "stop", "last_chance"]});
+        let w = Wizard::from_offer(&e, "Internal disk").unwrap();
+        assert_eq!(w.what(), "everything on Internal disk");
+        assert_eq!(w.popup().0, "ENCRYPTED DATA found on this hard disk");
+        assert!(w.popup().1.contains("*everything on Internal disk*"));
     }
 
     #[test]

@@ -113,8 +113,8 @@ pub enum Loss {
     Os(DesktopOs),
     Files,
     OldArchive,
-    /// Something ALP-OS cannot read (encrypted by another system).
-    Unknown,
+    /// Something ALP-OS cannot look inside (encrypted by another system).
+    Encrypted,
 }
 
 /// A button on a disk card.
@@ -192,7 +192,7 @@ pub enum Group {
 /// (`Contents::Empty`: no partition table entries and no file system).
 pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> Option<Facts> {
     use super::blockdev::{
-        Contents, Reason, System, Verdict, find_system, reopenable, usable_if_os_deleted,
+        Contents, Reason, System, Verdict, encrypted, find_system, reopenable, usable_if_os_deleted,
     };
     let d = &a.disk;
     let place = if d.is_internal() {
@@ -220,7 +220,6 @@ pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> O
         Verdict::NotUsable(Reason::HoldsSystem(_)) => return None,
         Verdict::NotUsable(Reason::AlpArchive) => Found::OldArchive,
         Verdict::NotUsable(Reason::Encrypted) if reopenable(d) => Found::OldArchive,
-        Verdict::NotUsable(Reason::Encrypted) => Found::Encrypted,
         Verdict::NotUsable(_) => return None,
         Verdict::Usable {
             contents: Contents::Empty,
@@ -228,6 +227,7 @@ pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> O
         } => Found::Empty,
         Verdict::Usable { .. } => match desktop(find_system(d)) {
             Some(os) => Found::Os(os),
+            None if encrypted(d) => Found::Encrypted,
             None => Found::Files,
         },
     };
@@ -253,7 +253,7 @@ fn loss(found: Found) -> Loss {
     match found {
         Found::Os(os) => Loss::Os(os),
         Found::OldArchive => Loss::OldArchive,
-        Found::Encrypted => Loss::Unknown,
+        Found::Encrypted => Loss::Encrypted,
         Found::Empty | Found::Files => Loss::Files,
     }
 }

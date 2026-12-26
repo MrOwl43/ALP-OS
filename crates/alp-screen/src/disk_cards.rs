@@ -46,6 +46,8 @@ pub enum Chip {
     Recommended,
     Empty,
     FilesFound,
+    /// Encrypted by another system: nobody can say what is in it.
+    Encrypted,
     HasWindows,
     HasMacOs,
     OldArchive,
@@ -59,6 +61,7 @@ impl Chip {
             Chip::Recommended => "RECOMMENDED",
             Chip::Empty => "Empty",
             Chip::FilesFound => "Files Found",
+            Chip::Encrypted => "Encrypted",
             Chip::HasWindows => "Has Windows",
             Chip::HasMacOs => "macOS Found",
             Chip::OldArchive => "ALP-ARCHIVE",
@@ -133,6 +136,7 @@ fn os_name(loss: &str) -> &'static str {
     match loss {
         "macos" => "macOS",
         "windows" => "Windows",
+        "encrypted" => "everything",
         _ => "files",
     }
 }
@@ -210,6 +214,7 @@ fn chips(d: &Disk, page: Page) -> Vec<Chip> {
     match (caution, loss) {
         (Some("windows"), _) | (_, Some("windows")) => vec![Chip::HasWindows],
         (Some("macos"), _) | (_, Some("macos")) => vec![Chip::HasMacOs],
+        (_, Some("encrypted")) => vec![Chip::Encrypted],
         _ if does("use") => vec![Chip::Empty],
         _ if d.contents.is_empty() && o["show"] == "locked" => vec![Chip::NotAvailable],
         _ if d.contents.is_empty() => vec![Chip::Empty],
@@ -919,6 +924,17 @@ mod tests {
         // The button hands the wizard exactly what alpd asked for.
         let wiz = crate::delete_wizard::Wizard::from_offer(&w.buttons[0].action, &w.title).unwrap();
         assert_eq!(wiz.popup().0, "WINDOWS found on this hard disk");
+        // The same disk with encrypted Linux on it instead.
+        let mut found = home();
+        let d = found.iter_mut().find(|d| d.name == "nvme0n1").unwrap();
+        d.reason = None;
+        let page = &mut d.offers["full_system"];
+        page["caution"] = Value::Null;
+        page["actions"][0]["loss"] = "encrypted".into();
+        let c = cards(&found, Page::FullSystem);
+        let e = c.disks.iter().find(|c| c.disk == "nvme0n1").unwrap();
+        assert_eq!(e.chips, [Chip::Encrypted]);
+        assert_eq!(labels(e), ["Delete everything and install ALP-OS"]);
     }
 
     #[test]

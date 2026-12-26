@@ -40,7 +40,7 @@ fn chip(c: Chip) -> gtk4::Box {
         Chip::Recommended => ("chip-ok", Some(("alp:check", style::Tone::Ok))),
         Chip::Empty | Chip::NotAvailable => ("chip-plain", None),
         Chip::FilesFound => ("chip-warn", Some(("alp:folder", style::Tone::Warn))),
-        Chip::HasWindows | Chip::HasMacOs => ("chip-warn", None),
+        Chip::Encrypted | Chip::HasWindows | Chip::HasMacOs => ("chip-warn", None),
         Chip::OldArchive => ("chip-ok", None),
     };
     pill(c.text(), class, icon)

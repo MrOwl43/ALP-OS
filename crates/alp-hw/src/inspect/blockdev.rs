@@ -1080,10 +1080,16 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     if !unfinished && !destroy && d.partitions.iter().any(|p| p.label == "alp-data") {
         return no(Reason::AlpArchive);
     }
-    if !destroy
-        && (d.fstype == "crypto_LUKS" || d.partitions.iter().any(|p| p.fstype == "crypto_LUKS"))
-    {
-        return no(Reason::Encrypted);
+    // Encrypted by another system: like a disk with files, after the warning
+    // screens (owner, 2026-12-26). Never one that calls itself our archive's
+    // but does not look like one: there may be photos in it.
+    if !destroy && encrypted(d) {
+        let ours = |l: &str| l == "alp-pool";
+        if ours(&d.fs_label) || d.partitions.iter().any(|p| ours(&p.fs_label)) {
+            return no(Reason::Encrypted);
+        }
+        let line = "encrypted data ALP-OS cannot look inside".to_string();
+        os_line = Some(os_line.map_or(line.clone(), |os| format!("{os}, {line}")));
     }
     let lim = ctx.limits;
     let internal = d.is_internal();
@@ -1145,6 +1151,12 @@ pub fn usable_if_os_deleted(d: &Disk, ctx: &Context) -> bool {
         ..*ctx
     };
     matches!(verdict(d, &ctx, true), Verdict::Usable { .. })
+}
+
+/// Something on the disk is encrypted (LUKS, as Linux does it).
+pub fn encrypted(d: &Disk) -> bool {
+    const LUKS: &str = "crypto_LUKS";
+    d.fstype == LUKS || d.partitions.iter().any(|p| p.fstype == LUKS)
 }
 
 /// Would this old archive disk be usable once the person confirms
@@ -1986,7 +1998,7 @@ mod tests {
     }
 
     #[test]
-    fn other_systems_groups_and_encrypted_disks_are_refused() {
+    fn other_systems_and_groups_are_refused_and_encrypted_disks_named() {
         let l = run("others", Some("sdz"));
         let names: Vec<_> = l.iter().map(|a| a.disk.name.as_str()).collect();
         // loop, zram and the CD drive are not connected disks.
@@ -1994,7 +2006,21 @@ mod tests {
         assert_eq!(reason_of(&l, "sda"), Reason::HoldsSystem(System::MacOs));
         assert_eq!(reason_of(&l, "sdb"), Reason::DiskGroup); // LVM
         assert_eq!(reason_of(&l, "sdc"), Reason::DiskGroup); // Linux RAID
-        assert_eq!(reason_of(&l, "sdd"), Reason::Encrypted); // LUKS
+        // LUKS: only after the warnings, so never as an empty disk.
+        let sdd = l.iter().find(|a| a.disk.name == "sdd").unwrap();
+        let Verdict::Usable { roles, contents } = &sdd.verdict else {
+            panic!("{:?}", sdd.verdict)
+        };
+        assert!(roles.contains(&Role::SystemAndData));
+        assert!(matches!(contents, Contents::Files(v) if v[0].contains("encrypted")));
+        // With our archive's name on it, it may be a damaged archive.
+        let ours = include_str!("../../tests/fixtures/lsblk/others.json").replacen(
+            "\"fstype\": \"crypto_LUKS\", \"label\": null",
+            "\"fstype\": \"crypto_LUKS\", \"label\": \"alp-pool\"",
+            1,
+        );
+        let l2 = discover(&ours, &ctx(Some("sdz"))).unwrap();
+        assert_eq!(reason_of(&l2, "sdd"), Reason::Encrypted);
         assert_eq!(
             reason_of(&l, "sde"),
             Reason::HoldsSystem(System::StartMedia)

@@ -108,7 +108,7 @@ fn offer_json(o: &disk_rules::Offer) -> Value {
                         Loss::Os(os) => os_name(*os),
                         Loss::Files => "files",
                         Loss::OldArchive => "old_archive",
-                        Loss::Unknown => "unknown",
+                        Loss::Encrypted => "encrypted",
                     },
                     "confirm": confirm_list(confirm),
                 }),
@@ -391,6 +391,39 @@ mod tests {
         let win = by_name(&v, "nvme0n1");
         assert_eq!(win["reason"]["key"], "holds_windows");
         assert!(win.get("offers").is_none(), "{win}");
+    }
+
+    /// A disk with encrypted Linux: offered with the three warnings, then
+    /// planned and erased like a disk with files.
+    #[test]
+    fn an_encrypted_linux_disk_is_offered_with_the_warnings_and_planned() {
+        let text = include_str!("../../alp-hw/tests/fixtures/lsblk/others.json");
+        let c = Context {
+            boot_disk: Some("sdz"),
+            ..ctx()
+        };
+        let list = discover(text, &c).unwrap();
+        let offer = by_name(&disks(&list, &c), "sdd")["offers"].to_string();
+        assert!(offer.contains(r#""loss":"encrypted""#), "{offer}");
+        assert!(
+            offer.contains(r#"["popup","stop","last_chance"]"#),
+            "{offer}"
+        );
+        let p = crate::plan::plan(
+            &list,
+            &Choice {
+                path: StartPath::InstallTo {
+                    system_disk: "sdd".into(),
+                },
+                data_disks: Vec::new(),
+                profile: ProfileChoice::Auto,
+                reopen_disks: Vec::new(),
+                archive_later: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(p.erases[0].disk, "sdd");
+        assert!(p.needs_strong_warning());
     }
 
     /// Home fixture: Windows SSD inside, empty internal disks, start stick
