@@ -510,7 +510,7 @@ mod tests {
     fn an_ok_result_with_a_failed_exit_is_an_error() {
         assert_eq!(failure_code(Some("ok")), "ALP-INST-400");
         assert_eq!(failure_code(None), "ALP-INST-400");
-        assert_eq!(failure_code(Some("ALP-INST-210")), "ALP-INST-210");
+        assert_eq!(failure_code(Some("ALP-INST-410")), "ALP-INST-410");
     }
 
     #[test]
