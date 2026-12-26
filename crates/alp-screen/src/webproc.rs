@@ -445,7 +445,7 @@ fn build(
             // (gallery.js). Both open on the main screen: nothing of the
             // Secret folder ever reaches the photo service or this view.
             g.open(url, session, |word| {
-                if matches!(word, "secret" | "upload") {
+                if matches!(word, "secret" | "upload" | "search") {
                     leave(word);
                 }
             });

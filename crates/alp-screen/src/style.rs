@@ -565,6 +565,13 @@ scrolledwindow.centred > scrollbar.vertical { margin-left: -20px; }
 .alp progressbar text { color: @a_sub; }
 .alp progressbar.warn progress { background-color: #f5c211; }
 .alp progressbar.bad progress { background-color: #d4202c; }
+/* Smart search (demo 0.45): blue while it goes on, grey while it stands, green when done */
+.alp progressbar.scan-bar.stands progress { background-color: #9a9a9a; }
+.alp progressbar.scan-bar.done progress { background-color: #2ec27e; }
+.row-name { font-weight: 700; }
+.row-line { font-size: 0.93em; }
+.alp row.detail-row { min-height: 0; }
+label.row-name.tone-bad { color: @a_crt; }
 .alp levelbar trough { min-height: 8px; border-radius: 4px; background-color: @a_surf2; border: none; padding: 0; }
 .alp levelbar block { min-height: 8px; border-radius: 4px; border: none; }
 .alp levelbar block.filled { background-color: #57e389; }
@@ -1134,6 +1141,16 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
 .status-ask .status-ask-title { font-weight: 700; }
 .status-ask .status-sub { font-size: 0.95em; color: @a_sub; }
 .alp .status-ask button { padding: 4px 8px; min-height: 26px; border-radius: 8px; }
+.status-search { padding: 2px 4px; }
+.status-search .status-ask-title { font-weight: 700; }
+.status-search .status-sub { font-size: 0.95em; color: @a_sub; }
+.status-win .status-search label.tone-ok { color: @a_cgt; }
+.status-win .status-search label.tone-warn { color: @a_cat; }
+.status-win .status-search label.tone-bad { color: @a_crt; }
+.alp .status-search button { padding: 4px 8px; min-height: 26px; border-radius: 8px; }
+.alp .status-search button.status-link { padding: 2px 0; background: none; min-height: 0; }
+.alp .status-search button.status-link label { color: @a_cbt; text-decoration: underline; font-weight: 400; }
+.alp .status-search progressbar.scan-bar trough, .alp .status-search progressbar.scan-bar progress { min-height: 6px; }
 .status-win.lock-alert { padding: 12px; }
 .status-item .status-sub { font-size: 0.9em; opacity: 0.85; color: @a_sub; font-weight: 400; }
 .status-item .status-bell { color: #f5c211; }

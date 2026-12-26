@@ -9,6 +9,8 @@
 
 use serde_json::Value;
 
+use crate::home_view::Line;
+
 /// A button of the card's row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
@@ -33,6 +35,9 @@ pub enum Home {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub name: String,
+    /// alpd's word for where it stands ("offer", "installing", "ready", …).
+    pub phase: String,
+    pub installed: bool,
     /// NVIDIA: a driver is downloaded. AMD: only what search needs.
     pub driver: bool,
     /// A text key and what goes in it.
@@ -126,6 +131,8 @@ pub fn parse(v: &Value) -> Option<Card> {
         .max(1);
     Some(Card {
         name,
+        phase: phase.to_string(),
+        installed: on("installed"),
         driver,
         line: (line, fill),
         error,
@@ -135,6 +142,84 @@ pub fn parse(v: &Value) -> Option<Card> {
         home,
         gb: format!("{}.{}", tenths / 10, tenths % 10),
     })
+}
+
+/// A button of the card's row beside smart search (demo 0.45).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Install,
+    /// Scan with the processor instead.
+    Processor,
+    Restart,
+    Again,
+}
+
+/// The card's row beside smart search, in Settings and on Home.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Beside {
+    pub title: Line,
+    pub sub: Line,
+    pub bar: Option<f64>,
+    /// The button, its text key, and whether it is the blue one.
+    pub picks: Vec<(Pick, &'static str, bool)>,
+}
+
+impl Card {
+    /// The card found, and nobody has said yet what to do with it.
+    #[must_use]
+    pub fn offered(&self) -> bool {
+        self.phase == "offer"
+    }
+
+    /// What smart search says about the card. `error` is said in the
+    /// card's own words elsewhere ([`Card::error`]).
+    #[must_use]
+    pub fn beside(&self) -> Beside {
+        let mut b = Beside {
+            title: Line::words(self.name.clone()),
+            sub: Line::with(self.line.0, &self.line.1),
+            bar: self.bar,
+            picks: Vec::new(),
+        };
+        let install = if self.driver {
+            "card3.install"
+        } else {
+            "card3.setup"
+        };
+        let processor = (Pick::Processor, "search4.card.processor", false);
+        match self.phase.as_str() {
+            "offer" => {
+                b.title = Line::key(if self.driver {
+                    "card3.found"
+                } else {
+                    "card3.found.amd"
+                });
+                b.sub = Line::with("search4.card.found", &[("name", self.name.clone())]);
+                b.picks = vec![processor, (Pick::Install, install, true)];
+            }
+            "installing" if self.driver && self.line.0 == "card3.step.driver.n" => {
+                b.sub = Line::with("search4.card.driver", &self.line.1);
+            }
+            // Installed, but the processor was chosen: that switch is under
+            // Advanced > Graphics card.
+            "processor" if !self.installed => {
+                let words = if self.driver {
+                    "search4.card.install"
+                } else {
+                    install
+                };
+                b.picks = vec![(Pick::Install, words, false)];
+            }
+            "restart" => {
+                b.picks = vec![processor, (Pick::Restart, "card3.restart", true)];
+            }
+            "refit" | "set_aside" | "failed" => {
+                b.picks = vec![processor, (Pick::Again, "card3.again", true)];
+            }
+            _ => {}
+        }
+        b
+    }
 }
 
 /// Every text key the card can use on the screen; the last ones come from
@@ -188,7 +273,9 @@ pub const KEYS: &[&str] = &[
     "card3.home.broken.d",
     "card3.home.open",
     "card3.wait.offer",
+    "card3.wait.offer.amd",
     "card3.wait.installing",
+    "card3.wait.installing.amd",
     "card3.wait.refit",
     "card3.wait.restart",
     "card3.wait.check",
@@ -246,6 +333,54 @@ mod tests {
         assert!(c.acts.is_empty() && c.home.is_none() && c.processor.is_none());
         let c = card("installing", json!({"step": "unpack"}));
         assert_eq!((c.line.0, c.bar), ("card3.step.unpack", Some(0.0)));
+    }
+
+    #[test]
+    fn beside_smart_search_the_card_is_offered_and_never_a_dead_end() {
+        let words: Value =
+            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        let b = card("offer", json!({})).beside();
+        assert_eq!(b.title.key, "card3.found");
+        assert_eq!(
+            b.sub.values,
+            [("name", "NVIDIA GeForce RTX 3050".to_string())]
+        );
+        let picks: Vec<Pick> = b.picks.iter().map(|p| p.0).collect();
+        assert_eq!(picks, [Pick::Processor, Pick::Install]);
+        let b = card(
+            "installing",
+            json!({"step": "driver", "done_bytes": 1, "total_bytes": 5}),
+        )
+        .beside();
+        assert_eq!((b.sub.key, b.bar), ("search4.card.driver", Some(0.2)));
+        let b = card("processor", json!({"processor": true})).beside();
+        assert_eq!(b.picks[0].0, Pick::Install);
+        let b = card("processor", json!({"installed": true})).beside();
+        assert!(b.picks.is_empty());
+        for p in [
+            "offer",
+            "installing",
+            "refit",
+            "restart",
+            "check",
+            "ready",
+            "slower",
+            "set_aside",
+            "failed",
+            "processor",
+            "not_supported",
+        ] {
+            let c = card(p, json!({}));
+            let b = c.beside();
+            assert!(words[b.sub.key].is_string(), "{p}: {}", b.sub.key);
+            for (_, key, _) in &b.picks {
+                assert!(words[*key].is_string(), "{key}");
+            }
+            // Where the scan waits for a person there is a way on.
+            if c.home.is_some() || c.offered() {
+                assert!(b.picks.iter().any(|x| x.0 == Pick::Processor), "{p}");
+            }
+        }
     }
 
     #[test]

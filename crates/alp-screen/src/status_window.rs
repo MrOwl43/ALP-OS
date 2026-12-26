@@ -47,6 +47,7 @@ pub struct StatusWin {
     work: WorkLines,
     /// What is asked of the person (reminders, important changes).
     asks: gtk4::Box,
+    entries: gtk4::Box,
     /// Something is asked.
     asking: Cell<bool>,
     list: gtk4::Box,
@@ -130,7 +131,11 @@ impl StatusWin {
             .spacing(style::px(8))
             .visible(false)
             .build();
+        let entries = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .build();
         news.append(&asks);
+        news.append(&entries);
         news.append(&work.root);
         news.append(&list);
         let scroll = style::scroll(&news);
@@ -223,6 +228,7 @@ impl StatusWin {
             peek: Cell::new(false),
             work,
             asks,
+            entries,
             asking: Cell::new(false),
             list,
             info,
@@ -262,6 +268,12 @@ impl StatusWin {
     /// for a message, it would move the tiles (owner 2026-12-25, ADR 0082).
     pub fn add_ask(&self, w: &impl IsA<gtk4::Widget>) {
         self.asks.append(w);
+    }
+
+    /// Puts `w` below that: what the window tells, which asks for nothing
+    /// (it does not bring the window back where it is switched off).
+    pub fn add_entry(&self, w: &impl IsA<gtk4::Widget>) {
+        self.entries.append(w);
     }
 
     /// Something of [`Self::add_ask`] came or went.
@@ -375,7 +387,12 @@ impl StatusWin {
             }
             self.place();
         }
-        self.work.show(&alp_screen::work_view::rows(w, &self.texts));
+        let mut rows = alp_screen::work_view::rows(w, &self.texts);
+        // Smart search has its own entry here.
+        if alp_screen::search_view::home(w).is_some() {
+            rows.retain(|r| !r.kind.starts_with("smart_search"));
+        }
+        self.work.show(&rows);
         self.temp.set(v.system.temperature_c);
         let disks = &v.info[2];
         let words = match disks.bar {

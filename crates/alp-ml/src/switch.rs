@@ -201,6 +201,10 @@ pub struct Status {
     /// With `Failed`: when it is tried again, in seconds.
     #[serde(default)]
     pub again_secs: Option<u64>,
+    /// With `Failed`: the model server ended again and again, until systemd
+    /// gave it up.
+    #[serde(default)]
+    pub ended: bool,
 }
 
 /// "small" or "medium" for a model.

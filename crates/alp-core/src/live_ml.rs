@@ -807,6 +807,7 @@ impl Ml {
             last_secs: None,
             hot: None,
             again_secs: None,
+            ended: false,
         };
         if !on || model.is_none() {
             return st;
@@ -830,6 +831,8 @@ impl Ml {
         st.phase = self.phase(seen.as_ref());
         match st.phase {
             Phase::Failed => {
+                st.ended = lock(&self.failed).as_deref() == Some(ENDED)
+                    || seen.as_ref().is_some_and(|s| s.failed);
                 let r = lock(&self.retry);
                 st.again_secs = r.at.map(|t| r.wait().saturating_sub(t.elapsed()).as_secs());
             }
@@ -919,7 +922,7 @@ impl Ml {
             eprintln!(
                 "alpd: smart search: {CODE_FAILED}: the model server ended again and again; it is tried again later"
             );
-            *lock(&self.failed) = Some("the model server ended again and again".into());
+            *lock(&self.failed) = Some(ENDED.into());
             let mut r = lock(&self.retry);
             r.at = Some(Instant::now());
             r.fell = r.at;
@@ -1121,6 +1124,8 @@ pub enum Outcome {
     NoPhotos,
 }
 
+/// Why it failed, when systemd gave the model server up.
+const ENDED: &str = "the model server ended again and again";
 /// The line under the switch while [`Outcome::NoPhotos`] holds.
 const NO_PHOTOS: &str = "search3.wait.photos";
 

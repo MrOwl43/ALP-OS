@@ -143,7 +143,11 @@ async function after(page, what) {
   await page.click("#alp-search button:not(.main)");
   await page.waitForTimeout(4000);
   const q = await page.evaluate(() => new URLSearchParams(location.search).get("query"));
-  const n = await page.evaluate(() => document.querySelectorAll('img[src*="thumbnail"], [data-asset], [data-asset-id]').length);
+  const n = await page.evaluate(() => {
+    // A photo is an element with its picture in it: counted once.
+    const one = '[data-asset], [data-asset-id], img[src*="thumbnail"]';
+    return [...document.querySelectorAll(one)].filter((e) => !e.parentElement.closest(one)).length;
+  });
   q === '{"originalFileName":"car"}' && n === 4 && !(await text(page)) && (await after(page, "search by name")) ? ok(`by file name: ${n} photos`) : bad(`by file name: ${q}, ${n} photos, "${await text(page)}"`);
   await shot(page, "search-name");
   await page.close();

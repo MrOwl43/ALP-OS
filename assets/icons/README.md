@@ -4,10 +4,10 @@
 Taken from the project's clickable demo (0.28) by `tools/extract-demo-icons.mjs`; nothing was
 redrawn except four line icons (below) and `hazardheat`, the pack's `hazard` with a thermometer
 (owner, 2026-12-24), and `important`, its `info` disc with an exclamation mark (owner,
-2026-12-25). The list in `ids.txt` and
+2026-12-25), and `ui/card`, the graphics card of demo 0.45. The list in `ids.txt` and
 `crates/alp-screen/src/icons.rs` must match the files (a test checks it).
 
-- `ui/` 49 line icons, 24 x 24, `stroke="currentColor"`.
+- `ui/` 51 line icons, 24 x 24, `stroke="currentColor"`.
 - `pack/light/`, `pack/dark/` 105 glyph icons, 128 x 128 (icon pack v6). The main shape is
   `currentColor`; the colours that carry meaning are fixed per mode, from the demo's palette.
 

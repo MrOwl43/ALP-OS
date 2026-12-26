@@ -30,7 +30,7 @@ pub struct Line {
 }
 
 impl Line {
-    fn key(key: &'static str) -> Self {
+    pub(crate) fn key(key: &'static str) -> Self {
         Line {
             key,
             values: Vec::new(),
@@ -38,7 +38,7 @@ impl Line {
         }
     }
 
-    fn with(key: &'static str, values: &[(&'static str, String)]) -> Self {
+    pub(crate) fn with(key: &'static str, values: &[(&'static str, String)]) -> Self {
         Line {
             key,
             values: values.to_vec(),
@@ -46,7 +46,7 @@ impl Line {
         }
     }
 
-    fn words(s: String) -> Self {
+    pub(crate) fn words(s: String) -> Self {
         Line {
             key: "",
             values: Vec::new(),
@@ -249,6 +249,9 @@ pub(crate) fn banner(w: &Value, g: GalleryState) -> Banner {
         Some(Line::key("home3.sub.gallery"))
     } else if g == GalleryState::Ask {
         Some(Line::key("home3.gallery.ask"))
+    } else if crate::search_view::failed(w) {
+        // What and since when: smart search's own entry below.
+        Some(Line::words(String::new()))
     } else {
         // Anything else alpd counts as needing the person: its own words.
         let level = w["status"]["level"].as_str().unwrap_or("ok");

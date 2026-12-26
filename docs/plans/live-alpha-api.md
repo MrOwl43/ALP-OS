@@ -1646,7 +1646,9 @@ and an open index (`409 locked`). Code: `crates/alp-core/src/live_ml.rs`; the ro
 
 - `GET ml/status` → 200 `alp_ml::switch::Status`: `{"available", "model": "small"|"medium"|null,
   "on", "phase": "off"|"waiting"|"starting"|"indexing"|"ready"|"failed", "wait", "done",
-  "total"}`. `available` is false below rating 4, with too little memory, before the hardware
+  "total", "missing", "stopped", "per_hour", "last_secs", "hot": ["processor"|"card", °C]|null,
+  "again_secs", "ended"}` (ADR 0094). `done` and `total` are counted in the photo service's
+  database; `null` is "not known". `available` is false below rating 4, with too little memory, before the hardware
   check at start is done, and without `alp-ml`; the row then shows no switch.
 - `POST ml/on {}` → 202, the status: turns on in the background (`plan_on`: remember, write
   `/run/alp/ml.env`, start `alp-ml.service`, settings, restart the photo service's server,
@@ -1655,6 +1657,13 @@ and an open index (`409 locked`). Code: `crates/alp-core/src/live_ml.rs`; the ro
   switch is still working; a failed step shows as `phase: failed` (ALP-APP-102).
 - `POST ml/off {}` → 202, the status with `on: false`: the switch is forgotten at once; the
   settings go back to off, the server restarts, `alp-ml.service` stops. Stored numbers stay.
+- `POST ml/scan/stop {}`, `POST ml/scan/start {}` → 202, the status: the photo service's search
+  queue is paused or goes on, and that is kept over a restart. Start also tries again at once
+  after a failure, and asks again for photos that were left out.
+- `state.search`: the same object for Home, from a look that may be a little older; only for a
+  signed-in screen, `null` while the index is closed.
+- `GET gallery/search` (the gallery's page, as `/alp-search` on 8412): `{"state": "off"|"none"|
+  "some"|"all"|"unknown", "done", "total", "stopped", "failed"}`.
 - No password: nothing is lost either way, and Advanced asked for it on the way in.
 - On by default once, at the first start where `available` (owner, 2026-12-22); a person's
   choice is kept (`/var/lib/alp-index/alp/ml/chosen`).

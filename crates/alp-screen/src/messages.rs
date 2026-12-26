@@ -532,8 +532,9 @@ impl Reminders {
         *self.hidden.borrow_mut() = set::home_hidden(w);
         let steps = set::reminders(w);
         self.list.set_visible(!steps.is_empty());
+        let asked = set::has(w, "smart_search") && alp_screen::search_view::home(w).is_some();
         self.root
-            .set_visible(self.card.show(&w["gpu"]) || !steps.is_empty());
+            .set_visible(self.card.show(&w["gpu"], asked) || !steps.is_empty());
         let keys: Vec<&'static str> = steps.iter().map(|(_, k)| *k).collect();
         if *self.shown.borrow() == keys {
             return;

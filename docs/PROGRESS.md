@@ -34,6 +34,13 @@ oldest way to sign in is tried, the password is blamed only when it was checked,
 (ADR 0084); import waits for the disk once a group, Wi-Fi does not save power (ADR 0091). Open: the speed of a phone's backup was
 never measured on a real computer.
 
+**Smart search (2026-12-26, ADR 0094, demo 0.45 approved):** true counts, stop and start, status in Settings > Gallery and the
+notifications window, the graphics card's driver offered there, the gallery's search page says how many photos were searched. Heat
+counts above 91 °C for a minute. Open: an independent review; real computers have to show speed, heat, memory and an NVIDIA card.
+
+**Home at 75% on 1280 x 800 (2026-12-26):** a gallery that did not start made the page wider than the screen; fixed, T-WIDTH-01 looks at it.
+Why the gallery did not start on that computer is not known (no log).
+
 **Earlier (2026-12-24): read `docs/plans/0.3-handoff-0.3.3.md` first** (0.3.3 test builds,
 what the owner still tests, open items), then `docs/plans/0.3-boot-next.md` (next boot steps).
 
