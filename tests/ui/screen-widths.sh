@@ -47,5 +47,12 @@ for at in "1024x768 1.5" "1280x800 2" "1366x768 2"; do
     done
 done
 one 1366x768 1 disk home
+# A gallery that did not start has two buttons in its tile (owner, 2026-12-26:
+# at 75% on 1280 x 800 the right edge of the screen was cut off).
+for at in "1280x800 0.75" "1280x800 1" "1366x768 0.75" "1366x768 1" "1366x768 2" "1920x1080 1.25" "1024x768 1.5"; do
+    read -r size scale <<<"$at"
+    one "$size" "$scale" failed home
+    one "$size" "$scale" slow home
+done
 ((fail == 0)) || { echo "FAIL: T-WIDTH-01" >&2; exit 1; }
 echo "PASS: T-WIDTH-01"

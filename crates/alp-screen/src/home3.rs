@@ -270,19 +270,22 @@ impl Home3 {
             inner.append(&row);
         }
         if !t.buttons.is_empty() {
-            // At the bottom of the tile, as wide as the tile.
+            // At the bottom of the tile, as wide as the tile. Two that do
+            // not fit side by side stand one above the other: next to each
+            // other they made all four tiles wider, and the whole screen
+            // with them (owner, 2026-12-26).
             let row = gtk4::Box::builder()
-                .spacing(style::px(8))
-                .homogeneous(true)
                 .vexpand(true)
                 .valign(gtk4::Align::End)
                 .margin_top(style::px(24))
                 .build();
+            style::wrap(&row, 8);
             for (key, g, main) in &t.buttons {
                 let classes: &[&str] = if *main { &["suggested-action"] } else { &[] };
                 let b = gtk4::Button::builder()
                     .label(tx.t(key))
                     .css_classes(classes.to_vec())
+                    .hexpand(true)
                     .build();
                 let f = self.go(*g);
                 b.connect_clicked(move |_| f());

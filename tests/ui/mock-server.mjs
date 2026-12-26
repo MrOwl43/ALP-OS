@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // alpd's stand-in for the real screen program (screen-widths.sh): ui/live/mock.js
-// behind the address the screen asks. CASE: phone (none yet) or disk (one of
-// two is gone, no network); SCALE: the text size; PAGE: lock locks the screen.
+// behind the address the screen asks. CASE: phone (none yet), disk (one of
+// two is gone, no network), failed or slow (the gallery); SCALE: the text size; PAGE: lock locks the screen.
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createContext, runInContext } from "node:vm";
@@ -23,6 +23,8 @@ if (CASE === "disk") {
   over.network = { online: false, address: null };
   over.status = { level: "now", message: "One of the two disks of your ALP-Archive is not connected. New photos are not saved until it is back." };
 }
+if (CASE === "failed") over.immich = { state: "failed", gallery_url: null };
+if (CASE === "slow") over.immich = { state: "starting", stuck: true, gallery_url: null };
 const merge = (a, b) => {
   for (const [k, v] of Object.entries(b)) a[k] = v && typeof v === "object" && !Array.isArray(v) && a[k] ? merge(a[k], v) : v;
   return a;
