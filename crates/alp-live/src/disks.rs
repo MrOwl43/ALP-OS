@@ -922,6 +922,14 @@ fn stop_check() {
         .output();
 }
 
+/// Runs a program and tells whether it started and ended with status 0.
+fn ran_ok(program: &str, args: &[&str]) -> bool {
+    std::process::Command::new(program)
+        .args(args)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 /// `disks/eject` (T58): an external disk that is not open is synced and
 /// switched off (its SCSI device deleted), so it can be pulled out.
 pub fn eject(disk_id: &str) -> Result<(), &'static str> {
@@ -935,10 +943,19 @@ pub fn eject(disk_id: &str) -> Result<(), &'static str> {
     if let Some(why) = in_use_now(&name) {
         return Err(why);
     }
-    let _ = std::process::Command::new("sync").output();
-    let _ = std::process::Command::new("blockdev")
-        .args(["--flushbufs", &format!("/dev/{name}")])
-        .output();
+    // A failed flush must stop here: switching the disk off with data
+    // still in the cache would lose it.
+    if !ran_ok("sync", &[]) || !ran_ok("blockdev", &["--flushbufs", &format!("/dev/{name}")]) {
+        return Err("failed");
+    }
+    // The flush takes time; the kernel name may have changed hands. Check
+    // the identity and the use again just before the delete.
+    if archive::disk_of_id(disk_id) != Some(name.as_str())
+        || archive::disk_key(&name) != disk_id
+        || in_use_now(&name).is_some()
+    {
+        return Err("failed");
+    }
     std::fs::write(
         std::path::Path::new("/sys/block")
             .join(&name)
@@ -965,6 +982,13 @@ mod tests {
             is_system_disk: system,
             partitions: vec![],
         }
+    }
+
+    #[test]
+    fn a_failed_program_is_not_ok() {
+        assert!(ran_ok("true", &[]));
+        assert!(!ran_ok("false", &[]));
+        assert!(!ran_ok("alp-no-such-program", &[]));
     }
 
     #[test]
