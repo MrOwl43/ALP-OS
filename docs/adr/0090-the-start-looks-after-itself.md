@@ -1,7 +1,7 @@
 # ADR 0090: The start picks its way and tries again by itself
 
 Date: 2026-12-26. Status: accepted (the owner's requirement of that day: a computer that gets stuck early has to restart, and the
-system picks the kind of start by the firmware, so that nobody has to choose on an old MacBook). The new pictures and words wait for
+system picks the kind of start by the firmware, so that nobody has to choose on an old MacBook). The new pictures and words have
 the owner's yes. Nothing here has run on a computer yet.
 
 ## Problem
@@ -11,20 +11,20 @@ the owner's yes. Nothing here has run on a computer yet.
 2. A start that failed before the system was there (no root disk, a broken root) ended in systemd's emergency shell. The root account
    is locked, so nobody can use it, and the loading screen was gone. The computer stood there for ever (review finding B1).
 
-## Decision: one icon
+## Decision: the ALP-OS icon picks the way
 
-1. The icon starts `EFI/BOOT/alp-start.efi` (crates/alp-start). It chooses, then hands over to systemd-boot as before. rEFInd cannot
-   choose by firmware, nor can systemd-boot 257; so this is a small program of our own, with rust-osdev's `uefi` crate (MIT or
-   Apache-2.0; its `ucs2` is MPL-2.0).
-2. **First time:** Apple's firmware from before UEFI 2 (it reports EFI 1.10) takes the older Macs' entry. Every other computer, newer Macs
-   too, takes the normal way: only that one can be updated in place (ADR 0087).
-3. **After that:** what is remembered decides. The variable `AlpStart` in the computer's own firmware holds the way tried last. When the
-   system is up, `alp-early-start started` marks it as good, and from then on nothing is written at a start. A way that never got there is
-   followed by the other one. It is kept in the computer because the stick goes from one computer to another.
-4. The older Macs' way is named to systemd-boot by `LoaderEntryOneShot`, not stored beyond this start. systemd-boot keeps its try
+1. The icon starts `EFI/BOOT/alp-start.efi` (crates/alp-start), which hands over to systemd-boot as before. rEFInd cannot choose by
+   firmware, nor can systemd-boot 257; so this is a small program of our own, with rust-osdev's `uefi` crate (MIT or Apache-2.0; its
+   `ucs2` is MPL-2.0).
+2. Apple's firmware from before UEFI 2 (it reports EFI 1.10) gets the older Macs' entry. Every other computer, newer Macs too, starts the
+   normal way: only that one can be updated in place (ADR 0087).
+3. The older Macs' way is named to systemd-boot by `LoaderEntryOneShot`, not stored beyond this start. systemd-boot keeps its try
    counters for the normal way (ADR 0026).
-5. Variables that cannot be read or written: the firmware's kind still decides, every time.
-6. An installed disk has no icon menu; there the installer still makes the older Macs' entry the default when setup ran through it (ADR 0030).
+4. **The icon "ALP-OS (older Macs)" stays** (the owner, 2026-12-26): for a computer that needs it and does not say so.
+5. **Nothing is remembered.** A first version kept the way that worked and followed a failed one by the other. The code review showed what
+   that does: a person who switches a healthy PC off half way puts it on the older Macs' way for good, it cannot be updated any more, and
+   setup makes that the installed system's default. A start that was cut off cannot be told from one that failed.
+6. An installed disk has no icon menu; there the installer makes the older Macs' entry the default when setup ran through it (ADR 0030).
 
 ## Decision: three more tries
 
@@ -44,15 +44,17 @@ system; this is the exception given for a start that never got there.
 
 ## Not covered
 
-- A computer that freezes before Linux runs, or a kernel that hangs without a panic: nothing of ours runs then. A person has to switch it
-  off; the next start then takes the other way (one icon, 3).
+- A computer that freezes before Linux runs, or a kernel that hangs without a panic: nothing of ours runs then. A person has to switch it off.
+- A kernel panic restarts after 30 seconds (`panic=30`) without being counted, so it can go on. It cannot count: there is no program left to.
+- A restart goes where the firmware goes by itself. A stick that was picked by hand (a one-time menu, the Option key on a Mac) may not
+  come up again; the computer's own system does then.
 - A system that is up as far as systemd but hangs before the screen: a new version is given up after 15 minutes (ADR 0089), an older one waits.
 - The older Macs' way still cannot be updated in place (ADR 0087).
 
 ## What proves it
 
-T-EARLYSTART-01 (counting, no loop, the way that is kept, what the image build puts where, the start program is built),
-T-BOOTMENU-01 (three icons, the build stops without the start program), T-BOOTLOAD-01 (the pages in the real Plymouth), the unit tests
-of alp-start (the choice). `tests/ci/check-start-file.sh` looks into every finished image. **Not run anywhere yet:**
-alp-start.efi itself. That needs a computer or an emulator's firmware; the entries for finding faults do not go through it, so they still
-start when it fails.
+T-EARLYSTART-01 (counting, no loop, what the image build puts where, the start program is built),
+T-BOOTMENU-01 (the icons, the build stops without the start program), T-BOOTLOAD-01 (the pages in the real Plymouth), the unit tests
+of alp-start (which firmware). `tests/ci/check-start-file.sh` looks into every finished image. **Not run anywhere yet:**
+alp-start.efi itself. That needs a computer or an emulator's firmware; the other three icons do not go through it, so they still start
+when it fails.

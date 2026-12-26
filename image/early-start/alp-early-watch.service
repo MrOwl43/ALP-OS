@@ -8,5 +8,7 @@ Before=initrd-switch-root.target shutdown.target
 
 [Service]
 ExecStart=/usr/lib/alp/alp-early-start watch
+# The disk came at the last moment: the loading screen again, not "failed".
+ExecStopPost=-/usr/bin/plymouth display-message --text=alp:go
 StandardOutput=journal+console
 StandardError=journal+console

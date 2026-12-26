@@ -82,7 +82,7 @@ pub struct Advice {
 /// The [`Seen`] list from the disk scan: the start stick, and every disk
 /// setup could take (usable, or usable once the person confirms deleting
 /// its Windows or macOS in the wizard). Every other disk is left out (in
-/// use, too small, an old archive, encrypted, part of a disk group, ...):
+/// use, too small, an old archive, part of a disk group, ...):
 /// the advice never names a disk the installer would refuse or that holds
 /// an archive.
 pub fn seen(list: &[Assessed], ctx: &Context) -> Vec<Seen> {

@@ -424,6 +424,18 @@ mod tests {
         .unwrap();
         assert_eq!(p.erases[0].disk, "sdd");
         assert!(p.needs_strong_warning());
+        // Beside Windows it is not offered: the Windows warning would not
+        // say that there is more.
+        let both = include_str!("../tests/fixtures/lsblk/home.json").replacen(
+            "\"Microsoft reserved partition\", \"partflags\": null,\n             \"fstype\": null",
+            "\"Microsoft reserved partition\", \"partflags\": null,\n             \"fstype\": \"crypto_LUKS\"",
+            1,
+        );
+        assert!(both.contains("crypto_LUKS"));
+        let v = disks(&discover(&both, &ctx()).unwrap(), &ctx());
+        let win = by_name(&v, "nvme0n1");
+        assert_eq!(win["reason"]["key"], "holds_windows");
+        assert!(win.get("offers").is_none(), "{win}");
     }
 
     /// Home fixture: Windows SSD inside, empty internal disks, start stick

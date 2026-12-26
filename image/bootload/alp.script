@@ -256,8 +256,20 @@ fun message (text)
   else if (text == "alp:try3") failed = "try3";
   else if (text == "alp:end") failed = "end";
   else if (text == "alp:stop") failed = "stop";
+  else if (text == "alp:go" && failed != "") failed = "";
   else return;
-  look.text = Sprite ();
+  if (failed == "")
+    {
+      # It goes on after all.
+      look.text = NULL;
+      look.track = Sprite ();
+      look.fill = Sprite ();
+      look.cap = Sprite ();
+      look.panel = Sprite ();
+      look.title.SetImage (art.title);
+      look.track.SetImage (art.track);
+    }
+  else look.text = Sprite ();
   load ();
   layout ();
 }

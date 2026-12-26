@@ -63,4 +63,5 @@ after the same three warning screens as a disk with files. ALP-OS cannot look
 inside, so the first screen says that instead of naming a system. An encrypted
 partition with our archive's label that does not look like our archive stays
 refused: it may be a damaged archive with photos in it. LVM and RAID stay
-refused as well. **B1** is ADR 0090.
+refused as well, and a disk that also has Windows or macOS: that warning would
+name only that system. **B1** is ADR 0090.

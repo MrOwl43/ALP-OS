@@ -12,9 +12,9 @@ step back after a failed update work as before. Its own menu is skipped
 runs EFI/BOOT/alp-start.efi (crates/alp-start, ADR 0090): it picks
 systemd-boot's entry for older Macs by itself on a computer that needs it.
 
-Entries: ALP-OS, safe graphics and start errors only (the kernel and initrd
-of the older-Macs entry, started by rEFInd with each UKI profile's command
-line), Windows and macOS on the
+Entries: ALP-OS, ALP-OS (older Macs), safe graphics and start errors only (the
+kernel and initrd of the older-Macs entry, started by rEFInd with each UKI
+profile's command line), Windows and macOS on the
 computer's other disks (found by rEFInd), and the firmware settings tool.
 10 seconds, any key stops the count, the last choice starts by itself.
 
@@ -205,6 +205,9 @@ def conf(cmd_default, extra):
     out += entry("ALP-OS", "os_alp.png", "\\EFI\\BOOT\\alp-start.efi",
                  quiet="splash" in cmd_default.split())
     files = {}
+    files["mac.conf"] = entry("ALP-OS (older Macs)", "os_alpmac.png", kernel,
+                 f"{cmd_default} initrd={initrd}",
+                 quiet="splash" in cmd_default.split())
     files["safe.conf"] = entry("ALP-OS (safe graphics)", "os_safe.png", kernel,
                  f"{extra['safe-graphics']} initrd={initrd}")
     files["errors.conf"] = entry("ALP-OS (show start errors only)", "os_errors.png", kernel,
@@ -298,7 +301,7 @@ def main():
         lic = os.path.join(BUILD, "COPYING")
         if os.path.isfile(lic):
             om.mtools("mcopy", "-o", "-i", esp, lic, "::/EFI/BOOT/refind-COPYING.txt")
-    print(f"boot-menu: rEFInd menu with {1 + len(extra)} ALP-OS entries")
+    print(f"boot-menu: rEFInd menu with {2 + len(extra)} ALP-OS entries")
 
 
 if __name__ == "__main__":

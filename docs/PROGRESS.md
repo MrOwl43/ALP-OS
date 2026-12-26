@@ -20,8 +20,8 @@ virtual disks; a real image build and T-INST-01 have to show it in the start fil
 out, time limits add up, and the small ones. Open: B13 and B14 for a log of a real computer.
 
 **Since then (2026-12-26):** setup can erase a disk with encrypted Linux (B4, in ADR 0089). ADR 0090 (B1 and the owner's new wish): the
-menu's one ALP-OS icon picks the way by the firmware, and a start that fails early restarts, three times at most. The start stick's
-message is in the bottom bar (owner's yes). Open: the owner's yes for the new pictures; `alp-start.efi` has not run on any computer.
+menu's ALP-OS icon picks the way by the firmware, and a start that fails early restarts, three times at most. The start stick's
+message is in the bottom bar (owner's yes, also for the new pictures). Open: `alp-start.efi` has not run on any computer.
 
 **Earlier (2026-12-24): read `docs/plans/0.3-handoff-0.3.3.md` first** (0.3.3 test builds,
 what the owner still tests, open items), then `docs/plans/0.3-boot-next.md` (next boot steps).

@@ -6,8 +6,7 @@
 #            person can do, and waits.
 #   watch    in the start file: the same when it is still not done after
 #            five minutes.
-#   started  the system is there: forgets the tries, and remembers the way
-#            that worked (crates/alp-start).
+#   started  the system is there: forgets the tries.
 # The tries are counted in the computer's firmware: at this point there may be
 # no disk to write on. Where that cannot be written there is no restart, so
 # that it never goes round for ever.
@@ -38,15 +37,9 @@ say() { # <page of the loading screen> <the same in words>
     plymouth display-message --text="alp:$1" 2>/dev/null
 }
 
-words=() direct='' faults='' panic=''
+words=() panic=''
 read -r -a words <"$proc/cmdline" || true
-for w in "${words[@]}"; do
-    case $w in
-    'initrd=\EFI\alp-os-mac\initrd') direct=1 ;;
-    nomodeset | plymouth.enable=0) faults=1 ;;
-    panic=*) panic=${w#*=} ;;
-    esac
-done
+for w in "${words[@]}"; do [[ $w == panic=* ]] && panic=${w#*=}; done
 
 count() { # how many tries are written down
     local i n=0
@@ -55,9 +48,11 @@ count() { # how many tries are written down
 }
 
 stuck() {
-    local n
-    # One of the two that can come here is enough.
-    (set -C; : >"$run/alp-early-start") 2>/dev/null || return 0
+    local n lock=$run/alp-early-start
+    # One of the two that can come here is enough. The start file and the
+    # system each have their own: /run goes from the one to the other.
+    [[ -e ${ALP_INITRD:-/etc/initrd-release} ]] && lock+=-initrd
+    (set -C; : >"$lock") 2>/dev/null || return 0
     # "Show start errors only": the last lines stay for a photo.
     [[ $panic == 0 ]] && { say stop "ALP-OS could not start. The lines above say why."; return 0; }
     # Mounted by systemd, or here when its module came too late for that.
@@ -81,24 +76,15 @@ stuck() {
 }
 
 started() {
-    local i v var=$vars/AlpStart-$owner way=n value
+    local i v
     for ((i = 1; i <= tries; i++)); do
         v=$vars/AlpTry$i-$owner
         [[ -e $v ]] || continue
         echo "ALP-OS: an earlier start did not reach the system (try $i)"
+        # Linux locks the variables that it does not know.
         chattr -i "$v"
         rm -f "$v"
     done
-    # A start with "safe graphics" or "start errors" says nothing about the
-    # other way through the same files.
-    [[ -z $faults && -e $var ]] || return 0
-    [[ -n $direct ]] && way=d
-    { value=$(<"$var"); } 2>/dev/null
-    # Only the way that was tried last, and only once: not at every start.
-    [[ $value == *"${way}t" ]] || return 0
-    chattr -i "$var"
-    { printf '\x07\x00\x00\x00%sg' "$way" 1<>"$var"; } || return 1
-    echo "ALP-OS: this computer starts well this way (${way}); it stays"
 }
 
 case ${1-} in

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # T-EARLYSTART-01: a start that fails before the system is there starts again,
-# three times at most, and the way that worked is kept (ADR 0090). The
-# program with a stand-in for the firmware's variables, systemctl and
+# three times at most (ADR 0090). The program with a stand-in for the firmware's variables, systemctl and
 # plymouth; what the image build puts where; the units as systemd reads them;
 # and the start program for the firmware is built. No computer starts here.
 set -euo pipefail
@@ -13,8 +12,8 @@ prog=$PWD/image/early-start/alp-early-start
 fail=0
 ok() { echo "  ok: $1"; }
 bad() { echo "FAIL: $1" >&2; fail=1; }
-owner=$(sed -n 's/^pub const OWNER: &str = "\(.*\)";$/\1/p' crates/alp-start/src/lib.rs)
-if [[ ${#owner} != 36 ]] || ! grep -qx "owner=$owner" "$prog"; then bad "the two programs name different variables"; fi
+owner=$(sed -n 's/^owner=//p' "$prog")
+[[ ${#owner} == 36 ]] || bad "the variables have no owner"
 
 mkdir "$tmp/bin"
 for c in systemctl plymouth chattr mount; do
@@ -24,7 +23,7 @@ chmod +x "$tmp/bin/"*
 new() { rm -rf "$tmp/vars" "$tmp/proc"; mkdir -p "$tmp/vars" "$tmp/proc"; echo present >"$tmp/vars/BootOrder-x"; echo "quiet splash panic=30" >"$tmp/proc/cmdline"; }
 go() { # <mode>: one start of the computer
     rm -rf "$tmp/run" "$tmp/calls"; mkdir "$tmp/run"; : >"$tmp/calls"
-    PATH="$tmp/bin:$PATH" ALP_VARS=$tmp/vars ALP_PROC=$tmp/proc ALP_RUN=$tmp/run ALP_SECONDS=0.1 ALP_LIMIT=0.1 ALP_LAST=0.1 \
+    PATH="$tmp/bin:$PATH" ALP_INITRD=$tmp/initrd-release ALP_VARS=$tmp/vars ALP_PROC=$tmp/proc ALP_RUN=$tmp/run ALP_SECONDS=0.1 ALP_LIMIT=0.1 ALP_LAST=0.1 \
         timeout 60 "$prog" "$1" >"$tmp/out" 2>&1 </dev/null
 }
 shown() { sed -n 's/^plymouth display-message --text=alp://p' "$tmp/calls" | paste -sd' '; }
@@ -54,8 +53,12 @@ new; go watch
 [[ $(shown) == try1 && $(restarts) == 1 ]] || bad "the watch did not restart"
 # Both the watch and the emergency unit in one start: one count.
 new; go stuck; : >"$tmp/calls"
-PATH="$tmp/bin:$PATH" ALP_VARS=$tmp/vars ALP_PROC=$tmp/proc ALP_RUN=$tmp/run ALP_LIMIT=0.1 "$prog" watch >/dev/null
+again() { PATH="$tmp/bin:$PATH" ALP_INITRD=$1 ALP_VARS=$tmp/vars ALP_PROC=$tmp/proc ALP_RUN=$tmp/run ALP_LIMIT=0.1 ALP_SECONDS=0.1 ALP_LAST=0.1 "$prog" watch >/dev/null; }
+again "$tmp/initrd-release"
 [[ ! -s $tmp/calls && ! -e $tmp/vars/AlpTry2-$owner ]] || bad "one start was counted twice"
+# Late in the start file, it went on, and then the system failed: told again.
+again "$tmp/calls"
+[[ $(shown) == try2 ]] || bad "a failure of the system after one in the start file is not told"
 new; echo "loglevel=3 panic=30 panic=0 plymouth.enable=0" >"$tmp/proc/cmdline"; go stuck
 [[ $(restarts) == 0 && ! -e $tmp/vars/AlpTry1-$owner ]] || bad "'show start errors only' did not stop"
 # Nowhere to count: never a restart, or it would go round for ever.
@@ -66,27 +69,6 @@ if [[ -w /dev/full ]]; then
     [[ $(shown) == stop && $(restarts) == 0 ]] || bad "a write that failed: $(shown), $(restarts) restarts"
 fi
 (( fail )) || ok "a hang counts once; no restart to look for faults or without a place to count"
-
-# The way: <kept> <command line> <kept after a good start>.
-way() {
-    new; echo "$2" >"$tmp/proc/cmdline"
-    local var=$tmp/vars/AlpStart-$owner
-    [[ -z $1 ]] || printf '\7\0\0\0%s' "$1" >"$var"
-    go started
-    local got=''
-    [[ ! -e $var ]] || got=$(tail -c +5 "$var")
-    [[ $got == "$3" ]] || bad "way '$1' with '$2': '$got', not '$3'"
-}
-direct='quiet splash alp.esp=x initrd=\EFI\alp-os-mac\initrd'
-way nt "quiet splash" ng
-way dt "$direct" dg
-[[ $(hex "$tmp/vars/AlpStart-$owner") == 070000006467 ]] || bad "the way is not written as a variable"
-way dt "quiet splash" dt
-way nt "$direct" nt
-way dt "$direct nomodeset plymouth.enable=0" dt
-way ng "$direct" ng
-way '' "quiet splash" ''
-(( fail )) || ok "the way that worked is kept, and only that one"
 
 # What the image build makes.
 root=$tmp/root units=usr/lib/systemd/system

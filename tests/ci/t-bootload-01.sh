@@ -134,6 +134,9 @@ for page in try1 try2 try3 stop end; do
     [[ $now != "$last" ]] || bad "$page: the same page as before"
     last=$now
 done
+timeout 3 plymouth display-message --text="alp:go"; sleep 0.7
+shot again
+[[ $(pixel again 370 440) == FAFBFC && $(blue again 420x8+473+276) -gt 0 ]] || bad "the loading screen did not come back"
 [[ $(grep -ciE 'parse|error|backtrace' "$tmp/log") == 0 ]] || { cat "$tmp/log" >&2; bad "Plymouth reported a fault"; }
 end
 echo "  ok: the pages of a start that failed"

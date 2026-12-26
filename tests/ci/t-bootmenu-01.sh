@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # T-BOOTMENU-01: the image build's boot menu step (image/refind/add-menu.py,
-# ADR 0065) on a small stand-in image: all three ALP-OS entries, each with its
+# ADR 0065) on a small stand-in image: all four ALP-OS entries, each with its
 # own command line and files that exist, every picture in the size that the
 # menu asks for, and the build stops when a picture or an entry is missing
 # (field report 0.3.4: black and yellow squares in the menu). It does not
@@ -83,7 +83,8 @@ for line in open(there(r"\EFI\BOOT\refind.conf")).read().splitlines(True):
 for n in os.listdir(os.path.join(root, "EFI/BOOT")):
     assert not n.endswith(".conf") or os.path.getsize(os.path.join(root, "EFI/BOOT", n)) <= 1024, n
 entries = re.findall(r'menuentry "([^"]+)" \{\n    icon (\S+)\n    loader (\S+)\n(?:    options "([^"]*)"\n)?(?:    (graphics on)\n)?\}', conf)
-assert [e[0] for e in entries] == ["ALP-OS", "ALP-OS (safe graphics)", "ALP-OS (show start errors only)"], entries
+assert [e[0] for e in entries] == ["ALP-OS", "ALP-OS (older Macs)", "ALP-OS (safe graphics)",
+                                   "ALP-OS (show start errors only)"], entries
 big = int(re.search(r"^big_icon_size (\d+)$", conf, re.M)[1])
 small = int(re.search(r"^small_icon_size (\d+)$", conf, re.M)[1])
 for title, icon, loader, options, _ in entries:
@@ -94,10 +95,10 @@ for title, icon, loader, options, _ in entries:
         assert options.count("roothash=abc") == 1
 # These start without systemd-boot, so the command line says which disk it was.
 esp = f"alp.esp={uuid}"
-want = {"ALP-OS": "",
+want = {"ALP-OS": "", "ALP-OS (older Macs)": f"console=tty0 roothash=abc splash {esp} initrd",
         "ALP-OS (safe graphics)": f"console=tty0 roothash=abc nomodeset {esp} initrd",
         "ALP-OS (show start errors only)": f"console=tty0 roothash=abc loglevel=3 {esp} initrd"}
-# The one icon: the program that picks the way (ADR 0090), and both ways.
+# The first icon: the program that picks the way (ADR 0090), and both ways.
 assert entries[0][2] == r"\EFI\BOOT\alp-start.efi", entries
 there(r"\EFI\systemd\systemd-bootx64.efi")
 name = re.search(r'DIRECT_ENTRY: &str = "([^"]+)"', open("crates/alp-start/src/lib.rs").read())[1]
@@ -107,7 +108,7 @@ for title, _, _, options, _ in entries:
     assert options.split("=\\")[0] == want[title], (title, options)
 # The menu's white stays up to the loading screen (ADR 0075); the two
 # entries for finding faults show text.
-assert [bool(e[4]) for e in entries] == [True, False, False], entries
+assert [bool(e[4]) for e in entries] == [True, True, False, False], entries
 icons = "\\EFI\\BOOT\\icons\\"
 for n in ("os_win", "os_win8", "os_mac", "os_linux", "os_unknown"):
     assert size(there(f"{icons}{n}.png")) == (big, big), n
@@ -123,7 +124,7 @@ assert {"label", "arrows", "editor"} <= set(hidden)
 assert "timeout 0" in open(there(r"\loader\loader.conf")).read()
 assert "timeout 3" in open(there(r"\loader\loader-installed.conf")).read()
 PY
-echo "  ok: three entries, their files and every picture"
+echo "  ok: four entries, their files and every picture"
 
 image safe-graphics:nomodeset
 if build >/dev/null 2>&1; then bad "a start file without 'errors only' was accepted"; fi

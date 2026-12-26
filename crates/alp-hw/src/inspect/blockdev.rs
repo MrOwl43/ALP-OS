@@ -1082,10 +1082,15 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     }
     // Encrypted by another system: like a disk with files, after the warning
     // screens (owner, 2026-12-26). Never one that calls itself our archive's
-    // but does not look like one: there may be photos in it.
+    // but does not look like one: there may be photos in it. Nor one with
+    // Windows or macOS as well: that system's warning would not say that
+    // there is more.
     if !destroy && encrypted(d) {
         let ours = |l: &str| l == "alp-pool";
-        if ours(&d.fs_label) || d.partitions.iter().any(|p| ours(&p.fs_label)) {
+        if ours(&d.fs_label)
+            || d.partitions.iter().any(|p| ours(&p.fs_label))
+            || matches!(find_system(d), Some(System::Windows | System::MacOs))
+        {
             return no(Reason::Encrypted);
         }
         let line = "encrypted data ALP-OS cannot look inside".to_string();
@@ -1142,7 +1147,7 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
 /// 0.3: would this disk, refused now for Windows or macOS on the
 /// computer's own disk, be usable once the person confirms deleting that
 /// system in the wizard? False when another reason (too small, disk group,
-/// encrypted, ...) would still refuse it, so the screen never offers a
+/// encrypted data beside it, ...) would still refuse it, so the screen never offers a
 /// delete the installer would then reject. Such a disk is always internal,
 /// so whether the start stick was found does not matter here.
 pub fn usable_if_os_deleted(d: &Disk, ctx: &Context) -> bool {
