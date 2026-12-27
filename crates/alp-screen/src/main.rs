@@ -631,11 +631,6 @@ fn build(app: &adw::Application) {
         ),
     };
     let lock_btn = style::forward_button("alp:lockC", &texts.t("home.lock"));
-    let settings_btn = style::button(
-        "alp-settings-symbolic",
-        &texts.t("home.settings"),
-        &["pill", "glass-btn"],
-    );
     let tiles = home3::Home3::new(&texts);
 
     // Not homogeneous in height: the tallest page (Settings, Home) must
@@ -775,10 +770,6 @@ fn build(app: &adw::Application) {
     // Start on the neutral page, not the sign-in page: the first answer from
     // alpd decides (first setup, sign-in or home). `bootpage::first(None)`.
     stack.set_visible_child_name(alp_screen::bootpage::WAIT);
-    {
-        let st = stack.clone();
-        settings_btn.connect_clicked(move |_| st.set_visible_child_name("settings"));
-    }
 
     let bar = topbar::TopBar::new(&texts);
     let power = power::PowerUi::new(texts.clone(), client.clone(), tx.clone(), &stack);

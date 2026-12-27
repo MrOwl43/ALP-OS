@@ -179,7 +179,13 @@ impl Live {
     fn show(self: Rc<Self>, s: Shown) {
         // Something is there before the first second is over.
         if let Some(l) = s.label.as_ref().and_then(|l| l.upgrade()) {
-            match self.points.borrow().back() {
+            // An old point (nothing was looked at since) is not "now".
+            let fresh = self
+                .last
+                .borrow()
+                .as_ref()
+                .is_some_and(|(at, ..)| at.elapsed() < FRESH);
+            match self.points.borrow().back().filter(|_| fresh) {
                 Some(p) => l.set_label(&(s.words)(&s.what.number(p))),
                 None => l.set_label(&(s.words)("…")),
             }

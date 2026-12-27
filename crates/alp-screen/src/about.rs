@@ -99,11 +99,15 @@ pub fn specs(w: &Value, t: &Texts) -> Vec<Spec> {
                                 kind_text,
                                 Some(if d["system"].as_bool() == Some(true) {
                                     t.t("pc.disk.system")
-                                } else if d["internal"].as_bool() == Some(true) {
-                                    t.t("pc.disk.internal")
                                 } else {
-                                    t.t("pc.disk.external")
-                                }),
+                                    // Not told: nothing is said about it.
+                                    match d["internal"].as_bool() {
+                                        Some(true) => t.t("pc.disk.internal"),
+                                        Some(false) => t.t("pc.disk.external"),
+                                        None => String::new(),
+                                    }
+                                })
+                                .filter(|s| !s.is_empty()),
                             ])
                         })
                         .collect()
@@ -130,11 +134,11 @@ pub fn specs(w: &Value, t: &Texts) -> Vec<Spec> {
                         .map(|n| {
                             join(vec![
                                 text(&n["name"]),
-                                Some(t.t(if n["kind"].as_str() == Some("wifi") {
-                                    "pc.net.wifi"
-                                } else {
-                                    "pc.net.wired"
-                                })),
+                                match n["kind"].as_str() {
+                                    Some("wifi") => Some(t.t("pc.net.wifi")),
+                                    Some("wired") => Some(t.t("pc.net.wired")),
+                                    _ => None,
+                                },
                                 text(&n["driver"]),
                                 (n["usb"].as_bool() == Some(true)).then(|| "USB".to_string()),
                                 (n["working"].as_bool() == Some(false))

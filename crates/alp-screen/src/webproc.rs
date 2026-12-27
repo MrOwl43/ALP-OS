@@ -681,15 +681,19 @@ fn terminal_body(texts: &Rc<Texts>, url: &str, safe: bool) -> gtk4::Box {
                 w.set_label(&fail_text);
                 return true;
             }
-            let (v, u) = (v.clone(), u.clone());
+            let (v, u, t, now) = (v.clone(), u.clone(), t.clone(), t.get());
             glib::timeout_add_local_once(Duration::from_secs(1), move || {
-                v.load_uri(&u);
+                // Loaded or stopped meanwhile: left alone.
+                if t.get() == now {
+                    v.load_uri(&u);
+                }
             });
             true
         });
-        let w = wait.clone();
+        let (w, t) = (wait.clone(), tries.clone());
         view.connect_load_changed(move |v, ev| {
             if ev == webkit6::LoadEvent::Committed {
+                t.set(0);
                 w.set_visible(false);
                 v.set_visible(true);
             }
@@ -699,6 +703,8 @@ fn terminal_body(texts: &Rc<Texts>, url: &str, safe: bool) -> gtk4::Box {
         let (w, stopped) = (wait.clone(), texts.t("term.stopped"));
         view.connect_web_process_terminated(move |v, why| {
             eprintln!("alp-screen --web terminal: the web process ended ({why:?})");
+            // Past every try: nothing loads over this line.
+            tries.set(TERM_TRIES + 1);
             v.set_visible(false);
             w.set_label(&stopped);
             w.set_visible(true);

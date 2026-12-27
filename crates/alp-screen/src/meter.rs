@@ -44,15 +44,12 @@ pub fn net(proc_net_dev: &str, keep: impl Fn(&str) -> bool) -> Vec<PortCount> {
         if name == "lo" || !keep(name) {
             continue;
         }
-        let f: Vec<u64> = rest
-            .split_whitespace()
-            .filter_map(|x| x.parse().ok())
-            .collect();
-        if f.len() >= 9 {
+        let n = |i: usize| rest.split_whitespace().nth(i)?.parse::<u64>().ok();
+        if let (Some(rx), Some(tx)) = (n(0), n(8)) {
             ports.push(PortCount {
                 name: name.to_string(),
-                rx: f[0],
-                tx: f[8],
+                rx,
+                tx,
             });
         }
     }
@@ -93,13 +90,15 @@ pub fn disks(diskstats: &str) -> Vec<DiskCount> {
             if f.len() < 13 || !whole_disk(f[2]) {
                 return None;
             }
-            let n = |i: usize| f[i].parse::<u64>().unwrap_or(0);
+            // A counter that cannot be read is no 0: the next one would
+            // look like everything since the start in one second.
+            let n = |i: usize| f[i].parse::<u64>().ok();
             Some(DiskCount {
                 name: f[2].to_string(),
                 // Sectors are always 512 bytes in this file.
-                read: n(5).saturating_mul(512),
-                written: n(9).saturating_mul(512),
-                busy_ms: n(12),
+                read: n(5)?.saturating_mul(512),
+                written: n(9)?.saturating_mul(512),
+                busy_ms: n(12)?,
             })
         })
         .collect()

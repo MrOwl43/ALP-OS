@@ -101,7 +101,10 @@ impl MsgLogUi {
 
     /// The time zone of the dates and times.
     pub fn set_zone(&self, zone: Option<String>) {
-        *self.zone.borrow_mut() = zone;
+        if *self.zone.borrow() != zone {
+            *self.zone.borrow_mut() = zone;
+            self.changed();
+        }
     }
 
     /// Shows the page; Back leads to the page that was open.

@@ -49,8 +49,10 @@ impl Plan {
             ..Self::default()
         };
         if let Some((h, m)) = r["time"].as_str().and_then(|t| t.split_once(':')) {
-            p.hour = h.parse().unwrap_or(p.hour);
-            p.minute = m.parse().unwrap_or(p.minute);
+            // Both or none: half a time is another time.
+            if let (Ok(h @ 0..=23), Ok(m @ 0..=59)) = (h.parse(), m.parse()) {
+                (p.hour, p.minute) = (h, m);
+            }
         }
         if let Some(i) = r["weekday"]
             .as_str()
@@ -58,7 +60,7 @@ impl Plan {
         {
             p.weekday = i;
         }
-        if let Some(d) = r["day"].as_u64() {
+        if let Some(d @ 1..=31) = r["day"].as_u64() {
             p.day = d as u32;
         }
         if let Some(d) = r["date"].as_str() {

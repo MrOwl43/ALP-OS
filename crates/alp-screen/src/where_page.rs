@@ -273,6 +273,11 @@ impl WhereUi {
             .visible(false)
             .build();
         let later_note = style::Note::new("", &t.t("where.later.note"));
+        // About the Later button: there only with it.
+        later
+            .bind_property("visible", &later_note.root, "visible")
+            .sync_create()
+            .build();
         // Where Back is not possible (the password is saved already), the
         // reason in plain words instead of a missing button.
         let noback = style::Note::new("", &t.t("setup.noback.where"));

@@ -178,7 +178,7 @@ impl ImportUi {
         }
         self.ctx.go(PAGE);
         if let Some(v) = v
-            && (matches!(v.stage, Stage::Choose | Stage::Done { .. })
+            && (matches!(v.stage, Stage::Choose)
                 || (matches!(v.stage, Stage::Found { .. }) && v.secret != secret))
             && let [only] = &v.disks[..]
         {

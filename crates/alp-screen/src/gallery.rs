@@ -330,7 +330,14 @@ impl GalleryUi {
                             502..=504 => "gallery.wait.starting",
                             _ => "gallery.wait.slow",
                         };
-                        Self::show_fail(&f, key, !matches!(status, 401 | 403));
+                        // A page that is not there does not come by waiting.
+                        let again = !matches!(status, 401 | 403 | 404 | 410);
+                        let key = if matches!(status, 404 | 410) {
+                            "gallery.fail.slow"
+                        } else {
+                            key
+                        };
+                        Self::show_fail(&f, key, again);
                         decision.ignore();
                         return true;
                     }

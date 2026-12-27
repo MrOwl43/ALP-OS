@@ -317,7 +317,7 @@ pub fn title(name: &str, rtl: bool) -> String {
 pub fn summary(s: &State) -> (&'static str, Vec<(&'static str, String)>) {
     match s {
         State::Off => ("people3.off.sub", vec![]),
-        State::On(r) if r.people.is_empty() && r.groups.is_empty() => (
+        State::On(r) if r.people.is_empty() && r.groups.is_empty() && r.more_groups == 0 => (
             "people3.looking",
             vec![("photos", r.photos_analysed.to_string())],
         ),

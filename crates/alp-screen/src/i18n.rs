@@ -115,11 +115,29 @@ impl Texts {
 
     /// The text with `{name}` placeholders replaced.
     pub fn fill(&self, key: &str, values: &[(&str, &str)]) -> String {
-        let mut s = self.t(key);
-        for (k, v) in values {
-            s = s.replace(&format!("{{{k}}}"), v);
+        let text = self.t(key);
+        let mut out = String::with_capacity(text.len() + 32);
+        let mut rest = text.as_str();
+        // Once from start to end: a value with `{n}` in it stays as it is.
+        while let Some(at) = rest.find('{') {
+            out += &rest[..at];
+            rest = &rest[at..];
+            let known = rest.find('}').and_then(|end| {
+                let (_, v) = values.iter().find(|(k, _)| *k == &rest[1..end])?;
+                Some((end, *v))
+            });
+            match known {
+                Some((end, v)) => {
+                    out += v;
+                    rest = &rest[end + 1..];
+                }
+                None => {
+                    out.push('{');
+                    rest = &rest[1..];
+                }
+            }
         }
-        s
+        out + rest
     }
 }
 
@@ -235,6 +253,10 @@ mod tests {
             complex, "Hello John {extra}",
             "placeholder in replacement not replaced"
         );
+
+        // A value that looks like another placeholder stays as it is.
+        let two = texts.fill("hello", &[("name", "{b}"), ("b", "x")]);
+        assert_eq!(two, "Hello {b}");
 
         // t() returns the key when it does not exist
         let t_missing = texts.t("missing");

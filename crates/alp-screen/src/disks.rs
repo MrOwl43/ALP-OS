@@ -381,13 +381,13 @@ impl DisksUi {
         if !labels.is_empty() {
             add(&ctx.t("dm.name"), words(&labels.join(", ")).upcast_ref());
         }
-        let mut fs: Vec<String> = d
-            .parts
-            .iter()
-            .filter(|p| !p.fs.is_empty())
-            .map(|p| p.fs.to_uppercase())
-            .collect();
-        fs.dedup();
+        let mut fs: Vec<String> = Vec::new();
+        for p in d.parts.iter().filter(|p| !p.fs.is_empty()) {
+            let name = p.fs.to_uppercase();
+            if !fs.contains(&name) {
+                fs.push(name);
+            }
+        }
         if !fs.is_empty() {
             add(&ctx.t("disks.fs"), words(&fs.join(", ")).upcast_ref());
         }
@@ -414,10 +414,13 @@ impl DisksUi {
         for (name, value) in alp_screen::diskfacts::table(t, d) {
             add(&name, words(&value).upcast_ref());
         }
-        if d.facts.asleep
-            && let Some(n) = alp_screen::diskfacts::note(t, d)
-        {
-            add(&ctx.t("dh.sleeps"), words(&n).upcast_ref());
+        if let Some(n) = alp_screen::diskfacts::note(t, d) {
+            let name = if d.facts.asleep {
+                "dh.sleeps"
+            } else {
+                "disks.health"
+            };
+            add(&ctx.t(name), words(&n).upcast_ref());
         }
         pane.append(&table);
         pane.append(&live_use(ctx, d));

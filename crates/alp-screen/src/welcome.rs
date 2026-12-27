@@ -78,12 +78,21 @@ pub(crate) fn set_zone(z: Option<&str>) {
 /// The chosen zone in words: "Japan, Tokyo".
 pub(crate) fn zone_label() -> String {
     let z = CHOSEN_ZONE.with(|c| c.borrow().clone());
-    let places = start::places(
-        &std::fs::read_to_string(ZONE_TAB).unwrap_or_default(),
-        &std::fs::read_to_string(COUNTRIES).unwrap_or_default(),
-    );
+    // The tables are part of the image: read once.
+    static PLACES: std::sync::OnceLock<std::collections::HashMap<String, String>> =
+        std::sync::OnceLock::new();
     z.as_ref()
-        .and_then(|z| places.get(z).cloned())
+        .and_then(|z| {
+            PLACES
+                .get_or_init(|| {
+                    start::places(
+                        &std::fs::read_to_string(ZONE_TAB).unwrap_or_default(),
+                        &std::fs::read_to_string(COUNTRIES).unwrap_or_default(),
+                    )
+                })
+                .get(z)
+                .cloned()
+        })
         .unwrap_or_else(|| start::zone_city(z.as_deref()))
 }
 

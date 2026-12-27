@@ -4539,7 +4539,7 @@ impl SetupUi {
             self.installing.set(false);
         }
         self.choose.set(w["pool"].as_str() == Some("choose"));
-        *self.net_words.borrow_mut() = {
+        let net = {
             use alp_screen::model::bar::{Bar, Net};
             match Bar::from_state(w).net {
                 Net::Cable => self.texts.t("summary.net.cable"),
@@ -4547,6 +4547,11 @@ impl SetupUi {
                 Net::Off | Net::Waiting => String::new(),
             }
         };
+        if self.net_words.replace(net.clone()) != net
+            && self.stack.visible_child_name().as_deref() == Some(PAGES[8])
+        {
+            self.fill_summary();
+        }
         let enc = w["archive"]["encrypted"].as_bool() == Some(true);
         self.home_enc.show(Some(enc));
         self.home_gallery

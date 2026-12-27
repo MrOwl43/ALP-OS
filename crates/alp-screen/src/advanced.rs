@@ -1322,10 +1322,14 @@ impl AdvancedUi {
         let Some(t) = self.term.borrow().clone() else {
             return;
         };
-        let off = w["terminal"]["state"].as_str() == Some("off");
-        if !off {
-            t.seen_on.set(true);
-            return;
+        match w["terminal"]["state"].as_str() {
+            Some("off") => {}
+            // Not told: nothing is known about it.
+            None => return,
+            Some(_) => {
+                t.seen_on.set(true);
+                return;
+            }
         }
         if t.seen_on.get() || t.started.elapsed() > Duration::from_secs(8) {
             self.end_terminal();
@@ -1574,6 +1578,7 @@ impl AdvancedUi {
             }
             if j.state == "failed" {
                 r.fin.set(true);
+                *self.reset.borrow_mut() = None;
                 r.line.set_visible(false);
                 let msg = j
                     .error

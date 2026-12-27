@@ -133,6 +133,7 @@ pub const KEYS: &[&str] = &[
     "about3.pw.none",
     "about3.archive",
     "about3.name.none",
+    "about3.name.closed",
     "name3.label",
     "about3.sec.title",
     "about3.sec.cannot",

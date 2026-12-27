@@ -326,6 +326,10 @@ impl HealthUi {
         let Some((t0, s0)) = prev else {
             self.net
                 .set_subtitle(&text(t, "health.measuring", "Measuring…"));
+            // What stood here is from before the page was left.
+            for (_, row) in self.disks.borrow_mut().drain(..) {
+                self.speed_group.remove(&row);
+            }
             return;
         };
         let r = meter::rate(&s0, &now.1, now.0.duration_since(t0).as_secs_f64());

@@ -1166,12 +1166,7 @@ impl InstallUi {
         if let Some(way) = self.stick_way() {
             let pick = disk_cards::stick_pick(&self.disks.borrow(), way, disk, action);
             let Some(p) = pick else {
-                self.choose_note.set_label(&text(
-                    &self.texts,
-                    "install.stick.changed",
-                    "The disks changed. Choose again.",
-                ));
-                self.reload();
+                self.changed_since();
                 return;
             };
             let other_kind = self.stick_kind.get().is_some_and(|k| k != p.reopen)
@@ -1292,12 +1287,7 @@ impl InstallUi {
         match p.with_old(&disks) {
             Some(p) => self.plan_card(p),
             None => {
-                self.choose_note.set_label(&text(
-                    &self.texts,
-                    "install.stick.changed",
-                    "The disks changed. Choose again.",
-                ));
-                self.reload();
+                self.changed_since();
             }
         }
     }
@@ -1322,12 +1312,7 @@ impl InstallUi {
             Some(p) => self.check_card(p),
             None => {
                 self.show_view(View::Photos);
-                self.choose_note.set_label(&text(
-                    &self.texts,
-                    "install.stick.changed",
-                    "The disks changed. Choose again.",
-                ));
-                self.reload();
+                self.changed_since();
             }
         }
     }
@@ -1544,6 +1529,12 @@ impl InstallUi {
         if !a["small"].is_null() {
             list.push(a["small"].clone());
         }
+        // Closed after a restart: its button would do nothing.
+        let list: Vec<(Way, Value)> = list
+            .into_iter()
+            .filter_map(|c| Some((c["way"].as_str().and_then(Way::from_best)?, c)))
+            .filter(|(way, _)| *way != Way::Full || !self.full_closed())
+            .collect();
         let name = |n: &Value| {
             let n = n.as_str().unwrap_or("");
             self.disks
@@ -1559,7 +1550,7 @@ impl InstallUi {
                 })
                 .unwrap_or_else(|| n.to_string())
         };
-        self.best_picture(list.first());
+        self.best_picture(list.first().map(|(_, c)| c));
         let mut rows = self.best_rows.borrow_mut();
         if list.is_empty() {
             let row = adw::ActionRow::builder()
@@ -1574,17 +1565,8 @@ impl InstallUi {
             rows.push(row);
             return;
         }
-        let mut shown = 0;
-        for c in &list {
-            let Some(way) = c["way"].as_str().and_then(Way::from_best) else {
-                continue;
-            };
-            // Closed after a restart: its button would do nothing.
-            if way == Way::Full && self.full_closed() {
-                continue;
-            }
-            let i = shown;
-            shown += 1;
+        for (i, (way, c)) in list.iter().enumerate() {
+            let way = *way;
             let title = match way {
                 Way::Full => way_tiles::pc_words(t, "install.way.full"),
                 Way::Internal => text(
@@ -2475,6 +2457,17 @@ impl InstallUi {
         self.load();
     }
 
+    /// What was picked is not there any more: a new list, and why.
+    fn changed_since(self: &Rc<Self>) {
+        // First: asking for the list clears the line.
+        self.reload();
+        self.choose_note.set_label(&text(
+            &self.texts,
+            "install.stick.changed",
+            "The disks changed. Choose again.",
+        ));
+    }
+
     pub fn handle(self: &Rc<Self>, m: InstallMsg) {
         let err = |e: ApiError| self.texts.err(&e.key, &e.message);
         match m {
@@ -2505,12 +2498,7 @@ impl InstallUi {
                 match disk_cards::stick_plan_check(&card, &p) {
                     Some(ok) => self.stick_checked(ok),
                     None => {
-                        self.choose_note.set_label(&text(
-                            &self.texts,
-                            "install.stick.changed",
-                            "The disks changed. Choose again.",
-                        ));
-                        self.reload();
+                        self.changed_since();
                     }
                 }
             }

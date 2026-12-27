@@ -942,18 +942,23 @@ pub fn picture(k: &Key) -> Result<Response, Fail> {
 
 fn archive_view(at: &Path, small: bool) -> Result<Response, Fail> {
     let name = at.file_name().unwrap_or_default().to_string_lossy();
+    let mut no_answer = None;
     if matches!(Kind::of(&name), Kind::Photo | Kind::Video)
         && let Ok(Some(id)) = gallery().id_of(at)
-        && let Ok((ct, body)) = if small {
+    {
+        let got = if small {
             immich::asset_small(&id)
         } else {
             immich::asset_preview(&id)
+        };
+        match got {
+            Ok((ct, body)) => return Ok(send(ct, body)),
+            Err(e) => no_answer = Some(e),
         }
-    {
-        return Ok(send(ct, body));
     }
-    // Not in the gallery (yet).
-    show(Path::new(archive::FILES_MNT), at, small)
+    // Not in the gallery (yet). A file that only the gallery can show (a
+    // video) fails for the gallery's reason, not for its kind.
+    show(Path::new(archive::FILES_MNT), at, small).map_err(|e| no_answer.unwrap_or(e))
 }
 
 /// The place of a file from its names: only in the person's own folders,

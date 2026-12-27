@@ -183,11 +183,11 @@ impl OffRow {
             last: RefCell::new(None),
             quiet: Cell::new(false),
         });
-        let v = u.clone();
+        let weak = Rc::downgrade(&u);
         u.row.connect_selected_notify(move |r| {
-            if v.quiet.get() {
+            let Some(v) = weak.upgrade().filter(|v| !v.quiet.get()) else {
                 return;
-            }
+            };
             let Some(secs) = model::CHOICES.get(r.selected() as usize).copied() else {
                 return;
             };

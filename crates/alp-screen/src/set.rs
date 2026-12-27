@@ -434,6 +434,13 @@ pub fn lock_hide_after(current: &[String], item: &str, shown: bool) -> Vec<Strin
             }
         })
         .map(|x| x.to_string())
+        // What only a newer service knows stays as it is.
+        .chain(
+            current
+                .iter()
+                .filter(|c| *c != item && !LOCK_ITEMS.contains(&c.as_str()))
+                .cloned(),
+        )
         .collect()
 }
 
@@ -1112,9 +1119,12 @@ impl ErrLog {
             m.id = format!("c{}", self.seq);
         }
         m.time = if m.time == 0 { now } else { m.time };
-        if let Some(old) = self.list.iter_mut().find(|e| e.id == m.id) {
+        if let Some(i) = self.list.iter().position(|e| e.id == m.id) {
+            let old = &mut self.list[i];
             if old.resolved || old.text != m.text {
-                *old = m;
+                // It is new again: on top, like every new one.
+                self.list.remove(i);
+                self.list.insert(0, m);
                 return true;
             }
             // The same message with other details: they are shown as they
@@ -1598,9 +1608,13 @@ impl LocalPrefs {
     }
 
     pub fn load(path: &std::path::Path) -> Self {
-        std::fs::read_to_string(path)
+        use std::io::Read;
+        let mut t = String::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(4097).read_to_string(&mut t))
             .ok()
-            .filter(|t| t.len() <= 4096)
+            .filter(|n| *n <= 4096)
+            .map(|_| t)
             .map(|t| Self::parse(&t))
             .unwrap_or_default()
     }
@@ -2368,8 +2382,13 @@ mod tests {
         let ok = json!({"network": {"online": true}, "archive": {"state": "open"}});
         assert!(log.sync(&ok, 400, &word));
         assert!(log.list[0].resolved);
-        // It comes back: shown again as new.
+        // It comes back: shown again as new, above what came meanwhile.
+        let mut other = log.list[0].clone();
+        other.id = "x".into();
+        log.add(other, 450);
         assert!(log.sync(&w, 500, &word));
+        assert_eq!(log.list.len(), 2);
+        assert_ne!(log.list[0].id, "x");
         assert!(!log.list[0].resolved);
         assert_eq!(log.list[0].time, 500);
     }

@@ -353,7 +353,7 @@ impl DisplayUi {
             self.lock_group.set_visible(p.lock_hide_pref);
             self.saver.set_active(local.saver);
             self.activity.set_active(local.activity);
-            let mins = (p.idle / 60).max(1);
+            let mins = p.idle.div_ceil(60).max(1);
             self.idle.set_visible(p.idle_pref);
             self.idle_plain.set_visible(!p.idle_pref);
             self.idle_plain.set_subtitle(

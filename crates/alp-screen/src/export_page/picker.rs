@@ -1254,7 +1254,10 @@ fn drag(me: &std::rc::Weak<Picker>, over: &gtk4::Overlay) {
         from: (f64, f64),
         now: (f64, f64),
         on: bool,
+        /// Which drag this is: each has its own timer for the edges.
+        run: u32,
     }
+    let runs = Rc::new(Cell::new(0u32));
     let state: Rc<Cell<Option<Drag>>> = Rc::default();
     let g = gtk4::GestureDrag::builder()
         .button(gdk::BUTTON_PRIMARY)
@@ -1297,6 +1300,10 @@ fn drag(me: &std::rc::Weak<Picker>, over: &gtk4::Overlay) {
                 from: (x, y + up),
                 now: (x, y),
                 on: false,
+                run: {
+                    runs.set(runs.get().wrapping_add(1));
+                    runs.get()
+                },
             }));
         });
     }
@@ -1316,8 +1323,10 @@ fn drag(me: &std::rc::Weak<Picker>, over: &gtk4::Overlay) {
                 g.set_state(gtk4::EventSequenceState::Claimed);
                 // Scroll while the mouse is at an edge.
                 let (me, state, draw) = (me.clone(), state.clone(), draw.clone());
+                let run = d.run;
                 glib::timeout_add_local(Duration::from_millis(16), move || {
-                    let (Some(me), Some(d)) = (me.upgrade(), state.get()) else {
+                    let mine = state.get().filter(|d| d.run == run);
+                    let (Some(me), Some(d)) = (me.upgrade(), mine) else {
                         return glib::ControlFlow::Break;
                     };
                     let a = me.scroll.vadjustment();

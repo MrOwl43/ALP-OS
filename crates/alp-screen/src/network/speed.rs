@@ -93,12 +93,14 @@ impl Speed {
             return;
         }
         self.set_running(true);
+        let before = self.row.subtitle();
         self.row.set_subtitle(&self.ctx.t("net.speed.running"));
         let u = self.clone();
         self.ctx.post("live/network/speed", json!({}), move |r| {
             u.asked.set(false);
             if let Err(e) = r {
                 u.set_running(false);
+                u.row.set_subtitle(&before.unwrap_or_default());
                 u.ctx.fail(&e);
                 return;
             }

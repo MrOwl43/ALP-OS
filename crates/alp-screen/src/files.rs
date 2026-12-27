@@ -305,6 +305,8 @@ impl FilesUi {
 
     fn pick(self: &Rc<Self>, v: &Rc<View>, m: &Media, redraw: bool) {
         v.note.set("");
+        // "Ejected" was about the disk before this one.
+        v.gone.replace(None);
         *v.media.borrow_mut() = Some(m.id.clone());
         v.trail.borrow_mut().clear();
         v.entries.borrow_mut().clear();
@@ -575,6 +577,7 @@ impl FilesUi {
         v.right.append(&waiting);
         let mut path = v.trail.borrow().clone();
         path.push(e.name.clone());
+        let name = e.name.clone();
         let max = if kind == Kind::Image {
             IMAGE_MAX
         } else {
@@ -617,9 +620,7 @@ impl FilesUi {
                             let pic = gtk4::Picture::for_paintable(&t);
                             pic.set_content_fit(gtk4::ContentFit::Contain);
                             pic.set_size_request(-1, style::px(360));
-                            pic.update_property(&[gtk4::accessible::Property::Label(
-                                &me.ctx.t("files.devices"),
-                            )]);
+                            pic.update_property(&[gtk4::accessible::Property::Label(&name)]);
                             v2.right.append(&pic);
                         }
                         None => bad(),

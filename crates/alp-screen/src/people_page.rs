@@ -409,7 +409,7 @@ impl PeoplePage {
     }
 
     fn draw_groups(self: &Rc<Self>, r: &Review) {
-        if r.groups.is_empty() {
+        if r.groups.is_empty() && r.more_groups == 0 {
             return;
         }
         self.groups.set_visible(true);

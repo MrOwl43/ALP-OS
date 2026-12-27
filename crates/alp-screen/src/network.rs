@@ -178,11 +178,16 @@ impl NetworkUi {
 
     fn open_editor(self: &Rc<Self>, from: &gtk4::Button) {
         let (u, from) = (self.clone(), from.clone());
+        // One window for one press, however slow the answer is.
+        from.set_sensitive(false);
         self.ctx.run(
             |c| c.get("live/network/settings"),
-            move |r| match r {
-                Ok(v) => u.editor(&from, &v),
-                Err(e) => u.ctx.fail(&e),
+            move |r| {
+                from.set_sensitive(true);
+                match r {
+                    Ok(v) => u.editor(&from, &v),
+                    Err(e) => u.ctx.fail(&e),
+                }
             },
         );
     }

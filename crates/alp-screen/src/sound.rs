@@ -72,7 +72,8 @@ pub fn after_key(now: i32, step: Option<i32>, last: i32) -> i32 {
     match step {
         Some(s) => (now + s).clamp(0, 100),
         None if now > 0 => 0,
-        None => last.clamp(STEP, 100),
+        None if last > 0 => last.min(100),
+        None => STEP,
     }
 }
 

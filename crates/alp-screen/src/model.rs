@@ -77,7 +77,9 @@ impl Screen {
             setup_finished: setup::finished(w),
             level: Level::from_wire(status["level"].as_str().unwrap_or("ok")),
             message: status["message"].as_str().map(str::to_string),
-            alerts: w["alerts"].as_array().map_or(0, Vec::len),
+            alerts: w["alerts"]
+                .as_array()
+                .map_or(0, |a| a.iter().filter(|x| x.is_object()).count()),
             opening: w["archive"]["state"].as_str() == Some("opening"),
         }
     }
@@ -1316,7 +1318,8 @@ pub mod place {
     impl Place {
         /// The small-disk warning applies.
         pub fn small(&self) -> bool {
-            self.size_bytes < super::SMALL_DISK_BYTES
+            // Not known (0) is not small.
+            (1..super::SMALL_DISK_BYTES).contains(&self.size_bytes)
         }
     }
 
