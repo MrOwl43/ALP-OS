@@ -324,7 +324,9 @@ fn save_text(name: &str, text: &str) -> Result<(), String> {
             .and_then(|()| f.sync_all())
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
     }
-    fs::rename(&tmp, at(name)).map_err(|e| format!("{name}: {e}"))
+    fs::rename(&tmp, at(name)).map_err(|e| format!("{name}: {e}"))?;
+    // Written as root, the timer's user could not read it (audit K014-05).
+    give_to_folder_owner()
 }
 
 fn load_questions() -> Result<Vec<alp_faces::family::Question>, String> {
@@ -338,7 +340,7 @@ fn load_questions() -> Result<Vec<alp_faces::family::Question>, String> {
 /// Marks that the family answered on the screen: the next sync decides again.
 fn mark_answered() -> Result<(), String> {
     File::create(at("answered")).map_err(|e| format!("answered: {e}"))?;
-    Ok(())
+    give_to_folder_owner()
 }
 
 /// How often the map is written while a run writes to the photo service.
@@ -412,7 +414,7 @@ fn turn_off() -> Result<(), String> {
     }
     // Stop first, so the screen shows it at once and no new run starts; a
     // running sync finishes its part before the lock is free.
-    let _ = fs::remove_file(at("enabled"));
+    remove(&at("enabled"))?;
     let _l = lock()?;
     // First what was learned about the family: it goes whatever the photo
     // service says. The map stays until everything made there is gone too.
@@ -429,19 +431,29 @@ fn turn_off() -> Result<(), String> {
         // Nothing can be found with it any more, today or later.
         Err(e) => eprintln!("alp-faces: {e}; people made in the gallery may stay there"),
     }
+    // No answer comes into the inbox behind this (audit K014-02).
+    let _inbox = inbox_lock()?;
     erase_files(true)?;
     println!("face recognition is off; face data erased");
     Ok(())
+}
+
+/// Removes a file; one that is not there is fine.
+fn remove(p: &Path) -> Result<(), String> {
+    match fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", p.display())),
+        _ => Ok(()),
+    }
 }
 
 /// Removes the face files and any half-written copy of them; the map of what
 /// was made in the photo service only `with_map`.
 fn erase_files(with_map: bool) -> Result<(), String> {
     // The face files and any half-written copy of them.
-    for e in fs::read_dir(dir())
-        .map_err(|e| format!("{}: {e}", dir().display()))?
-        .flatten()
-    {
+    let unread = |e: std::io::Error| format!("{}: {e}", dir().display());
+    for e in fs::read_dir(dir()).map_err(unread)? {
+        // One that cannot be read is not "erased" (audit K014-03).
+        let e = e.map_err(unread)?;
         let name = e.file_name();
         let name = name.to_string_lossy();
         if name.ends_with(".tmp")
@@ -453,10 +465,11 @@ fn erase_files(with_map: bool) -> Result<(), String> {
                 "questions.txt",
                 "answered",
                 "inbox.txt",
+                INBOX_TAKEN,
             ]
             .contains(&name.as_ref())
         {
-            fs::remove_file(e.path()).map_err(|err| format!("{}: {err}", e.path().display()))?;
+            remove(&e.path())?;
         }
     }
     Ok(())
@@ -482,6 +495,10 @@ fn sync(a: &Args) -> Result<(), String> {
         return Ok(());
     }
     let _l = lock()?;
+    // Turned off while this waited: `off` has erased everything (audit K014-02).
+    if !enabled() {
+        return Ok(());
+    }
     let mut s = load_state()?;
     let mut m = load(a)?;
     let mut api = api()?;
@@ -497,6 +514,7 @@ fn sync(a: &Args) -> Result<(), String> {
         save_state(&mut s)?;
         save_text("questions.txt", &review::encode_questions(&qs))?;
         mark_answered()?;
+        inbox_done()?;
     }
     let mut analyse = |bytes: &[u8]| -> Result<(u32, u32, Vec<model::Observation>), String> {
         let img = image::decode_jpeg(bytes)?;
@@ -533,7 +551,6 @@ fn sync(a: &Args) -> Result<(), String> {
     {
         qs.clone_from(&r.questions);
         // The answers given before this run are now in the decision.
-        let _ = fs::remove_file(at("answered"));
         answered = false;
     }
     // Answers given on the screen while this run worked: kept now, decided
@@ -548,9 +565,14 @@ fn sync(a: &Args) -> Result<(), String> {
     // Saved even after an error: the map must match what the photo service has.
     save_state(&mut s)?;
     save_text("questions.txt", &review::encode_questions(&qs))?;
+    // Only after the rest is saved: without it nothing would be decided
+    // again when a save fails (audit K014-04).
     if answered {
         mark_answered()?;
+    } else {
+        remove(&at("answered"))?;
     }
+    inbox_done()?;
     if full && result.is_ok() {
         File::create(at("last-full")).map_err(|e| format!("last-full: {e}"))?;
         give_to_folder_owner()?;
@@ -645,10 +667,14 @@ fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
     };
     need_on()?;
     let Some(_l) = try_lock()? else {
-        inbox_add(&p)?;
+        let l = inbox_lock()?;
+        need_on()?;
+        inbox_write(&p)?;
+        drop(l);
         println!("{}", json!({"queued": true}));
         return Ok(());
     };
+    need_on()?;
     let mut s = load_state()?;
     let mut qs = load_questions()?;
     let mut api = api().ok();
@@ -662,6 +688,7 @@ fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
     for (x, _) in &left {
         inbox_add(x)?;
     }
+    inbox_done()?;
     give_to_folder_owner()?;
     if let Some((_, e)) = left.iter().find(|(x, _)| *x == p) {
         // Kept for the next run (the photo service did not answer).
@@ -746,9 +773,14 @@ fn inbox_lock() -> Result<File, String> {
 }
 
 fn inbox_add(p: &review::Pending) -> Result<(), String> {
+    let _l = inbox_lock()?;
+    inbox_write(p)
+}
+
+/// Adds a line; the caller holds the inbox's lock.
+fn inbox_write(p: &review::Pending) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let _l = inbox_lock()?;
     let mut f = fs::OpenOptions::new()
         .append(true)
         .create(true)
@@ -762,23 +794,42 @@ fn inbox_add(p: &review::Pending) -> Result<(), String> {
     give_to_folder_owner()
 }
 
-/// Everything in the inbox, which is emptied.
+/// Answers taken out of the inbox and not saved yet: they stay on the disk
+/// until [`inbox_done`], so a run that is cut off loses none (audit K014-01).
+/// Doing one twice changes nothing.
+const INBOX_TAKEN: &str = "inbox-taken.txt";
+
+/// Everything in the inbox, which is emptied, after what an earlier run took
+/// and did not finish.
 fn inbox_take() -> Result<Vec<review::Pending>, String> {
     let _l = inbox_lock()?;
-    let text = match fs::read_to_string(at("inbox.txt")) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("inbox.txt: {e}")),
+    let read = |name: &str| match fs::read_to_string(at(name)) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{name}: {e}")),
     };
-    fs::remove_file(at("inbox.txt")).map_err(|e| format!("inbox.txt: {e}"))?;
+    let new = read("inbox.txt")?;
+    let mut text = read(INBOX_TAKEN)?;
+    if !new.is_empty() {
+        text.push_str(&new);
+        save_text(INBOX_TAKEN, &text)?;
+        remove(&at("inbox.txt"))?;
+    }
     Ok(review::Pending::decode_all(&text))
+}
+
+/// What [`inbox_take`] gave is saved, or back in the inbox.
+fn inbox_done() -> Result<(), String> {
+    remove(&at(INBOX_TAKEN))
 }
 
 /// The inbox as it is, for the page (nothing is taken).
 fn inbox_peek() -> Vec<review::Pending> {
-    fs::read_to_string(at("inbox.txt"))
-        .map(|t| review::Pending::decode_all(&t))
-        .unwrap_or_default()
+    [INBOX_TAKEN, "inbox.txt"]
+        .iter()
+        .filter_map(|n| fs::read_to_string(at(n)).ok())
+        .flat_map(|t| review::Pending::decode_all(&t))
+        .collect()
 }
 
 /// The user and group ids of `name` from /etc/passwd, if it exists.

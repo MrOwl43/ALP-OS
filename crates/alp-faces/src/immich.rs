@@ -354,10 +354,28 @@ pub fn pull(
             Some(_) => {}
         }
     }
-    // ALP's faces of a person or group the family deleted are ALP's to clean up.
+    let asset_of = photos.asset_of_faces();
+    // ALP's faces of a person or group the family deleted are ALP's to clean
+    // up, but not one they gave to somebody else before (audit K013-04).
     for f in orphans {
-        if let Some((rf, _)) = map.faces.get(&f) {
-            if_there(api.delete_face(rf))?;
+        let Some((rf, rp)) = map.faces.get(&f).cloned() else {
+            continue;
+        };
+        let now = match asset_of.get(&f) {
+            Some(a) => if_there(api.faces(a))?,
+            None => None,
+        };
+        let there = now
+            .into_iter()
+            .flatten()
+            .find(|x| x.id == rf)
+            .and_then(|x| x.person)
+            .filter(|p| *p != rp);
+        if let Some(np) = there {
+            moved(map, k, f, rf, Some(np));
+            r.family_changes += 1;
+        } else {
+            if_there(api.delete_face(&rf))?;
             map.faces.remove(&f);
         }
     }
@@ -378,7 +396,6 @@ pub fn pull(
             changed.insert(rid);
         }
     }
-    let asset_of = photos.asset_of_faces();
     let mut by_asset: BTreeMap<String, Vec<FaceId>> = BTreeMap::new();
     for (f, (_, rp)) in &map.faces {
         if !changed.contains(rp) {
@@ -410,21 +427,7 @@ pub fn pull(
                     if let Some(o) = old {
                         k.reject(f, o);
                     }
-                    for g in map.groups.values_mut() {
-                        g.remove(&f);
-                    }
-                    let np = np.clone().unwrap_or_default();
-                    if let Some(p) = map.alp_person_of(&np) {
-                        let _ = k.confirm(f, p);
-                        map.faces.insert(f, (rf, np));
-                    } else if let Some(g) = map.groups.get_mut(&np) {
-                        g.insert(f);
-                        map.faces.insert(f, (rf, np));
-                    } else {
-                        // Their own person, or nobody: the face is theirs now.
-                        map.faces.remove(&f);
-                        map.released.insert(f);
-                    }
+                    moved(map, k, f, rf, np.clone());
                     r.family_changes += 1;
                 }
                 Some(_) => {}
@@ -432,6 +435,25 @@ pub fn pull(
         }
     }
     Ok(())
+}
+
+/// The family gave face `f` (`rf` in the photo service) to `np`.
+fn moved(map: &mut Map, k: &mut Knowledge, f: FaceId, rf: String, np: Option<String>) {
+    for g in map.groups.values_mut() {
+        g.remove(&f);
+    }
+    let np = np.unwrap_or_default();
+    if let Some(p) = map.alp_person_of(&np) {
+        let _ = k.confirm(f, p);
+        map.faces.insert(f, (rf, np));
+    } else if let Some(g) = map.groups.get_mut(&np) {
+        g.insert(f);
+        map.faces.insert(f, (rf, np));
+    } else {
+        // Their own person, or nobody: the face is theirs now.
+        map.faces.remove(&f);
+        map.released.insert(f);
+    }
 }
 
 /// Photos analysed between two saves of the photos file, so a restart or a
@@ -467,12 +489,14 @@ fn all_assets(api: &mut dyn Api) -> Result<Vec<RemoteAsset>, ApiError> {
 
 /// Step 2: finds faces in photos not analysed yet or changed since, newest
 /// first, within `limits`; `keep` saves progress every [`CHECKPOINT_EVERY`]
-/// photos. Photos the service no longer lists are forgotten.
+/// photos. Photos the service no longer lists are forgotten. `again`: also
+/// those that could not be read before (once a day, audit K013-07).
 pub fn analyse_new(
     api: &mut dyn Api,
     analyse: &mut Analyse<'_>,
     photos: &mut Photos,
     limits: Limits,
+    again: bool,
     keep: &mut dyn Keep,
     r: &mut Report,
 ) -> Result<(), ApiError> {
@@ -487,7 +511,8 @@ pub fn analyse_new(
     r.photos_total = seen.len();
     photos.keep_only(&|a| seen.contains(a));
     for a in assets {
-        if photos.get(&a.id).is_some_and(|p| p.checksum == a.checksum) {
+        let before = photos.get(&a.id);
+        if before.is_some_and(|p| p.checksum == a.checksum && !(again && p.width == 0)) {
             r.photos_done += 1;
             continue;
         }
@@ -508,8 +533,14 @@ pub fn analyse_new(
         let (width, height, obs) = match analyse(&bytes) {
             Ok(x) => x,
             Err(_) => {
-                // Kept as analysed with no faces, so it is not tried on every run.
                 r.unreadable += 1;
+                if before.is_some_and(|p| !p.faces.is_empty()) {
+                    // An edited photo: what was found in it before stays.
+                    r.analysed += 1;
+                    continue;
+                }
+                // Kept as analysed with no faces (and no size), so it is not
+                // tried on every run.
                 (0, 0, Vec::new())
             }
         };
@@ -721,7 +752,10 @@ pub fn push(
                 r.created_faces += 1;
             }
         }
-        // POST /faces returns nothing: find the new faces by their boxes.
+        // POST /faces returns nothing: find the new faces by their boxes
+        // among those that were not there before (audit K013-06). One that is
+        // not found is taken over by the next run, as after a power cut.
+        known.extend(there.into_iter().map(|m| m.id));
         let there = if_there(api.faces(&asset))?.unwrap_or_default();
         for (f, b) in &left {
             if let Some(m) = there.iter().find(|m| {
@@ -779,7 +813,7 @@ pub fn sync_once(
     let mut r = Report::default();
     pull(api, map, k, photos, full, &mut r)?;
     keep.all(k, photos, map);
-    analyse_new(api, analyse, photos, limits, keep, &mut r)?;
+    analyse_new(api, analyse, photos, limits, full, keep, &mut r)?;
     if keep.stop() {
         return Ok(r);
     }
@@ -933,17 +967,26 @@ mod http {
                     &format!("/people?withHidden=true&size=500&page={page}"),
                     None,
                 )?;
-                for p in v["people"].as_array().into_iter().flatten() {
+                // Half a list would read as people the family deleted: only a
+                // whole one counts (audit K013-01).
+                let people = v["people"]
+                    .as_array()
+                    .ok_or_else(|| ApiError::new("a list of people without people"))?;
+                for p in people {
                     out.push(RemotePerson {
                         id: id(&p["id"])?,
                         name: p["name"].as_str().unwrap_or("").to_owned(),
                     });
                 }
-                if v["hasNextPage"].as_bool() != Some(true) {
-                    break;
+                match (&v["hasNextPage"], people.len()) {
+                    (Value::Bool(true), _) => {}
+                    (Value::Bool(false), _) => return Ok(out),
+                    // Optional in the photo service's description.
+                    (Value::Null, n) if n < 500 => return Ok(out),
+                    _ => return Err(ApiError::new("a list of people without its end")),
                 }
             }
-            Ok(out)
+            Err(ApiError::new("the list of people does not end"))
         }
 
         fn person_name(&mut self, pid: &str) -> Result<String, ApiError> {
@@ -972,14 +1015,19 @@ mod http {
         fn faces(&mut self, asset: &str) -> Result<Vec<RemoteFace>, ApiError> {
             let v = self.json("GET", &format!("/faces?id={}", need_uuid(asset)?), None)?;
             let mut out = Vec::new();
-            for f in v.as_array().into_iter().flatten() {
+            // Read wrong, each face would count as one the family removed
+            // (audit K013-03).
+            let faces = v
+                .as_array()
+                .ok_or_else(|| ApiError::new("a list of faces that is none"))?;
+            for f in faces {
                 let n = |k: &str| f[k].as_i64().unwrap_or(-1);
                 out.push(RemoteFace {
                     id: id(&f["id"])?,
-                    person: f["person"]["id"]
-                        .as_str()
-                        .filter(|s| is_uuid(s))
-                        .map(str::to_owned),
+                    person: match &f["person"] {
+                        Value::Null => None,
+                        p => Some(id(&p["id"])?),
+                    },
                     x1: n("boundingBoxX1"),
                     y1: n("boundingBoxY1"),
                     x2: n("boundingBoxX2"),
@@ -1028,10 +1076,13 @@ mod http {
             let body = json!({"page": page, "size": 500, "type": "IMAGE", "order": "desc"});
             let v = self.json("POST", "/search/metadata", Some(&body))?;
             let mut out = Vec::new();
-            for a in v["assets"]["items"].as_array().into_iter().flatten() {
-                let Ok(aid) = id(&a["id"]) else { continue };
+            // Photos missing here are forgotten with their faces (audit K013-02).
+            let items = v["assets"]["items"]
+                .as_array()
+                .ok_or_else(|| ApiError::new("a list of photos without photos"))?;
+            for a in items {
                 out.push(RemoteAsset {
-                    id: aid,
+                    id: id(&a["id"])?,
                     checksum: a["checksum"]
                         .as_str()
                         .unwrap_or("")
@@ -1042,9 +1093,16 @@ mod http {
                     taken_at: a["fileCreatedAt"].as_str().and_then(super::unix_of_iso),
                 });
             }
-            let next = v["assets"]["nextPage"]
-                .as_str()
-                .and_then(|s| s.parse().ok());
+            let next = match &v["assets"]["nextPage"] {
+                Value::Null => None,
+                n => Some(
+                    n.as_str()
+                        .and_then(|s| s.parse().ok())
+                        .or_else(|| n.as_u64().and_then(|n| u32::try_from(n).ok()))
+                        .filter(|n| *n > page)
+                        .ok_or_else(|| ApiError::new("a list of photos without its next page"))?,
+                ),
+            };
             Ok((out, next))
         }
 
@@ -1473,6 +1531,77 @@ mod tests {
         api.delete_person(&gid).unwrap();
         run(&mut api, &embs, &mut map, &mut k, &mut p);
         assert!(k.people.is_empty());
+    }
+
+    /// Audit K013-04: given to somebody else first, then the person deleted.
+    #[test]
+    fn a_face_moved_before_its_person_was_deleted_stays() {
+        let (mut api, embs, mut map, mut k, mut p) = with_dana();
+        let noa = api.create_person("Noa").unwrap();
+        let (f0, (rf0, dana)) = map
+            .faces
+            .iter()
+            .next()
+            .map(|(f, v)| (*f, v.clone()))
+            .unwrap();
+        api.reassign_face(&rf0, &noa).unwrap();
+        api.delete_person(&dana).unwrap();
+        let asset = p.asset_of_faces()[&f0].to_owned();
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert_eq!(api.faces[&rf0], (asset, Some(noa), api.faces[&rf0].2));
+        assert!(map.released.contains(&f0) && !map.faces.contains_key(&f0));
+    }
+
+    /// Audit K013-07: a failure is not "no faces" for good.
+    #[test]
+    fn a_photo_that_could_not_be_read_is_tried_again() {
+        let (mut api, _, _, _, mut p) = with_dana();
+        let mut broken = |_: &[u8]| -> Result<_, String> { Err("no memory".into()) };
+        let lim = Limits {
+            photos: 100,
+            until: None,
+        };
+        let mut r = Report::default();
+        // An edited photo keeps what was found in it.
+        api.assets[0].checksum = "new".into();
+        let id = api.assets[0].id.clone();
+        analyse_new(
+            &mut api,
+            &mut broken,
+            &mut p,
+            lim,
+            false,
+            &mut Nothing,
+            &mut r,
+        )
+        .unwrap();
+        assert_eq!((r.unreadable, p.get(&id).unwrap().faces.len()), (1, 1));
+        // A new one is asked for again once a day, not at every run.
+        let mut p = Photos::default();
+        analyse_new(
+            &mut api,
+            &mut broken,
+            &mut p,
+            lim,
+            false,
+            &mut Nothing,
+            &mut r,
+        )
+        .unwrap();
+        for (again, tried) in [(false, 0), (true, 6)] {
+            let mut r = Report::default();
+            analyse_new(
+                &mut api,
+                &mut broken,
+                &mut p,
+                lim,
+                again,
+                &mut Nothing,
+                &mut r,
+            )
+            .unwrap();
+            assert_eq!(r.unreadable, tried);
+        }
     }
 
     #[test]

@@ -43,6 +43,23 @@ pub struct Report {
     pub unnamed: usize,
 }
 
+/// How many pairs there were, and how many at or above each threshold.
+#[derive(Default)]
+struct Tally {
+    all: u64,
+    over: [u64; 6],
+}
+
+impl Tally {
+    fn share(&self, n: usize) -> f32 {
+        if self.all == 0 {
+            0.0
+        } else {
+            self.over[n] as f32 / self.all as f32
+        }
+    }
+}
+
 /// Builds the report. `confirm` faces per person are given to the family
 /// layer as confirmations (people with fewer faces are left unconfirmed).
 #[must_use]
@@ -58,31 +75,29 @@ pub fn evaluate(faces: &[Labelled], confirm: usize, settings: &Settings) -> Repo
     }
     r.people = by_label.len();
 
-    // 1. Pairs.
-    let (mut same, mut diff) = (Vec::new(), Vec::new());
+    // 1. Pairs, counted as they come: there are half as many as the square
+    // of the faces, too many to keep (audit K011-03).
+    let steps: [f32; 6] = std::array::from_fn(|n| (n + 2) as f32 / 10.0);
+    let (mut same, mut diff) = (Tally::default(), Tally::default());
     for (i, a) in faces.iter().enumerate() {
         for b in &faces[i + 1..] {
             let s = dot(&a.face.embedding, &b.face.embedding);
-            if a.label == b.label {
-                same.push(s)
+            let t = if a.label == b.label {
+                &mut same
             } else {
-                diff.push(s)
+                &mut diff
+            };
+            t.all += 1;
+            for (n, step) in t.over.iter_mut().zip(steps) {
+                *n += u64::from(s >= step);
             }
         }
     }
-    let share = |v: &[f32], t: f32| {
-        if v.is_empty() {
-            0.0
-        } else {
-            v.iter().filter(|&&s| s >= t).count() as f32 / v.len() as f32
-        }
-    };
-    for step in 2..=7 {
-        let t = step as f32 / 10.0;
+    for (n, t) in steps.into_iter().enumerate() {
         r.pairs.push(PairRow {
             threshold: t,
-            same_accepted: share(&same, t),
-            different_accepted: share(&diff, t),
+            same_accepted: same.share(n),
+            different_accepted: diff.share(n),
         });
     }
 

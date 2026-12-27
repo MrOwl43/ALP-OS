@@ -343,20 +343,31 @@ pub fn prototypes<'a>(confirmed: &[&'a [i8]], max: usize) -> Vec<&'a [i8]> {
     picked
 }
 
+/// The longest burst, in times [`Settings::burst_seconds`].
+const BURST_LONGEST: i64 = 10;
+
 /// Union-find over face indices that refuses to join two faces of one
 /// photo or two faces confirmed as different people.
 struct Bursts {
     parent: Vec<usize>,
+    /// First and last moment of each burst, and how far apart they may be:
+    /// a chain of close moments can go on for minutes (audit K012-02).
+    span: HashMap<usize, (i64, i64)>,
+    longest: i64,
     photos: HashMap<usize, BTreeSet<PhotoId>>,
     people: HashMap<usize, BTreeSet<PersonId>>,
 }
 
 impl Bursts {
-    fn new(faces: &[&Face], k: &Knowledge) -> Self {
+    fn new(faces: &[&Face], k: &Knowledge, longest: i64) -> Self {
+        let mut span = HashMap::new();
         let mut photos = HashMap::new();
         let mut people = HashMap::new();
         for (i, f) in faces.iter().enumerate() {
             photos.insert(i, BTreeSet::from([f.photo]));
+            if let Some(t) = f.taken_at {
+                span.insert(i, (t, t));
+            }
             let mut p = BTreeSet::new();
             if let Some(&c) = k.confirmed.get(&f.id) {
                 p.insert(c);
@@ -365,6 +376,8 @@ impl Bursts {
         }
         Self {
             parent: (0..faces.len()).collect(),
+            span,
+            longest,
             photos,
             people,
         }
@@ -390,6 +403,13 @@ impl Bursts {
             return;
         }
         let (keep, gone) = if ra < rb { (ra, rb) } else { (rb, ra) };
+        if let (Some(&(a0, a1)), Some(&(b0, b1))) = (self.span.get(&ra), self.span.get(&rb)) {
+            let both = (a0.min(b0), a1.max(b1));
+            if both.1 - both.0 > self.longest {
+                return;
+            }
+            self.span.insert(keep, both);
+        }
         self.parent[gone] = keep;
         let moved = self.photos.remove(&gone).unwrap_or_default();
         self.photos.entry(keep).or_default().extend(moved);
@@ -422,7 +442,7 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
         .collect();
 
     // 2. Bursts.
-    let mut bursts = Bursts::new(&faces, k);
+    let mut bursts = Bursts::new(&faces, k, s.burst_seconds * BURST_LONGEST);
     let mut by_time: Vec<(i64, usize)> = faces
         .iter()
         .enumerate()
@@ -497,6 +517,11 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
             .filter_map(|&i| out.assigned.get(&faces[i].id).map(|a| a.person))
             .collect();
         for &p in protos.keys() {
+            // The family said who this is: nobody else, also when that person
+            // cannot be given to every face here (audit K012-01).
+            if !carried.is_empty() && !carried.contains(&p) {
+                continue;
+            }
             if unconfirmed
                 .iter()
                 .any(|&i| k.rejected.contains(&(faces[i].id, p)))
@@ -529,9 +554,13 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
     });
 
     let mut asked: BTreeMap<usize, (PersonId, f32)> = BTreeMap::new();
+    let mut named: BTreeSet<usize> = BTreeSet::new();
     for c in &cands {
+        if named.contains(&c.group) {
+            continue;
+        }
         let Some(members) = open.get(&c.group) else {
-            continue; // already named
+            continue;
         };
         if members
             .iter()
@@ -540,12 +569,30 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
             continue; // once per photo
         }
         if c.score >= s.assign {
+            // The faces that show it is this person. The others get the name
+            // only when they look like one of them: along a chain of close
+            // matches the last can be somebody else (audit K012-02).
+            let clear: Vec<usize> = groups[&c.group]
+                .iter()
+                .copied()
+                .filter(|&i| match out.assigned.get(&faces[i].id) {
+                    Some(a) => a.person == c.person,
+                    None => effective(faces[i], own_score(faces[i], c.person)) >= s.assign,
+                })
+                .collect();
+            let mut other = Vec::new();
             for &i in members {
                 let raw = own_score(faces[i], c.person);
                 let reason = if effective(faces[i], raw) >= s.assign {
                     Reason::Similar
-                } else {
+                } else if clear
+                    .iter()
+                    .any(|&j| dot(&faces[i].embedding, &faces[j].embedding) >= s.burst_similarity)
+                {
                     Reason::Burst
+                } else {
+                    other.push(i);
+                    continue;
                 };
                 out.assigned.insert(
                     faces[i].id,
@@ -557,8 +604,13 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
                 );
                 taken.insert((faces[i].photo, c.person));
             }
-            open.remove(&c.group);
+            named.insert(c.group);
             asked.remove(&c.group);
+            if other.is_empty() {
+                open.remove(&c.group);
+            } else {
+                open.insert(c.group, other);
+            }
         } else {
             asked.entry(c.group).or_insert((c.person, c.score));
         }
