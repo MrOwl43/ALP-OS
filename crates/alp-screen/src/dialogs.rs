@@ -667,7 +667,12 @@ impl DangerHandle {
 
     /// The action failed: show why and let the person try again.
     pub fn fail(&self, e: &ApiError) {
-        self.note.say("bad", &self.ctx.err_text(e));
+        self.fail_text(&self.ctx.err_text(e));
+    }
+
+    /// The same, in words of the page's own.
+    pub fn fail_text(&self, text: &str) {
+        self.note.say("bad", text);
         if let Some(c) = self.cancel.upgrade() {
             c.set_sensitive(true);
         }

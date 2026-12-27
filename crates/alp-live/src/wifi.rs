@@ -95,6 +95,29 @@ impl Iwd {
     }
 
     /// The network of exactly this name and kind of security.
+    /// For the log, when `net` is not there: how many networks are, and
+    /// whether one differs only in spaces, letter size or security. No names.
+    fn missing(&self, dev: &str, net: &Network) -> String {
+        let station = self.station(dev);
+        let plain = |s: &str| s.split_whitespace().collect::<String>().to_lowercase();
+        let (mut all, mut near) = (0, Vec::new());
+        for p in self.0.as_object().into_iter().flat_map(|o| o.keys()) {
+            let Some(name) = self.get(p, "Network", "Name").as_str() else {
+                continue;
+            };
+            if station.is_none_or(|s| self.get(p, "Network", "Device") != s) {
+                continue;
+            }
+            all += 1;
+            if name == net.ssid {
+                near.push("the same name with other security");
+            } else if plain(name) == plain(&net.ssid) {
+                near.push("the name with other spaces or letter size");
+            }
+        }
+        format!("the network is not among the {all} in range; near it: {near:?}")
+    }
+
     fn network(&self, dev: &str, ssid: &str, security: &str) -> Option<&str> {
         let station = self.station(dev)?;
         self.0.as_object()?.keys().map(String::as_str).find(|p| {
@@ -453,6 +476,9 @@ fn connect_once(dev: &str, net: &Network) -> String {
     String::new()
 }
 
+/// So often a network that is not there is searched again.
+const SEARCHES: u32 = 3;
+
 /// Ask iwd to join `net`. Its `Connect` waits for the end of the sign-in,
 /// so a failed sign-in (iwd back to "disconnected") is known at once;
 /// otherwise this waits up to 20 s for "connected". (0.2.7 laptop test: a
@@ -461,11 +487,18 @@ fn connect_once(dev: &str, net: &Network) -> String {
 fn try_join(dev: &str, net: &Network, how: &str) -> Result<(), Why> {
     let before = iwd_log(None);
     let mut answer = connect_once(dev, net);
-    // A crowded band can leave the network out of one search.
-    if why(&answer, "") == Why::NotFound {
+    // A crowded band or a weak antenna can leave the network out of a search.
+    for _ in 0..SEARCHES {
+        if why(&answer, "") != Why::NotFound {
+            break;
+        }
         iwctl(&["station", dev, "scan"]);
         sleep(Duration::from_secs(5));
         answer = connect_once(dev, net);
+    }
+    if why(&answer, "") == Why::NotFound {
+        eprintln!("alp: Wi-Fi: {}", Iwd::look().missing(dev, net));
+        return Err(Why::NotFound);
     }
     let mut refused = 0;
     for _ in 0..20 {
@@ -887,7 +920,7 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
         " Connecting to {}…\n",
         crate::fail::display_safe(&net.ssid, 40)
     ));
-    connect_once(&dev, &net);
+    connect_once(&dev, net);
 }
 
 /// Escape a value for an iwd settings file (iwd.network(5)): backslash,

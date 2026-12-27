@@ -122,7 +122,12 @@ disk("sds", True, [("USB STICK", "exfat", BASIC, {"one.txt": ("1\n", *root), "tw
 # Its start says exFAT, and nothing behind that is right.
 disk("sdu", True, [("BROKEN ONE", "exfat", BASIC, {})])
 subprocess.run(["dd", "if=/dev/zero", "of=/dev/sdu1", "bs=1M", "seek=1", "count=63", "conv=notrunc"], capture_output=True)
-disk("sdt", True, [("linux", "ext4", "0", {"home/note.txt": ("private\n", 1000, 0o700)})])
+MANY = 6000
+disk("sdt", True, [("linux", "ext4", "0", {"home/note.txt": ("private\n", 1000, 0o700),
+                                          **{f"many/{n}": (f"{n}\n", 0, 0o755) for n in range(MANY)}})])
+# Two partitions of one disk.
+disk("sdv", True, [("PART A", "vfat", BASIC, {"a.txt": ("a\n", *root)}), ("PART B", "exfat", BASIC, {"b.txt": ("b\n", *root)}),
+                   ("PART C", "exfat", BASIC, {"c.txt": ("c\n", *root)})])
 
 # Started from sdq; an index with a password for the screen; an archive.
 state = P("/var/lib/alp")
@@ -295,7 +300,7 @@ if "places" not in v:
     sys.exit(f"FAIL: no list: {v}\n" + P("/out/alpd.log").read_text()[-3000:])
 by = {p["name"] or p["fs"]: p for p in v["places"]}
 print("places:", json.dumps(v))
-check("every disk has its line", set(by) == {"ALP-REPORT", "ALP-Archive", "Windows", "BitLocker", "USB STICK", "BROKEN ONE", "linux"}, set(by))
+check("every disk has its line", set(by) == {"ALP-REPORT", "ALP-Archive", "Windows", "BitLocker", "USB STICK", "BROKEN ONE", "linux", "PART A", "PART B", "PART C"}, set(by))
 check("no part of ALP-OS itself", not any("alp-state" in n or "alp-index" in n for n in by))
 check("a locked disk says so", by["BitLocker"]["refused"] == "locked")
 check("the archive and a Linux disk stay look-only", by["ALP-Archive"]["look_only"] == "archive" and by["linux"]["look_only"] == "kind")
@@ -365,18 +370,24 @@ check("the log is still written while it is open",
 subprocess.run(["umount", "/mnt"])
 s, _ = api("file-manager/start", {})
 check("it opens only once", s == 409, s)
-key("-M", "ctrl", "w", "-m", "ctrl", pause=2)
+began = time.time()
+key("-M", "ctrl", "w", "-m", "ctrl", pause=0)
+over = wait(lambda: api("file-manager/state")[1]["file_manager"]["state"] == "off")
+took = time.time() - began
+check("the page is usable a moment after its window closed", over and took < 5, f"{took:.1f} s")
 picture("closed")
 ended("its window closes")
 
 # --- changes on one disk.
 usb = by["USB STICK"]["id"]
-s, _ = api("file-manager/start", {"change": usb})
+s, _ = api("file-manager/start", {"change": [usb]})
 check("no changes without the password", s in (400, 403), s)
-s, _ = api("file-manager/start", {"change": usb, "password": "wrong"})
+s, _ = api("file-manager/start", {"change": [usb], "password": "wrong"})
 check("no changes with a wrong password", s == 403, s)
-s, _ = api("file-manager/start", {"change": by["linux"]["id"], "password": PW})
-check("no changes on a disk ALP-OS cannot write to", s == 404, s)
+s, v = api("file-manager/start", {"change": [usb, by["linux"]["id"]], "password": PW})
+check("no changes on a disk ALP-OS cannot write to", s == 404 and v["error"]["index"] == 2, (s, v))
+s, _ = api("file-manager/start", {"change": usb, "password": PW})
+check("only a list says what may be changed", s == 400, s)
 check("nothing opened meanwhile", not active() and not mounts())
 
 # The archive is being closed: whoever closes it holds this lock.
@@ -391,7 +402,7 @@ stick = next((m["id"] for m in st["media"] if m.get("label") == "USB STICK"), No
 check("Files knows the stick", stick is not None, st["media"])
 s, v = api("media/open", {"media": stick})
 check("Files opens the stick", s == 200, (s, v))
-start({"change": usb, "password": PW}, "with changes")
+start({"change": [usb], "password": PW}, "with changes")
 s, v = api("media/open", {"media": stick})
 check("Files does not open it while it is changed", s != 200 and "media.busy" in json.dumps(v), (s, v))
 locked = lambda: P("/sys/class/block/sds1/ro").read_text().strip() == "1"
@@ -441,14 +452,48 @@ check("it is look-only again", not any(P("/run/alp/writing").glob("*")) if P("/r
 # --- the report partition may be changed too.
 s, v = api("prefs", {"ui_dark": False})
 check("the light look is chosen", s == 200, (s, v))
-start({"change": "report", "password": PW}, "changes on the reports")
+start({"change": ["report"], "password": PW}, "changes on the reports")
 picture("light")
 check("the reports can be changed", in_unit(f"echo y >'{DISKS}/ALP-REPORT/mine.txt'").returncode == 0)
 
-# --- pulled out while it may be changed.
+# --- several at once: two disks, and two of the three partitions of one.
 api("file-manager/stop", {})
 ended("stopped")
-start({"change": usb, "password": PW}, "before a pull")
+PARTS = [by[n]["id"] for n in ("PART A", "PART B")]
+start({"change": [usb, *PARTS], "password": PW}, "changes on several")
+for n in ("USB STICK", "PART A", "PART B"):
+    r = in_unit(f"echo z >'{DISKS}/{n}/z.txt'")
+    check(f"{n} can be changed", r.returncode == 0, r.stderr)
+check("what was not chosen stays look-only", in_unit(f"touch '{DISKS}/PART C/x'").returncode != 0 and in_unit(f"touch '{DISKS}/Windows/x'").returncode != 0)
+check("a note for each partition", sorted(os.listdir("/run/alp/writing")) == ["sds1", "sdv1", "sdv2"], os.listdir("/run/alp/writing"))
+P("/sys/block/sds").unlink()
+check("one of them is pulled out", bool(wait(lambda: not on.exists(), 15)), mounts())
+r = in_unit(f"echo y >'{DISKS}/PART A/y.txt'; echo y >'{DISKS}/PART B/y.txt'")
+check("the others can still be changed", r.returncode == 0, r.stderr)
+P("/sys/block/sds").symlink_to("/tmp/sys/devices/usb1/1-1/sds")
+
+# --- its window closes while it copies: it goes on until everything is there.
+go(DISKS / "linux")
+key("many", pause=2)
+key("-M", "ctrl", "c", "-m", "ctrl")
+go(DISKS / "PART B")
+key("-M", "ctrl", "v", "-m", "ctrl", pause=0.3)
+key("-M", "ctrl", "w", "-m", "ctrl", pause=1.5)
+to = DISKS / "PART B/many"
+there = len(os.listdir(to)) if to.exists() else 0
+print(f"copied when its window had closed: {there} of {MANY}")
+picture("closed-while-copying")
+wait(lambda: not active(), 90)
+ended("after the copy")
+check("the screen can say that one was pulled out", api("state")[1]["file_manager"]["ended"] == "pulled", api("state")[1]["file_manager"])
+check("no note is left", not any(P("/run/alp/writing").glob("*")))
+run("mount", "-o", "ro", "/dev/sdv2", "/mnt")
+have = len(os.listdir("/mnt/many")) if P("/mnt/many").exists() else 0
+run("umount", "/mnt")
+check("a copy that ran when the window closed is complete", have == MANY and there < MANY, (there, have))
+
+# --- pulled out while it may be changed.
+start({"change": [usb], "password": PW}, "before a pull")
 P("/sys/block/sds").unlink()
 check("the disk that is changed is pulled out", bool(wait(lambda: not on.exists(), 15)), mounts())
 api("file-manager/stop", {})
@@ -464,8 +509,8 @@ check("the next alpd lets go of the disks", bool(wait(lambda: not mounts(), 30))
 
 log = P("/out/alpd.log").read_text()
 check("no name of a file in the log", "letter" not in log and "one.txt" not in log)
-check("no name of a disk in the log", not [l for l in log.splitlines() if "file manager" in l and re.search("USB STICK|BROKEN ONE|Windows|linux", l)])
-check("the log says that a disk did not open, once for each start", 0 < log.count("a disk does not open: sdu1") <= 6, log.count("a disk does not open: sdu1"))
+check("no name of a disk in the log", not [l for l in log.splitlines() if "file manager" in l and re.search("USB STICK|BROKEN ONE|Windows|linux|PART ", l)])
+check("the log says that a disk did not open, once for each start", 0 < log.count("a disk does not open: sdu1") <= 7, log.count("a disk does not open: sdu1"))
 print("--- alpd:", *[l for l in log.splitlines() if "file manager" in l], sep="\n")
 print("FAIL: T-FILEMAN-01" if failed else "PASS: T-FILEMAN-01")
 sys.exit(failed)

@@ -34,7 +34,8 @@ RUN echo 'Acquire::Retries "8";' >/etc/apt/apt.conf.d/9retry && printf 'Package:
 FROM base AS dialogs
 RUN apt-get install -y -q --no-install-recommends --allow-downgrades gcc libc6-dev pkg-config libwlroots-0.18-dev libwayland-bin wayland-protocols
 COPY dialogs /dialogs
-RUN /dialogs/build.sh /
+COPY fileman/alp-files-end.c /
+RUN /dialogs/build.sh / && gcc -std=gnu17 -O2 -Wall -Wextra -Werror -shared -fPIC -s -Wl,-z,relro,-z,now -o /libalp-files-end.so /alp-files-end.c
 FROM base
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --allow-downgrades \
     systemd systemd-sysv dbus nautilus cage wtype grim fonts-noto-core adwaita-icon-theme librsvg2-common \
@@ -47,7 +48,7 @@ COPY extra-lib/alp/alp-files /usr/lib/alp/alp-files
 COPY extra-lib/sysusers.d/alp-files.conf /usr/lib/sysusers.d/
 COPY extra-lib/systemd/system/alp-files.service /usr/lib/systemd/system/
 RUN systemd-sysusers && groupadd -g 58411 alp-kiosk && useradd -u 58411 -g 58411 -d /run/alp-kiosk alp-kiosk && systemctl mask systemd-udevd.service systemd-udev-trigger.service systemd-logind.service console-getty.service getty@tty1.service
-COPY --from=dialogs /libalp-dialogs.so /usr/lib/alp/
+COPY --from=dialogs /libalp-dialogs.so /libalp-files-end.so /usr/lib/alp/
 COPY t-fileman-01.py /t.py
 CMD ["/sbin/init"]
 D

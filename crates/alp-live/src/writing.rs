@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! One partition of an external disk made writable for a short piece of
-//! work: files copied out to it, or a new name.
+//! Partitions of one disk made writable for a short piece of work: files
+//! copied out to it, a new name, or the file manager.
 //!
 //! The kernel keeps a partition read-only as long as its whole disk is, so
 //! the flag on the partition alone is not enough: `protect-disks` locks
@@ -19,17 +19,21 @@ use crate::archive::{self, Part};
 /// another disk is plugged in.
 const DIR: &str = "/run/alp/writing";
 
-/// The partition written now on `disk`, whose id is now `disk_id`.
-pub fn allowed_on(disk: &str, disk_id: &str) -> Option<String> {
+/// The partitions written now on `disk`, whose id is now `disk_id`.
+pub fn allowed_on(disk: &str, disk_id: &str) -> Vec<String> {
     allowed_in(Path::new(DIR), disk, disk_id)
 }
 
-fn allowed_in(dir: &Path, disk: &str, disk_id: &str) -> Option<String> {
-    fs::read_dir(dir)
-        .ok()?
+fn allowed_in(dir: &Path, disk: &str, disk_id: &str) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .flatten()
         .filter_map(|e| fs::read_to_string(e.path()).ok())
-        .find_map(|s| archive::allowed_on(&s, disk, disk_id))
+        .filter_map(|s| archive::allowed_on(&s, disk, disk_id))
+        .collect();
+    v.sort();
+    v
 }
 
 /// What is left of an earlier run of alpd goes.
@@ -60,27 +64,36 @@ fn set(name: &str, ro: bool) -> Result<(), String> {
 }
 
 /// The flags to open, in order, and those to set back at the end: each
-/// device with whether it was read-only before. The partition written comes
+/// device with whether it was read-only before. The partitions written come
 /// last to open and first to close. A locked disk makes each of its
 /// partitions read "read-only", so the others are always locked first. Pure.
-fn plan(p: &Part, all: &[Part], ro: &dyn Fn(&str) -> bool) -> (Vec<(String, bool)>, Vec<String>) {
+fn plan(
+    disk: &str,
+    written: &[&Part],
+    all: &[Part],
+    ro: &dyn Fn(&str) -> bool,
+) -> (Vec<(String, bool)>, Vec<String>) {
+    let ours = |n: &str| written.iter().any(|p| p.name == n);
     let others = all
         .iter()
-        .filter(|o| o.disk == p.disk && o.name != p.name && o.name != p.disk)
+        .filter(|o| o.disk == disk && !ours(&o.name) && o.name != disk)
         .map(|o| (o.name.clone(), ro(&o.name)));
-    let mut was: Vec<(String, bool)> = vec![(p.name.clone(), ro(&p.name))];
-    if p.name != p.disk {
-        was.push((p.disk.clone(), ro(&p.disk)));
+    let mut was: Vec<(String, bool)> = written
+        .iter()
+        .map(|p| (p.name.clone(), ro(&p.name)))
+        .collect();
+    if !ours(disk) {
+        was.push((disk.to_string(), ro(disk)));
     }
     let open = was.iter().rev().map(|(n, _)| n.clone()).collect();
     was.extend(others);
     (was, open)
 }
 
-/// The partition is writable while this is held.
+/// The partitions are writable while this is held.
 #[derive(Debug)]
 pub struct Hold {
-    note: PathBuf,
+    notes: Vec<PathBuf>,
     /// Each device, and whether it was read-only.
     was: Vec<(String, bool)>,
 }
@@ -88,33 +101,47 @@ pub struct Hold {
 impl Hold {
     /// `p` was looked at just now: external, not the archive's, not in use.
     pub fn take(p: &Part) -> Result<Self, String> {
-        if !crate::disks::may_write(&p.disk) {
+        Self::take_all(&[p])
+    }
+
+    /// Several partitions, all of one disk: a second hold would lock what
+    /// the first one opened.
+    pub fn take_all(written: &[&Part]) -> Result<Self, String> {
+        let disk = written.first().ok_or("no partition")?.disk.as_str();
+        if written.iter().any(|p| p.disk != disk) {
+            return Err("partitions of more than one disk".into());
+        }
+        if !crate::disks::may_write(disk) {
             return Err("the disk ALP-OS runs from is never written".into());
         }
-        if crate::format::formatting(&p.disk) {
+        if crate::format::formatting(disk) {
             return Err("the disk is being formatted".into());
         }
-        let id = archive::disk_key(&p.disk);
-        if allowed_on(&p.disk, &id).is_some() {
+        if !allowed_on(disk, &archive::disk_key(disk)).is_empty() {
             return Err("the disk is written already".into());
         }
         fs::create_dir_all(DIR).map_err(|e| format!("{DIR}: {e}"))?;
         let all = archive::partitions();
         let _guard = archive::disk_guard();
-        let (was, open) = plan(p, &all, &read_only);
+        let (was, open) = plan(disk, written, &all, &read_only);
         // From here on the drop puts everything back.
         let hold = Self {
-            note: Path::new(DIR).join(&p.name),
+            notes: written
+                .iter()
+                .map(|p| Path::new(DIR).join(&p.name))
+                .collect(),
             was,
         };
-        fs::write(&hold.note, archive::allowance(&p.name, &p.disk)).map_err(|e| e.to_string())?;
+        for (p, note) in written.iter().zip(&hold.notes) {
+            fs::write(note, archive::allowance(&p.name, disk)).map_err(|e| e.to_string())?;
+        }
         for (n, _) in hold.was.iter().filter(|(n, _)| !open.contains(n)) {
             set(n, true)?;
         }
         for n in &open {
             set(n, false)?;
         }
-        if read_only(&p.name) {
+        if written.iter().any(|p| read_only(&p.name)) {
             return Err(
                 "the disk stays read-only (is it write-protected? If it has a lock switch, slide it to unlocked)"
                     .into(),
@@ -123,11 +150,11 @@ impl Hold {
         Ok(hold)
     }
 
-    /// Something still writes to it: it stays open, and `protect-disks`
+    /// Something still writes to the disk: it stays open, and `protect-disks`
     /// leaves it alone.
     pub fn leave_open(mut self) {
         self.was.clear();
-        self.note = PathBuf::new();
+        self.notes.clear();
     }
 }
 
@@ -136,8 +163,8 @@ impl Drop for Hold {
         for (n, ro) in &self.was {
             let _ = set(n, *ro);
         }
-        if !self.note.as_os_str().is_empty() {
-            let _ = fs::remove_file(&self.note);
+        for n in &self.notes {
+            let _ = fs::remove_file(n);
         }
     }
 }
@@ -162,7 +189,7 @@ mod tests {
             part("sdc1", "sdc"),
         ];
         // As `protect-disks` or a finished format leaves it.
-        let (was, open) = plan(&all[0], &all, &|n| n == "sdb");
+        let (was, open) = plan("sdb", &[&all[0]], &all, &|n| n == "sdb");
         assert_eq!(open, ["sdb", "sdb1"]);
         assert_eq!(
             was,
@@ -172,9 +199,13 @@ mod tests {
                 ("sdb2".to_string(), false)
             ]
         );
+        // Two of its partitions: both open after the disk, none is locked.
+        let (was, open) = plan("sdb", &[&all[0], &all[1]], &all, &|_| true);
+        assert_eq!(open, ["sdb", "sdb2", "sdb1"]);
+        assert_eq!(was.len(), 3);
         // A file system on the disk itself: one device.
         let whole = part("sdd", "sdd");
-        let (was, open) = plan(&whole, std::slice::from_ref(&whole), &|_| true);
+        let (was, open) = plan("sdd", &[&whole], std::slice::from_ref(&whole), &|_| true);
         assert_eq!(open, ["sdd"]);
         assert_eq!(was, [("sdd".to_string(), true)]);
     }
@@ -183,13 +214,15 @@ mod tests {
     fn protect_disks_leaves_only_the_disk_that_is_written_open() {
         let dir = std::env::temp_dir().join(format!("alp-writing-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(allowed_in(&dir, "sdb", "sdb-7"), None);
+        let none: [&str; 0] = [];
+        assert_eq!(allowed_in(&dir, "sdb", "sdb-7"), none);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("sdb1"), "sdb1 sdb-7\n").unwrap();
-        assert_eq!(allowed_in(&dir, "sdb", "sdb-7").as_deref(), Some("sdb1"));
+        fs::write(dir.join("sdb2"), "sdb2 sdb-7\n").unwrap();
+        assert_eq!(allowed_in(&dir, "sdb", "sdb-7"), ["sdb1", "sdb2"]);
         // Another disk under the same name, and another disk.
-        assert_eq!(allowed_in(&dir, "sdb", "sdb-8"), None);
-        assert_eq!(allowed_in(&dir, "sdc", "sdc-7"), None);
+        assert_eq!(allowed_in(&dir, "sdb", "sdb-8"), none);
+        assert_eq!(allowed_in(&dir, "sdc", "sdc-7"), none);
         let _ = fs::remove_dir_all(&dir);
     }
 }

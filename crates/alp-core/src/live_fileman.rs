@@ -54,9 +54,9 @@ pub fn available() -> bool {
 }
 
 /// `file_manager` in the state: `off`, `running`, or `closing` until every
-/// disk is let go. `ended`: how the disk that was changed was left:
-/// `written` (it can be unplugged now), `unwritten` (it may not have
-/// everything) or `pulled` (it was unplugged while open).
+/// disk is let go. `ended`: how the disks that were changed were
+/// left: `written` (they can be unplugged now), `unwritten` (one may not have
+/// everything) or `pulled` (one was unplugged while open).
 pub fn state_json() -> Value {
     json!({
         "state": if CLOSING.load(Ordering::SeqCst) {
@@ -113,8 +113,8 @@ fn share_screen() -> Result<(), String> {
 }
 
 /// `file-manager/start`, after alpd checked the sign-in and, with `change`
-/// (the id of the one disk that may be changed), the password.
-pub fn start(change: Option<&str>, dark: bool, console: Console) -> Result<(), Fail> {
+/// (the ids of the disks that may be changed), the password.
+pub fn start(change: &[String], dark: bool, console: Console) -> Result<(), Fail> {
     let _turn = lock(&TURN);
     if RUNNING.load(Ordering::SeqCst) || active() {
         return Err(Fail::new(
@@ -165,6 +165,20 @@ fn cpu_micros(text: &str) -> Option<u64> {
         .ok()
 }
 
+/// Waits for `time`, or until the program has ended. Its folder of the
+/// kernel goes with it, which costs nothing to look at; systemd has the last
+/// word.
+fn gone_within(time: Duration) -> bool {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(200));
+        if !Path::new(CPU).exists() {
+            break;
+        }
+    }
+    !active()
+}
+
 fn watch(mut open: Opened, c: &Console) {
     let read = || cpu_micros(&fs::read_to_string(CPU).unwrap_or_default());
     let mut before = read();
@@ -172,8 +186,7 @@ fn watch(mut open: Opened, c: &Console) {
     let mut pulled = false;
     let mut looks = 0u32;
     loop {
-        std::thread::sleep(LOOK);
-        if !active() {
+        if gone_within(LOOK) {
             break;
         }
         let now = read();
@@ -204,8 +217,9 @@ fn watch(mut open: Opened, c: &Console) {
     let external = open.changes_external();
     let clean = open.close();
     *lock(&ENDED) = match (pulled, clean) {
-        (true, _) => Some("pulled"),
+        // First: that disk is still plugged in, and must stay so.
         (_, false) => Some("unwritten"),
+        (true, _) => Some("pulled"),
         _ => external.then_some("written"),
     };
     RUNNING.store(false, Ordering::SeqCst);

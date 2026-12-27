@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The page before the full file manager (ADR 0085): every disk of this
-//! computer, and which one may be changed. Pure model, no GTK.
+//! computer, and which ones may be changed. Pure model, no GTK.
 
 use serde_json::Value;
 
@@ -87,6 +87,15 @@ pub fn closing(w: &Value) -> bool {
     w["file_manager"]["state"].as_str() == Some("closing")
 }
 
+/// The words for `n` disks: a key of its own for more than one.
+pub fn many(key: &str, n: usize) -> String {
+    if n > 1 {
+        format!("{key}.many")
+    } else {
+        key.to_string()
+    }
+}
+
 /// How the last one ended: kind of note and words, if there is something
 /// to say.
 pub fn ended(w: &Value) -> Option<(&'static str, &'static str)> {
@@ -155,10 +164,14 @@ mod tests {
                 "fileman.ended.pulled",
                 "fileman.ended.unwritten",
                 "fileman.closing",
-                "fileman.look",
+                "fileman.warn.title",
+                "fileman.warn.lead",
+                "fileman.warn.keep2",
             ]
-            .map(Into::into),
+            .iter()
+            .flat_map(|k| [many(k, 1), many(k, 2)]),
         );
+        keys.extend(["fileman.look", "fileman.ending"].map(Into::into));
         keys.extend(
             [
                 "running",

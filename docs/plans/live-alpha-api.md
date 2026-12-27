@@ -772,7 +772,7 @@ when the port has an address (up to about 60 s).
 Errors: `400 wifi.password_length` (8–63 characters), `400 wifi.enterprise`
 (work or school login), `400 wifi.wep`, `404 wifi.not_found`,
 `409 wifi.no_device`, `409 wifi.busy`. Failed job keys:
-`wifi.password_refused`, `wifi.no_answer`, `wifi.no_address`, `wifi.failed`.
+`wifi.password_refused`, `wifi.not_found`, `wifi.no_answer`, `wifi.no_address`, `wifi.failed`.
 
 ### `GET /api/v1/live/archive/candidates` → 200
 
@@ -853,6 +853,16 @@ for 14 days, also after a restart (only its date is kept, `live/words-replaced`)
 Body `{"media": "<id from state.media>", "messages": [{"time": 1793900000, "category": "network" | "system" | "alerts" | "access", "level": "info" | "warn" | "bad", "text": "<key of en.json>" | null, "key": "<error key>" | null, "code": "ALP-STO-122" | null}]}` (at most 400). Writes the screen's messages as a text file into the root of the disk (exFAT, FAT32 or NTFS), never over a file that is there, and lets go of the disk again.
 
 A password can never be in this file (owner, 2026-12-22), so there is no free text in the request that could reach it. alpd writes only names it knows, with the words compiled into it: the text of `en.json` with "…" for every `{…}`, the error key when it is one of alpd's, the code and its title when it is in the catalog, and the time when it is a likely one. Everything else is dropped (`alp_live::logsave`). `409 media.busy`, `409 export.busy`, `422 export.disk`, `500 log.save`.
+
+### `POST /api/v1/live/report/save` → 200 `{ "file": "ALP-OS report 2026-12-27.txt" }`
+
+Body `{}`: the log of this start and the diagnosis go to the ALP-REPORT partition. Body `{"media": "<id from state.media>"}`: both go as one text file into the root of that disk, under the same rules as `log/save`. It names Wi-Fi networks and disks, never a password.
+
+### `POST /api/v1/live/file-manager/start` → 200 `{}` (feature `file_manager`, ADR 0085)
+
+Body `{"change": ["<id from file-manager/list>", …], "password": "…"}`; without `change` everything opens look-only and no password is needed. All of the disks open for changes, or nothing opens: the error's `index` (from 1) says which one of the list was in the way. `404 fileman.gone`, `422 fileman.change`, `422 fileman.windows`, `409 fileman.running`, `409 fileman.no_password`.
+
+`GET /api/v1/live/file-manager/state` → `{"file_manager": {"state": "off" | "running" | "closing", "ended": "written" | "unwritten" | "pulled" | null}}`: the same as in `state`, but quick. This and `file-manager/list` do not count as use of the console.
 
 ### `POST /api/v1/live/disks/eject` → 200 `{}` (feature `disk_eject`, T58)
 

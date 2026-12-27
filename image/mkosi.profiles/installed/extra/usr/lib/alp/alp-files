@@ -35,8 +35,9 @@ placessidebar separator { min-height: 0; margin: 0; opacity: 0; }
 C
 look=prefer-dark
 [ "$(cat /run/alp-files/look)" = dark ] || look=prefer-light
+# The library ends it a second after its window (image/fileman/alp-files-end.c).
 # Only drawn by the processor: the unit has no devices.
 exec /usr/bin/env -i HOME="$home" XDG_RUNTIME_DIR="$home" WAYLAND_DISPLAY=/run/alp-files/wayland-0 \
     GDK_BACKEND=wayland GSK_RENDERER=cairo GSETTINGS_BACKEND=keyfile GIO_USE_VFS=local GIO_USE_VOLUME_MONITOR=unix \
     ADW_DEBUG_COLOR_SCHEME=$look LANG=C.UTF-8 PATH=/usr/bin \
-    /usr/bin/dbus-run-session -- /usr/bin/nautilus --new-window file:///run/alp-files/disks
+    /usr/bin/dbus-run-session -- /usr/bin/env LD_PRELOAD=/usr/lib/alp/libalp-files-end.so /usr/bin/nautilus --new-window file:///run/alp-files/disks

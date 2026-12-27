@@ -2262,15 +2262,15 @@ impl Live {
     }
 
     /// `POST file-manager/start {change?, password?}` (ADR 0085): all disks
-    /// in GNOME's Files, look-only; `change` names the one disk that may be
+    /// in GNOME's Files, look-only; `change` lists the disks that may be
     /// changed, and needs the password each time.
     fn file_manager_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
-        let change = body(req)?["change"].as_str().map(str::to_string);
+        let change = change_list(&body(req)?["change"])?;
         // Its folders would come back while something else closes it.
         if self.archive_busy() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
-        if change.is_some() {
+        if !change.is_empty() {
             if self.require_index
                 && (index::lock_state() == "setup" || index::protection() == "none")
             {
@@ -2283,7 +2283,7 @@ impl Live {
         }
         let (a, b, c) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
         live_fileman::start(
-            change.as_deref(),
+            &change,
             lock(&self.prefs).ui_dark,
             live_admin_shell::Console {
                 signed_in: Box::new(move || a.console_fresh()),
@@ -4143,7 +4143,10 @@ impl Live {
             };
         }
         let free = free_route(route);
-        if !free && !self.console_open(req, true) {
+        // The page of the file manager asks these by itself, again and again:
+        // no use of the console, or it would never lock.
+        let by_itself = matches!(route, "file-manager/list" | "file-manager/state");
+        if !free && !self.console_open(req, !by_itself) {
             return err(&Fail::new("console.locked", "Sign in first."));
         }
         let r: Result<Response, Fail> = match route {
@@ -4177,6 +4180,10 @@ impl Live {
             "file-manager/list" if post && live_fileman::available() => {
                 body(req).map(|_| Response::json(200, &live_fileman::list_json()))
             }
+            "file-manager/state" if get && live_fileman::available() => Ok(Response::json(
+                200,
+                &json!({"file_manager": live_fileman::state_json()}),
+            )),
             "file-manager/start" if post && live_fileman::available() => {
                 self.file_manager_start(req)
             }
@@ -4872,7 +4879,8 @@ impl Live {
             "user-shell/start" | "user-shell/stop" if live_user_shell::available() => {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
-            "file-manager/list" | "file-manager/start" | "file-manager/stop"
+            "file-manager/list" | "file-manager/state" | "file-manager/start"
+            | "file-manager/stop"
                 if live_fileman::available() =>
             {
                 return Response::error(405, "request.method", "Not allowed here.");
@@ -8571,6 +8579,20 @@ fn phone_name() -> String {
         .map(|n| name::for_code(&n))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "ALPArchive".into())
+}
+
+/// The ids of the disks to change; none: only to look. Anything else than a
+/// list of text is an error, never "only to look".
+fn change_list(v: &Value) -> Result<Vec<String>, Fail> {
+    let wrong = || Fail::new("request.json", "\"change\" must be a list of disks.");
+    match v {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(a) => a
+            .iter()
+            .map(|x| x.as_str().map(str::to_string).ok_or_else(wrong))
+            .collect(),
+        _ => Err(wrong()),
+    }
 }
 
 fn password_field(req: &Request) -> Result<zeroize::Zeroizing<String>, Fail> {
@@ -13453,6 +13475,15 @@ mod tests {
         );
         assert_eq!(call(&l, "POST", "console/tty2", "x").0, 400);
         assert_eq!(call(&l, "GET", "console/tty2", "").0, 405);
+    }
+
+    #[test]
+    fn the_disks_to_change_are_a_list_or_nothing_opens() {
+        assert!(change_list(&Value::Null).unwrap().is_empty());
+        assert_eq!(change_list(&json!(["a", "b"])).unwrap(), ["a", "b"]);
+        for v in [json!("a"), json!([1]), json!({}), json!(true)] {
+            assert_eq!(change_list(&v).unwrap_err().key, "request.json");
+        }
     }
 
     #[test]

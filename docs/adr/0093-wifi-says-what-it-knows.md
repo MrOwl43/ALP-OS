@@ -70,3 +70,21 @@ the router's serial number are left out of that part.
 
 Looked at and ruled out: the rate error of older Intel chips on 2.4 GHz
 (CVE-2026-64176). Debian's tracker lists the kernel of this release as not affected.
+
+The reports of a computer that failed showed something else: in all of its
+tries iwd was never asked to join. The network was in the list on the screen,
+and then `iwctl station connect <name>` answered that there is none of that
+name. The names came from iwctl's table, which fills them up with spaces, and
+ALP-OS cut those off: a name that itself ends in a space lost it. Tried with
+the real iwctl and a stand-in for iwd: the shortened name fails in the same
+way, the whole one joins. The reports have no names, so that this **was** the
+cause there is likely and not proven; only that computer can show it.
+
+- The networks now come from iwd itself (`busctl --json=short`,
+  `GetManagedObjects`), with their exact names, and are joined by their own
+  object. No table is read any more to join one.
+- A network that is not found is searched three more times. If it stays away,
+  the screen says `wifi.not_found` and never speaks of the password. The other
+  ways to sign in are not tried then.
+- The log says how many networks there were, and whether one differs only in
+  spaces, letter size or security, without any name.

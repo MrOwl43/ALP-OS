@@ -92,20 +92,23 @@ pub fn protect_disks() -> i32 {
         }
         // A disk without partitions holds the archive itself: `allowed` is
         // the disk's own name then.
-        let allowed =
-            crate::archive::allowed_on(&allowed_text, &d.id.0, &crate::archive::disk_key(&d.id.0))
-                // A partition an export or a new name is written to now.
-                .or_else(|| crate::writing::allowed_on(&d.id.0, &crate::archive::disk_key(&d.id.0)))
-                .unwrap_or_default();
-        let allowed = allowed.as_str();
-        if !allowed.is_empty()
-            && (allowed == d.id.0
-                || (!allowed.contains('/')
-                    && Path::new("/sys/block").join(&d.id.0).join(allowed).is_dir()))
-        {
+        let key = crate::archive::disk_key(&d.id.0);
+        let mut allowed = match crate::archive::allowed_on(&allowed_text, &d.id.0, &key) {
+            Some(a) => vec![a],
+            // The partitions an export, a new name or the file manager
+            // writes to now.
+            None => crate::writing::allowed_on(&d.id.0, &key),
+        };
+        allowed.retain(|a| {
+            *a == d.id.0
+                || (!a.is_empty()
+                    && !a.contains('/')
+                    && Path::new("/sys/block").join(&d.id.0).join(a).is_dir())
+        });
+        if !allowed.is_empty() {
             for p in crate::archive::partitions()
                 .iter()
-                .filter(|p| p.disk == d.id.0 && p.name != allowed)
+                .filter(|p| p.disk == d.id.0 && !allowed.contains(&p.name))
             {
                 let dev = format!("/dev/{}", p.name);
                 match Command::new("blockdev").args(["--setro", &dev]).output() {

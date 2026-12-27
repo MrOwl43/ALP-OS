@@ -12,7 +12,7 @@ pub struct Fail {
     pub key: &'static str,
     /// Plain sentence ready to show.
     pub message: String,
-    /// 1-based position of the wrong item (chain words), if any.
+    /// 1-based position of the wrong item (chain words, disks), if any.
     pub index: Option<usize>,
     /// Seconds to wait before trying again (attempt limits).
     pub retry_after: Option<u64>,
@@ -29,6 +29,12 @@ impl Fail {
             retry_after: None,
             code: None,
         }
+    }
+
+    /// The same error, of the item at this place (from 1) in what was sent.
+    pub fn at(mut self, place: usize) -> Self {
+        self.index = Some(place);
+        self
     }
 
     /// The same error with its catalog code.

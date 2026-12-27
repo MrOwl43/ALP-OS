@@ -55,8 +55,10 @@ tests/lib/locks.sh cargo "$engine" run --rm \
         gcc -std=gnu17 -O2 -Wall -Wextra -Werror -shared -fPIC -s -Wl,-z,relro,-z,now -o /out/libalp-scroll.so image/scroll/alp-scroll.c
         # Windows that belong to another window (ADR 0085): the same way.
         image/dialogs/build.sh /out
+        # The file manager ends with its window (ADR 0085): loaded into it.
+        gcc -std=gnu17 -O2 -Wall -Wextra -Werror -shared -fPIC -s -Wl,-z,relro,-z,now -o /out/libalp-files-end.so image/fileman/alp-files-end.c
         install -m 0755 target/release/alp-screen /out/alp-screen
         install -m 0755 target/release/alp-faces /out/alp-faces
         install -m 0755 target/release/alp-ml /out/alp-ml
     '
-echo "build-screen: $OUT/alp-screen $OUT/alp-faces $OUT/alp-ml $OUT/libalp-scroll.so $OUT/libalp-dialogs.so"
+echo "build-screen: $OUT/alp-screen $OUT/alp-faces $OUT/alp-ml $OUT/libalp-scroll.so $OUT/libalp-dialogs.so $OUT/libalp-files-end.so"

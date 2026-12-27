@@ -7,8 +7,8 @@
 //!   ALP-OS runs from only with its report partition, and the open archive's
 //!   folders. Never the archive's disks themselves, keys, the index or the
 //!   Secret folder.
-//! - One disk at a time may be changed, when the person asked for it with the
-//!   ALP-OS Password ([`open`]); FAT32, exFAT and NTFS only, as an export.
+//! - The disks the person chose may be changed, after the ALP-OS Password
+//!   ([`open`]); FAT32, exFAT and NTFS only, as an export.
 //! - The mounts are plain mounts of the computer, so that whoever closes the
 //!   archive ([`let_go`], also from `alpctl`) can take its folders away
 //!   without alpd. The other disks are let go by alpd, however long one of
@@ -205,6 +205,8 @@ struct Open {
     at: PathBuf,
     /// It may be changed.
     change: bool,
+    /// The disk it is on ([`archive::disk_key`]); empty: no hold of ours.
+    disk: String,
     /// It is plugged in and can be unplugged.
     external: bool,
 }
@@ -213,7 +215,8 @@ struct Open {
 #[derive(Debug, Default)]
 pub struct Opened {
     disks: Vec<Open>,
-    hold: Option<writing::Hold>,
+    /// One for each disk that is changed, by its [`archive::disk_key`].
+    holds: Vec<(String, writing::Hold)>,
     /// Disks that did not open: not tried again until they are plugged in
     /// again. Each try would change the folder the person looks at, and
     /// count as use.
@@ -492,10 +495,10 @@ fn places_file(disks: &[Open], look_only: &str) -> String {
         .collect()
 }
 
-/// Opens every disk there is, look-only but `change` (an id of [`list`]).
-/// A disk that does not open is left out and logged; the one to change must
-/// open.
-pub fn open(change: Option<&str>) -> Result<Opened, Fail> {
+/// Opens every disk there is, look-only but `change` (ids of [`list`]).
+/// A disk that does not open is left out and logged; one to change must
+/// open, or nothing does: the error's `index` says which of `change`.
+pub fn open(change: &[String]) -> Result<Opened, Fail> {
     let file = gate_file();
     if file.as_ref().is_some_and(|f| f.try_lock().is_err()) {
         return Err(Fail::new(
@@ -557,74 +560,86 @@ fn cannot_change(e: &str) -> Fail {
     )
 }
 
+/// The checks before a disk is opened for changes, for each of them before
+/// the first one opens.
+fn may_change(id: &str, list: &[Place], parts: &[Part]) -> Result<(), Fail> {
+    if !list
+        .iter()
+        .any(|p| p.id == id && p.refused.is_none() && p.look_only.is_none())
+    {
+        return Err(Fail::new(
+            "fileman.gone",
+            "That disk is not there any more, or it cannot be changed.",
+        ));
+    }
+    let Some(part) = parts.iter().find(|p| id_of(p) == id) else {
+        return Ok(()); // The report partition.
+    };
+    media::let_look_only_go(part)?;
+    media::windows_asleep(part).map_or(Ok(()), |f| Err(Fail::new("fileman.windows", f.message)))
+}
+
 impl Opened {
-    fn fill(&mut self, change: Option<&str>) -> Result<(), Fail> {
+    fn fill(&mut self, change: &[String]) -> Result<(), Fail> {
         let parts = archive::partitions();
-        let list = list();
-        if let Some(id) = change
-            && !list
+        let list = list_with(&parts);
+        for (n, id) in change.iter().enumerate() {
+            may_change(id, &list, &parts).map_err(|f| f.at(n + 1))?;
+        }
+        // All partitions of one disk together: a hold locks the others.
+        for (n, id) in change.iter().enumerate() {
+            let Some(p) = parts.iter().find(|p| id_of(p) == *id) else {
+                continue; // The report partition: ALP-OS's own disk.
+            };
+            let key = archive::disk_key(&p.disk);
+            if self.holds.iter().any(|(k, _)| *k == key) {
+                continue;
+            }
+            let same: Vec<&Part> = parts
                 .iter()
-                .any(|p| p.id == id && p.refused.is_none() && p.look_only.is_none())
-        {
-            return Err(Fail::new(
-                "fileman.gone",
-                "That disk is not there any more, or it cannot be changed.",
-            ));
+                .filter(|x| x.disk == p.disk && change.contains(&id_of(x)))
+                .collect();
+            let hold = writing::Hold::take_all(&same).map_err(|e| cannot_change(&e).at(n + 1))?;
+            self.holds.push((key, hold));
         }
         for p in list.iter().filter(|p| p.refused.is_none()) {
-            let want = change == Some(p.id.as_str());
-            if let Err(e) = self.add(p, &parts, want) {
-                if want {
-                    return Err(match e {
-                        Ok(f) => f,
-                        Err(e) => cannot_change(&e),
-                    });
+            let want = change.iter().position(|id| *id == p.id);
+            if let Err(e) = self.add(p, &parts, want.is_some()) {
+                if let Some(n) = want {
+                    return Err(cannot_change(&e).at(n + 1));
                 }
-                if let Err(e) = e {
-                    eprintln!("alp-live: file manager: a disk does not open: {e}");
-                }
+                eprintln!("alp-live: file manager: a disk does not open: {e}");
                 self.failed.push(p.id.clone());
             }
         }
         Ok(())
     }
 
-    /// The error: words for the person, or only for the log.
-    fn add(&mut self, p: &Place, parts: &[Part], change: bool) -> Result<(), Result<Fail, String>> {
+    /// `change`: its disk is held already ([`Self::holds`]). The error is
+    /// for the log.
+    fn add(&mut self, p: &Place, parts: &[Part], change: bool) -> Result<(), String> {
         let taken: Vec<String> = self.disks.iter().map(|d| d.folder.clone()).collect();
         let name = folder_name(&p.name, p.size_bytes, &taken);
         let at = Path::new(DISKS).join(&name);
+        let mut disk = String::new();
         match p.kind {
-            "report" => mount_report(&at, change).map_err(Err)?,
+            "report" => mount_report(&at, change)?,
             "archive" => {
                 if let Err(e) = mount_archive(&at) {
                     unmount(&at, 0);
-                    return Err(Err(e));
+                    return Err(e);
                 }
             }
             _ => {
                 let part = parts
                     .iter()
                     .find(|x| id_of(x) == p.id)
-                    .ok_or_else(|| Err("it is gone".to_string()))?;
+                    .ok_or("it is gone")?;
                 if crate::format::formatting(&part.disk) {
-                    return Err(Err("it is being formatted".into()));
+                    return Err("it is being formatted".into());
                 }
-                if change {
-                    media::let_look_only_go(part).map_err(Ok)?;
-                    if let Some(f) = media::windows_asleep(part) {
-                        return Err(Ok(Fail::new("fileman.windows", f.message)));
-                    }
-                    self.hold = Some(writing::Hold::take(part).map_err(Err)?);
-                }
-                if let Err(e) = mount_part(part, &at, change) {
-                    // Never the hold of the disk that is changed because
-                    // another one does not open: it would lock that disk.
-                    if change {
-                        self.hold = None;
-                    }
-                    return Err(Err(e));
-                }
+                mount_part(part, &at, change)?;
+                disk = archive::disk_key(&part.disk);
             }
         }
         self.disks.push(Open {
@@ -632,6 +647,7 @@ impl Opened {
             folder: name,
             at,
             change,
+            disk,
             external: p.kind == "external",
         });
         Ok(())
@@ -643,7 +659,7 @@ impl Opened {
         fs::rename(&tmp, PLACES).map_err(|e| e.to_string())
     }
 
-    /// Disks that were pulled out go, new ones come. True: the disk that was
+    /// Disks that were pulled out go, new ones come. True: one that was
     /// changed is gone.
     pub fn refresh(&mut self) -> bool {
         // Fail closed as `partitions`: nothing found is not "all gone". One
@@ -664,7 +680,10 @@ impl Opened {
             unmount(&d.at, 0);
             if d.change {
                 lost = true;
-                self.hold = None;
+                // Its disk is gone when nothing else of it is still open.
+                if !self.disks.iter().any(|o| o.change && o.disk == d.disk) {
+                    self.holds.retain(|(k, _)| *k != d.disk);
+                }
             }
         }
         for p in &list {
@@ -678,9 +697,7 @@ impl Opened {
             match self.add(p, &parts, false) {
                 Ok(()) => changed = true,
                 Err(e) => {
-                    if let Err(e) = e {
-                        eprintln!("alp-live: file manager: a disk does not open: {e}");
-                    }
+                    eprintln!("alp-live: file manager: a disk does not open: {e}");
                     self.failed.push(p.id.clone());
                 }
             }
@@ -692,18 +709,19 @@ impl Opened {
     }
 
     /// Its program has ended: everything is written out and let go. False:
-    /// the disk that was changed may not have everything.
+    /// a disk that was changed may not have everything.
     pub fn close(mut self) -> bool {
         self.end()
     }
 
-    /// The disk that may be changed is one that can be unplugged.
+    /// One of the disks that may be changed can be unplugged.
     pub fn changes_external(&self) -> bool {
         self.disks.iter().any(|d| d.change && d.external)
     }
 
     fn end(&mut self) -> bool {
         let mut good = true;
+        let mut stuck = Vec::new();
         for d in std::mem::take(&mut self.disks) {
             let mounted = is_mounted(&d.at);
             let synced = !d.change
@@ -711,12 +729,17 @@ impl Opened {
                 || run("sync", &["--file-system", &d.at.to_string_lossy()]).is_ok();
             let clean = unmount(&d.at, TRIES);
             if d.change {
-                good = synced && clean;
-                match self.hold.take() {
-                    // It could not finish writing: it stays open.
-                    Some(h) if !clean => h.leave_open(),
-                    h => drop(h),
+                good &= synced && clean;
+                if !clean {
+                    stuck.push(d.disk);
                 }
+            }
+        }
+        // Only now: a hold locks all of its disk, and a disk may have had
+        // more than one partition open.
+        for (key, hold) in self.holds.drain(..) {
+            if stuck.contains(&key) {
+                hold.leave_open(); // It could not finish writing.
             }
         }
         good
@@ -878,6 +901,7 @@ mod tests {
             folder: f.into(),
             at: Path::new(DISKS).join(f),
             change,
+            disk: String::new(),
             external: true,
         };
         assert_eq!(

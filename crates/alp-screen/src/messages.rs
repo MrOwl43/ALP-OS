@@ -46,7 +46,6 @@ pub struct MessagesUi {
     title: adw::WindowTitle,
     detail: RefCell<Option<Msg>>,
     /// The line under "Save report".
-    saved: RefCell<Option<gtk4::Label>>,
     /// What the open window shows.
     drawn: RefCell<Option<Content>>,
 }
@@ -83,7 +82,6 @@ impl MessagesUi {
             back,
             title,
             detail: RefCell::new(None),
-            saved: RefCell::new(None),
             drawn: RefCell::new(None),
         });
         // Once, not at each opening: every one more drew the list again.
@@ -190,7 +188,6 @@ impl MessagesUi {
         while let Some(c) = self.body.first_child() {
             self.body.remove(&c);
         }
-        *self.saved.borrow_mut() = None;
         *self.drawn.borrow_mut() = Some(self.content());
         let detail = self.detail.borrow().clone();
         self.back.set_visible(detail.is_some());
@@ -417,8 +414,6 @@ impl MessagesUi {
             group.add(&row("errs.tech", &tech.join(": "), true));
         }
         self.body.append(&group);
-        let res = style::text("", &["dim-label"], false);
-        res.set_visible(false);
         if set::has(&self.state.borrow(), "events") {
             let b = style::button("document-save-symbolic", &ctx.t("errs.save"), &[]);
             b.set_halign(gtk4::Align::Start);
@@ -426,8 +421,6 @@ impl MessagesUi {
             self.body.append(&b);
             self.body.append(&place);
         }
-        self.body.append(&res);
-        *self.saved.borrow_mut() = Some(res);
     }
 }
 

@@ -58,7 +58,7 @@ done
 # The full file manager (ADR 0085): alpd offers it when the program and the
 # unit are there, so everything else it stands on must be there too.
 # image/fileman/trim.sh has checked the program itself.
-for f in usr/bin/nautilus usr/bin/dbus-run-session usr/lib/alp/alp-files usr/lib/systemd/system/alp-files.service \
+for f in usr/bin/nautilus usr/bin/dbus-run-session usr/lib/alp/alp-files usr/lib/alp/libalp-files-end.so usr/lib/systemd/system/alp-files.service \
     usr/lib/sysusers.d/alp-files.conf; do
     [[ -s $BUILDROOT/$f ]] || { echo "FAIL: $f is missing (full file manager)" >&2; exit 1; }
 done

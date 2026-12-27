@@ -442,7 +442,7 @@ fn resolve(id: &str) -> Result<Part, Fail> {
     }
     // Whoever writes it (an export, the file manager): the look-only way
     // would lock the disk in the middle of it.
-    if writing::allowed_on(&p.disk, &archive::disk_key(&p.disk)).is_some() {
+    if !writing::allowed_on(&p.disk, &archive::disk_key(&p.disk)).is_empty() {
         return Err(Fail::new(
             "media.busy",
             "This disk is being changed. Wait until that is done, or stop it.",

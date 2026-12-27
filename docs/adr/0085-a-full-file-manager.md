@@ -10,14 +10,14 @@ the image's snapshot), the file manager Ubuntu has. Nothing of our own is writte
 
 1. **alpd opens the disks for it** (`alp_live::fileman`), under `/run/alp-files/disks`, all look-only: the ALP-REPORT
    partition, every connected disk ALP-OS can read, and the open archive's folders. Never shown: the system, the index, the
-   keys, the Secret folder, the databases. "Allow changes" needs the password and a slide each time, for one disk that
-   ALP-OS can write to (FAT, exFAT, NTFS). The archive stays look-only: a photo deleted behind the photo service's back
+   keys, the Secret folder, the databases. "Allow changes" is ticked for any number of disks that
+   ALP-OS can write to (FAT, exFAT, NTFS); opening then needs the password and one slide for all of them, each time. The archive stays look-only: a photo deleted behind the photo service's back
    would leave a broken one.
 2. **It runs in a unit of its own** (`alp-files.service`): its own user, no network, no devices, an empty `/run`, `/var` and
    `/home`, and one right: to read past owners (`CAP_DAC_READ_SEARCH`). alpd gives it the screen's Wayland socket. A start
    that alpd did not ask for fails (one-time ticket).
 3. **It ends** when its window closes, with the lock, when nobody uses it for the "Lock after" time, and with alpd. Every
-   disk is let go then. Until the disk that was changed has everything, the page says "Do not unplug it", and then that it
+   disk is let go then. Until the disks that were changed have everything, the page says "Do not unplug it", and then that it
    can be unplugged. A disk that does not open is not tried again until it is plugged in again.
 4. **What Debian brings with it goes out again** (`image/fileman/trim.sh`, `drop.list`): 97 packages, among them udisks2 and
    polkit, which hand out root's rights (ADR 0047), network folders and the indexer. The build stops when one of them stays,
@@ -34,11 +34,20 @@ the image's snapshot), the file manager Ubuntu has. Nothing of our own is writte
 8. **One writer.** A disk that the file manager changes is refused by Files and Import, and the other way round, because
    their look-only way locks the disk. A look-only mount of theirs is let go first.
 9. **No name of a disk in the log**, only kernel names and how a program ended.
+10. **Several disks at once** (owner, 2026-12-27; before, one switch led straight to the password and the slide). Every
+   chosen disk is checked before the first one opens; if one cannot be changed, nothing opens and the page names it. One
+   hold covers all chosen partitions of a disk (`writing::Hold::take_all`): a hold locks the rest of its disk, so a second
+   one would lock what the first opened. Holds go only after all partitions of the disk are unmounted.
+11. **It ends with its window.** Files keeps running 12 seconds after its last window (`inactivity-timeout`), and the page
+   stayed grey without a word until then. A small library loaded into it (`image/fileman/alp-files-end.c`) makes that one
+   second. The time only starts when nothing runs: a copy goes on without a window, and the page says so. Ending the
+   program from outside when the window is gone was not taken: it would cut such a copy.
 
 ## Checked
 
 T-FILEMAN-01 drives the image's packages, the real alpd, unit, cage and Files with keys, on real file systems in files:
-look, copy, new folder, rename, delete, the lock, closing, a disk pulled out (also the one being changed), alpd ending, and
+look, copy, new folder, rename, delete, changes on several disks and partitions at once, a window closed during a copy,
+the time until the page can be used again, the lock, closing, a disk pulled out (also the one being changed), alpd ending, and
 what the program can reach. Processor time in two seconds: under 0.5 ms doing nothing, about 10 ms for one key; more than
 2.5 ms counts as use.
 
