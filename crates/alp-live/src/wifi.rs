@@ -270,10 +270,9 @@ pub enum Why {
     Unknown,
 }
 
-/// The reasons of the 802.11 standard for a sign-in that broke off at the
-/// password: 2 (not valid any more), 14 (check failed), 15 (time ran out
-/// between the four messages), 17 (the router described itself differently)
-/// and 23 (802.1X failed).
+/// The reasons with which the router ends a sign-in at the password: 2 (not
+/// valid any more), 14 (check failed), 15 (time ran out between the four
+/// messages), 17 (it described itself differently) and 23 (802.1X failed).
 const SIGN_IN_REASONS: [u32; 5] = [2, 14, 15, 17, 23];
 /// Status 15: "authentication rejected, challenge failed" (a WPA3 sign-in).
 const SIGN_IN_STATUS: u32 = 15;
@@ -281,7 +280,13 @@ const SIGN_IN_STATUS: u32 = 15;
 const NO_STATUS: u32 = 1;
 
 /// Read iwd's answer to `connect` and what it logged during the try (its
-/// `event:` lines, iwd src/iwd.h `iwd_notice`). The last event counts.
+/// `event:` lines, iwd src/iwd.h `iwd_notice`). iwd goes through all radios of
+/// the network in one try, so one that came as far as the password counts more
+/// than a later one that did not answer.
+///
+/// `connect-failed` with a reason (not a status) only comes from the
+/// four-message sign-in (netdev.c, `netdev_handshake_failed`): whatever the
+/// number, the router had let the computer in and the password was in use.
 fn why(answer: &str, log: &str) -> Why {
     if answer.contains("Invalid network name") {
         return Why::NotFound;
@@ -296,32 +301,82 @@ fn why(answer: &str, log: &str) -> Why {
             .unwrap_or(rest.len());
         rest[..end].parse::<u32>().ok()
     };
-    log.lines()
-        .rev()
-        .find_map(|l| {
-            if l.contains("event: connect-failed") {
-                let sign_in = match (number(l, "reason:"), number(l, "status:")) {
-                    (Some(r), _) => SIGN_IN_REASONS.contains(&r),
-                    (_, Some(s)) if s != NO_STATUS => s == SIGN_IN_STATUS,
-                    // An event before this one may say more.
-                    _ => return None,
-                };
-                return Some(if sign_in {
-                    Why::SignIn
-                } else {
-                    Why::BeforePassword
-                });
+    let one = |l: &str| {
+        if l.contains("event: connect-failed") {
+            return match (number(l, "reason:"), number(l, "status:")) {
+                (Some(_), _) | (_, Some(SIGN_IN_STATUS)) => Some(Why::SignIn),
+                // An event before this one may say more.
+                (_, Some(NO_STATUS)) | (None, None) => None,
+                (_, Some(_)) => Some(Why::BeforePassword),
+            };
+        }
+        // The router hung up during the try.
+        if l.contains("event: disconnect-info") {
+            return number(l, "reason:")
+                .filter(|r| SIGN_IN_REASONS.contains(r))
+                .map(|_| Why::SignIn);
+        }
+        [
+            "authentication-timeout",
+            "association-timeout",
+            "connect-timeout",
+        ]
+        .iter()
+        .any(|e| l.contains(&format!("event: {e}")))
+        .then_some(Why::BeforePassword)
+    };
+    let all: Vec<Why> = log.lines().filter_map(one).collect();
+    if all.contains(&Why::SignIn) {
+        Why::SignIn
+    } else {
+        all.last().copied().unwrap_or(Why::Unknown)
+    }
+}
+
+/// What `iw` says of the network's radios that iwd tried: channel, signal,
+/// rates and security, from its list of what is in the air (`dump`). The
+/// radios are the `bss:` addresses in iwd's `log`; other people's networks,
+/// names, and the router's serial number are left out.
+pub fn radios_tried(log: &str, dump: &str) -> String {
+    const KEEP: [&str; 18] = [
+        "freq:",
+        "signal:",
+        "last seen:",
+        "beacon interval:",
+        "capability:",
+        "Supported rates:",
+        "Extended supported rates:",
+        "DS Parameter set:",
+        "Country:",
+        "RSN:",
+        "WPA:",
+        "* Group cipher:",
+        "* Pairwise ciphers:",
+        "* Authentication suites:",
+        "* Capabilities:",
+        "* primary channel:",
+        "* secondary channel offset:",
+        "* STA channel width:",
+    ];
+    let tried = |addr: &str| {
+        addr.len() == 17
+            && log.lines().any(|l| {
+                l.split_once("bss: ")
+                    .is_some_and(|(_, r)| r.starts_with(addr))
+            })
+    };
+    let (mut out, mut ours) = (String::new(), false);
+    for l in dump.lines() {
+        if let Some(r) = l.strip_prefix("BSS ") {
+            ours = r.get(..17).is_some_and(tried);
+            if ours {
+                out += "a radio of the network:\n";
             }
-            [
-                "authentication-timeout",
-                "association-timeout",
-                "connect-timeout",
-            ]
-            .iter()
-            .any(|e| l.contains(&format!("event: {e}")))
-            .then_some(Why::BeforePassword)
-        })
-        .unwrap_or(Why::Unknown)
+        } else if ours && KEEP.iter().any(|k| l.trim_start().starts_with(k)) {
+            out += &format!("  {}\n", l.trim());
+        }
+    }
+    out
 }
 
 /// iwd's journal: the place where it ends now, or (`after`) what came since.
@@ -382,12 +437,21 @@ fn try_join(dev: &str, ssid: &str, how: &str) -> Result<(), Why> {
     }
     let log = cursor(&before).map_or_else(String::new, |c| iwd_log(Some(c)));
     let w = why(&answer, &log);
-    let last = log.lines().rev().find(|l| {
-        l.contains("event: connect-failed") || (l.contains("event: ") && l.contains("-timeout"))
-    });
+    let said: Vec<&str> = log
+        .lines()
+        .filter(|l| {
+            l.contains("event: connect-failed")
+                || l.contains("event: disconnect-info")
+                || (l.contains("event: ") && l.contains("-timeout"))
+        })
+        .collect();
     eprintln!(
         "alp: Wi-Fi did not join ({how}): {w:?}; iwd said: {}",
-        last.unwrap_or("nothing")
+        if said.is_empty() {
+            "nothing".to_string()
+        } else {
+            said.join(" | ")
+        }
     );
     Err(w)
 }
@@ -957,7 +1021,18 @@ mod tests {
         assert_eq!(is(no, "event: connect-failed, status: 15\n"), Why::SignIn);
         let before = Why::BeforePassword;
         assert_eq!(is(no, "event: connect-failed, status: 17\n"), before);
-        assert_eq!(is(no, "event: connect-failed, reason: 5\n"), before);
+        // Any reason: the router had let the computer in.
+        assert_eq!(is(no, "event: connect-failed, reason: 1\n"), Why::SignIn);
+        assert_eq!(is(no, "event: disconnect-info, reason: 15\n"), Why::SignIn);
+        assert_eq!(is(no, "event: disconnect-info, reason: 3\n"), Why::Unknown);
+        // Two radios with one name: the second did not answer.
+        assert_eq!(
+            is(
+                no,
+                "event: connect-failed, reason: 15\nevent: authentication-timeout, \n"
+            ),
+            Why::SignIn
+        );
         assert_eq!(is(no, "event: authentication-timeout, \n"), before);
         assert_eq!(
             is(
@@ -971,6 +1046,22 @@ mod tests {
         assert_eq!(why("Invalid network name 'Home'", ""), Why::NotFound);
         assert_eq!(why("Operation not supported", ""), Why::NotThisWay);
         assert_eq!(cursor("event: x\n-- cursor: s=ab;i=1\n"), Some("s=ab;i=1"));
+    }
+
+    /// Lines as iw 6.9 writes them (scan.c).
+    #[test]
+    fn only_the_radios_that_were_tried_are_described() {
+        let log =
+            "event: connect-info, ssid: Home, bss: 02:00:00:00:00:01, signal: -60, load: 9/255\n";
+        let dump = "BSS 02:00:00:00:00:01(on wlan0)\n\tfreq: 2467.0\n\tsignal: -60.00 dBm\n\tSSID: Home\n\
+                    \tRSN:\t * Version: 1\n\t\t * Group cipher: TKIP\n\tWPS:\t * Version: 1.0\n\
+                    \t\t * Serial Number: 1234\n\
+                    BSS 02:00:00:00:00:02(on wlan0)\n\tfreq: 5180.0\n\tSSID: Neighbour\n";
+        assert_eq!(
+            radios_tried(log, dump),
+            "a radio of the network:\n  freq: 2467.0\n  signal: -60.00 dBm\n  RSN:\t * Version: 1\n  * Group cipher: TKIP\n"
+        );
+        assert_eq!(radios_tried("", dump), "");
     }
 
     #[test]

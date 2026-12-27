@@ -47,3 +47,26 @@ get lost both end as reason 15 (time ran out in the four-message sign-in).
   this way. The security note of ADR 0027 applies.
 - Whether the oldest way joins the reported network is only shown by that
   computer and router. If it does not, the saved report now has the reason.
+
+## Addition, 2026-12-27
+
+On 0.3.6 the 2.4 GHz network of the report still does not join, and the screen
+says `wifi.no_answer`. The cause is still **not known**; reading iwd 3.10's
+source showed that this sentence was not always true:
+
+- iwd writes `connect-failed, reason: N` only when the four-message sign-in
+  broke off, after the router had let the computer in. Only five numbers were
+  counted as "at the password"; now every reason is.
+- iwd goes through all radios of a network in one try. Only the last event was
+  read, so a second radio that did not answer hid a first one that got to the
+  password. Now one that got there is enough.
+- A router that hangs up during the sign-in (`disconnect-info`) with one of the
+  sign-in reasons counts as "at the password" too.
+
+The saved report now also has the channel rules in force and, for the radios
+that were tried, the channel, signal, rates and security. `iw` was added to the
+image for this: iwd does not log them. Other networks, the network's name and
+the router's serial number are left out of that part.
+
+Looked at and ruled out: the rate error of older Intel chips on 2.4 GHz
+(CVE-2026-64176). Debian's tracker lists the kernel of this release as not affected.

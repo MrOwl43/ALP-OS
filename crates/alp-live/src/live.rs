@@ -1484,7 +1484,7 @@ fn wifi_diag() -> String {
         }
     );
     t += &out_bounded(10, "iwctl", &["station", &dev, "show"]);
-    t += &out_bounded(
+    let iwd = out_bounded(
         10,
         "journalctl",
         &[
@@ -1498,6 +1498,13 @@ fn wifi_diag() -> String {
             "200",
         ],
     );
+    t += &iwd;
+    // The channel, the signal and the kind of security decide whether a radio
+    // can be reached, and iwd's log has none of them but the signal.
+    t += "\n-- channel rules --\n";
+    t += &out_bounded(10, "iw", &["reg", "get"]);
+    t += "\n-- the network's radios --\n";
+    t += &crate::wifi::radios_tried(&iwd, &out_bounded(10, "iw", &["dev", &dev, "scan", "dump"]));
     // How each try to join ended (wifi.rs, `try_join`), and what the kernel's
     // Wi-Fi side said: a sign-in that got lost shows only there.
     let log = |unit: &[&str]| {
