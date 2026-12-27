@@ -371,8 +371,10 @@ impl ImportUi {
                         && !folders.is_empty()
                     {
                         let (me, m, f) = (self.clone(), m.clone(), folders.clone());
+                        let look = v.look;
                         r.add_suffix(&self.button(&t.t("picker.open"), false, move || {
                             me.picker.open(Start {
+                                look,
                                 mode: Mode::Import,
                                 source: Some(
                                     m.label.clone().unwrap_or_else(|| me.ctx.t("import3.disk")),
@@ -408,13 +410,13 @@ impl ImportUi {
                     let go = self.button("", true, || {});
                     self.folders(folders, &go);
                     add(sorts.upcast_ref());
-                    let (me, f) = (self.clone(), folders.clone());
+                    let (me, f, seen) = (self.clone(), folders.clone(), v.look);
                     go.connect_clicked(move |b| {
                         b.set_sensitive(false);
                         let (picked, _) = me.ticks.borrow().picked(&f);
                         me.ask_from(
                             "live/media/import/start",
-                            json!({"folders": picked}),
+                            json!({"folders": picked, "look": seen}),
                             Some(b.clone()),
                         );
                     });

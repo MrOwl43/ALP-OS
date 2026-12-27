@@ -56,6 +56,9 @@ fn early_page(welcomed: bool, net_done: bool, zone_done: bool) -> Option<&'stati
     }
 }
 
+/// A join alpd says nothing about is given up after so long.
+const JOIN_UNKNOWN_SECS: u64 = 30;
+
 /// The time in `zone` (UTC when none or unknown) at `secs`.
 #[allow(deprecated)] // TimeZone::new: the build machines' GLib is older than 2.68.
 fn tz(zone: Option<&str>) -> glib::TimeZone {
@@ -221,6 +224,8 @@ pub struct StartUi {
     net_done: Cell<bool>,
     /// The time zone step was confirmed (setup v3: its own page).
     zone_done: Cell<bool>,
+    /// The zone is on its way to alpd: Confirm and Back wait for the answer.
+    zone_saving: Cell<bool>,
     /// Welcome and Network were skipped once for a job already running.
     resumed: Cell<bool>,
     /// Where Network and Time zone go back to: the setup, or Settings.
@@ -601,6 +606,7 @@ impl StartUi {
             welcomed: Cell::new(false),
             net_done: Cell::new(false),
             zone_done: Cell::new(false),
+            zone_saving: Cell::new(false),
             resumed: Cell::new(false),
             from_settings: Cell::new(false),
             last: RefCell::new(Value::Null),
@@ -1104,10 +1110,20 @@ impl StartUi {
         let Some(secs) = ours else {
             return;
         };
+        let dlg = self.dlg.borrow().clone();
         let Some((state, msg)) = start::our_wifi_job(&w, secs) else {
+            // Taken on long ago and nothing about it: alpd started anew, and
+            // the end of it was never seen.
+            if secs > JOIN_UNKNOWN_SECS {
+                self.attempt.replace(None);
+                let why = t.t("err.wifi.failed");
+                match &dlg {
+                    Some(d) => d.failed(&why),
+                    None => self.wifi_note.say("bad", &why),
+                }
+            }
             return;
         };
-        let dlg = self.dlg.borrow().clone();
         match state.as_str() {
             "running" | "cancelling" => {
                 if let Some(d) = &dlg {
@@ -1416,9 +1432,10 @@ impl StartUi {
             }
             self.zone_prev_d.set_label("");
             self.zone_go.set_sensitive(
-                self.base_local.is_active()
-                    || self.base_utc.is_active()
-                    || self.base_unsure.is_active(),
+                !self.zone_saving.get()
+                    && (self.base_local.is_active()
+                        || self.base_utc.is_active()
+                        || self.base_unsure.is_active()),
             );
         } else {
             let now = start::clock(&self.last.borrow())
@@ -1432,7 +1449,7 @@ impl StartUi {
                     "zone.prev.unsure"
                 })
             ));
-            self.zone_go.set_sensitive(true);
+            self.zone_go.set_sensitive(!self.zone_saving.get());
         }
     }
 
@@ -1441,6 +1458,10 @@ impl StartUi {
         let Some(c) = start::clock(&self.last.borrow()) else {
             return;
         };
+        if self.zone_saving.replace(true) {
+            return;
+        }
+        self.zone_cancel.set_sensitive(false);
         let ask = self.ask_base();
         let local = ask && self.base_local.is_active();
         let set_zone = chosen != c.zone;
@@ -1562,21 +1583,27 @@ impl StartUi {
                     }
                 }
             }
-            StartMsg::ZoneSaved(r) => match r {
-                Ok(_) => {
-                    if self.from_settings.get() {
-                        self.stack.set_visible_child_name("settings");
-                    } else {
-                        // The next state shows the next step.
-                        self.zone_done.set(true);
+            StartMsg::ZoneSaved(r) => {
+                self.zone_saving.set(false);
+                self.zone_cancel.set_sensitive(true);
+                match r {
+                    Ok(_) => {
+                        // Another page by now (a lock): it stays there.
+                        if self.stack.visible_child_name().as_deref() != Some(ZONE) {
+                        } else if self.from_settings.get() {
+                            self.stack.set_visible_child_name("settings");
+                        } else {
+                            // The next state shows the next step.
+                            self.zone_done.set(true);
+                        }
+                        let _ = self.tx.send(Msg::Refresh);
                     }
-                    let _ = self.tx.send(Msg::Refresh);
+                    Err(e) => {
+                        self.zone_go.set_sensitive(true);
+                        self.zone_note.say("bad", &err(&e));
+                    }
                 }
-                Err(e) => {
-                    self.zone_go.set_sensitive(true);
-                    self.zone_note.say("bad", &err(&e));
-                }
-            },
+            }
         }
     }
 }

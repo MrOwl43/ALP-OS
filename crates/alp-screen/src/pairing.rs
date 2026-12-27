@@ -34,7 +34,8 @@ pub enum PairMsg {
     /// `phone/pair`: what the free photo app (Immich) needs to connect.
     Immich(Result<Value, ApiError>),
     /// After an approval: this phone's own password to type in the app.
-    PhonePassword(Result<Value, ApiError>),
+    /// With the count of locks when it was asked for.
+    PhonePassword(u32, Result<Value, ApiError>),
     /// "Check connection": what a phone meets on this network.
     Checked(Result<Value, ApiError>),
 }
@@ -107,6 +108,8 @@ pub struct PairUi {
     /// close never overtakes the open before it.
     window: mpsc::Sender<bool>,
     pw_code: gtk4::Label,
+    /// Counts the locks: a password asked for before one never shows after it.
+    locks: Cell<u32>,
     /// On the "Phone connected" page: the password box, and the line that
     /// replaces it when the photo service cannot give a password yet.
     pw_box: gtk4::Box,
@@ -366,6 +369,7 @@ impl PairUi {
             open,
             window,
             pw_code,
+            locks: Cell::new(0),
             pw_box,
             pw_wait,
             pw_title,
@@ -537,14 +541,15 @@ impl PairUi {
                 // Nobody is there to read the phone's password.
                 if approved && self.open.get() {
                     let body = json!({ "serial": v["device"]["serial"] });
+                    let locks = self.locks.get();
                     self.call(move |c| {
-                        PairMsg::PhonePassword(c.post_slow("live/phone/pair", &body))
+                        PairMsg::PhonePassword(locks, c.post_slow("live/phone/pair", &body))
                     });
                 }
             }
             // It came after the lock: never over the lock page.
-            PairMsg::PhonePassword(_) if !self.open.get() => {}
-            PairMsg::PhonePassword(r) => {
+            PairMsg::PhonePassword(n, _) if !self.open.get() || n != self.locks.get() => {}
+            PairMsg::PhonePassword(_, r) => {
                 // The password shows only when alpd has the phone
                 // password. Without it the page says why (the photo service
                 // is down or still starting), never a silent return to the
@@ -667,6 +672,7 @@ impl PairUi {
 
     /// The screen locked: no approval page and no open window behind it.
     pub fn locked(&self) {
+        self.locks.set(self.locks.get().wrapping_add(1));
         if self.stack.visible_child_name().as_deref() == Some("pair-qr") {
             self.close_qr();
         }

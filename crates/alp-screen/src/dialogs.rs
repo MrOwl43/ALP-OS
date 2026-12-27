@@ -272,7 +272,11 @@ fn ask_password_with(
     let note = Rc::new(note);
     let then = Rc::new(then);
     let busy = Rc::new(Cell::new(false));
+    // Closed (Cancel, Escape, a lock) ends the question, also when the answer
+    // to a password already sent comes later.
+    let closed = Rc::new(Cell::new(false));
     let send = {
+        let closed = closed.clone();
         let (ctx, dialog, entry, go, note, busy) = (
             ctx.clone(),
             dialog.clone(),
@@ -302,11 +306,14 @@ fn ask_password_with(
                 busy.clone(),
                 then.clone(),
             );
-            let typed = pw.clone();
+            let (typed, closed) = (pw.clone(), closed.clone());
             ctx.run(
                 move |c| c.post(path, &json!({"password": typed.as_str()})),
                 move |r| {
                     busy.set(false);
+                    if closed.get() {
+                        return;
+                    }
                     match r {
                         Ok(_) => {
                             dialog.close();
@@ -343,7 +350,10 @@ fn ask_password_with(
         let p = press.clone();
         go.connect_clicked(move |_| p());
         entry.connect_activate(move |_| press());
-        dialog.connect_closed(move |_| drop(send.take()));
+        dialog.connect_closed(move |_| {
+            closed.set(true);
+            drop(send.take());
+        });
         let d = dialog.downgrade();
         cancel.connect_clicked(move |_| {
             if let Some(d) = d.upgrade() {

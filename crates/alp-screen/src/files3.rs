@@ -136,6 +136,9 @@ pub struct FilesUi {
     cols_path: RefCell<Vec<String>>,
     /// The path the rows were drawn for.
     drawn_path: RefCell<Vec<String>>,
+    /// The question the shown files answer, and whether that was inside the
+    /// Secret folder.
+    drawn_query: RefCell<(bool, Query)>,
     /// Their lists, and the column the keys are in.
     col_views: RefCell<Vec<gtk4::ListView>>,
     active: Cell<usize>,
@@ -1250,6 +1253,7 @@ impl FilesUi {
                 list,
                 cols_path: RefCell::default(),
                 drawn_path: RefCell::default(),
+                drawn_query: RefCell::default(),
                 pending: RefCell::new(None),
                 sort,
                 kind,
@@ -2134,7 +2138,17 @@ impl FilesUi {
                         me.again(my);
                     }
                 }
-                Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+                Err(e) => {
+                    me.note.say("bad", &me.ctx.err_text(&e));
+                    // The files in view are still the earlier question's:
+                    // that is where the person is.
+                    let (inside, q) = me.drawn_query.borrow().clone();
+                    if from_start && inside == me.inside.get() {
+                        me.draw_menus(&q, &me.shown.borrow().clone());
+                        me.draw_crumbs(&q);
+                        me.query.replace(q);
+                    }
+                }
             }
         });
     }
@@ -2226,6 +2240,7 @@ impl FilesUi {
             self.draw_columns();
         }
         self.drawn_path.replace(q.path.clone());
+        self.drawn_query.replace((self.inside.get(), q.clone()));
         if self.go_in.take() && self.layout.get() == Layout::Columns {
             self.active.set(q.path.len());
             self.first_of_last();
@@ -2972,6 +2987,11 @@ impl FilesUi {
             .map(|b| b.borrow::<Row>().clone());
         match r {
             Some(Row::Folder(name, ..)) => {
+                // These rows are of a folder that is being left: the name
+                // would go on to the new path.
+                if self.drawn_query.borrow().1.path != self.query.borrow().path {
+                    return;
+                }
                 self.query.borrow_mut().enter(&name);
                 self.walk();
             }

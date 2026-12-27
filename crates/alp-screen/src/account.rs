@@ -547,8 +547,14 @@ impl AccountUi {
         let (p1b, p2b) = (p1.clone(), p2.clone());
         let c = ctx.clone();
         let f = forget.clone();
+        let (e1, e2) = (p1.downgrade(), p2.downgrade());
         cancel.connect_clicked(move |_| {
             f();
+            for e in [&e1, &e2] {
+                if let Some(e) = e.upgrade() {
+                    e.set_text("");
+                }
+            }
             c.back_to("password");
         });
         clear_on_typing(&note, &[&p1, &p2]);
@@ -585,11 +591,21 @@ impl AccountUi {
                 me.change_danger(text);
             }
         };
-        let submit = Rc::new(submit);
-        let s = submit.clone();
-        go.connect_clicked(move |_| s());
-        p2.connect_activate(move |_| submit());
-        p1b.connect_activate(move |_| style::focus_next(&p2b));
+        go.connect_clicked(move |_| submit());
+        // Weak: `submit` holds the entries, and one that held them back would
+        // keep them, and what was typed, for ever.
+        let press = go.downgrade();
+        p2.connect_activate(move |_| {
+            if let Some(b) = press.upgrade() {
+                b.emit_clicked();
+            }
+        });
+        let p2b = p2b.downgrade();
+        p1b.connect_activate(move |_| {
+            if let Some(p) = p2b.upgrade() {
+                style::focus_next(&p);
+            }
+        });
     }
 
     /// The warning and the slide; then alpd changes the password everywhere

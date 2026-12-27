@@ -48,6 +48,8 @@ pub struct PeoplePage {
     drawn: RefCell<Vec<(adw::PreferencesGroup, gtk4::Widget)>>,
     state: RefCell<Option<State>>,
     all_groups: Cell<bool>,
+    /// Names typed and not saved yet, by group: the rows are drawn anew.
+    typed: RefCell<HashMap<String, String>>,
     /// The switch is being set by the page, not by a person.
     quiet: Cell<bool>,
     /// Faces already cut, by photo, place in it and size.
@@ -125,6 +127,7 @@ impl PeoplePage {
             drawn: RefCell::new(Vec::new()),
             state: RefCell::new(None),
             all_groups: Cell::new(false),
+            typed: RefCell::default(),
             quiet: Cell::new(false),
             pictures: RefCell::new(HashMap::new()),
             entry,
@@ -440,10 +443,23 @@ impl PeoplePage {
             .valign(gtk4::Align::Center)
             .build();
         style::name(&name, &self.ctx.t("people3.group.name"));
+        let typed = self.typed.borrow().get(&g.id).cloned();
+        if let Some(t) = typed {
+            name.set_text(&t);
+        }
+        let (w, id) = (Rc::downgrade(self), g.id.clone());
+        name.connect_changed(move |e| {
+            if let Some(me) = w.upgrade() {
+                me.typed
+                    .borrow_mut()
+                    .insert(id.clone(), e.text().to_string());
+            }
+        });
         let save = Self::small(&self.ctx.t("people3.group.save"), &[]);
         let (me, id, field) = (self.clone(), g.id.clone(), name.clone());
-        let send = Rc::new(move || match people_view::clean_name(&field.text()) {
+        save.connect_clicked(move |_| match people_view::clean_name(&field.text()) {
             Ok(n) => {
+                me.typed.borrow_mut().remove(&id);
                 field.set_sensitive(false);
                 me.act(Action::NameGroup {
                     group: id.clone(),
@@ -452,9 +468,13 @@ impl PeoplePage {
             }
             Err(k) => me.ctx.note.say("bad", &me.ctx.t(k)),
         });
-        let s = send.clone();
-        save.connect_clicked(move |_| s());
-        name.connect_activate(move |_| send());
+        // Weak: the button holds the entry.
+        let press = save.downgrade();
+        name.connect_activate(move |_| {
+            if let Some(b) = press.upgrade() {
+                b.emit_clicked();
+            }
+        });
         row.add_suffix(&name);
         row.add_suffix(&save);
         self.add(&self.groups, &row);

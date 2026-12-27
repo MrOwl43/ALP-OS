@@ -635,7 +635,8 @@ impl FilesUi {
             .find(|m| m.id == media)
             .map(|m| label_of(&self.ctx, m))
             .unwrap_or_default();
-        v.seq.set(v.seq.get() + 1);
+        let my = v.seq.get() + 1;
+        v.seq.set(my);
         clear(&v.right);
         v.right.append(&style::text(
             &self.ctx.t("files.ejecting"),
@@ -649,6 +650,11 @@ impl FilesUi {
             move |r| match r {
                 Ok(_) => {
                     v2.opened.borrow_mut().remove(&media);
+                    // Another device was opened meanwhile: its files stay.
+                    if v2.seq.get() != my {
+                        me.ctx.refresh();
+                        return;
+                    }
                     *v2.gone.borrow_mut() = Some(name.clone());
                     *v2.media.borrow_mut() = None;
                     v2.trail.borrow_mut().clear();
@@ -666,6 +672,7 @@ impl FilesUi {
                     ));
                     me.ctx.refresh();
                 }
+                Err(e) if v2.seq.get() != my => me.ctx.fail(&e),
                 Err(e) => {
                     clear(&v2.right);
                     me.ctx.fail(&e);

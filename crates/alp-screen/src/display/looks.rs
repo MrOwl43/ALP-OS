@@ -224,6 +224,7 @@ impl Looks {
             })
             .clone();
         picker.open(Start {
+            look: None,
             mode: Mode::Photo,
             source: None,
             from: None,

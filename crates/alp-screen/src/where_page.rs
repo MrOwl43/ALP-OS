@@ -409,7 +409,11 @@ impl WhereUi {
                     u.leave();
                     return;
                 }
+                if u.busy.replace(true) {
+                    return;
+                }
                 b.set_sensitive(false);
+                u.create.set_sensitive(false);
                 let skipped = place::skip_where(&u.skipped.borrow());
                 u.call(move |c| {
                     WhereMsg::Skipped(c.post("live/setup/progress", &json!({"skipped": skipped})))
@@ -498,7 +502,7 @@ impl WhereUi {
             && !self.busy.get()
         {
             self.note.say("bad", why);
-            self.create.set_sensitive(!self.picks.borrow().is_empty());
+            self.create.set_sensitive(self.picked().is_some());
         }
         if visible.as_deref() != Some(PAGE) {
             self.enter();
@@ -529,7 +533,7 @@ impl WhereUi {
         self.pool_btn.set_sensitive(true);
         self.pool_reason.root.set_visible(false);
         self.set_pre(true);
-        self.later.set_sensitive(true);
+        self.later.set_sensitive(!self.busy.get());
         if self.stack.visible_child_name().as_deref() != Some(PAGE) {
             self.note.set("");
             self.enter();
@@ -552,6 +556,8 @@ impl WhereUi {
     pub fn skip_picked(&self) {
         self.set_pre(false);
         self.applying.set(true);
+        self.busy.set(true);
+        self.create.set_sensitive(false);
         self.later.set_sensitive(false);
         let skipped = place::skip_where(&self.skipped.borrow());
         self.call(move |c| {
@@ -647,7 +653,11 @@ impl WhereUi {
 
     fn enter(&self) {
         self.later.set_visible(!self.standalone.get());
-        self.later.set_sensitive(true);
+        self.later.set_sensitive(!self.busy.get());
+        // Nothing of the last visit can be chosen: its disks may be gone.
+        self.rows.borrow_mut().clear();
+        self.create.set_sensitive(false);
+        self.confirm.set("");
         self.back
             .set_visible(self.standalone.get() || self.pre.get());
         self.noback
@@ -909,8 +919,12 @@ impl WhereUi {
     }
 
     fn make_on(&self, partuuid: String) {
-        self.busy.set(true);
+        // One answer at a time: this, or "Later" (K089-01).
+        if self.busy.replace(true) {
+            return;
+        }
         self.create.set_sensitive(false);
+        self.later.set_sensitive(false);
         self.note.wait(&self.texts.t("progress.step.preparing"));
         let mut body = json!({"partuuid": partuuid});
         let pw = if self.locked.get() {
@@ -1194,6 +1208,7 @@ impl WhereUi {
             }
             WhereMsg::Created(r) => {
                 self.busy.set(false);
+                self.later.set_sensitive(true);
                 match r {
                     // The job runs: setup shows its progress; from Settings
                     // the disk row says it is being made.
@@ -1212,7 +1227,9 @@ impl WhereUi {
                 }
             }
             WhereMsg::Skipped(r) => {
+                self.busy.set(false);
                 self.later.set_sensitive(true);
+                self.explain();
                 self.applied(r.is_ok());
                 if let Err(e) = r {
                     self.note.say("bad", &err(&e));

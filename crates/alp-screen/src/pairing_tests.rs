@@ -60,12 +60,14 @@ pub fn run(ctx: &Ctx) {
     ui.locked();
     let pw = json!({"password": "abc", "uses_main_password": false});
     ui.handle(PairMsg::Answered("7".into(), true, Ok(json!({}))));
-    ui.handle(PairMsg::PhonePassword(Ok(pw.clone())));
+    ui.handle(PairMsg::PhonePassword(0, Ok(pw.clone())));
     assert_eq!((page().as_str(), ui.pw_code.label().as_str()), ("lock", ""));
 
     // Shown while signed in, forgotten at the lock.
     open.set(true);
-    ui.handle(PairMsg::PhonePassword(Ok(pw)));
+    ui.handle(PairMsg::PhonePassword(0, Ok(pw.clone())));
+    assert_ne!(page(), "pair-password", "asked for before the lock");
+    ui.handle(PairMsg::PhonePassword(ui.locks.get(), Ok(pw)));
     assert_eq!(page(), "pair-password");
     ui.locked();
     assert_eq!(ui.pw_code.label(), "");

@@ -322,8 +322,12 @@ impl CardRows {
             None => self.ctx.fill(card.line.0, &fill),
         };
         self.row.set_subtitle(&sub);
-        let acts = self.shown.borrow().as_ref().map(|c| c.acts.clone());
-        if acts.as_ref() != Some(&card.acts) {
+        let drawn = self
+            .shown
+            .borrow()
+            .as_ref()
+            .map(|c| (c.acts.clone(), c.driver));
+        if drawn != Some((card.acts.clone(), card.driver)) {
             self.draw_buttons(card);
         }
         *self.shown.borrow_mut() = now;
@@ -354,9 +358,15 @@ impl CardRows {
                 Act::Remove => ("edit-delete-symbolic", "card3.remove", "flat"),
             };
             let b = press(icon, &self.ctx.t(key), &[class]);
-            let (c, act, card) = (self.ctx.clone(), *act, card.clone());
+            let (c, act, me) = (self.ctx.clone(), *act, Rc::downgrade(self));
             b.connect_clicked(move |b| match act {
-                Act::Install => install(&c, b, &card, From::Settings),
+                Act::Install => {
+                    // The card as the row shows it now.
+                    let card = me.upgrade().and_then(|m| m.shown.borrow().clone());
+                    if let Some(card) = card {
+                        install(&c, b, &card, From::Settings);
+                    }
+                }
                 Act::Restart => restart(&c, b),
                 Act::Again => send(&c, b, "live/gpu/retry", json!({})),
                 Act::Remove => {

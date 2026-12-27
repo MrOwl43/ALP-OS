@@ -238,14 +238,21 @@ impl ChainUi {
             let c = ctx.clone();
             choose_back.connect_clicked(move |_| c.back_to("chain"));
             let (u, n) = (ui.clone(), choose_note);
-            start.connect_activated(move |_| {
+            start.connect_activated(move |b| {
                 n.set("");
-                let (u2, n2) = (u.clone(), n.clone());
-                u.ctx
-                    .post("live/chain/create", json!({}), move |r| match r {
-                        Ok(v) => u2.show_seed(&v),
+                // Once is enough.
+                b.set_sensitive(false);
+                let (u2, n2, b2) = (u.clone(), n.clone(), b.clone());
+                let from = u.here();
+                u.ctx.post("live/chain/create", json!({}), move |r| {
+                    b2.set_sensitive(true);
+                    match r {
+                        Ok(v) if u2.here() == from => u2.show_seed(&v),
+                        // The person went on: "Show the code" has the words.
+                        Ok(_) => u2.ctx.refresh(),
                         Err(e) => n2.say("bad", &u2.ctx.err_text(&e)),
-                    });
+                    }
+                });
             });
             let u = ui.clone();
             join.connect_activated(move |_| u.open_join());
@@ -280,14 +287,20 @@ impl ChainUi {
         }));
     }
 
+    /// The page in view.
+    fn here(&self) -> Option<String> {
+        self.ctx.stack.visible_child_name().map(|s| s.to_string())
+    }
+
     fn show_code(self: &Rc<Self>, from: &gtk4::Button) {
         let me = self.clone();
         dialogs::ask_password(&self.ctx, from, "confirm.chain", move |_pw| {
-            let me2 = me.clone();
+            let (me2, from) = (me.clone(), me.here());
             me.ctx.run(
                 |c| c.get("live/chain/code"),
                 move |r| match r {
-                    Ok(v) => me2.show_seed(&v),
+                    Ok(v) if me2.here() == from => me2.show_seed(&v),
+                    Ok(_) => {}
                     Err(e) => me2.ctx.fail(&e),
                 },
             );

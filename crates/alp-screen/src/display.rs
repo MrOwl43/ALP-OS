@@ -52,6 +52,9 @@ pub struct DisplayUi {
     last: RefCell<Option<(DisplayPrefs, LocalPrefs)>>,
     /// A control is being set from the state, not by the person.
     quiet: Cell<bool>,
+    /// What the lock screen is to hide, while alpd was not told all of it.
+    hide_want: RefCell<Option<Vec<String>>>,
+    hide_sent: Cell<bool>,
 }
 
 /// Sets the text and control size of the whole screen: the chosen step,
@@ -176,6 +179,8 @@ impl DisplayUi {
             own,
             last: RefCell::new(None),
             quiet: Cell::new(false),
+            hide_want: RefCell::new(None),
+            hide_sent: Cell::new(false),
         });
         ui.connect();
         ui
@@ -188,23 +193,9 @@ impl DisplayUi {
                 if u.quiet.get() {
                     return;
                 }
-                let cur = u.last.borrow().as_ref().map(|l| l.0.lock_hide.clone());
-                let next = set::lock_hide_after(&cur.unwrap_or_default(), k, r.is_active());
-                let (u2, r2) = (u.clone(), r.clone());
-                u.ctx.post(
-                    "live/prefs",
-                    json!({"lock_hide": next}),
-                    move |res| match res {
-                        Ok(_) => {
-                            u2.ctx.note.set("");
-                            u2.ctx.refresh();
-                        }
-                        Err(e) => {
-                            u2.set_quiet(|| r2.set_active(!r2.is_active()));
-                            u2.ctx.fail(&e);
-                        }
-                    },
-                );
+                let cur = u.hide_now();
+                *u.hide_want.borrow_mut() = Some(set::lock_hide_after(&cur, k, r.is_active()));
+                u.send_hide();
             });
         }
         let u = self.clone();
@@ -265,6 +256,66 @@ impl DisplayUi {
         });
     }
 
+    /// What the lock screen hides, with the changes still on their way.
+    fn hide_now(&self) -> Vec<String> {
+        self.hide_want.borrow().clone().unwrap_or_else(|| {
+            let last = self.last.borrow();
+            last.as_ref()
+                .map(|l| l.0.lock_hide.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    /// alpd has this list now.
+    fn told_hide(&self, list: Vec<String>) {
+        let mut last = self.last.borrow_mut();
+        if let Some(l) = last.as_mut() {
+            l.0.lock_hide = list;
+        }
+    }
+
+    fn draw_hide(&self) {
+        let hide = self.hide_now();
+        self.set_quiet(|| {
+            for (k, r) in &self.lock_rows {
+                r.set_active(!hide.iter().any(|h| h == k));
+            }
+        });
+    }
+
+    /// Sends the whole list, one request at a time; what changed meanwhile
+    /// goes with the next one.
+    fn send_hide(self: &Rc<Self>) {
+        let Some(list) = self.hide_want.borrow().clone() else {
+            return;
+        };
+        if self.hide_sent.replace(true) {
+            return;
+        }
+        let u = self.clone();
+        self.ctx
+            .post("live/prefs", json!({"lock_hide": list}), move |r| {
+                u.hide_sent.set(false);
+                match r {
+                    Ok(_) if u.hide_want.borrow().as_ref() == Some(&list) => {
+                        u.told_hide(list);
+                        u.hide_want.replace(None);
+                        u.ctx.note.set("");
+                        u.ctx.refresh();
+                    }
+                    Ok(_) => {
+                        u.told_hide(list);
+                        u.send_hide();
+                    }
+                    Err(e) => {
+                        u.hide_want.replace(None);
+                        u.draw_hide();
+                        u.ctx.fail(&e);
+                    }
+                }
+            });
+    }
+
     fn set_quiet(&self, f: impl FnOnce()) {
         self.quiet.set(true);
         f();
@@ -283,11 +334,9 @@ impl DisplayUi {
             return;
         }
         *self.last.borrow_mut() = Some((p.clone(), local));
+        self.draw_hide();
         self.set_quiet(|| {
             self.lock_group.set_visible(p.lock_hide_pref);
-            for (k, r) in &self.lock_rows {
-                r.set_active(!p.lock_hide.iter().any(|h| h == k));
-            }
             self.saver.set_active(local.saver);
             self.activity.set_active(local.activity);
             let mins = (p.idle / 60).max(1);

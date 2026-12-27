@@ -43,6 +43,8 @@ struct Session {
     seen_on: Cell<bool>,
 }
 
+/// What the person asked for while an earlier start was not answered.
+type Waiting = RefCell<Option<Zeroizing<String>>>;
 type OnError = Rc<dyn Fn(&ApiError)>;
 
 pub struct TermWin {
@@ -52,6 +54,10 @@ pub struct TermWin {
     body: gtk4::Box,
     overlay: RefCell<Option<gtk4::Overlay>>,
     session: RefCell<Option<Rc<Session>>>,
+    /// alpd did not answer the last start yet: no other one meanwhile, or the
+    /// answer would be taken for the new window's.
+    starting: Cell<bool>,
+    next: Waiting,
     pos: Cell<(i32, i32)>,
     placed: Cell<bool>,
     touched: Cell<bool>,
@@ -91,6 +97,8 @@ impl TermWin {
             body,
             overlay: RefCell::new(None),
             session: RefCell::new(None),
+            starting: Cell::new(false),
+            next: RefCell::new(None),
             pos: Cell::new((0, 0)),
             placed: Cell::new(false),
             touched: Cell::new(false),
@@ -235,6 +243,10 @@ impl TermWin {
             self.show_front();
             return;
         }
+        if self.starting.get() {
+            *self.next.borrow_mut() = Some(pw);
+            return;
+        }
         let Some((term, n, hold)) = self.new_terminal() else {
             self.refused(&ApiError {
                 key: "term.fail".into(),
@@ -254,6 +266,7 @@ impl TermWin {
         }));
         self.show_front();
         let m = self.clone();
+        self.starting.set(true);
         let route = self.kind.start_route();
         // The screen's own hold on `/dev/pts/N` lasts until alpd answered,
         // even when the window closes (or the person presses Close) while
@@ -336,12 +349,24 @@ impl TermWin {
     }
 
     fn answer(self: &Rc<Self>, r: Result<Value, ApiError>) {
+        self.starting.set(false);
+        let next = self.next.borrow_mut().take();
         match r {
             Ok(_) => {
                 let s = self.session.borrow().clone();
                 let Some(s) = s else {
-                    // Closed meanwhile: end what alpd just started.
-                    self.ctx.post(self.kind.stop_route(), json!({}), |_| {});
+                    // Closed meanwhile: end what alpd just started, then open
+                    // the one asked for since.
+                    let m = self.clone();
+                    self.starting.set(next.is_some());
+                    self.ctx.post(self.kind.stop_route(), json!({}), move |_| {
+                        if let Some(pw) = next {
+                            m.starting.set(false);
+                            if m.ctx.open.get() {
+                                m.open(pw);
+                            }
+                        }
+                    });
                     return;
                 };
                 // The shell runs on the pty now (the unit is Type=exec); the
@@ -352,9 +377,15 @@ impl TermWin {
                     f();
                 }
             }
-            Err(e) => {
+            Err(e) if self.is_open() => {
                 self.close_local();
                 self.refused(&e);
+            }
+            // Closed meanwhile, and nothing started.
+            Err(_) => {
+                if let Some(pw) = next.filter(|_| self.ctx.open.get()) {
+                    self.open(pw);
+                }
             }
         }
     }
@@ -393,6 +424,7 @@ impl TermWin {
     /// runs: VTE 0.80.1 crashes in it (SIGSEGV), and the whole screen went
     /// away on Close or a lock (field logs 0.2.93 and 0.2.95).
     fn close_local(&self) {
+        self.next.borrow_mut().take();
         let s = self.session.borrow_mut().take();
         if let Some(s) = s {
             self.body.remove(&s.term);

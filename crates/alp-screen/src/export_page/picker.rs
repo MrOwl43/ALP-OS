@@ -39,6 +39,8 @@ const TYPED: Duration = Duration::from_millis(400);
 #[derive(Clone)]
 pub struct Start {
     pub mode: Mode,
+    /// The look the files are of (Import).
+    pub look: Option<u64>,
     /// The disk's name (Import).
     pub source: Option<String>,
     /// The disk to read from (Import).
@@ -86,6 +88,8 @@ pub struct Picker {
     partial: Cell<bool>,
     filling: Cell<bool>,
     going: Cell<bool>,
+    /// Counts the openings: an answer to an earlier one changes nothing.
+    opening: Cell<u32>,
     rows: gio::ListStore,
     side: gio::ListStore,
     cells: RefCell<HashMap<String, Shown>>,
@@ -499,6 +503,7 @@ impl Picker {
                 ctx: ctx.clone(),
                 page,
                 start: RefCell::new(Start {
+                    look: None,
                     mode: Mode::Finder,
                     source: None,
                     from: None,
@@ -517,6 +522,7 @@ impl Picker {
                 partial: Cell::new(false),
                 filling: Cell::new(false),
                 going: Cell::new(false),
+                opening: Cell::new(0),
                 rows,
                 side,
                 cells: RefCell::default(),
@@ -598,6 +604,7 @@ impl Picker {
         }
         *self.start.borrow_mut() = s;
         self.going.set(false);
+        self.opening.set(self.opening.get().wrapping_add(1));
         self.note.set("");
         self.draw_disks();
         self.changed();
@@ -712,6 +719,7 @@ impl Picker {
         let mut ask = self.filters.borrow().ask(mode);
         ask["offset"] = json!(if from_start { 0 } else { self.next.get() });
         ask["dirs"] = json!(from_start && mode != Mode::Import);
+        ask["look"] = json!(self.start.borrow().look);
         ask["groups"] = self.chosen.borrow().group_asks();
         if from_start && self.rows.n_items() == 0 {
             self.looks.set_visible_child_name("wait");
@@ -1073,7 +1081,8 @@ impl Picker {
         if self.sum_seq.get() != my {
             return;
         }
-        let ask = json!({"picked": self.chosen.borrow().picked()});
+        let ask =
+            json!({"picked": self.chosen.borrow().picked(), "look": self.start.borrow().look});
         let me = self.clone();
         self.ctx
             .post(picker_view::sum_path(self.mode()), ask, move |r| {
@@ -1129,7 +1138,10 @@ impl Picker {
         self.say_go();
         let picked = self.chosen.borrow().picked();
         let (path, ask) = match self.mode() {
-            Mode::Import => ("live/media/import/start", json!({"picked": picked})),
+            Mode::Import => (
+                "live/media/import/start",
+                json!({"picked": picked, "look": self.start.borrow().look}),
+            ),
             Mode::Photo => {
                 let key = self.chosen.borrow().files.first().map(|x| x.key.clone());
                 ("live/home/background", json!({ "photo": key }))
@@ -1139,13 +1151,17 @@ impl Picker {
                 json!({"picked": picked, "media": self.disk()}),
             ),
         };
-        let me = self.clone();
+        let (me, my) = (self.clone(), self.opening.get());
         self.ctx.post(path, ask, move |r| {
-            me.going.set(false);
-            me.say_go();
-            match r {
-                Ok(_) => (me.on_done)(),
-                Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+            if me.opening.get() == my {
+                me.going.set(false);
+                me.say_go();
+                match r {
+                    // The person may be on another page by now.
+                    Ok(_) if me.on_screen() => (me.on_done)(),
+                    Ok(_) => {}
+                    Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+                }
             }
             me.ctx.refresh();
         });

@@ -182,6 +182,7 @@ impl ExportUi {
     fn pick(self: &Rc<Self>, mode: Mode) {
         self.picker.set_disks(self.disk_words());
         self.picker.open(Start {
+            look: None,
             mode,
             source: None,
             from: None,

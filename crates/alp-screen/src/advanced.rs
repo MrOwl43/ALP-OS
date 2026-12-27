@@ -1311,9 +1311,8 @@ impl AdvancedUi {
         // alpd found connected (review S4).
         let state_disks = set::reset_erases(&self.state.borrow());
         let (erases, missing) = match &last {
-            Some(l) if erase && (!l.erases.is_empty() || !l.missing.is_empty()) => {
-                (l.erases.clone(), l.missing.clone())
-            }
+            // What alpd says now, also when that is no disk at all.
+            Some(l) if erase => (l.erases.clone(), l.missing.clone()),
             _ => (state_disks.clone(), vec![]),
         };
         let names = if erases.is_empty() {

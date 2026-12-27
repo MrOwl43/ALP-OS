@@ -413,7 +413,11 @@ impl KeyboardUi {
                         u.left.set(n);
                         u.say_left();
                         u.wait_group.set_visible(true);
-                        u.keep();
+                        // The password is asked for at once. Without one the
+                        // row's own button says yes, and nothing else does.
+                        if u.needs_pw.get() {
+                            u.keep();
+                        }
                     }
                 }
                 Err(e) => {
