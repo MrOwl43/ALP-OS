@@ -194,6 +194,7 @@ mod tests {
             );
         }
         let mut u = ids.clone();
+        u.sort_unstable();
         u.dedup();
         assert_eq!(u.len(), ids.len());
     }

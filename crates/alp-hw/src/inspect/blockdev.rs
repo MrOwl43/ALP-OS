@@ -461,7 +461,12 @@ fn part_type(raw: &str) -> PartType {
     if let Some(hex) = raw.strip_prefix("0x") {
         return u8::from_str_radix(hex, 16).map_or(PartType::Unknown, PartType::Mbr);
     }
-    if raw.len() == 36 && raw.bytes().filter(|b| *b == b'-').count() == 4 {
+    if raw.len() == 36
+        && raw.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+    {
         return PartType::Gpt(raw.to_ascii_uppercase());
     }
     PartType::Unknown

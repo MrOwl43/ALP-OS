@@ -207,7 +207,11 @@ fn only_writer() -> Option<std::fs::File> {
 
 fn main() -> ExitCode {
     alp_core::hide::quiet_panics();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that is not text is an unknown one, not a crash.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     // Before the disks are asked, which can take a while.
     if args.is_empty() {
         eprintln!("usage: alp-installer list | install ... | keep-running ...");

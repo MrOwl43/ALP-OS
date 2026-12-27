@@ -59,10 +59,19 @@ pub fn copies(profile: RaidProfile) -> u64 {
 /// leave some space on odd or mixed sets unused).
 pub fn usable_bytes(profile: RaidProfile, sizes: &[u64]) -> u64 {
     match profile {
-        RaidProfile::Dup => sizes.iter().sum::<u64>() / 2,
-        RaidProfile::Single => sizes.iter().sum(),
+        RaidProfile::Dup => most(total(sizes) / 2),
+        RaidProfile::Single => most(total(sizes)),
         _ => spread(sizes, copies(profile)),
     }
+}
+
+/// In u128: disks that report nonsense never make the sum wrap.
+fn total(sizes: &[u64]) -> u128 {
+    sizes.iter().map(|s| u128::from(*s)).sum()
+}
+
+fn most(bytes: u128) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
 fn spread(sizes: &[u64], copies: u64) -> u64 {
@@ -73,15 +82,15 @@ fn spread(sizes: &[u64], copies: u64) -> u64 {
         if (sorted.len() as u64) < c {
             return 0;
         }
-        let total: u64 = sorted.iter().sum();
+        let all = total(&sorted);
         let largest = *sorted.last().unwrap_or(&0);
-        if largest.saturating_mul(c) <= total {
-            return total / c;
+        if u128::from(largest) * u128::from(c) <= all {
+            return most(all / u128::from(c));
         }
         sorted.pop();
         c -= 1;
     }
-    sorted.iter().sum()
+    most(total(&sorted))
 }
 
 #[cfg(test)]
@@ -89,6 +98,15 @@ mod tests {
     use super::*;
 
     const TB: u64 = 1_000_000_000_000;
+
+    #[test]
+    fn sizes_that_cannot_be_never_wrap() {
+        assert_eq!(usable_bytes(RaidProfile::Raid1, &[u64::MAX - 1, 1]), 1);
+        assert_eq!(
+            usable_bytes(RaidProfile::Single, &[u64::MAX, u64::MAX]),
+            u64::MAX
+        );
+    }
 
     #[test]
     fn one_disk_is_all_room() {

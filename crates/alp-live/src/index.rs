@@ -1489,8 +1489,9 @@ fn finish_wipe(uuid: &str, progress: crate::wipe::Progress) -> Result<crate::wip
 pub fn usage(at: &str) -> Option<(u64, u64)> {
     let s = run("df", &["-B1", "--output=size,avail", at]).ok()?;
     let l = s.lines().last()?.to_string();
-    let mut it = l.split_whitespace().map(|v| v.parse::<u64>().unwrap_or(0));
-    Some((it.next()?, it.next()?))
+    // What is not a number is not known, never a full disk.
+    let mut it = l.split_whitespace().map(|v| v.parse::<u64>().ok());
+    Some((it.next()??, it.next()??))
 }
 
 /// Room that stays free: with less, no new photos are taken. 2 %, at

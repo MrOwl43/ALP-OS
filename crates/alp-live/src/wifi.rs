@@ -28,7 +28,11 @@ pub struct Network {
 
 /// Signal bars from iwd's `rssi-dbms` value (hundredths of a dBm).
 pub fn bars(raw: i32) -> u8 {
-    let dbm = if raw.abs() > 200 { raw / 100 } else { raw };
+    let dbm = if raw.unsigned_abs() > 200 {
+        raw / 100
+    } else {
+        raw
+    };
     match dbm {
         d if d >= -60 => 4,
         d if d >= -67 => 3,

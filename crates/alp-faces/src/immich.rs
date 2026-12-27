@@ -612,8 +612,9 @@ fn locate<'a>(
 
 fn bbox(f: &StoredFace, p: &Photo) -> [i64; 4] {
     let clamp = |v: f32, max: u32| (v.round() as i64).clamp(0, i64::from(max));
-    let x = clamp(f.x, p.width);
-    let y = clamp(f.y, p.height);
+    // At the edge there is still one pixel inside the picture.
+    let x = clamp(f.x, p.width.saturating_sub(1));
+    let y = clamp(f.y, p.height.saturating_sub(1));
     let w = (clamp(f.x + f.w, p.width) - x).max(1);
     let h = (clamp(f.y + f.h, p.height) - y).max(1);
     [x, y, w, h]

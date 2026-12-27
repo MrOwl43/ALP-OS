@@ -174,6 +174,9 @@ pub fn input(img: &RgbImage, side: usize) -> Vec<f32> {
     let sq = square(img, side);
     let plane = side * side;
     let mut out = vec![0f32; 3 * plane];
+    if plane == 0 {
+        return out;
+    }
     for (i, px) in sq.data.as_chunks::<3>().0.iter().enumerate() {
         for c in 0..3 {
             out[c * plane + i] = f32::from(px[c]) / 127.5 - 1.0;

@@ -175,9 +175,14 @@ pub fn relay_ok(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("https://") else {
         return false;
     };
-    let host = rest.split(['/', ':']).next().unwrap_or("");
+    let place = rest.split('/').next().unwrap_or("");
+    let (host, port) = match place.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (place, None),
+    };
     s.len() <= RELAY_MAX
         && !host.is_empty()
+        && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|n| n > 0))
         && !host.starts_with('.')
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".:/_-".contains(&b))

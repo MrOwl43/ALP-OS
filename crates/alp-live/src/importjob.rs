@@ -136,7 +136,7 @@ pub fn stop(wait: Duration) -> bool {
         if t.elapsed() >= wait {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(200).min(wait.saturating_sub(t.elapsed())));
     }
     true
 }

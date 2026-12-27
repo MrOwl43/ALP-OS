@@ -79,5 +79,10 @@ mod tests {
         assert_policy(found, true, false, OsPolicy::BlockedInSetup);
         assert_policy(found, true, true, OsPolicy::AfterWarnings);
         assert_policy(found, false, false, OsPolicy::AfterWarnings);
+        // The order they were found in changes nothing.
+        let found = &[System::Linux, System::Windows];
+        assert_policy(found, true, false, OsPolicy::BlockedInSetup);
+        assert_policy(found, true, true, OsPolicy::AfterWarnings);
+        assert_policy(found, false, false, OsPolicy::AfterWarnings);
     }
 }

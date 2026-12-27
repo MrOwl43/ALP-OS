@@ -185,7 +185,13 @@ pub fn lock_at(path: &Path, wait: std::time::Duration) -> Result<fs::File, Fail>
     let lock = fs::File::create(path)
         .map_err(|e| Fail::new("update.failed", format!("The update could not start: {e}.")))?;
     let start = std::time::Instant::now();
-    while lock.try_lock().is_err() {
+    while let Err(e) = lock.try_lock() {
+        if let fs::TryLockError::Error(e) = e {
+            return Err(Fail::new(
+                "update.failed",
+                format!("The update could not start: {e}."),
+            ));
+        }
         if start.elapsed() >= wait {
             return Err(Fail::new(
                 "update.busy",

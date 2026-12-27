@@ -257,7 +257,11 @@ fn main() -> glib::ExitCode {
     alp_crypto::hide::quiet_panics();
     // `alp-screen --web <kind> [--safe]`: Photos or Terminal in their own
     // window process (webproc.rs).
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that is not text is an unknown one, not a crash.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     if args.first().map(String::as_str) == Some(alp_screen::webview::ARG) {
         let Some(kind) = args
             .get(1)

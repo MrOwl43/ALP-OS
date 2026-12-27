@@ -34,6 +34,7 @@ fn power_off_says_shut_down() {
     for (name, text) in [("en.json", EN), ("power.rs", power), ("pages.rs", pages)] {
         let lower = text.to_lowercase();
         for old in [
+            "\"turn off\"",
             "turn off system",
             "turn the computer off",
             "switching off",

@@ -354,7 +354,8 @@ impl Record {
             (0, 0 | 1) => "one_disk",
             (0, _) => "all_space",
         };
-        (place, self.data_profile != "single" && !self.replacing())
+        let copies = ["dup", "raid1", "raid1c3", "raid10"].contains(&self.data_profile.as_str());
+        (place, copies && !self.replacing())
     }
 
     /// Its disk is unplugged and plugged in again: it opens by itself then.

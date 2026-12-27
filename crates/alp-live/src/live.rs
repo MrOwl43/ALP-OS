@@ -615,13 +615,12 @@ pub fn render(r: &HwReport, checks: &[Check], now: &str, color: bool) -> String 
         };
         let _ = writeln!(
             o,
-            "   {:<16} {:<6} {}{}",
+            "   {:<16} {:<6} {}{}{}",
             n.name,
             kind,
             n.driver,
-            if n.usb {
-                " (USB)"
-            } else if !n.working {
+            if n.usb { " (USB)" } else { "" },
+            if !n.working {
                 " (not working: driver or firmware missing)"
             } else {
                 ""

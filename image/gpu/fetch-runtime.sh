@@ -25,11 +25,16 @@ if ! ok "$cache/$file"; then
     mv "$part" "$cache/$file"
 fi
 python3 -I - "$cache/$file" "$out" <<'PY'
-import sys, zipfile
+import os, shutil, sys, zipfile
 from pathlib import Path
 
 wheel, out = zipfile.ZipFile(sys.argv[1]), Path(sys.argv[2])
 for name in ("capi/libonnxruntime.so.1.27.0", "LICENSE", "ThirdPartyNotices.txt"):
-    (out / Path(name).name).write_bytes(wheel.read("onnxruntime/" + name))
+    # Beside it first, so that a stop never leaves half a library.
+    to = out / Path(name).name
+    part = to.with_name(to.name + ".part")
+    with wheel.open("onnxruntime/" + name) as f, part.open("wb") as t:
+        shutil.copyfileobj(f, t, 1 << 20)
+    os.replace(part, to)
 PY
 echo "ok: ONNX Runtime for graphics cards in $out"

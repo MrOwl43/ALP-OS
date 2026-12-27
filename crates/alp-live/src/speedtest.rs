@@ -81,6 +81,7 @@ pub fn start() -> bool {
             }
             Err(e) => {
                 t.mbps = None;
+                t.at = None;
                 t.error = Some(e);
             }
         }

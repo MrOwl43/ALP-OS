@@ -23,10 +23,18 @@ pub fn pwd_file() -> String {
     format!("{STATE_DIR}/live/admin.pwd")
 }
 
-/// One pwdfile line for `admin`, if `hash` looks like a yescrypt hash.
+/// One pwdfile line for `admin`, if `hash` is a whole yescrypt hash:
+/// `$y$<settings>$<salt>$<hash>`, in the letters such a hash is written in.
 pub fn line(hash: &str) -> Option<String> {
     let h = hash.trim();
-    (h.starts_with("$y$") && !h.contains([':', '\n'])).then(|| format!("admin:{h}\n"))
+    let parts: Vec<&str> = h.strip_prefix("$y$")?.split('$').collect();
+    let whole = parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"./".contains(&b))
+        });
+    whole.then(|| format!("admin:{h}\n"))
 }
 
 pub fn set_password(password: &str) -> Result<(), String> {
@@ -136,19 +144,22 @@ mod tests {
         // Strings that do not start with `$y$`.
         assert_none("not$y$hash");
 
+        // Cut off: never written, or nobody could sign in with it.
+        assert_none("$y$");
+        assert_none("$y$j9T$abc");
+        assert_none("$y$j9T$abc$");
+
         // Long valid hash.
-        let long_hash = format!("$y${}", "a".repeat(1000));
+        let long_hash = format!("$y$j9T$abc${}", "a".repeat(1000));
         let expected_long = format!("admin:{}\n", long_hash);
         assert_some(&long_hash, &expected_long);
 
-        // Hash containing non‑ASCII characters.
-        let non_ascii_hash = "$y$äöüß";
-        let expected_non_ascii = format!("admin:{}\n", non_ascii_hash);
-        assert_some(non_ascii_hash, &expected_non_ascii);
+        // Not the letters of a hash.
+        assert_none("$y$j9T$abc$äöüß");
 
         // Hash with leading/trailing whitespace.
-        let spaced_hash = "   $y$hash   ";
-        let expected_spaced = "admin:$y$hash\n";
+        let spaced_hash = "   $y$j9T$abc$hash   ";
+        let expected_spaced = "admin:$y$j9T$abc$hash\n";
         assert_some(spaced_hash, expected_spaced);
 
         // Test `pwd_file` against the expected constant path.

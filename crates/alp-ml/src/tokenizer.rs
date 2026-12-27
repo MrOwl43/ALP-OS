@@ -395,7 +395,9 @@ impl Tokenizer {
             text.truncate(cut);
         }
         let mut ids = self.ids(&text);
-        let room = shape.length - usize::from(shape.eos.is_some());
+        let room = shape
+            .length
+            .saturating_sub(usize::from(shape.eos.is_some()));
         ids.truncate(room);
         ids.extend(shape.eos);
         ids.resize(shape.length, shape.pad);

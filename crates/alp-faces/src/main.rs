@@ -100,7 +100,9 @@ const USAGE: &str =
 
 fn main() -> ExitCode {
     alp_live::hide::quiet_panics();
-    let mut argv = std::env::args().skip(1);
+    let mut argv = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned());
     let cmd = argv.next().unwrap_or_default();
     let args = match parse(&cmd, argv) {
         Ok(a) => a,

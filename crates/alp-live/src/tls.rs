@@ -161,10 +161,10 @@ fn x509(pem: &str, args: &[&str]) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    child.stdin.take()?.write_all(pem.as_bytes()).ok()?;
+    let given = child.stdin.take().map(|mut i| i.write_all(pem.as_bytes()));
+    // Waited for either way: a program nobody waits for is never gone.
     let out = child.wait_with_output().ok()?;
-    out.status
-        .success()
+    (out.status.success() && matches!(given, Some(Ok(()))))
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -266,7 +266,9 @@ pub fn ensure(addresses: &[String]) -> Result<(), NotServed> {
         .args(&addresses)
         .output();
     let changed = match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).contains("changed"),
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .any(|l| l.trim() == "changed"),
         Ok(o) => {
             let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
             eprintln!("alpd: tls: certificate not made: {e}");

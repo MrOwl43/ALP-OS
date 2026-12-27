@@ -67,6 +67,10 @@ pub fn shown(folder: &Path) -> Option<PathBuf> {
     }
     let (device, year, month) = (c.next()??, c.next()??, c.next()??);
     let month = month.strip_prefix(year)?.strip_prefix('-')?;
+    if year.len() != 4 || month.len() != 2 {
+        return None;
+    }
+    Day::new(year.parse().ok()?, month.parse().ok()?, 1)?;
     Some([IMPORTED, device, year, month].iter().collect())
 }
 
@@ -484,7 +488,12 @@ pub fn camera_name(make: Option<&str>, model: Option<&str>) -> Option<String> {
 /// collapsed, no leading or trailing dots or spaces, no `.` or `..`, at
 /// most [`NAME_MAX_CHARS`] characters. Empty after cleaning: `fallback`.
 pub fn clean_name(text: &str, fallback: &str) -> String {
-    let mut short: String = clean(text).chars().take(NAME_MAX_CHARS).collect();
+    // Dots in front go before the cut: 64 of them would leave no name.
+    let mut short: String = clean(text)
+        .trim_start_matches(['.', ' '])
+        .chars()
+        .take(NAME_MAX_CHARS)
+        .collect();
     // 64 letters can be 256 bytes, one more than a disk takes.
     short.truncate(short.floor_char_boundary(FILE_MAX_BYTES));
     not_empty(&short, fallback)

@@ -20,7 +20,7 @@ pub fn rtl_known(text: &str) -> bool {
 #[must_use]
 pub fn wrap(text: &str) -> String {
     let t = text.trim();
-    let words = t.split_whitespace().count();
+    let words = t.split_whitespace().take(MAX_WORDS + 1).count();
     if words == 0 || words > MAX_WORDS {
         return text.to_string();
     }
@@ -32,10 +32,11 @@ pub fn wrap(text: &str) -> String {
     }
     if t.is_ascii() {
         let low = t.to_ascii_lowercase();
-        if low.starts_with("a photo")
-            || low.starts_with("photo of")
-            || low.starts_with("picture of")
-        {
+        let begins = |with: &str| {
+            low.strip_prefix(with)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        };
+        if begins("a photo") || begins("photo of") || begins("picture of") {
             return text.to_string();
         }
         return format!("a photo of {t}");
@@ -50,6 +51,8 @@ mod tests {
     #[test]
     fn short_searches_become_captions() {
         assert_eq!(wrap("dog"), "a photo of dog");
+        assert_eq!(wrap("a photographer"), "a photo of a photographer");
+        assert_eq!(wrap("a photo"), "a photo");
         assert_eq!(wrap(" red car "), "a photo of red car");
         assert_eq!(wrap("הרים"), "תמונה של הרים");
         assert_eq!(wrap("הכלב שלי בחוף"), "תמונה של הכלב שלי בחוף");

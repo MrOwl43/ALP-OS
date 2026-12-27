@@ -649,7 +649,10 @@ pub fn scan(
             };
             let name = e.file_name();
             let text = name.to_string_lossy();
-            let Ok(t) = e.file_type() else { continue };
+            let Ok(t) = e.file_type() else {
+                found.unread += 1;
+                continue;
+            };
             if system_name(&text) || !(t.is_dir() || t.is_file()) {
                 continue;
             }

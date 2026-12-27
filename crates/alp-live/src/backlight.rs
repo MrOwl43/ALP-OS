@@ -74,7 +74,7 @@ fn get_in(root: &Path, drm: &Path) -> Option<u8> {
         return None;
     }
     let c = control_in(root)?;
-    let max = number(&c.join("max_brightness"))?;
+    let max = number(&c.join("max_brightness")).filter(|m| *m > 0)?;
     let now = number(&c.join("brightness"))?.min(max);
     u8::try_from((now * 100 + max / 2) / max).ok()
 }
@@ -86,7 +86,10 @@ fn set_in(root: &Path, drm: &Path, percent: u8) -> Result<(), String> {
     let c = control_in(root).ok_or("no brightness control")?;
     let max = number(&c.join("max_brightness")).ok_or("no highest value")?;
     let p = u64::from(percent.clamp(LOWEST, 100));
-    let raw = ((max * p + 50) / 100).clamp(1, max);
+    // Rounded, but never under the lowest that is still seen.
+    let raw = ((max * p + 50) / 100)
+        .max((max * u64::from(LOWEST)).div_ceil(100))
+        .clamp(1, max.max(1));
     fs::write(c.join("brightness"), raw.to_string()).map_err(|e| e.to_string())
 }
 
@@ -171,6 +174,11 @@ mod tests {
             .control("acpi_video0", "firmware", 4, 4);
         f.set(10).unwrap();
         assert_eq!(f.raw("acpi_video0"), "1");
+        let f = Fake::new("steps14");
+        f.screen("card0-LVDS-1", "connected")
+            .control("acpi_video0", "firmware", 14, 14);
+        f.set(10).unwrap();
+        assert_eq!(f.raw("acpi_video0"), "2");
     }
 
     #[test]

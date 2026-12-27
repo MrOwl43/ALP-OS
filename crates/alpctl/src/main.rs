@@ -6,7 +6,11 @@ use alp_live::{archive, immich, index, live};
 
 fn main() {
     alp_live::hide::quiet_panics();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that is not text is an unknown one, not a crash.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let code = match args.as_slice() {
         ["live", "report"] => live::report(),

@@ -206,7 +206,7 @@ impl Schedule {
         match &self.every {
             Every::Day => json!({"every": "day", "time": time}),
             Every::Week(w) => {
-                json!({"every": "week", "time": time, "weekday": WEEKDAYS[usize::from(*w)]})
+                json!({"every": "week", "time": time, "weekday": WEEKDAYS[usize::from(*w) % WEEKDAYS.len()]})
             }
             Every::Month(d) => json!({"every": "month", "time": time, "day": d}),
             Every::Once { year, month, day } => json!({"every": "once", "time": time,
@@ -221,7 +221,7 @@ impl Schedule {
         let day = match &self.every {
             Every::Day => "*-*-*".to_string(),
             Every::Week(w) => {
-                let name = WEEKDAYS[usize::from(*w)];
+                let name = WEEKDAYS[usize::from(*w) % WEEKDAYS.len()];
                 let mut c = name.chars();
                 let cap: String = c
                     .next()

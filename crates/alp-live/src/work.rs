@@ -407,7 +407,11 @@ impl Work {
     /// How far it is. Leave it out when it is not known: a wrong bar is
     /// worse than none.
     pub fn percent(&self, percent: u64) {
-        self.set(|r| r.line.percent = Some(percent.min(100) as u8));
+        self.set(|r| {
+            r.line.percent = Some(percent.min(100) as u8);
+            // The time left came from an amount, which is not told any more.
+            r.line.seconds_left = None;
+        });
     }
 
     /// The same from an amount (bytes, files); also gives the time left.
@@ -480,6 +484,9 @@ impl Report {
 
     fn amount(&mut self, done: u64, all: u64, now: Instant) {
         self.line.percent = percent_of(done, all).map(|p| p as u8);
+        if all == 0 {
+            self.line.seconds_left = None;
+        }
         if self.line.state != State::Running
             || self
                 .sampled

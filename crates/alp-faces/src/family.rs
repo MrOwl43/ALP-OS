@@ -467,7 +467,7 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
     by_time.sort_unstable();
     for (n, &(t, i)) in by_time.iter().enumerate() {
         for &(t2, j) in by_time[n + 1..].iter().take(s.burst_neighbours) {
-            if t2 - t > s.burst_seconds {
+            if t2.saturating_sub(t) > s.burst_seconds {
                 break;
             }
             if faces[i].photo != faces[j].photo
@@ -945,8 +945,9 @@ mod tests {
         // Every face is in exactly one place.
         let mut all: Vec<FaceId> = g.iter().chain(&out.unassigned).copied().collect();
         all.sort_unstable();
-        all.dedup();
-        assert_eq!(all.len(), faces.len());
+        let mut each: Vec<FaceId> = faces.iter().map(|f| f.id).collect();
+        each.sort_unstable();
+        assert_eq!(all, each);
     }
 
     #[test]

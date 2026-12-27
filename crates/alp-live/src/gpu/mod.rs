@@ -88,7 +88,10 @@ impl Kept {
     /// loaded and the card is offered again.
     #[must_use]
     pub fn parse(text: &str) -> Self {
-        let v: Value = serde_json::from_str(text).unwrap_or_default();
+        let v: Value = serde_json::from_str(text).unwrap_or_else(|e| {
+            eprintln!("alp-gpu: what was kept about the card cannot be read: {e}");
+            Value::Null
+        });
         let c = &v["check"];
         Self {
             installed: word(&v["installed"]),

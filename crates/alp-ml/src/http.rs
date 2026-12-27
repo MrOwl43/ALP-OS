@@ -132,6 +132,14 @@ pub fn read_request(r: &mut impl BufRead, limits: Limits) -> Result<Option<Reque
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
     };
+    if headers
+        .iter()
+        .filter(|(k, _)| k == "transfer-encoding")
+        .count()
+        > 1
+    {
+        return Err(HttpError::Bad("more than one transfer encoding".into()));
+    }
     let chunked = match get("transfer-encoding") {
         None => false,
         Some(v) if v.eq_ignore_ascii_case("chunked") => true,
@@ -192,12 +200,15 @@ pub fn read_request(r: &mut impl BufRead, limits: Limits) -> Result<Option<Reque
         }
         read_exact(r, n, &mut body)?;
     }
-    let connection = get("connection").map(str::to_ascii_lowercase);
-    let keep_alive = match connection.as_deref() {
-        Some(c) if c.split(',').any(|t| t.trim() == "close") => false,
-        Some(c) if c.split(',').any(|t| t.trim() == "keep-alive") => true,
-        _ => version == "HTTP/1.1",
+    // The header may be there more than once; "close" goes first.
+    let says = |word: &str| {
+        headers
+            .iter()
+            .filter(|(k, _)| k == "connection")
+            .flat_map(|(_, v)| v.split(','))
+            .any(|t| t.trim().eq_ignore_ascii_case(word))
     };
+    let keep_alive = !says("close") && (says("keep-alive") || version == "HTTP/1.1");
     Ok(Some(Request {
         method: method.to_string(),
         path: path.to_string(),

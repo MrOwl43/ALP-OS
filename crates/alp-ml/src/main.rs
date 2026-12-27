@@ -57,7 +57,9 @@ struct Args {
 }
 
 fn parse() -> Result<Args, String> {
-    let mut it = std::env::args().skip(1);
+    let mut it = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned());
     let command = it.next().ok_or(
         "no command (serve, check, card-check, tokens, embed-text, embed-image, immich-config)",
     )?;
@@ -89,7 +91,10 @@ fn parse() -> Result<Args, String> {
             "--idle-minutes" => {
                 a.idle_minutes = val("--idle-minutes")?
                     .parse()
-                    .map_err(|_| "bad --idle-minutes")?;
+                    .ok()
+                    // A year at most: it is counted in seconds later.
+                    .filter(|m| *m <= 366 * 24 * 60)
+                    .ok_or("bad --idle-minutes")?;
             }
             "--rating" => {
                 let r: u8 = val("--rating")?.parse().map_err(|_| "bad --rating")?;

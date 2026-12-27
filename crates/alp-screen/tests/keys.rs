@@ -30,6 +30,20 @@ fn literal_keys(src: &str) -> Vec<String> {
     out
 }
 
+/// Every file below `dir`, the pages' own folders too.
+fn sources(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut all = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            all.extend(sources(&p));
+        } else {
+            all.push(p);
+        }
+    }
+    all
+}
+
 #[test]
 fn every_key_used_by_the_screen_exists_in_the_english_texts() {
     let en: serde_json::Value = serde_json::from_str(include_str!("../../../ui/live/i18n/en.json"))
@@ -37,8 +51,7 @@ fn every_key_used_by_the_screen_exists_in_the_english_texts() {
     let have: BTreeSet<&str> = en.as_object().unwrap().keys().map(String::as_str).collect();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut missing = BTreeSet::new();
-    for e in std::fs::read_dir(dir).unwrap() {
-        let p = e.unwrap().path();
+    for p in sources(&dir) {
         if p.extension().is_some_and(|x| x == "rs") {
             let src = std::fs::read_to_string(&p).unwrap();
             // Tests inside a file may use made-up keys on purpose.
@@ -98,8 +111,7 @@ fn key_shaped_literals_exist() {
     let families: BTreeSet<&str> = keys.iter().filter_map(|k| k.split('.').next()).collect();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut missing = BTreeSet::new();
-    for e in std::fs::read_dir(dir).unwrap() {
-        let p = e.unwrap().path();
+    for p in sources(&dir) {
         if !p.extension().is_some_and(|x| x == "rs") {
             continue;
         }

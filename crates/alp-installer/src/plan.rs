@@ -114,10 +114,9 @@ pub struct Choice {
     pub reopen_disks: Vec<String>,
     /// `InstallTo` only: install the system disk alone and leave the
     /// archive disks to be chosen at the first start, after the password
-    /// (ADR 0032; seed `archive = "choose"`). Explicit here; the CLI sets it
-    /// for an install with no `--data` and no `--reopen` (the old "system
-    /// and photos on one disk, chosen now" install is no longer offered
-    /// there). The system disk still gets its `alp-data`
+    /// (ADR 0032; seed `archive = "choose"`). The CLI never sets it: every
+    /// answer is given before installing (ADR 0034), and with no `--data`
+    /// the photos stay on the system disk. The system disk still gets its `alp-data`
     /// partition when it is big enough for both, so "this disk" can be
     /// chosen then without repartitioning the running disk.
     pub archive_later: bool,
