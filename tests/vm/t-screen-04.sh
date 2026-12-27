@@ -267,7 +267,7 @@ args="-drive if=none,id=m1,format=raw,file=$work/enc-1.raw -device virtio-blk-pc
 args+=" -drive if=none,id=m2,format=raw,file=$work/enc-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
 args+=" -rtc base=2020-01-01"
 ALP_OVERLAY="$work/stick-enc.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
-    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/a2.log" \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_RESTART_WAIT=180 ALP_SERIAL_COPY="$work/a2.log" \
     "$here/run-vm.sh" "$image" 900 >"$work/a2.out" 2>&1 || status=$?
 out=$(tr -d '\r' <"$work/a2.log" 2>/dev/null | grep -E '^S4-' || true)
 echo "$out"
@@ -293,11 +293,8 @@ expect "A2: the typed password made the restart slot" '^S4-SLOT30 yes' "$out"
 expect "A2: the planned restart is accepted" '^S4-RESTART 202$' "$out"
 expect "A2: the one-time ticket is written before the restart" '^S4-TICKET-SEEN yes' "$out"
 refuse "A2: the restart page never says the password is needed" '^S4-POWER-MSG .*Type your' "$out"
-# The restart stops the probe too, so the runner may see the probe end
-# (status 0) while the shutdown runs: the shutdown having begun after the
-# restart was asked counts as the restart (as in part C).
-if { (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/a2.log"; } ||
-    sed -n '/^S4-RESTART/,$p' "$work/a2.log" | grep -q 'Stopped target .*Graphical Interface'; then
+# The runner waits for the restart itself (ALP_RESTART_WAIT).
+if (( status == 3 )); then
     echo "ok:   A2: the computer restarted"
 else
     tail -n 40 "$work/a2.out"; echo "FAIL: A2: no restart after power/off (runner status $status)" >&2; fail=1
@@ -476,7 +473,7 @@ args+=" -drive if=none,id=m2,format=raw,file=$work/enc-2.raw -device virtio-blk-
 truncate -s 2G "$work/other.raw"
 args+=" -drive if=none,id=m3,format=raw,file=$work/other.raw -device virtio-blk-pci,drive=m3,serial=ALPOTHER09"
 ALP_OVERLAY="$work/stick-enc.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
-    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/c.log" \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_RESTART_WAIT=180 ALP_SERIAL_COPY="$work/c.log" \
     "$here/run-vm.sh" "$image" 1200 >"$work/c.out" 2>&1 || status=$?
 out=$(tr -d '\r' <"$work/c.log" 2>/dev/null | grep -E '^S4-' || true)
 echo "$out"
@@ -521,11 +518,7 @@ else
     echo "FAIL: C: the third disk's partition table, PARTUUID and file are unchanged (before '$before', after '$after')" >&2; fail=1
 fi
 expect "C: the pool record is gone" '^S4-RECORD gone' "$out"
-# The reset's restart stops the probe too, so the runner may see the probe end
-# (status 0) while the shutdown runs: the shutdown having begun after the
-# checks counts as the restart.
-if { (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/c.log"; } ||
-    sed -n '/^S4-C-END/,$p' "$work/c.log" | grep -q 'Stopped target .*Graphical Interface'; then
+if (( status == 3 )); then
     echo "ok:   C: the computer restarted by itself after Start over"
 else
     tail -n 40 "$work/c.out"; echo "FAIL: C: no restart after Start over (runner status $status)" >&2; fail=1
@@ -631,7 +624,7 @@ status=0
 args="-drive if=none,id=m1,format=raw,file=$work/plain-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
 args+=" -drive if=none,id=m2,format=raw,file=$work/plain-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
 ALP_OVERLAY="$work/stick-plain.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
-    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/d.log" \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_RESTART_WAIT=180 ALP_SERIAL_COPY="$work/d.log" \
     "$here/run-vm.sh" "$image" 1200 >"$work/d.out" 2>&1 || status=$?
 out=$(tr -d '\r' <"$work/d.log" 2>/dev/null | grep -E '^S4-' || true)
 echo "$out"
@@ -652,8 +645,7 @@ else
     echo "FAIL: D: both disks keep their partition table, PARTUUID, file system and label (before '$before', after '$after')" >&2; fail=1
 fi
 expect "D: the kept pool still mounts and the file is intact" '^S4-KEEP-MARK intact' "$out"
-if { (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/d.log"; } ||
-    sed -n '/^S4-D-END/,$p' "$work/d.log" | grep -q 'Stopped target .*Graphical Interface'; then
+if (( status == 3 )); then
     echo "ok:   D: the computer restarted by itself after Start over"
 else
     tail -n 40 "$work/d.out"; echo "FAIL: D: no restart after Start over (runner status $status)" >&2; fail=1
@@ -732,7 +724,7 @@ status=0
 args="-drive if=none,id=m1,format=raw,file=$work/keep-1.raw -device virtio-blk-pci,drive=m1,serial=ALPDATA07"
 args+=" -drive if=none,id=m2,format=raw,file=$work/keep-2.raw -device virtio-blk-pci,drive=m2,serial=ALPDATA08"
 ALP_OVERLAY="$work/stick-keep.qcow2" ALP_DISK_SERIAL=ALPSTICK04 ALP_RAM=${ALP_RAM:-4G} ALP_QEMU_ARGS="$args" ALP_PROBE_DELAY=10 \
-    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_SERIAL_COPY="$work/e.log" \
+    ALP_PROBE="-/bin/bash -c \"echo $(base64 -w0 <<<"$guest") | base64 -d | bash\"" ALP_RESTART_WAIT=180 ALP_SERIAL_COPY="$work/e.log" \
     "$here/run-vm.sh" "$image" 1500 >"$work/e.out" 2>&1 || status=$?
 out=$(tr -d '\r' <"$work/e.log" 2>/dev/null | grep -E '^S4-' || true)
 echo "$out"
@@ -766,8 +758,7 @@ if [[ $(grep -c '^S4-E-OPENS yes$' <<<"$out") == 2 ]]; then
 else
     echo "FAIL: E: both kept members still open with the recovery slot" >&2; fail=1
 fi
-if { (( status != 0 )) && grep -q 'reboot: Restarting system' "$work/e.log"; } ||
-    sed -n '/^S4-E-END/,$p' "$work/e.log" | grep -q 'Stopped target .*Graphical Interface'; then
+if (( status == 3 )); then
     echo "ok:   E: the computer restarted by itself after Start over"
 else
     tail -n 40 "$work/e.out"; echo "FAIL: E: no restart after Start over (runner status $status)" >&2; fail=1

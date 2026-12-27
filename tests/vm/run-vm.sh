@@ -38,6 +38,10 @@
 #                              free memory for the guest (after an image build)
 #        ALP_SETTLE_SKIP=1     do not wait
 #        ALP_SERIAL_COPY=<file> copy the whole serial console there at the end
+#        ALP_RESTART_WAIT=<s>  the probe asks for a restart: once it is done, wait up
+#                              to <s> for the VM to end by itself (exit status 3).
+#                              Not read from the console: loglevel=1 (ADR 0075)
+#                              hides the kernel's "Restarting system"
 #        ALP_FAIL_GRACE=<s>    with ALP_EXPECT_FAIL: seconds to keep watching after
 #                              the expected message before passing (default 30)
 # Prints one "TIMING:" line at the end: settle wait, boot time, peak host
@@ -244,6 +248,17 @@ console_tail() {
     echo "Last console lines:" >&2
     grep -av -e 'unit=alp-live-bootlog' -e 'alp-live-bootlog.service' "$serial_log" | tail -n 40 >&2 || true
 }
+# The VM ended by itself after the probe began (ALP_RESTART_WAIT).
+# shortcut: a power-off looks the same; read QEMU's QMP events if that matters.
+restarted() {
+    if grep -qF 'Kernel panic' "$serial_log"; then
+        echo "FAIL: the VM ended in a kernel panic." >&2
+        console_tail
+        exit 1
+    fi
+    echo "The VM restarted by itself."
+    exit 3
+}
 seen() { grep -qE "$1" "$serial_log" 2>/dev/null; }
 
 deadline=$((SECONDS + timeout_s))
@@ -268,6 +283,15 @@ while (( SECONDS < deadline )); do
             echo "Reached alp-healthy.target; probe output:"
             sed -n '/ALP-PROBE-BEGIN/,/ALP-PROBE-END/p' "$serial_log" | tr -d '\r'
             timing $((SECONDS - boot_start))
+            # The probe can end before the restart it asked for is done.
+            for ((i = 0; i < ${ALP_RESTART_WAIT:-0}; i++)); do
+                kill -0 "$qemu_pid" 2>/dev/null || restarted
+                sleep 1
+            done
+            if [[ -n ${ALP_RESTART_WAIT:-} ]]; then
+                echo "The VM still runs ${ALP_RESTART_WAIT}s after the probe."
+                console_tail
+            fi
             exit 0
         fi
     fi
@@ -288,6 +312,7 @@ while (( SECONDS < deadline )); do
             echo "PASS: expected failure seen; the VM stopped without reaching alp-healthy.target"
             exit 0
         fi
+        [[ -z ${ALP_RESTART_WAIT:-} ]] || ! seen 'ALP-PROBE-BEGIN' || restarted
         echo "FAIL: QEMU exited before alp-healthy.target." >&2
         console_tail
         exit 1
