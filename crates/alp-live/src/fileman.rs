@@ -669,23 +669,7 @@ impl Opened {
             return false;
         }
         let list = list_with(&parts);
-        let mut lost = false;
-        let (stay, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.disks)
-            .into_iter()
-            .partition(|d| fixed(&d.id) || list.iter().any(|p| p.id == d.id));
-        self.disks = stay;
-        self.failed.retain(|id| list.iter().any(|p| p.id == *id));
-        let mut changed = !gone.is_empty();
-        for d in gone {
-            unmount(&d.at, 0);
-            if d.change {
-                lost = true;
-                // Its disk is gone when nothing else of it is still open.
-                if !self.disks.iter().any(|o| o.change && o.disk == d.disk) {
-                    self.holds.retain(|(k, _)| *k != d.disk);
-                }
-            }
-        }
+        let (lost, mut changed) = self.let_go_of_pulled(&list);
         for p in &list {
             if p.refused.is_some()
                 || fixed(&p.id)
@@ -706,6 +690,37 @@ impl Opened {
             eprintln!("alp-live: file manager: {e}");
         }
         lost
+    }
+
+    /// The program has ended: is one of the disks that were changed gone?
+    /// Asked before [`Self::close`], which could only say that the disk did
+    /// not take everything.
+    pub fn pulled_at_the_end(&mut self) -> bool {
+        let parts = archive::partitions();
+        !parts.is_empty() && self.let_go_of_pulled(&list_with(&parts)).0
+    }
+
+    /// What is not in `list` any more goes. Whether one that was changed was
+    /// among it, and whether anything was.
+    fn let_go_of_pulled(&mut self, list: &[Place]) -> (bool, bool) {
+        let mut lost = false;
+        let (stay, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.disks)
+            .into_iter()
+            .partition(|d| fixed(&d.id) || list.iter().any(|p| p.id == d.id));
+        self.disks = stay;
+        self.failed.retain(|id| list.iter().any(|p| p.id == *id));
+        let any = !gone.is_empty();
+        for d in gone {
+            unmount(&d.at, 0);
+            if d.change {
+                lost = true;
+                // Its disk is gone when nothing else of it is still open.
+                if !self.disks.iter().any(|o| o.change && o.disk == d.disk) {
+                    self.holds.retain(|(k, _)| *k != d.disk);
+                }
+            }
+        }
+        (lost, any)
     }
 
     /// Its program has ended: everything is written out and let go. False:

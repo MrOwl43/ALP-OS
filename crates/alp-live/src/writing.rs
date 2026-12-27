@@ -114,15 +114,17 @@ impl Hold {
         if !crate::disks::may_write(disk) {
             return Err("the disk ALP-OS runs from is never written".into());
         }
+        fs::create_dir_all(DIR).map_err(|e| format!("{DIR}: {e}"))?;
+        let all = archive::partitions();
+        // Asked under the guard: two that begin at once would both be let in,
+        // and the second would lock what the first one writes to.
+        let _guard = archive::disk_guard();
         if crate::format::formatting(disk) {
             return Err("the disk is being formatted".into());
         }
         if !allowed_on(disk, &archive::disk_key(disk)).is_empty() {
             return Err("the disk is written already".into());
         }
-        fs::create_dir_all(DIR).map_err(|e| format!("{DIR}: {e}"))?;
-        let all = archive::partitions();
-        let _guard = archive::disk_guard();
         let (was, open) = plan(disk, written, &all, &read_only);
         // From here on the drop puts everything back.
         let hold = Self {

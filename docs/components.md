@@ -24,6 +24,7 @@ Licenses are taken from each package's Debian copyright file or GitHub's license
 | toml (crate) | =1.1.8 | `Cargo.toml` workspace + `Cargo.lock` | MIT OR Apache-2.0 | test-only: error catalog check |
 | python3-yaml | 6.0.3-1build1 | `tests/ci/build-tools.lock` | MIT (Debian copyright) | API contract check |
 | iwd | 3.8-2 | snapshot.debian.org 20261016T023245Z | LGPL-2.1-or-later (Debian copyright) | Wi-Fi on Live (ADR 0008) |
+| iw | 6.9-1 | snapshot | ISC (Debian copyright) | The report after a failed join: channel, signal, security (ADR 0093) |
 | wireless-regdb | 2026.05.30-1~deb13u1 | snapshot | ISC (Debian copyright) | Wi-Fi regulatory channels |
 | firmware-iwlwifi, -realtek, -mediatek, -atheros, -brcm80211 | 20250410-2 | snapshot (non-free-firmware) | redistributable non-free firmware (Debian copyright; not project code) | Wi-Fi and network chips (ADR 0008) |
 | nftables, iproute2, systemd-timesyncd | 1.1.3-1, 6.15.0-1, 257.13-1~deb13u1 | snapshot | GPL-2.0 (nftables, iproute2), LGPL-2.1-or-later (systemd) | firewall, diagnostics, time |

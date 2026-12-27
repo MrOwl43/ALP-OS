@@ -51,7 +51,7 @@ get lost both end as reason 15 (time ran out in the four-message sign-in).
 ## Addition, 2026-12-27
 
 On 0.3.6 the 2.4 GHz network of the report still does not join, and the screen
-says `wifi.no_answer`. The cause is still **not known**; reading iwd 3.10's
+says `wifi.no_answer`. The cause is still **not known**; reading iwd 3.10's (the image has 3.8)
 source showed that this sentence was not always true:
 
 - iwd writes `connect-failed, reason: N` only when the four-message sign-in

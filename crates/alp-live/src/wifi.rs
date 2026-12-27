@@ -66,7 +66,14 @@ fn call(secs: u32, path: &str, interface: &str, method: &str) -> Result<Value, S
     if !o.status.success() {
         return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
     }
-    Ok(serde_json::from_slice::<Value>(&o.stdout).unwrap_or_default()["data"][0].take())
+    Ok(answer_of(&o.stdout))
+}
+
+/// The first value of what `busctl --json=short call` prints; it prints
+/// nothing for an answer without one, as iwd's to a join that worked (pure).
+fn answer_of(printed: &[u8]) -> Value {
+    let v: Value = serde_json::from_slice(printed).unwrap_or_default();
+    v["data"][0].clone()
 }
 
 impl Iwd {
@@ -94,7 +101,6 @@ impl Iwd {
         })
     }
 
-    /// The network of exactly this name and kind of security.
     /// For the log, when `net` is not there: how many networks are, and
     /// whether one differs only in spaces, letter size or security. No names.
     fn missing(&self, dev: &str, net: &Network) -> String {
@@ -118,6 +124,7 @@ impl Iwd {
         format!("the network is not among the {all} in range; near it: {near:?}")
     }
 
+    /// The network of exactly this name and kind of security.
     fn network(&self, dev: &str, ssid: &str, security: &str) -> Option<&str> {
         let station = self.station(dev)?;
         self.0.as_object()?.keys().map(String::as_str).find(|p| {
@@ -459,6 +466,9 @@ fn cursor(out: &str) -> Option<&str> {
 fn connect_once(dev: &str, net: &Network) -> String {
     for look in 1.. {
         let iwd = Iwd::look();
+        if iwd.station(dev).is_none() {
+            return "iwd does not answer".into(); // That says nothing about the network.
+        }
         let Some(path) = iwd.network(dev, &net.ssid, &net.security) else {
             return NOT_THERE.into();
         };
@@ -973,6 +983,14 @@ fn put_network(dir: &Path, name: &str, body: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_answer_without_a_value_is_an_answer() {
+        assert_eq!(answer_of(b""), Value::Null);
+        assert_eq!(answer_of(br#"{"type":"","data":[]}"#), Value::Null);
+        assert_eq!(answer_of(br#"{"type":"s","data":["x"]}"#), "x");
+        assert_eq!(why("iwd does not answer", ""), Why::Unknown);
+    }
 
     #[test]
     fn an_earlier_network_file_is_put_back_whole() {

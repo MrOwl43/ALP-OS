@@ -233,6 +233,10 @@ impl FileManUi {
         self.chosen.borrow_mut().clear();
         self.changing.set(false);
         self.rows.borrow_mut().clear();
+        // No switch may look on while nothing is chosen.
+        while let Some(c) = self.list.first_child() {
+            self.list.remove(&c);
+        }
     }
 
     /// "Open the file manager": with disks chosen for changes the password
@@ -295,7 +299,11 @@ impl FileManUi {
                         me.running.set(true);
                         me.changing.set(changes);
                         me.covered.set(false);
-                        me.ctx.stack.set_visible_child_name(PAGE);
+                        me.ctx.go(PAGE);
+                        // The slide's page holds the password.
+                        if let Some(p) = me.ctx.stack.child_by_name("danger") {
+                            me.ctx.stack.remove(&p);
+                        }
                     }
                     Err(e) => match &from {
                         Some(h) => h.fail_text(&me.why_not(&e)),

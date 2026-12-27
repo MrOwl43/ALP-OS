@@ -215,6 +215,7 @@ fn watch(mut open: Opened, c: &Console) {
     // Without `TURN`: a disk may need minutes to write everything, and the
     // console's lock must not wait for it. `RUNNING` keeps a start away.
     let external = open.changes_external();
+    pulled |= open.pulled_at_the_end();
     let clean = open.close();
     *lock(&ENDED) = match (pulled, clean) {
         // First: that disk is still plugged in, and must stay so.

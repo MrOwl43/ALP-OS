@@ -1738,7 +1738,7 @@
  "fileman.closing": "ALP-OS is still writing to the disk. Do not unplug it or shut down the computer.",
  "fileman.closing.many": "ALP-OS is still writing to the disks. Do not unplug them or shut down the computer.",
  "fileman.ended.written": "Everything is written. You can unplug the disk now.",
- "fileman.ended.written.many": "Everything is written. You can unplug the disks now.",
+ "fileman.ended.written.many": "Everything is written. You can now unplug any external disk you changed.",
  "fileman.ended.pulled": "The disk was pulled out while changes were allowed. Check the files on it.",
  "fileman.ended.pulled.many": "A disk was pulled out while changes were allowed. Check the files on it.",
  "fileman.ended.unwritten": "ALP-OS could not finish writing to the disk. Check the files on it before you unplug it.",

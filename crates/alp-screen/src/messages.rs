@@ -45,7 +45,6 @@ pub struct MessagesUi {
     back: gtk4::Button,
     title: adw::WindowTitle,
     detail: RefCell<Option<Msg>>,
-    /// The line under "Save report".
     /// What the open window shows.
     drawn: RefCell<Option<Content>>,
 }
