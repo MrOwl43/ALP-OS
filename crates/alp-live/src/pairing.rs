@@ -1121,17 +1121,23 @@ pub fn set_strict(on: bool) -> Result<(), Fail> {
         .and_then(|d| d.sync_all())
         .map_err(|e| failed(e.to_string()))?;
     write_map()?;
-    tell_nginx("systemctl").map_err(|_| {
+    // Off lets more in, so a running upload may finish; on must cut off.
+    let verb = if on {
+        "try-restart"
+    } else {
+        "try-reload-or-restart"
+    };
+    tell_nginx("systemctl", verb).map_err(|_| {
         failed("the part that lets phones in could not be told. Restart the computer".into())
     })
 }
 
-/// nginx starts again with the new allowlist, which ends every open
-/// connection; a reload would let them go on (nothing to do when it is not
-/// running).
-fn tell_nginx(systemctl: &str) -> Result<(), Fail> {
+/// nginx takes the new allowlist. `try-restart` ends every open connection;
+/// `try-reload-or-restart` lets them go on. Nothing to do when it is not
+/// running.
+fn tell_nginx(systemctl: &str, verb: &str) -> Result<(), Fail> {
     let told = Command::new(systemctl)
-        .args(["try-restart", "nginx.service"])
+        .args([verb, "nginx.service"])
         .status()
         .is_ok_and(|s| s.success());
     told.then_some(()).ok_or_else(|| {
@@ -1169,7 +1175,7 @@ pub fn revoke(serial: &str, now: &str) -> Result<Result<(), Fail>, Fail> {
         }
         write_map_locked()?;
     }
-    let told = tell_nginx("systemctl");
+    let told = tell_nginx("systemctl", "try-restart");
     reload_tunnel();
     Ok(told)
 }
@@ -1327,8 +1333,11 @@ mod tests {
 
     #[test]
     fn a_reload_that_fails_is_reported() {
-        assert!(tell_nginx("true").is_ok());
-        assert_eq!(tell_nginx("false").unwrap_err().key, "pair.reload");
+        assert!(tell_nginx("true", "try-restart").is_ok());
+        assert_eq!(
+            tell_nginx("false", "try-restart").unwrap_err().key,
+            "pair.reload"
+        );
     }
 
     #[test]
