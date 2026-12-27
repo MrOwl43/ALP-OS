@@ -66,7 +66,7 @@ pub fn start() -> bool {
         t.running = true;
         t.error = None;
     }
-    std::thread::spawn(|| {
+    let begun = std::thread::Builder::new().spawn(|| {
         let r = crate::job::caught(measure)
             .unwrap_or_else(|| Err(Fail::new("speed.failed", "The test did not finish.")));
         let mut t = now();
@@ -85,6 +85,12 @@ pub fn start() -> bool {
             }
         }
     });
+    if let Err(e) = begun {
+        eprintln!("alpd: speed test: {e}");
+        let mut t = now();
+        t.running = false;
+        t.error = Some(failed());
+    }
     true
 }
 
@@ -149,8 +155,20 @@ fn mbps(samples: &[(Duration, u64)]) -> Option<u64> {
     let from = samples.iter().find(|(t, _)| *t >= end / 4)?;
     let seconds = (end - from.0).as_secs_f64();
     let bytes = all.checked_sub(from.1)?;
-    (seconds > 0.2 && bytes > 0)
+    (seconds > 0.1 && bytes > 0)
         .then(|| ((bytes as f64 * 8.0 / seconds / 1e6).round() as u64).max(1))
+}
+
+/// The downloads; they end with it.
+struct Parts(Vec<Child>);
+
+impl Drop for Parts {
+    fn drop(&mut self) {
+        for c in &mut self.0 {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
 }
 
 fn measure() -> Result<u64, Fail> {
@@ -174,54 +192,67 @@ fn measure() -> Result<u64, Fail> {
 
     let bytes = Arc::new(AtomicU64::new(0));
     let part = MOST / PARTS;
-    let mut all: Vec<Child> = Vec::new();
+    let mut all = Parts(Vec::new());
     for i in 0..PARTS {
         let range = format!("{}-{}", i * part, (i + 1) * part - 1);
-        let child = curl(&["--max-time", "20", "--range", &range, "--output", "-"])
+        // Fewer parts would measure less than the line can do.
+        let not_begun = |e: std::io::Error| {
+            eprintln!("alpd: speed test: {e}");
+            failed()
+        };
+        let mut child = curl(&["--max-time", "20", "--range", &range, "--output", "-"])
             .arg(&url)
             .stdout(Stdio::piped())
-            .spawn();
-        let Ok(mut child) = child else { break };
-        if let Some(mut out) = child.stdout.take() {
+            .spawn()
+            .map_err(not_begun)?;
+        let out = child.stdout.take();
+        all.0.push(child);
+        if let Some(out) = out {
             let bytes = Arc::clone(&bytes);
-            std::thread::spawn(move || {
-                let mut b = vec![0u8; 1 << 16];
-                while let Ok(n) = out.read(&mut b)
-                    && n > 0
-                {
-                    bytes.fetch_add(n as u64, Ordering::Relaxed);
-                }
-            });
+            // A server that ignores the range would send the whole file.
+            let mut out = out.take(part);
+            std::thread::Builder::new()
+                .spawn(move || {
+                    let mut b = vec![0u8; 1 << 16];
+                    while let Ok(n) = out.read(&mut b)
+                        && n > 0
+                    {
+                        bytes.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                })
+                .map_err(not_begun)?;
         }
-        all.push(child);
     }
     let start = Instant::now();
     // The clock runs from the first byte: finding the server is no speed.
     let mut first = None;
     let mut samples = Vec::new();
     while start.elapsed() < LONGEST + Duration::from_secs(8) {
-        std::thread::sleep(Duration::from_millis(100));
+        // Often: on a fast line a part is through within a second.
+        std::thread::sleep(Duration::from_millis(25));
+        let ended = all.0.iter_mut().find_map(|c| c.try_wait().ok().flatten());
         let n = bytes.load(Ordering::Relaxed);
         if n > 0 {
             let t = first.get_or_insert_with(Instant::now).elapsed();
             samples.push((t, n));
-            // A server that ignores the range would send the whole file.
             if t >= LONGEST || n >= MOST {
                 break;
             }
         }
         // One part is through: from here on the line is not full.
-        if all
-            .iter_mut()
-            .any(|c| c.try_wait().is_ok_and(|s| s.is_some()))
-        {
-            break;
+        match ended.map(|s| s.code()) {
+            // 23: it had more to say than its part.
+            Some(Some(0 | 23)) => break,
+            Some(Some(6 | 7 | 28 | 35)) if first.is_none() => return Err(offline()),
+            // What the others still bring is not the line's speed.
+            Some(code) => {
+                eprintln!("alpd: speed test: a download ended with {code:?}");
+                return Err(failed());
+            }
+            None => {}
         }
     }
-    for c in &mut all {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
+    drop(all);
     mbps(&samples).ok_or_else(|| if first.is_some() { failed() } else { offline() })
 }
 

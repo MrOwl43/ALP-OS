@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -191,72 +191,94 @@ impl List {
         self.all.with_extension("list.new")
     }
 
-    fn changed(&self) -> HashMap<String, Option<Asset>> {
+    /// The last word about every photo that changed, and how many words
+    /// there are in the file.
+    fn changed(&self) -> io::Result<(HashMap<String, Option<Asset>>, usize)> {
         let mut by = HashMap::new();
-        for l in lines(&self.changes) {
-            if let Some(id) = l.strip_prefix("gone ") {
-                by.insert(id.to_string(), None);
-            } else if let Some(a) = Asset::parse(&l) {
-                by.insert(a.id.clone(), Some(a));
+        let mut words = 0;
+        match fs::File::open(&self.changes) {
+            Ok(f) => lines(f, &mut |l| {
+                if let Some(id) = l.strip_prefix("gone ") {
+                    by.insert(id.to_string(), None);
+                } else if let Some(a) = Asset::parse(l) {
+                    by.insert(a.id.clone(), Some(a));
+                } else {
+                    return;
+                }
+                words += 1;
+            })?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok((by, words))
+    }
+
+    /// The whole list, or what the first reading has so far. That one gets
+    /// its name at the end, maybe between the two looks: so a third.
+    fn open(&self) -> io::Result<Option<fs::File>> {
+        for at in [&self.all, &self.unfinished(), &self.all] {
+            match fs::File::open(at) {
+                Ok(f) => return Ok(Some(f)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
             }
         }
-        by
+        Ok(None)
     }
 
     /// Every photo and video, one after the other. While the first reading
-    /// is under way: those it has so far.
-    pub fn each(&self, say: &mut dyn FnMut(Asset)) {
-        let all = if self.complete() {
-            self.all.clone()
-        } else {
-            self.unfinished()
-        };
-        let mut changed = self.changed();
-        for l in lines(&all) {
-            let id = l.split(' ').next().unwrap_or_default();
-            match changed.remove(id) {
-                Some(Some(a)) => say(a),
-                Some(None) => {}
-                None => {
-                    if let Some(a) = Asset::parse(&l) {
-                        say(a);
+    /// is under way: those it has so far. An error: not all were said.
+    pub fn each(&self, say: &mut dyn FnMut(Asset)) -> io::Result<()> {
+        let all = self.open()?;
+        let (mut changed, _) = self.changed()?;
+        if let Some(all) = all {
+            lines(all, &mut |l| {
+                let id = l.split(' ').next().unwrap_or_default();
+                match changed.remove(id) {
+                    Some(Some(a)) => say(a),
+                    Some(None) => {}
+                    None => {
+                        if let Some(a) = Asset::parse(l) {
+                            say(a);
+                        }
                     }
                 }
-            }
+            })?;
         }
         for a in changed.into_values().flatten() {
             say(a);
         }
+        Ok(())
     }
 
-    pub fn count(&self) -> u64 {
+    pub fn count(&self) -> io::Result<u64> {
         let mut n = 0;
-        self.each(&mut |_| n += 1);
-        n
+        self.each(&mut |_| n += 1)?;
+        Ok(n)
     }
 
     /// The photo service's id of an imported file.
-    pub fn id_of(&self, at: &Path) -> Option<String> {
+    pub fn id_of(&self, at: &Path) -> io::Result<Option<String>> {
         let mut id = None;
         self.each(&mut |a| {
             if a.at.as_deref() == Some(at) {
                 id = Some(a.id);
             }
-        });
-        id
+        })?;
+        Ok(id)
     }
 
     /// The photo service's ids of these imported files.
-    pub fn ids_in(&self, at: &HashSet<PathBuf>) -> Vec<String> {
+    pub fn ids_in(&self, at: &HashSet<PathBuf>) -> io::Result<Vec<String>> {
         let mut ids = Vec::new();
         if !at.is_empty() {
             self.each(&mut |a| {
                 if a.at.as_ref().is_some_and(|p| at.contains(p)) {
                     ids.push(a.id);
                 }
-            });
+            })?;
         }
-        ids
+        Ok(ids)
     }
 
     /// Take photos that were deleted for good out of the list, with all it
@@ -276,16 +298,17 @@ impl List {
     }
 
     /// The same for many files at once.
-    pub fn ids_of(&self, at: &[&Path]) -> HashMap<PathBuf, String> {
+    pub fn ids_of(&self, at: &[&Path]) -> io::Result<HashMap<PathBuf, String>> {
+        let at: HashSet<&Path> = at.iter().copied().collect();
         let mut ids = HashMap::new();
         if !at.is_empty() {
             self.each(&mut |a| {
-                if let Some(p) = a.at.filter(|p| at.contains(&p.as_path())) {
+                if let Some(p) = a.at.filter(|p| at.contains(p.as_path())) {
                     ids.insert(p, a.id);
                 }
-            });
+            })?;
         }
-        ids
+        Ok(ids)
     }
 
     /// Read the whole gallery. `now`: the time before it began. `go_on`:
@@ -382,14 +405,18 @@ impl List {
     /// read: the whole gallery has to be read.
     pub fn read_changes(&self, now: &str, ask: Ask, see: See) -> Result<bool, String> {
         let _one = writes();
-        let since = lines(&self.since).next();
+        let since = fs::read_to_string(&self.since).unwrap_or_default();
+        let since = since.lines().next();
         let (Some(since), true) = (since, self.complete()) else {
             return Ok(false);
         };
-        let before = self.changed();
+        // Every word counts, also a second one about the same photo: the
+        // file is read at every look at the list.
+        let (before, mut n) = self.changed().map_err(|e| e.to_string())?;
         let mut add = String::new();
-        let mut n = before.len();
         let mut cursor = Value::Null;
+        // A service that says the same page again and again ends it.
+        let mut asked: HashSet<String> = HashSet::new();
         loop {
             let mut body = json!({"filter": {"updatedAt": {"gte": since}},
                 "size": PAGE, "withExif": true,
@@ -419,6 +446,9 @@ impl List {
             if cursor.is_null() {
                 break;
             }
+            if !asked.insert(cursor.to_string()) {
+                return Err("the photo service gave the same page again".into());
+            }
         }
         if !add.is_empty() {
             fs::OpenOptions::new()
@@ -445,12 +475,19 @@ impl List {
     }
 }
 
-fn lines(at: &Path) -> impl Iterator<Item = String> {
-    fs::File::open(at)
-        .ok()
-        .map(BufReader::new)
-        .into_iter()
-        .flat_map(|r| r.lines().map_while(Result::ok))
+/// Every line of `f`. One with bytes that are no text (a disk error) is
+/// handed on as such and says nothing; the ones after it still count.
+fn lines(f: fs::File, say: &mut dyn FnMut(&str)) -> io::Result<()> {
+    let mut f = BufReader::new(f);
+    let mut l = Vec::new();
+    loop {
+        l.clear();
+        if f.read_until(b'\n', &mut l)? == 0 {
+            return Ok(());
+        }
+        let l = l.strip_suffix(b"\n").unwrap_or(&l);
+        say(&String::from_utf8_lossy(l));
+    }
 }
 
 #[cfg(test)]
@@ -512,13 +549,14 @@ mod tests {
             )
             .unwrap();
             let mut ids = Vec::new();
-            l.each(&mut |a| ids.push(a.id));
+            l.each(&mut |a| ids.push(a.id)).unwrap();
             ids.sort();
             let n = ids.len();
             ids.dedup();
             assert_eq!((n, ids.len()), (2600, 2600));
             assert_eq!(
                 l.id_of(Path::new("Cameras/Canon EOS/2026/2026-12/IMG 3.jpg"))
+                    .unwrap()
                     .as_deref(),
                 s.0[3]["id"].as_str()
             );
@@ -547,23 +585,23 @@ mod tests {
                 Ok(true)
             );
             let mut names = Vec::new();
-            l.each(&mut |a| names.push(a.name));
+            l.each(&mut |a| names.push(a.name)).unwrap();
             names.sort();
             assert_eq!(names, ["IMG 3.jpg", "IMG 4.jpg", "IMG 9.jpg", "beach.jpg"]);
         }
-        assert_eq!(l.count(), 4);
+        assert_eq!(l.count().unwrap(), 4);
         // The service does not answer: the list stays as it is.
         assert!(
             l.read_changes("t3", &mut |_| Err("starting".into()), &mut |_, _| {})
                 .is_err()
         );
-        assert_eq!(l.count(), 4);
+        assert_eq!(l.count().unwrap(), 4);
         // Stopped in the middle: the old list stays too.
         assert!(
             l.read_all("t4", &mut |q| Ok(s.ask(&q)), &mut |_, _| {}, &mut |_| false)
                 .is_err()
         );
-        assert_eq!(l.count(), 4);
+        assert_eq!(l.count().unwrap(), 4);
         let _ = fs::remove_dir_all(&d);
     }
 

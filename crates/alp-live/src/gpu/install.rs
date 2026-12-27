@@ -409,12 +409,16 @@ fn icd(lib: &Path, unpacked: &Path) -> String {
 /// [`check_files`].
 fn place_driver(unpacked: &Path, p: &Places) -> Result<String, Fail> {
     let new = p.dir.join("nvidia.new");
-    let _ = fs::remove_dir_all(&new);
+    match fs::remove_dir_all(&new) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+        _ => {}
+    }
     let lib = new.join("lib");
     fs::create_dir_all(&lib).map_err(io)?;
     let mut sums: BTreeMap<String, String> = BTreeMap::new();
     let mut bases = Vec::new();
-    for e in fs::read_dir(unpacked).map_err(io)?.flatten() {
+    for e in fs::read_dir(unpacked).map_err(io)? {
+        let e = e.map_err(io)?;
         let Ok(name) = e.file_name().into_string() else {
             continue;
         };
@@ -620,7 +624,11 @@ pub fn install(
         fs::create_dir_all(p.models().join(&model.dir)).map_err(io)?;
         let all = model.source.size;
         let part = work.join("model.part");
-        let have = fs::metadata(&part).map_or(0, |m| m.len());
+        // Also one that is complete and was not put in place yet.
+        let have = [&part, &work.join("model.onnx")]
+            .map(|f| fs::metadata(f).map_or(0, |m| m.len()))
+            .into_iter()
+            .fold(0, u64::max);
         need_room(
             (all.unwrap_or(model.source.max) + SPARE_ROOM).saturating_sub(have),
             free_room(&p.dir),

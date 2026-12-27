@@ -208,6 +208,11 @@ fn only_writer() -> Option<std::fs::File> {
 fn main() -> ExitCode {
     alp_core::hide::quiet_panics();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Before the disks are asked, which can take a while.
+    if args.is_empty() {
+        eprintln!("usage: alp-installer list | install ... | keep-running ...");
+        return ExitCode::from(2);
+    }
     let limits = match limits() {
         Ok(l) => l,
         Err(e) => return fail("ALP-INST-400", &e),
@@ -317,8 +322,16 @@ fn main() -> ExitCode {
     let mut reopen = Vec::new();
     let mut confirm = Vec::new();
     let mut token = String::new();
+    let mut once = std::collections::BTreeSet::new();
     let mut it = args.iter().skip(1);
     while let Some(flag) = it.next() {
+        if matches!(
+            flag.as_str(),
+            "--system" | "--confirm-token" | "--confirm-erase"
+        ) && !once.insert(flag)
+        {
+            return fail("ALP-INST-402", &format!("{flag} may be given only once"));
+        }
         if flag == "--keep-running" {
             keep = true;
             continue;

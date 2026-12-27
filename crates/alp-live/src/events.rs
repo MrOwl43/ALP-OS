@@ -10,6 +10,7 @@
 //! [`Event`].
 
 use std::collections::VecDeque;
+use std::io::Write;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -80,23 +81,28 @@ pub fn now() -> u64 {
 /// Add an event (the oldest goes beyond [`KEEP`]) and write its line.
 pub fn record(mut e: Event) {
     e.disk = crate::fail::display_safe(&e.disk, 64).replace('"', "'");
-    eprintln!("{}", e.line());
-    if is_words_replaced(&e)
+    let line = e.line();
+    let words = is_words_replaced(&e).then_some(e.at);
+    {
+        let mut log = LOG
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if log.len() >= KEEP {
+            log.pop_front();
+        }
+        log.push_back(e);
+    }
+    // Kept above first: a journal that does not take it loses nothing.
+    let _ = writeln!(std::io::stderr(), "{line}");
+    if let Some(at) = words
         && let Err(why) = crate::pool::write_atomic(
             std::path::Path::new(WORDS_REPLACED),
-            e.at.to_string().as_bytes(),
+            at.to_string().as_bytes(),
             0o644,
         )
     {
         eprintln!("alpd: the date of the new recovery words was not kept: {why}");
     }
-    let mut log = LOG
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if log.len() >= KEEP {
-        log.pop_front();
-    }
-    log.push_back(e);
 }
 
 /// `GET live/events`: oldest first.

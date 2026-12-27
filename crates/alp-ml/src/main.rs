@@ -127,7 +127,11 @@ fn chosen(a: &Args) -> Result<Option<Spec>, String> {
         return Ok(a.model);
     }
     let Some(r) = a.rating else {
-        return Ok(Some(models::SMALL));
+        // The smallest rating that has a model: only the memory decides.
+        return Ok(match a.memory {
+            Some(m) => models::for_box(4, m),
+            None => Some(models::SMALL),
+        });
     };
     let memory = match a.memory {
         Some(m) => m,
@@ -219,6 +223,24 @@ fn get_ready(engine: &server::Shared, health: &Health, vision: &Path, spec: &Spe
             }
         };
     }
+}
+
+/// At most `most` bytes: more is no picture and no settings.
+fn all_of(from: impl std::io::Read, what: &str, most: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    from.take(most as u64 + 1)
+        .read_to_end(&mut b)
+        .map_err(|e| format!("{what}: {e}"))?;
+    if b.len() > most {
+        return Err(format!("{what}: more than {most} bytes"));
+    }
+    Ok(b)
+}
+
+fn photo(at: &str) -> Result<Vec<u8>, String> {
+    let f = std::fs::File::open(at).map_err(|e| format!("{at}: {e}"))?;
+    all_of(f, at, http::LIMITS.body)
 }
 
 fn one_arg(a: &Args, what: &str) -> Result<String, String> {
@@ -317,7 +339,7 @@ fn run(a: &Args) -> Result<(), String> {
             let v = if a.command == "embed-text" {
                 e.text(spec.immich_name, &arg)
             } else {
-                let bytes = std::fs::read(&arg).map_err(|err| format!("{arg}: {err}"))?;
+                let bytes = photo(&arg)?;
                 e.image(spec.immich_name, &bytes).map(|(v, _, _)| v)
             }
             .map_err(|err| format!("{err:?}"))?;
@@ -329,14 +351,14 @@ fn run(a: &Args) -> Result<(), String> {
         }
         "pixels" => {
             // For checking our picture preparation against the reference.
-            let [side, photo, out] = a.rest.as_slice() else {
+            let [side, from, out] = a.rest.as_slice() else {
                 return Err("give SIDE PHOTO.jpg OUT".into());
             };
             let side: usize = side.parse().map_err(|_| "bad SIDE")?;
             if !(1..=1024).contains(&side) {
                 return Err("SIDE is 1 to 1024".into());
             }
-            let bytes = std::fs::read(photo).map_err(|e| format!("{photo}: {e}"))?;
+            let bytes = photo(from)?;
             alp_ml::picture::check_jpeg(&bytes)?;
             let img = alp_faces::image::decode_jpeg(&bytes)?;
             let v = alp_ml::picture::input(&img, side);
@@ -345,11 +367,9 @@ fn run(a: &Args) -> Result<(), String> {
             Ok(())
         }
         "immich-config" => {
-            let mut input = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)
-                .map_err(|e| e.to_string())?;
+            let input = all_of(std::io::stdin(), "the settings", 1 << 20)?;
             let mut cfg: serde_json::Value =
-                serde_json::from_str(&input).map_err(|e| e.to_string())?;
+                serde_json::from_slice(&input).map_err(|e| e.to_string())?;
             immich_config::apply(&mut cfg, chosen(a)?.as_ref(), &a.url)?;
             println!(
                 "{}",

@@ -638,6 +638,10 @@ pub fn scan(
         // One folder in memory, so pairs stay beside each other.
         let mut here: Vec<Item> = Vec::new();
         for e in read {
+            // One folder can hold a whole life of photos.
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Stop::Asked);
+            }
             let Ok(e) = e else {
                 found.unread += 1;
                 // A broken folder can repeat its error for ever.
@@ -870,7 +874,7 @@ impl Folders {
         };
         let pair = |i: &Item| {
             let name = i.path.file_name().unwrap_or_default().to_string_lossy();
-            stem(&name).to_lowercase()
+            layout::lead(&name).to_lowercase()
         };
         // The files beside, until the folder's end, and the names chosen.
         let mut dir: Option<PathBuf> = None;
@@ -1655,14 +1659,6 @@ fn month_state(at: &Path) -> MonthState {
     s
 }
 
-/// The part of a name that a pair shares (`IMG_1` of `IMG_1.CR2.xmp`).
-fn stem(name: &str) -> &str {
-    name.char_indices()
-        .skip(1)
-        .find(|&(_, c)| c == '.')
-        .map_or(name, |(i, _)| &name[..i])
-}
-
 /// The first number that is free in `folder` for all of `names`.
 pub(crate) fn free_number(archive: &Path, folder: &Path, names: &[String]) -> u32 {
     let to = archive.join(folder);
@@ -1677,7 +1673,7 @@ pub(crate) fn free_number(archive: &Path, folder: &Path, names: &[String]) -> u3
 
 /// `name` with number `n` before its extensions; 1 is the name itself.
 pub(crate) fn numbered(name: &str, n: u32) -> String {
-    layout::with_number(name, n, stem(name).len())
+    layout::with_number(name, n, layout::lead(name).len())
 }
 
 /// Removes a folder of unfinished copies ([`STAGING`], [`TAKING`]). With
@@ -1751,7 +1747,7 @@ struct Work<'a> {
     catalog: Catalog,
     done: List,
     at: At,
-    free: &'a dyn Fn() -> u64,
+    free: &'a dyn Fn() -> Result<u64, String>,
     /// Bytes copied before the disk is waited for.
     group: u64,
     /// Files got their names and are on no list yet.
@@ -1764,7 +1760,7 @@ pub fn run(
     p: &Places,
     source: &Source,
     meta: &mut dyn Meta,
-    free: &dyn Fn() -> u64,
+    free: &dyn Fn() -> Result<u64, String>,
     day: &dyn Fn(i64) -> Day,
     cancel: &AtomicBool,
     say: &mut dyn FnMut(At),
@@ -1779,7 +1775,7 @@ fn run_by(
     p: &Places,
     source: &Source,
     meta: &mut dyn Meta,
-    free: &dyn Fn() -> u64,
+    free: &dyn Fn() -> Result<u64, String>,
     day: &dyn Fn(i64) -> Day,
     cancel: &AtomicBool,
     say: &mut dyn FnMut(At),
@@ -1790,6 +1786,9 @@ fn run_by(
     let mut at = At::default();
     let known = notes.known();
     for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err((Stop::Asked, at));
+        }
         if !known.has(&p.source, &i) {
             at.all_files += 1;
             at.all_bytes += i.size;
@@ -1855,9 +1854,10 @@ impl Work<'_> {
             };
             let pair = batch.last().is_some_and(|l| {
                 l.path.parent() == i.path.parent()
-                    && stem(&name(l)).eq_ignore_ascii_case(stem(&name(&i)))
+                    && layout::lead(&name(l)).eq_ignore_ascii_case(layout::lead(&name(&i)))
             });
-            if batch.len() >= BATCH && !pair {
+            // Names with many dots all look like one pair: not for ever.
+            if batch.len() >= BATCH && (!pair || batch.len() >= 4 * BATCH) {
                 self.batch(&open, &batch, source, meta, day, say)?;
                 self.keep(notes).map_err(|e| Stop::Archive(e.to_string()))?;
                 batch.clear();
@@ -1894,18 +1894,20 @@ impl Work<'_> {
         day: &dyn Fn(i64) -> Day,
         say: &mut dyn FnMut(At),
     ) -> Result<(), Stop> {
-        // Room for the whole batch first: never a disk filled to the brim.
+        // Never a disk filled to the brim. Without room for the whole batch
+        // it is asked before each file: many may be in the archive already
+        // and need none.
         let need = items.iter().map(|i| i.size).sum::<u64>() + KEEP_FREE;
-        let free = (self.free)();
-        if free < need {
-            let rest = self.at.all_bytes.saturating_sub(self.at.bytes) + KEEP_FREE;
-            return Err(Stop::Full {
-                more: rest.saturating_sub(free),
-            });
+        let tight = (self.free)().map_err(Stop::Archive)? < need;
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(Stop::Asked);
         }
         let paths: Vec<PathBuf> = items.iter().map(|i| i.path.clone()).collect();
-        let mut facts = meta.read(&paths).ok_or(Stop::Meta)?;
-        facts.resize(items.len(), Facts::default());
+        // One for each, or nobody knows whose they are.
+        let facts = meta
+            .read(&paths)
+            .filter(|f| f.len() == items.len())
+            .ok_or(Stop::Meta)?;
         if self.cancel.load(Ordering::Relaxed) {
             return Err(Stop::Asked);
         }
@@ -1945,7 +1947,7 @@ impl Work<'_> {
             (
                 // Two source folders may both have an IMG_1: two pairs.
                 folder.join(word(parent)),
-                stem(&name).to_lowercase(),
+                layout::lead(&name).to_lowercase(),
             )
         };
         for (i, pl) in items.iter().zip(&plan.placements) {
@@ -1961,6 +1963,22 @@ impl Work<'_> {
         let mut waits = 0u64;
         let mut res = Ok(());
         for (n, (i, pl)) in items.iter().zip(&plan.placements).enumerate() {
+            if tight {
+                let free = match (self.free)() {
+                    Ok(f) => f,
+                    Err(e) => {
+                        res = Err(Stop::Archive(e));
+                        break;
+                    }
+                };
+                if free < i.size + KEEP_FREE {
+                    let rest = self.at.all_bytes.saturating_sub(self.at.bytes + waits) + KEEP_FREE;
+                    res = Err(Stop::Full {
+                        more: rest.saturating_sub(free),
+                    });
+                    break;
+                }
+            }
             let shown = At {
                 bytes: self.at.bytes + waits,
                 ..self.at
@@ -2135,7 +2153,7 @@ impl Work<'_> {
                 break;
             }
             let key = pair(&c.pl.folder, c.i);
-            let names = wants.get(&key).cloned().unwrap_or_default();
+            let names = wants.get(&key).map(Vec::as_slice).unwrap_or_default();
             let number = numbers.get(&key).or(found.get(&c.i.path)).copied();
             // The same photo twice in this group.
             let twin = |(o, to): &(&Copied, Option<PathBuf>)| {
@@ -2145,7 +2163,7 @@ impl Work<'_> {
                 let _ = fs::remove_file(&c.tmp);
                 Ok((None, None))
             } else {
-                self.place(c, &names, number, cancel)
+                self.place(c, names, number, cancel)
                     .map(|(n, to)| (n, Some(to)))
             };
             let to = match placed {
@@ -2266,7 +2284,7 @@ impl Work<'_> {
             let name = text(p).unwrap_or_default();
             (
                 p.parent().map(Path::to_path_buf),
-                stem(&name).to_lowercase(),
+                layout::lead(&name).to_lowercase(),
             )
         };
         let media = |p: &Path| Kind::of(&p.to_string_lossy()).is_media();
@@ -2398,7 +2416,7 @@ mod tests {
                     by_cable_camera: false,
                 },
                 &mut Canon,
-                &|| free,
+                &|| Ok(free),
                 &|_| Day::new(2024, 1, 5).unwrap(),
                 &AtomicBool::new(false),
                 &mut |_| {},
@@ -2546,7 +2564,7 @@ mod tests {
             &t.p,
             &Source::Inbox,
             &mut Broken,
-            &|| ROOM,
+            &|| Ok(ROOM),
             &|_| Day::new(2024, 1, 5).unwrap(),
             &AtomicBool::new(false),
             &mut |_| {},
@@ -2802,7 +2820,7 @@ mod tests {
             &t.p,
             &Source::Inbox,
             &mut Canon,
-            &|| ROOM,
+            &|| Ok(ROOM),
             &|_| Day::new(2024, 1, 5).unwrap(),
             &cancel,
             &mut |at| {
@@ -2866,7 +2884,7 @@ mod tests {
                 by_cable_camera: false,
             },
             &mut Canon,
-            &|| ROOM,
+            &|| Ok(ROOM),
             &|_| Day::new(2024, 1, 5).unwrap(),
             &AtomicBool::new(false),
             &mut |at| {

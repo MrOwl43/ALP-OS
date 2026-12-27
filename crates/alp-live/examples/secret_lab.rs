@@ -67,7 +67,7 @@ fn take_in(from: &str, secret: bool) -> Result<(), String> {
         &p,
         &source,
         &mut Nothing,
-        &free,
+        &|| Ok(free()),
         &|_| Day::parse("2024-01-05").expect("a day"),
         &no,
         &mut |_| {},
@@ -88,7 +88,11 @@ fn copy_out(to: &str) -> Result<(), String> {
     let t = export::Target {
         root,
         fat32: false,
-        free: &|| index::usage(to).map_or(0, |(_, free)| free),
+        free: &|| {
+            index::usage(to)
+                .map(|(_, free)| free)
+                .ok_or_else(|| "free room?".into())
+        },
         keep: &|| {
             std::process::Command::new("sync")
                 .args(["-f", to])

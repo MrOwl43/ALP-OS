@@ -160,8 +160,9 @@ fn file(messages: &[Message], now: u64, zone: &dyn Fn(u64) -> i64) -> Vec<Line> 
     lines
 }
 
-/// `ALP-OS log 2026-12-22.txt`; the first that is free.
-fn free(root: &Path, day: &str) -> std::io::Result<(fs::File, PathBuf)> {
+/// Gives the file `new` its name, `ALP-OS log 2026-12-22.txt`; the first
+/// that is free.
+fn named(new: &Path, root: &Path, day: &str) -> std::io::Result<PathBuf> {
     for n in 1..1000 {
         let name = if n == 1 {
             format!("ALP-OS log {day}.txt")
@@ -169,8 +170,8 @@ fn free(root: &Path, day: &str) -> std::io::Result<(fs::File, PathBuf)> {
             format!("ALP-OS log {day} ({n}).txt")
         };
         let at = root.join(name);
-        match fs::File::create_new(&at) {
-            Ok(f) => return Ok((f, at)),
+        match crate::publish::no_replace(new, &at) {
+            Ok(()) => return Ok(at),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
@@ -179,19 +180,23 @@ fn free(root: &Path, day: &str) -> std::io::Result<(fs::File, PathBuf)> {
 }
 
 fn write(root: &Path, day: &str, lines: &[Line]) -> std::io::Result<String> {
-    let (mut f, at) = free(root, day)?;
+    // Under its own name only when it is whole: half a log looks like one.
+    let new = root.join(format!("ALP-OS log {day}.part"));
     let mut text = String::new();
     for l in lines {
         text.push_str(&l.0);
         // Opened on Windows as often as not.
         text.push_str("\r\n");
     }
-    let done = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
-    if let Err(e) = done {
-        drop(f);
-        let _ = fs::remove_file(&at);
-        return Err(e);
-    }
+    let done = fs::File::create(&new)
+        .and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| named(&new, root, day));
+    let at = done.inspect_err(|_| {
+        let _ = fs::remove_file(&new);
+    })?;
     Ok(at
         .file_name()
         .unwrap_or_default()

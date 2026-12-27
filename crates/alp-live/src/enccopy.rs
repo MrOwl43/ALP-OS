@@ -93,10 +93,17 @@ fn line(s: &Seen, name: &str) -> String {
 const TAKEN_BACK: &str = "-";
 
 /// A list from an earlier run. A line cut off by a power cut, or of an
-/// older version, says nothing.
-fn read_list(at: &Path) -> HashMap<String, Seen> {
+/// older version, says nothing: also not when the cut is in the name, so
+/// the last line counts only with its end.
+fn read_list(at: &Path) -> Result<HashMap<String, Seen>, String> {
     let mut out = HashMap::new();
-    for l in fs::read_to_string(at).unwrap_or_default().lines() {
+    let text = match fs::read(at) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", at.display())),
+    };
+    let whole = text.rfind('\n').map_or("", |n| &text[..n]);
+    for l in whole.lines() {
         let w: Vec<&str> = l.split(' ').collect();
         let ["2", sha, size, date, name] = w[..] else {
             continue;
@@ -118,7 +125,7 @@ fn read_list(at: &Path) -> HashMap<String, Seen> {
             );
         }
     }
-    out
+    Ok(out)
 }
 
 struct List {
@@ -129,13 +136,21 @@ struct List {
 
 impl List {
     fn open(at: &Path) -> Result<Self, String> {
+        let named = |e: std::io::Error| format!("{}: {e}", at.display());
         let mut file = fs::OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(at)
-            .map_err(|e| format!("{}: {e}", at.display()))?;
-        // After a line that a power cut left unfinished.
-        file.write_all(b"\n").map_err(|e| e.to_string())?;
+            .map_err(named)?;
+        // A line that a power cut left unfinished goes: with an end put
+        // to it, half a name would be a name.
+        let mut old = Vec::new();
+        file.read_to_end(&mut old).map_err(named)?;
+        let whole = old.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
+        if whole < old.len() {
+            file.set_len(whole as u64).map_err(named)?;
+        }
         Ok(Self {
             file,
             files: 0,
@@ -166,8 +181,12 @@ impl List {
 }
 
 /// Reads `from` to its end, writes it to `to` where given; the SHA-256 and
-/// the number of bytes.
-fn pass(from: &mut fs::File, mut to: Option<&mut fs::File>) -> std::io::Result<(String, u64)> {
+/// the number of bytes. `tick` hears how many so far.
+fn pass(
+    from: &mut fs::File,
+    mut to: Option<&mut fs::File>,
+    tick: &mut dyn FnMut(u64),
+) -> std::io::Result<(String, u64)> {
     let mut e = crate::fasthash::Sha256::default();
     let mut buf = vec![0u8; BLOCK];
     let mut all = 0u64;
@@ -181,6 +200,7 @@ fn pass(from: &mut fs::File, mut to: Option<&mut fs::File>) -> std::io::Result<(
             t.write_all(&buf[..n])?;
         }
         all += n as u64;
+        tick(all);
     }
     Ok((e.finish(), all))
 }
@@ -211,14 +231,14 @@ fn free_name(j: &Job) -> String {
 
 /// Copy one file: the temporary name `tmp`, its own date, on the disk, then
 /// its real name.
-fn copy_one(j: &Job, f: &Path, tmp: &str) -> std::io::Result<Seen> {
+fn copy_one(j: &Job, f: &Path, tmp: &str, tick: &mut dyn FnMut(u64)) -> std::io::Result<Seen> {
     let mut src = fs::File::open(j.plain.join(f))?;
     let m = src.metadata()?;
     let to = j.enc.join(f);
     let parent = to.parent().unwrap_or(j.enc);
     let tmp = parent.join(tmp);
     let mut out = fs::File::create(&tmp)?;
-    let (sha, size) = pass(&mut src, Some(&mut out))?;
+    let (sha, size) = pass(&mut src, Some(&mut out), tick)?;
     if size != m.len() {
         return Err(std::io::Error::other("it changed while it was read"));
     }
@@ -239,20 +259,26 @@ fn copy_one(j: &Job, f: &Path, tmp: &str) -> std::io::Result<Seen> {
 }
 
 /// Files in the encrypted copy that the open archive does not have (deleted
-/// there after an earlier run, or a copy cut half way). `j.enc` is only the
-/// new copy, not in use yet.
-fn remove_strays(j: &Job, rel: &Path, known: &HashSet<&Path>) -> std::io::Result<()> {
+/// there after an earlier run, a copy cut half way, or a folder where a file
+/// is now and the other way round). `j.enc` is only the new copy, not in use
+/// yet.
+fn remove_strays(
+    j: &Job,
+    rel: &Path,
+    files: &HashSet<&Path>,
+    dirs: &HashSet<&Path>,
+) -> std::io::Result<()> {
     for e in fs::read_dir(j.enc.join(rel))? {
         let e = e?;
         let r = rel.join(e.file_name());
         if e.file_type()?.is_dir() {
-            remove_strays(j, &r, known)?;
+            remove_strays(j, &r, files, dirs)?;
             // A folder that was deleted between two runs goes too: the
             // copy would otherwise hold what the archive doesn't.
-            if !known.contains(r.as_path()) {
+            if !dirs.contains(r.as_path()) {
                 fs::remove_dir(e.path())?;
             }
-        } else if !known.contains(r.as_path()) {
+        } else if !files.contains(r.as_path()) {
             fs::remove_file(e.path())?;
         }
     }
@@ -269,6 +295,20 @@ pub fn run(
     say: &mut dyn FnMut(At),
 ) -> Result<(), String> {
     let named = |f: &Path, e: std::io::Error| format!("{}: {e}", f.display());
+    // Every folder, with the folders on the way to it and to every file.
+    let files: HashSet<&Path> = j.files.iter().map(|f| f.as_path()).collect();
+    let mut dirs: HashSet<&Path> = HashSet::new();
+    for p in j
+        .files
+        .iter()
+        .filter_map(|f| f.parent())
+        .chain(j.dirs.iter().map(|d| d.as_path()))
+    {
+        let mut all = p.ancestors();
+        while all.next().is_some_and(|a| dirs.insert(a)) {}
+    }
+    // First: a file where a folder must be would stop every try.
+    remove_strays(j, Path::new(""), &files, &dirs).map_err(|e| e.to_string())?;
     for d in j.dirs {
         let to = j.enc.join(d);
         fs::create_dir_all(&to).map_err(|e| named(d, e))?;
@@ -277,13 +317,6 @@ pub fn run(
         }
     }
     let tmp = free_name(j);
-    // Every file and folder, with the folders on the way to them.
-    let mut known: HashSet<&Path> = HashSet::new();
-    for p in j.files.iter().chain(j.dirs) {
-        let mut all = p.ancestors();
-        while all.next().is_some_and(|a| known.insert(a)) {}
-    }
-    remove_strays(j, Path::new(""), &known).map_err(|e| e.to_string())?;
 
     let mut sizes = Vec::with_capacity(j.files.len());
     for f in j.files {
@@ -301,8 +334,8 @@ pub fn run(
         all_bytes: sizes.iter().sum(),
     };
     say(at);
-    let mut copied = read_list(j.copied);
-    let checked = read_list(j.checked);
+    let mut copied = read_list(j.copied)?;
+    let checked = read_list(j.checked)?;
     let mut list = List::open(j.copied)?;
     for (f, size) in j.files.iter().zip(&sizes) {
         let name = word(f);
@@ -315,7 +348,13 @@ pub fn run(
             if checked.contains_key(&name) {
                 List::open(j.checked)?.take_back(&name)?;
             }
-            let s = copy_one(j, f, &tmp).map_err(|e| named(f, e))?;
+            let s = copy_one(j, f, &tmp, &mut |n| {
+                say(At {
+                    bytes: at.bytes + n.min(*size),
+                    ..at
+                });
+            })
+            .map_err(|e| named(f, e))?;
             list.add(&s, &name)?;
             copied.insert(name, s);
         }
@@ -333,7 +372,7 @@ pub fn run(
         ..at
     };
     say(at);
-    let checked = read_list(j.checked);
+    let checked = read_list(j.checked)?;
     let mut list = List::open(j.checked)?;
     for (f, size) in j.files.iter().zip(&sizes) {
         let name = word(f);
@@ -342,13 +381,19 @@ pub fn run(
             .cloned()
             .ok_or_else(|| format!("{}: it was not copied", f.display()))?;
         if checked.get(&name) != Some(&want) {
-            let back = |f: &Path| -> std::io::Result<String> {
-                Ok(pass(&mut fs::File::open(j.enc.join(f))?, None)?.0)
+            let mut tick = |n: u64| {
+                say(At {
+                    bytes: at.bytes + n.min(*size),
+                    ..at
+                });
+            };
+            let mut back = |f: &Path| -> std::io::Result<String> {
+                Ok(pass(&mut fs::File::open(j.enc.join(f))?, None, &mut tick)?.0)
             };
             let mut want = want;
             if back(f).ok().as_ref() != Some(&want.sha) {
                 // Once more; a disk that does it twice cannot be trusted.
-                want = copy_one(j, f, &tmp).map_err(|e| named(f, e))?;
+                want = copy_one(j, f, &tmp, &mut |_| {}).map_err(|e| named(f, e))?;
                 // What was just written is still in memory, and would match
                 // whatever the disk made of it.
                 fresh()?;
@@ -562,12 +607,23 @@ mod tests {
         };
         let whole = line(&s, "a/1.jpg");
         fs::write(&d, format!("{whole}\na/old-version.jpg\n{}", &whole[..40])).unwrap();
-        let l = read_list(&d);
+        let l = read_list(&d).unwrap();
         assert_eq!(l.len(), 1);
         assert_eq!(l["a/1.jpg"], s);
         // The next line does not join the broken one.
         List::open(&d).unwrap().add(&s, "b").unwrap();
-        assert_eq!(read_list(&d).len(), 2);
+        assert_eq!(read_list(&d).unwrap().len(), 2);
+        // Cut in the name: that is not another file's name.
+        let cut = whole.strip_suffix(".jpg").unwrap();
+        fs::write(&d, format!("{whole}\n{cut}")).unwrap();
+        assert_eq!(read_list(&d).unwrap().len(), 1);
+        List::open(&d).unwrap().add(&s, "b").unwrap();
+        let l = read_list(&d).unwrap();
+        assert_eq!(l.len(), 2);
+        assert!(!l.contains_key("a/1"));
+        // Not there is an empty list; what cannot be read is not.
+        assert!(read_list(&d.join("x")).is_err());
+        assert!(read_list(&d.with_extension("none")).unwrap().is_empty());
         fs::remove_file(&d).unwrap();
         assert_eq!(word(Path::new("a b%/é")), "a%20b%25/%c3%a9");
     }

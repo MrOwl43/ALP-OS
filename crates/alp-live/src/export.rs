@@ -191,7 +191,7 @@ pub struct Target<'a> {
     pub root: &'a Path,
     pub fat32: bool,
     /// Free room now.
-    pub free: &'a dyn Fn() -> u64,
+    pub free: &'a dyn Fn() -> Result<u64, String>,
     /// Everything written is really on the disk.
     pub keep: &'a dyn Fn() -> Result<(), String>,
     /// Our list of what is safely on it.
@@ -510,13 +510,6 @@ impl Work<'_> {
             self.at.bytes = before + size;
             return Ok(Copied::Large);
         }
-        let free = (self.t.free)();
-        if free < size + KEEP_FREE {
-            let rest = self.at.all_bytes.saturating_sub(before) + KEEP_FREE;
-            return Err(Stop::Full {
-                more: rest.saturating_sub(free),
-            });
-        }
         // One of this name waits for its own: it goes first, so that the
         // look below sees it.
         let key = i.folder.join(&i.name).to_string_lossy().to_lowercase();
@@ -549,6 +542,14 @@ impl Work<'_> {
                 }
                 Ok(_) => {}
             }
+        }
+        // Only now: what is there already needs no room.
+        let free = (self.t.free)().map_err(Stop::Disk)?;
+        if free < size + KEEP_FREE {
+            let rest = self.at.all_bytes.saturating_sub(before) + KEEP_FREE;
+            return Err(Stop::Full {
+                more: rest.saturating_sub(free),
+            });
         }
         let (part, mut out) = self.part()?;
         let mut buf = vec![0u8; BLOCK];
@@ -621,14 +622,17 @@ impl Work<'_> {
         use std::io::Seek;
         let mut other = fs::File::open(there).map_err(disk)?;
         let (mut a, mut b) = (vec![0u8; BLOCK], vec![0u8; BLOCK]);
+        // Whole only: a photo that ends early while it is read is no proof.
+        let mut left = other.metadata().map_err(disk)?.len();
         let same = loop {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(Stop::Asked);
             }
             let Ok(n) = src.read(&mut a) else { break false };
             if n == 0 {
-                break true;
+                break left == 0;
             }
+            left = left.saturating_sub(n as u64);
             if other.read_exact(&mut b[..n]).is_err() || a[..n] != b[..n] {
                 break false;
             }
@@ -837,7 +841,7 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
             return Err(f);
         }
     };
-    std::thread::spawn(move || {
+    let work = move || {
         let _fell = crate::job::if_it_falls(|| {
             update(|j| {
                 j.phase = Phase::Stopped;
@@ -864,7 +868,11 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
         let t = Target {
             root: &root,
             fat32: w.fat32,
-            free: &|| index::usage(&at_text).map_or(0, |(_, free)| free),
+            free: &|| {
+                index::usage(&at_text)
+                    .map(|(_, free)| free)
+                    .ok_or_else(|| "its free room could not be read".into())
+            },
             keep: &|| keep(&at_text),
             done: &done,
         };
@@ -915,7 +923,16 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
             j.why = stopped.as_ref().map(why);
         });
         drop(secret);
-    });
+    };
+    if let Err(e) = std::thread::Builder::new().spawn(work) {
+        // The disk was let go with the work.
+        eprintln!("alpd: export: it could not be started: {e}");
+        *job() = None;
+        return Err(Fail::new(
+            "export.failed",
+            "Copying stopped because of an error. The files copied so far are on the disk; export once more, nothing is copied twice.",
+        ));
+    }
     Ok(())
 }
 
@@ -1009,7 +1026,7 @@ mod tests {
             let t = Target {
                 root: &disk,
                 fat32: false,
-                free: &|| free,
+                free: &|| Ok(free),
                 keep,
                 done: &done,
             };

@@ -111,18 +111,18 @@ fn uki_name(name: &str) -> Option<(String, bool)> {
 }
 
 /// The alp-boot partition of the stick (kernel name), if the stick has one.
-fn boot_partition() -> Option<String> {
-    let (_, parts) = crate::index::stick().ok()?;
-    parts
+fn boot_partition() -> Result<Option<String>, String> {
+    let (_, parts) = crate::index::stick()?;
+    Ok(parts
         .into_iter()
         .find(|(_, _, t)| t.eq_ignore_ascii_case(XBOOTLDR))
-        .map(|(name, _, _)| name)
+        .map(|(name, _, _)| name))
 }
 
 /// Whether this stick can take a new version in place (it was first started
 /// with room for it: 28 GiB or more, ALP-OS 0.2.7 or later).
 pub fn supported() -> bool {
-    boot_partition().is_some()
+    matches!(boot_partition(), Ok(Some(_)))
 }
 
 /// Why this computer cannot take a new version in place.
@@ -149,11 +149,23 @@ fn unsupported_on(stick: Option<bool>) -> Fail {
     )
 }
 
+const CHECK_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+/// A slow stick writes what is left of an update first.
+const STICK_WITHIN: std::time::Duration = std::time::Duration::from_secs(600);
+
 fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
-    let o = Command::new(cmd)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{cmd}: {e}"))?;
+    run_for(STICK_WITHIN, cmd, args)
+}
+
+fn run_for(limit: std::time::Duration, cmd: &str, args: &[&str]) -> Result<String, String> {
+    let o = crate::within::output(Command::new(cmd).args(args), limit).map_err(|e| {
+        // "timed out" is what `sysupdate_failed` knows.
+        if e.kind() == std::io::ErrorKind::TimedOut {
+            format!("{cmd}: timed out")
+        } else {
+            format!("{cmd}: {e}")
+        }
+    })?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
     } else {
@@ -200,9 +212,11 @@ impl Boot {
     /// (marking a version good must not fail because someone pressed
     /// "Check" at that moment).
     fn open_within(wait: std::time::Duration) -> Result<Self, Fail> {
-        let part = boot_partition().ok_or_else(unsupported)?;
         let internal =
             |e: String| Fail::new("update.failed", format!("The update could not start: {e}."));
+        let part = boot_partition()
+            .map_err(internal)?
+            .ok_or_else(unsupported)?;
         let lock = lock_at(Path::new(LOCK), wait)?;
         // Left mounted by an action that was killed: with the lock held
         // nobody else uses it, so it is taken off and mounted afresh.
@@ -212,7 +226,7 @@ impl Boot {
             &["-rn", "-t", "vfat", "-o", "SOURCE", "--mountpoint", BOOT],
         );
         if stale.is_ok_and(|src| src.lines().any(|l| l == dev)) {
-            let _ = run("umount", &[BOOT]);
+            run("umount", &[BOOT]).map_err(internal)?;
         }
         run(
             "mount",
@@ -229,25 +243,18 @@ impl Boot {
         Ok(Self { _lock: lock })
     }
 
-    fn names(&self) -> Vec<String> {
-        let mut v: Vec<String> = fs::read_dir(UKI_DIR)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
+    /// Names of the start files of updates on alp-boot. One that cannot be
+    /// read is not "none": a version that failed would be offered again.
+    fn names(&self) -> std::io::Result<Vec<String>> {
+        let entries = match fs::read_dir(UKI_DIR) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            r => r?,
+        };
+        let mut v = entries
+            .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
+            .collect::<std::io::Result<Vec<String>>>()?;
         v.sort();
-        v
-    }
-
-    /// Start files of updates on alp-boot: version, used up.
-    fn ukis(&self) -> Vec<(String, bool)> {
-        fs::read_dir(UKI_DIR)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| uki_name(&e.file_name().to_string_lossy()))
-            .collect()
+        Ok(v)
     }
 }
 
@@ -391,19 +398,24 @@ fn cmdline() -> String {
 pub fn check() -> Result<Status, Fail> {
     not_from_a_fixed_entry(&cmdline())?;
     let boot = Boot::open()?;
-    let out = run(SYSUPDATE, &["--json=short", "list"]).map_err(sysupdate_failed)?;
+    // The lock is held: a server that says nothing must not hold it for ever.
+    let out =
+        run_for(CHECK_WITHIN, SYSUPDATE, &["--json=short", "list"]).map_err(sysupdate_failed)?;
     let all = parse_list(&out).ok_or_else(|| {
         Fail::new(
             "update.failed",
             "The update tool gave an answer that could not be read.",
         )
     })?;
-    let running = running();
-    let newer = pick(running.as_deref(), &all, &boot.ukis());
+    let failed = |e: String| Fail::new("update.failed", format!("The update did not work: {e}"));
+    // Without it every version looks newer, also an older one.
+    let running = running().ok_or_else(|| failed("the running version is not known".into()))?;
+    let start_files = boot.names().map_err(|e| failed(e.to_string()))?;
+    let ukis: Vec<(String, bool)> = start_files.iter().filter_map(|n| uki_name(n)).collect();
     Ok(Status {
-        running,
-        newer,
-        start_files: boot.names(),
+        newer: pick(Some(&running), &all, &ukis),
+        running: Some(running),
+        start_files,
     })
 }
 
@@ -502,7 +514,10 @@ pub fn healthy() -> Result<(), String> {
     use std::time::{Duration, Instant};
     let ask = || -> Result<(), String> {
         let mut s = UnixStream::connect("/run/alp/api/console.sock").map_err(|e| e.to_string())?;
-        let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+        let most = Some(Duration::from_secs(10));
+        s.set_read_timeout(most)
+            .and_then(|()| s.set_write_timeout(most))
+            .map_err(|e| e.to_string())?;
         s.write_all(b"GET /api/v1/live/state HTTP/1.0\r\nHost: 127.0.0.1:8411\r\n\r\n")
             .map_err(|e| e.to_string())?;
         let mut head = [0u8; 12];

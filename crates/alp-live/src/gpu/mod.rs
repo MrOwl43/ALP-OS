@@ -134,7 +134,15 @@ impl Kept {
 
     #[must_use]
     pub fn load(dir: &Path) -> Self {
-        fs::read_to_string(Self::file(dir)).map_or_else(|_| Self::default(), |t| Self::parse(&t))
+        match crate::read_small(&Self::file(dir), 64 << 10) {
+            Ok(t) => Self::parse(&t),
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("alp-gpu: what was kept about the card: {e}");
+                }
+                Self::default()
+            }
+        }
     }
 
     /// On the disk when this returns: the start counts on it before it

@@ -61,18 +61,25 @@ fn strip_ansi(s: &str) -> String {
 /// spaces, the security word is the last word before the signal column.
 pub fn parse_networks(output: &str) -> Vec<Network> {
     let mut nets = Vec::new();
-    let mut in_table = false;
+    // The rows come after the second line of dashes; a network may be called
+    // like anything above it.
+    let mut lines_of_dashes = 0;
     for line in strip_ansi(output).lines() {
         let t = line.trim();
-        if t.starts_with("---") {
-            in_table = true;
+        if t.len() >= 20 && t.bytes().all(|b| b == b'-') {
+            lines_of_dashes += 1;
             continue;
         }
-        if !in_table || t.is_empty() || t.starts_with("Network name") {
+        if lines_of_dashes < 2 || t.is_empty() {
             continue;
         }
-        let connected = t.starts_with('>');
-        let t = t.strip_prefix('>').unwrap_or(t).trim();
+        // The mark stands before the column of the names.
+        let connected = line.find('>').is_some_and(|at| at < 4);
+        let t = if connected {
+            t.strip_prefix('>').unwrap_or(t).trim()
+        } else {
+            t
+        };
         let words: Vec<&str> = t.split_whitespace().collect();
         let Some(pos) = words
             .iter()
@@ -90,7 +97,10 @@ pub fn parse_networks(output: &str) -> Vec<Network> {
             .get(pos + 1)
             .and_then(|w| w.parse::<i32>().ok())
             .map_or(0, bars);
-        if !nets.iter().any(|n: &Network| n.ssid == ssid) {
+        if !nets
+            .iter()
+            .any(|n: &Network| n.ssid == ssid && n.security == words[pos])
+        {
             nets.push(Network {
                 ssid,
                 security: words[pos].to_string(),
@@ -123,8 +133,19 @@ pub fn iwd_file_name(ssid: &str, security: &str) -> String {
 
 /// The first wireless interface, if any.
 pub fn device() -> Option<String> {
+    devices().into_iter().next()
+}
+
+/// The hardware behind an interface: iwd may make the interface again under
+/// another name.
+fn hardware(dev: &str) -> Option<std::path::PathBuf> {
+    fs::canonicalize(Path::new("/sys/class/net").join(dev).join("device")).ok()
+}
+
+fn devices() -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir("/sys/class/net")
-        .ok()?
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| {
@@ -133,7 +154,7 @@ pub fn device() -> Option<String> {
         })
         .collect();
     v.sort();
-    v.into_iter().next()
+    v
 }
 
 /// `iwctl` waits for iwd without a limit; the console state asks it on
@@ -143,13 +164,28 @@ fn iwctl(args: &[&str]) -> String {
 }
 
 fn iwctl_for(secs: u32, args: &[&str]) -> String {
-    Command::new("timeout")
+    let out = Command::new("timeout")
         .args([&secs.to_string(), "iwctl"])
         .args(args)
         .stdin(Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+        .output();
+    match out {
+        Ok(o) => {
+            // Only what was asked: no name of a network and no password.
+            if !o.status.success() && args.last() != Some(&"show") {
+                eprintln!(
+                    "alp: Wi-Fi: iwctl {} did not work ({})",
+                    args.get(2).unwrap_or(&""),
+                    o.status
+                );
+            }
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        }
+        Err(e) => {
+            eprintln!("alp: Wi-Fi: iwctl: {e}");
+            String::new()
+        }
+    }
 }
 
 /// `false`: it did not work.
@@ -559,6 +595,14 @@ fn old_quirks(text: &str) -> Option<(String, Mode)> {
 /// a station again; then scan so the network is known. Returns the
 /// wireless interface, which iwd may have made again.
 fn restart_iwd(dev: &str) -> String {
+    // With two adapters: the one that was chosen, not the first.
+    let mine = hardware(dev);
+    let again = || {
+        devices()
+            .into_iter()
+            .find(|d| mine.is_none() || hardware(d) == mine)
+            .unwrap_or_else(|| dev.to_string())
+    };
     let restarted = Command::new("timeout")
         .args(["30", "systemctl", "restart", "iwd.service"])
         .stdin(Stdio::null())
@@ -570,7 +614,7 @@ fn restart_iwd(dev: &str) -> String {
     let by = Instant::now() + Duration::from_secs(15);
     while Instant::now() < by {
         sleep(Duration::from_secs(1));
-        let d = device().unwrap_or_else(|| dev.to_string());
+        let d = again();
         if strip_ansi(&iwctl_for(5, &["station", &d, "show"]))
             .lines()
             .any(|l| l.trim().starts_with("State"))
@@ -581,7 +625,7 @@ fn restart_iwd(dev: &str) -> String {
         }
     }
     eprintln!("alp: Wi-Fi: iwd is not ready yet");
-    device().unwrap_or_else(|| dev.to_string())
+    again()
 }
 
 /// The ways still to try when the first one, `now`, did not join. A WPA3-only
@@ -784,7 +828,7 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
         return;
     };
     say(" Looking for networks…\n");
-    let nets: Vec<Network> = scan(&dev).into_iter().take(9).collect();
+    let nets: Vec<Network> = scan(&dev);
     if nets.is_empty() {
         say(" No networks found. Press Enter to go back.\n");
         next();
@@ -812,6 +856,7 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
     else {
         return;
     };
+    let mut pass = zeroize::Zeroizing::new(String::new());
     if net.security == "psk" {
         say(&format!(
             " Password for {}: ",
@@ -822,35 +867,24 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
             eprintln!("alp: Wi-Fi: the keyboard's echo could not be switched off");
             return;
         }
-        let pass = next();
+        *pass = next();
         if !set_echo(true) && !set_echo(true) {
             eprintln!("alp: Wi-Fi: the keyboard's echo could not be switched on again");
         }
         say("\n");
-        if !(8..=63).contains(&pass.len()) {
-            say(" A Wi-Fi password has 8 to 63 characters. Press Enter to go back.\n");
-            next();
-            return;
-        }
-        if let Err(e) = write_psk(&net.ssid, &pass) {
-            say(&format!(
-                " Could not store the password ({e}). Press Enter to go back.\n"
-            ));
-            next();
-            return;
-        }
-    } else if net.security != "open" {
-        say(
-            " This network needs a company login, which ALP-OS does not support. Press Enter to go back.\n",
-        );
-        next();
-        return;
     }
     say(&format!(
         " Connecting to {}…\n",
         crate::fail::display_safe(&net.ssid, 40)
     ));
-    iwctl(&["station", &dev, "connect", &net.ssid]);
+    // The same way as the screens' own Wi-Fi page.
+    match connect(&dev, net, &pass, &|m| say(&format!(" {m}\n"))) {
+        Ok(note) => say(&note.map_or(String::new(), |n| format!(" {n}\n"))),
+        Err(f) => {
+            say(&format!(" {}\n Press Enter to go back.\n", f.message));
+            next();
+        }
+    }
 }
 
 /// Escape a value for an iwd settings file (iwd.network(5)): backslash,

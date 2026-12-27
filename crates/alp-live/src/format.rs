@@ -345,7 +345,14 @@ pub fn disk_warnings(disk_id: &str, shown: &[String]) -> Result<Vec<&'static str
 fn all_warnings(name: &str) -> Vec<&'static str> {
     let all = archive::candidates();
     let mine: Vec<_> = all.iter().filter(|(p, _)| p.disk == name).collect();
-    let mut w = warnings(&mine);
+    warnings_of(name, &mine)
+}
+
+fn warnings_of(
+    name: &str,
+    mine: &[&(Part, Result<archive::Probe, archive::Refusal>)],
+) -> Vec<&'static str> {
+    let mut w = warnings(mine);
     let parts = archive::partitions();
     let own: Vec<&Part> = parts.iter().filter(|p| p.disk == name).collect();
     for x in type_warnings(&own) {
@@ -383,7 +390,7 @@ pub fn estimate(disk_id: &str, shown: &[String]) -> Result<Estimate, PrepareRefu
         size_bytes,
         bytes_per_second,
         secure_secs: wipe::estimate_secs(size_bytes, bytes_per_second),
-        warnings: all_warnings(&name),
+        warnings: warnings_of(&name, &mine),
         bytes_used: bytes_used(&mine),
     })
 }

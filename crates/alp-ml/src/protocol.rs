@@ -139,12 +139,7 @@ fn predict(req: &Request, engine: &mut dyn Engine) -> Answer {
         Ok(p) => p,
         Err(e) => return error(400, &e),
     };
-    let field = |name: &str| {
-        parts
-            .iter()
-            .find(|p| p.name == name)
-            .map(|p| p.data.as_slice())
-    };
+    let field = |name: &str| parts.iter().find(|p| p.name == name).map(|p| p.data);
     let Some(entries) = field("entries") else {
         return error(422, "no entries");
     };

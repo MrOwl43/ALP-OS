@@ -126,7 +126,7 @@ fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
 
 /// Is the home mounted (the archive open for the Terminal)?
 pub fn is_open() -> bool {
-    run("mountpoint", &["-q", HOME]).is_ok()
+    crate::vault::is_mounted(Path::new(HOME))
 }
 
 /// After the pool opened in full (writable) at `top`: make the home's file
@@ -155,8 +155,13 @@ fn show_inner(top: &str) -> Result<(), String> {
         }
         fs::create_dir_all(HOME).map_err(|e| e.to_string())?;
         run("mount", &["-t", "ext4", "-o", MOUNT_OPTS, &img, HOME])?;
-        std::os::unix::fs::chown(HOME, Some(UID), Some(UID)).map_err(|e| e.to_string())?;
-        fs::set_permissions(HOME, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        let owned = std::os::unix::fs::chown(HOME, Some(UID), Some(UID))
+            .and_then(|()| fs::set_permissions(HOME, fs::Permissions::from_mode(0o700)));
+        if let Err(e) = owned {
+            // Mounted means ready, also for the next try.
+            let _ = run("umount", &[HOME]);
+            return Err(e.to_string());
+        }
     }
     run("systemctl", &["start", "--no-block", MANAGER])
 }

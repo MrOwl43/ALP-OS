@@ -275,7 +275,7 @@ fn read_gallery() -> Result<(), String> {
     if changes {
         // Deleted for good, or moved to the gallery's locked folder: those
         // are in no list of changes, only the numbers tell.
-        let differs = immich::asset_count().is_some_and(|n| n != l.count());
+        let differs = immich::asset_count().is_some_and(|n| l.count().map_or(true, |c| n != c));
         let mut r = reading();
         if differs && r.differs && r.whole.is_none_or(|t| t.elapsed() > AGAIN) {
             changes = false;
@@ -461,7 +461,8 @@ pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
         offset,
         way,
     )?;
-    let zone = importjob::zone_seconds();
+    let days = importjob::Days::default();
+    days.learn(p.rows.iter().map(|r| r.date));
     let files: Vec<Value> = p
         .rows
         .iter()
@@ -473,7 +474,7 @@ pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
             json!({"id": pick::hex(r.id), "name": display_safe(name, 200),
                 "folder": dir.iter().map(|n| display_safe(n, 80)).collect::<Vec<_>>(),
                 "kind": Kind::of(name).word(), "size_bytes": r.size,
-                "day": importjob::day_here(r.date, zone).day_folder(),
+                "day": days.day(r.date).day_folder(),
                 "group": r.group, "path": at})
         })
         .collect();
@@ -535,7 +536,10 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
                 Key::Gallery(_) => None,
             })
             .collect();
-        gallery().ids_of(&at)
+        gallery().ids_of(&at).unwrap_or_else(|e| {
+            eprintln!("alpd: files: the list of phone photos was not read: {e}");
+            Default::default()
+        })
     } else {
         Default::default()
     };
@@ -918,7 +922,8 @@ pub fn info(req: &Request) -> Result<Response, Fail> {
                 .and_then(|v| place(&v))?;
             let name = at.file_name().unwrap_or_default().to_string_lossy();
             matches!(Kind::of(&name), Kind::Photo | Kind::Video)
-                .then(|| gallery().id_of(&at))
+                .then(|| gallery().id_of(&at).ok())
+                .flatten()
                 .flatten()
         }
     };
@@ -938,7 +943,7 @@ pub fn picture(k: &Key) -> Result<Response, Fail> {
 fn archive_view(at: &Path, small: bool) -> Result<Response, Fail> {
     let name = at.file_name().unwrap_or_default().to_string_lossy();
     if matches!(Kind::of(&name), Kind::Photo | Kind::Video)
-        && let Some(id) = gallery().id_of(at)
+        && let Ok(Some(id)) = gallery().id_of(at)
         && let Ok((ct, body)) = if small {
             immich::asset_small(&id)
         } else {

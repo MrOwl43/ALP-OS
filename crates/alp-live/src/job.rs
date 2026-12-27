@@ -187,6 +187,8 @@ const ERR_KEPT: usize = 64 * 1024;
 struct Said {
     bytes: Vec<u8>,
     too_much: bool,
+    /// Why the rest is missing.
+    broken: Option<String>,
     ended: bool,
 }
 
@@ -209,7 +211,10 @@ fn reader(pipe: Option<impl Read + Send + 'static>, most: usize, tail: bool) -> 
                     Ok(0) => break,
                     Ok(n) => n,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+                    Err(e) => {
+                        held(&to).broken = Some(e.to_string());
+                        break;
+                    }
                 };
                 let mut s = held(&to);
                 if tail {
@@ -369,13 +374,19 @@ fn run_full(
         .process_group(0)
         .spawn()
         .map_err(|e| RunError::Failed(format!("{cmd}: {e}")))?;
+    // Why it did not get all of its input. It may have needed no more: then
+    // that is only said in the log, next to its own answer.
+    let fed: std::sync::Arc<std::sync::Mutex<Option<String>>> = std::sync::Arc::default();
     if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
         use std::io::Write;
         // In a thread: a program that does not read may not hold up the
         // clock or a cancel. Closed when dropped.
         let data = data.to_vec();
+        let to = std::sync::Arc::clone(&fed);
         std::thread::spawn(move || {
-            let _ = stdin.write_all(&data);
+            if let Err(e) = stdin.write_all(&data) {
+                *to.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e.to_string());
+            }
         });
     }
     let out = reader(child.stdout.take(), OUT_MOST, false);
@@ -387,6 +398,17 @@ fn run_full(
                 let (stdout, too_much) = said(&out, by);
                 if too_much {
                     return Err(RunError::Failed(format!("{cmd}: its answer is too long")));
+                }
+                if let Some(e) = &held(&out).broken {
+                    return Err(RunError::Failed(format!(
+                        "{cmd}: its answer was cut off: {e}"
+                    )));
+                }
+                if let Some(e) = &*fed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                {
+                    eprintln!("{LOG_PREFIX} {cmd} did not take all of its input: {e}");
                 }
                 return Ok(Done {
                     status,
@@ -505,11 +527,20 @@ impl LogGate {
 pub fn save_last(text: &str) {
     let stick = Path::new(LAST_JOB_STICK);
     let dir_ok = stick.parent().is_some_and(Path::is_dir);
-    if dir_ok && crate::archive::state_ready().is_ok() && fs::write(stick, text).is_ok() {
+    // Beside it first: the last whole one is what a diagnosis needs most.
+    let write = |at: &Path| {
+        let new = at.with_extension("new");
+        fs::write(&new, text)
+            .and_then(|()| fs::File::open(&new)?.sync_all())
+            .and_then(|()| fs::rename(&new, at))
+    };
+    if dir_ok && crate::archive::state_ready().is_ok() && write(stick).is_ok() {
         return;
     }
     let _ = fs::create_dir_all("/run/alp");
-    let _ = fs::write(LAST_JOB_RUN, text);
+    if let Err(e) = write(Path::new(LAST_JOB_RUN)) {
+        eprintln!("{LOG_PREFIX} the last job was not noted: {e}");
+    }
 }
 
 /// The last job's status saved by [`save_last`], newest of the two places.

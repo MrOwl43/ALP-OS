@@ -411,6 +411,8 @@ impl Pairing {
     /// Approve on the console: sign the device certificate, register it,
     /// allow it in nginx.
     pub fn approve(&mut self, id: &str, now: &str) -> Result<Device, Fail> {
+        // Its five minutes count here too, whoever looked in between.
+        self.requests.retain(|r| r.created.elapsed() < REQUEST_TTL);
         let r = self
             .requests
             .iter_mut()
@@ -457,7 +459,17 @@ impl Pairing {
             None => Vec::new(),
         };
         register_append(&dev)?;
-        write_map()?;
+        if let Err(e) = write_map() {
+            // Not let in: then not on the list either, or a second try
+            // would put it there twice.
+            if let Err(e) = revoke(&dev.serial, now) {
+                eprintln!(
+                    "alpd: pairing: a phone that was not let in stays on the list: {}",
+                    e.key
+                );
+            }
+            return Err(e);
+        }
         // A running tunnel lets the new phone in at once (review should-fix 2).
         reload_tunnel();
         for serial in older {
@@ -485,7 +497,10 @@ impl Pairing {
         r.password = Some(password);
         // The phone has 5 minutes from now to fetch it.
         r.created = Instant::now();
-        self.window = None;
+        // A new code that no phone used yet is for the next phone.
+        if self.window.as_ref().is_some_and(|w| w.used) {
+            self.window = None;
+        }
         Ok(dev)
     }
 
@@ -508,6 +523,7 @@ impl Pairing {
     }
 
     pub fn reject(&mut self, id: &str) -> Result<(), Fail> {
+        self.requests.retain(|r| r.created.elapsed() < REQUEST_TTL);
         let r = self
             .requests
             .iter_mut()
@@ -1105,10 +1121,9 @@ pub fn set_strict(on: bool) -> Result<(), Fail> {
         .and_then(|d| d.sync_all())
         .map_err(|e| failed(e.to_string()))?;
     write_map()?;
-    let _ = Command::new("systemctl")
-        .args(["try-reload-or-restart", "nginx.service"])
-        .status();
-    Ok(())
+    tell_nginx("systemctl").map_err(|_| {
+        failed("the part that lets phones in could not be told. Restart the computer".into())
+    })
 }
 
 /// nginx reads the new allowlist (nothing to do when it is not running).

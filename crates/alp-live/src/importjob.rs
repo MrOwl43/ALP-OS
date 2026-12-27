@@ -3,9 +3,9 @@
 //! with [`crate::import`] doing the work. This file knows the mounts, the
 //! metadata program, the free room and the gallery.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -273,15 +273,16 @@ pub(crate) fn forget_names() -> std::io::Result<()> {
 pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(), Fail> {
     ready()?;
     let (label, same) = media::known_as(media)?;
-    let m = media::mount_ro(media)?;
-    {
+    // Reserved before the disk is opened, which can take long: a second one
+    // is told at once, and who waits for the end waits for this too.
+    let before = {
         let mut j = job();
         if j.as_ref()
             .is_some_and(|j| matches!(j.phase, Phase::Looking | Phase::Running))
         {
             return Err(busy());
         }
-        *j = Some(Job {
+        let before = j.replace(Job {
             phase: Phase::Looking,
             look: LOOKS.fetch_add(1, Ordering::Relaxed) + 1,
             media: media.into(),
@@ -292,7 +293,15 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
             ..Job::default()
         });
         CANCEL.store(false, Ordering::Relaxed);
-    }
+        before
+    };
+    let m = match media::mount_ro(media) {
+        Ok(m) => m,
+        Err(f) => {
+            *job() = before;
+            return Err(f);
+        }
+    };
     // One that began at the same moment: both write the archive's lists.
     if let Err(f) = ready() {
         *job() = None;
@@ -432,9 +441,73 @@ pub fn sum(
     Ok(f.sum(&p, picked))
 }
 
-/// The calendar day of a file's date on a disk.
-pub fn day_here(secs: i64, zone: i64) -> Day {
-    day_of(secs.saturating_add(zone))
+/// The calendar day of files' dates here: with the offset the time zone had
+/// at that time, for in summer it is another one than in winter.
+#[derive(Default)]
+pub struct Days {
+    known: RefCell<HashMap<i64, i64>>,
+}
+
+/// Two changes of a zone's offset are weeks apart.
+const WEEK: i64 = 7 * 86_400;
+
+impl Days {
+    /// Asks for all of these at once.
+    pub fn learn(&self, at: impl IntoIterator<Item = i64>) {
+        let mut k = self.known.borrow_mut();
+        let mut new: Vec<i64> = at.into_iter().filter(|t| !k.contains_key(t)).collect();
+        new.sort_unstable();
+        new.dedup();
+        if new.is_empty() {
+            return;
+        }
+        // Without an answer: the offset of now, as good as it gets.
+        let all = offsets(&new).unwrap_or_else(|| vec![zone_seconds(); new.len()]);
+        k.extend(new.into_iter().zip(all));
+    }
+
+    pub fn day(&self, secs: i64) -> Day {
+        let get = |t: i64| self.known.borrow().get(&t).copied();
+        let zone = get(secs).unwrap_or_else(|| {
+            let from = secs.div_euclid(WEEK).saturating_mul(WEEK);
+            let to = from.saturating_add(WEEK);
+            self.learn([from, to]);
+            match (get(from), get(to)) {
+                (Some(a), Some(b)) if a == b => a,
+                _ => {
+                    self.learn([secs]);
+                    get(secs).unwrap_or(0)
+                }
+            }
+        });
+        day_of(secs.saturating_add(zone))
+    }
+}
+
+/// The offsets of the computer's time zone at these times.
+fn offsets(at: &[i64]) -> Option<Vec<i64>> {
+    // Up to the year 9999, as far as `date` goes.
+    const FAR: i64 = 253_402_214_400;
+    let ask: String = at
+        .iter()
+        .map(|t| format!("@{}\n", t.clamp(&-FAR, &FAR)))
+        .collect();
+    let mut child = Command::new("date")
+        .args(["-f", "-", "+%z"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let pipe = child.stdin.take();
+    let w = std::thread::spawn(move || pipe.map(|mut p| p.write_all(ask.as_bytes())));
+    let o = child.wait_with_output();
+    let _ = w.join();
+    let all: Vec<i64> = String::from_utf8_lossy(&o.ok()?.stdout)
+        .lines()
+        .filter_map(crate::clock::parse_offset)
+        .collect();
+    (all.len() == at.len()).then_some(all)
 }
 
 /// Import what [`look`] found: all of it, or only what was chosen.
@@ -486,19 +559,29 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
         return Err(f);
     }
     // The same disk, still plugged in, or nothing.
-    let m = match media::known_as(&media)
-        .and_then(|(_, now)| {
+    let there = || {
+        media::known_as(&media).and_then(|(_, now)| {
             (now == same).then_some(()).ok_or_else(|| {
                 Fail::new("import.unplugged", "The disk is not plugged in any more.")
             })
         })
+    };
+    // Looked at again once it is open: the name may have gone to another.
+    let m = match there()
         .and_then(|()| media::mount_ro(&media))
+        .and_then(|m| there().map(|()| m))
     {
         Ok(m) => m,
         Err(f) => {
+            // A disk that is there but does not open was not unplugged.
+            let said = if there().is_ok() {
+                (f.key, f.message.clone())
+            } else {
+                why(&Stop::SourceGone)
+            };
             update(|j| {
                 j.phase = Phase::Stopped;
-                j.why = Some(why(&Stop::SourceGone));
+                j.why = Some(said);
             });
             return Err(f);
         }
@@ -528,7 +611,12 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
             });
             return;
         }
-        let before = std::fs::metadata(&p.catalog).map_or(0, |m| m.len());
+        // Unknown: then the end says no folders, never those of before.
+        let before = match std::fs::metadata(&p.catalog) {
+            Ok(m) => Some(m.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+            Err(_) => None,
+        };
         let source = Source::Import {
             from: label,
             by_cable_camera: false,
@@ -537,7 +625,7 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
         if secret.is_none() {
             immich::note_imports();
         }
-        let zone = zone_seconds();
+        let days = Days::default();
         let mut meta = Exif {
             root: m.root.clone(),
         };
@@ -548,9 +636,10 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
             // Never so far that the photo service would be paused.
             &|| {
                 index::usage(archive::FILES_MNT)
-                    .map_or(0, |(size, free)| free.saturating_sub(index::reserve(size)))
+                    .map(|(size, free)| free.saturating_sub(index::reserve(size)))
+                    .ok_or_else(|| "its free room could not be read".into())
             },
-            &|t| day_of(t + zone),
+            &|t| days.day(t),
             &CANCEL,
             &mut |at| update(|j| j.at = at),
         );
@@ -566,7 +655,7 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
             at.failed,
             if res.is_ok() { "done" } else { "stopped" }
         );
-        let into = import::added(&p.catalog, before);
+        let into = before.map_or((None, 0), |b| import::added(&p.catalog, b));
         if secret.is_none()
             && at.photos + at.videos > 0
             && let Err(e) = immich::show_noted()
@@ -590,7 +679,7 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
 }
 
 /// Seconds to add to UTC for the server's time zone now.
-pub fn zone_seconds() -> i64 {
+fn zone_seconds() -> i64 {
     Command::new("date")
         .arg("+%z")
         .output()
@@ -663,15 +752,17 @@ fn asked(files: &[PathBuf]) -> String {
 }
 
 /// ExifTool's answer by file name below [`SEEN`].
-fn answers(out: &[u8]) -> HashMap<String, Facts> {
-    let v: Value = serde_json::from_slice(out).unwrap_or_default();
+/// `None`: that is none.
+fn answers(out: &[u8]) -> Option<HashMap<String, Facts>> {
+    let v: Value = serde_json::from_slice(out).ok()?;
     let text = |v: &Value| match v {
         Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
         // A model that is only digits.
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     };
-    v.as_array()
+    let all = v
+        .as_array()
         .into_iter()
         .flatten()
         .filter_map(|f| {
@@ -686,7 +777,8 @@ fn answers(out: &[u8]) -> HashMap<String, Facts> {
                 },
             ))
         })
-        .collect()
+        .collect();
+    Some(all)
 }
 
 /// The locked-down unit ExifTool runs in (`systemd-run -p`).
@@ -754,10 +846,9 @@ impl Exif {
                 // Written from beside: a full pipe on both sides would hang.
                 let pipe = child.stdin.take();
                 let w = std::thread::spawn(move || {
-                    if let Some(mut p) = pipe {
-                        let _ = p.write_all(list.as_bytes());
-                    }
+                    pipe.map_or(Ok(()), |mut p| p.write_all(list.as_bytes()))
                 });
+                let out = child.stdout.take();
                 let ended = AtomicBool::new(false);
                 std::thread::scope(|s| {
                     s.spawn(|| {
@@ -771,14 +862,35 @@ impl Exif {
                             std::thread::sleep(Duration::from_millis(200));
                         }
                     });
-                    let o = child.wait_with_output();
+                    // Some hundred files' dates; more is no answer.
+                    let mut stdout = Vec::new();
+                    let read =
+                        out.map_or(Ok(0), |o| o.take(MOST_ANSWER + 1).read_to_end(&mut stdout));
+                    // Its end is closed by now: a program that still writes
+                    // ends at that.
+                    let status = child.wait();
                     ended.store(true, Ordering::Relaxed);
-                    let _ = w.join();
-                    o
+                    let wrote = w
+                        .join()
+                        .unwrap_or_else(|_| Err(std::io::Error::other("no list was given")));
+                    read?;
+                    // It did not take the whole list: some files' dates are
+                    // missing without a word.
+                    wrote?;
+                    if stdout.len() as u64 > MOST_ANSWER {
+                        return Err(std::io::Error::other("the answer is too long"));
+                    }
+                    Ok(std::process::Output {
+                        status: status?,
+                        stdout,
+                        stderr: Vec::new(),
+                    })
                 })
             })
     }
 }
+
+const MOST_ANSWER: u64 = 16 << 20;
 
 type Answers = HashMap<String, Facts>;
 
@@ -828,9 +940,9 @@ impl import::Meta for Exif {
             // A file it cannot read makes it end with an error, with an
             // answer for the others all the same: only no answer is a break.
             let o = self.run(&ASK, list).ok()?;
-            serde_json::from_slice::<Value>(&o.stdout).ok()?;
+            let all = answers(&o.stdout)?;
             since.set(Instant::now());
-            Some(answers(&o.stdout))
+            Some(all)
         };
         let works = || match self.run(&["-ver"], String::new()) {
             Ok(o) if o.status.success() && !o.stdout.is_empty() => true,
@@ -1004,12 +1116,12 @@ mod tests {
             {"SourceFile":"/run/alp-source/v.mp4","CreateDate":"2022:01:02 03:04:05"},
             {"SourceFile":"/etc/shadow","Make":"x"},
             {"SourceFile":"/run/alp-source/bad.jpg","DateTimeOriginal":"0000:00:00 00:00:00","Make":" "}]"#;
-        let a = answers(out);
+        let a = answers(out).unwrap();
         assert_eq!(a.len(), 3);
         assert_eq!(a["DCIM/1.jpg"].taken, Day::new(2023, 8, 14));
         assert_eq!(a["DCIM/1.jpg"].model.as_deref(), Some("6"));
         assert_eq!(a["v.mp4"].taken, Day::new(2022, 1, 2));
         assert_eq!(a["bad.jpg"], Facts::default());
-        assert!(answers(b"no json").is_empty());
+        assert!(answers(b"no json").is_none());
     }
 }

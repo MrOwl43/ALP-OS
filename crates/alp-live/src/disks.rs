@@ -315,8 +315,12 @@ fn smart(name: &str, key: &str, usb: bool) -> Smart {
         }
     };
     let mut s = ask(false);
-    if s.health.is_none() && usb {
-        s = ask(true);
+    // One that sleeps has answered.
+    if s.health.is_none() && !s.asleep && usb {
+        let again = ask(true);
+        if again != Smart::default() {
+            s = again;
+        }
     }
     if s.asleep
         && let Some(b) = before
@@ -554,6 +558,23 @@ pub fn holds_archive(mine: &[&Part], archive_parts: &[String]) -> bool {
     })
 }
 
+/// Every disk's health at the same time, into the cache of [`smart`]: a slow
+/// one holds up the list once, not each after the other. A second call waits
+/// for the first and then finds the answers.
+fn ask_all(disks: &[(&alp_hw::DiskInfo, Class)]) {
+    static ASKING: Mutex<()> = Mutex::new(());
+    let _one = ASKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::thread::scope(|s| {
+        for (d, _) in disks {
+            let name = d.id.0.as_str();
+            let usb = d.transport == DiskTransport::Usb;
+            s.spawn(move || smart(name, &archive::disk_key(name), usb));
+        }
+    });
+}
+
 /// `GET live/disks` (T58): every disk with its class, role, lock and
 /// health; never serial numbers or WWNs (review). Internal disks show
 /// their partitions only so the person can recognise the disk; nothing on
@@ -571,7 +592,9 @@ pub fn list_json() -> Value {
         archive::Status::Open { free_bytes, .. } => Some(free_bytes),
         _ => None,
     };
-    let disks: Vec<Value> = classes_in(&r)
+    let classes = classes_in(&r);
+    ask_all(&classes);
+    let disks: Vec<Value> = classes
         .into_iter()
         .map(|(d, class)| {
             let name = d.id.0.as_str();
@@ -754,6 +777,8 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         return Err(fail("there is nothing on this disk to check".into()));
     }
     let mut lines = Vec::new();
+    // Checks that were started, and those that came to an end.
+    let (mut begun, mut ended) = (0, 0);
     let n = parts.len();
     for (i, p) in parts.iter().enumerate() {
         let shown = if p.label.is_empty() {
@@ -774,6 +799,11 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         if archive::disk_key(&name) != disk_id {
             return Err(fail("the disk was unplugged".into()));
         }
+        // It may have been opened while the one before was checked.
+        if in_use_now(&name).is_some() {
+            return Err(fail("the disk is open; eject it in Files first".into()));
+        }
+        begun += 1;
         let args = sandbox_args(&dev, &argv);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let res = crate::job::run_code(
@@ -793,13 +823,18 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
                 None
             }
         };
-        lines.push(match check_verdict(&p.fs_type, code) {
+        let verdict = check_verdict(&p.fs_type, code);
+        ended += i32::from(verdict.is_some());
+        lines.push(match verdict {
             Some(true) => format!("{shown} ({kind}): no problems found."),
             Some(false) => format!(
                 "{shown} ({kind}): problems found. Nothing was changed; copy what you need, then format the disk or repair it on a computer."
             ),
             None => format!("{shown} ({kind}): the check could not finish."),
         });
+    }
+    if begun > 0 && ended == 0 {
+        return Err(fail(lines.join(" ")));
     }
     say(&Update::step("done", "The check is finished.", 100));
     Ok(lines.join(" "))

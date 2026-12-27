@@ -21,7 +21,15 @@ pub const DEFAULT_URL: &str = "http://127.0.0.1:3003";
 
 /// Sets the machine-learning part of `config` (the photo service's whole
 /// settings object). `model` None turns all machine learning off.
+/// An error leaves it as it was.
 pub fn apply(config: &mut Value, model: Option<&Spec>, url: &str) -> Result<(), String> {
+    let mut new = config.clone();
+    set(&mut new, model, url)?;
+    *config = new;
+    Ok(())
+}
+
+fn set(config: &mut Value, model: Option<&Spec>, url: &str) -> Result<(), String> {
     let root = config
         .as_object_mut()
         .ok_or("the photo service's settings are not an object")?;
@@ -64,7 +72,11 @@ pub fn apply(config: &mut Value, model: Option<&Spec>, url: &str) -> Result<(), 
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or("job is not an object")?;
-    job.insert("smartSearch".into(), json!({ "concurrency": 1 }));
+    job.entry("smartSearch")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("smartSearch is not an object")?
+        .insert("concurrency".into(), json!(1));
     Ok(())
 }
 
@@ -79,6 +91,19 @@ mod tests {
             "/../../image/extra/usr/share/alp/immich/immich.json"
         );
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn what_it_does_not_know_stays() {
+        let mut c = json!({"job": {"smartSearch": {"concurrency": 4, "other": 7}}});
+        apply(&mut c, None, DEFAULT_URL).unwrap();
+        assert_eq!(
+            c["job"]["smartSearch"],
+            json!({"concurrency": 1, "other": 7})
+        );
+        let mut bad = json!({"job": 3});
+        assert!(apply(&mut bad, None, DEFAULT_URL).is_err());
+        assert_eq!(bad, json!({"job": 3}));
     }
 
     #[test]

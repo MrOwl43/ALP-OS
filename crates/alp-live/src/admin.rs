@@ -38,11 +38,12 @@ pub fn set_password(password: &str) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("mkpasswd: {e}"))?;
-    if let Some(mut i) = c.stdin.take() {
-        i.write_all(password.as_bytes())
-            .map_err(|e| format!("mkpasswd: {e}"))?;
-    }
+    // A password is short: it fits in the pipe whether it is read or not.
+    let given = c.stdin.take().map(|mut i| i.write_all(password.as_bytes()));
     let o = c.wait_with_output().map_err(|e| format!("mkpasswd: {e}"))?;
+    if let Some(Err(e)) = given {
+        return Err(format!("mkpasswd: {e}"));
+    }
     let l = line(&String::from_utf8_lossy(&o.stdout))
         .filter(|_| o.status.success())
         .ok_or("mkpasswd gave no hash")?;
@@ -65,9 +66,14 @@ pub fn set_password(password: &str) -> Result<(), String> {
         .and_then(|()| f.sync_all())
         .map_err(|e| e.to_string())?;
     fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    fs::File::open(Path::new(&path).parent().unwrap_or(Path::new("/")))
-        .and_then(|d| d.sync_all())
-        .map_err(|e| e.to_string())
+    // It applies from here on: a folder that cannot be flushed is no reason
+    // to say that the password was not changed.
+    let kept = fs::File::open(Path::new(&path).parent().unwrap_or(Path::new("/")))
+        .and_then(|d| d.sync_all());
+    if let Err(e) = kept {
+        eprintln!("alpd: maintenance login: not flushed yet: {}", e.kind());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

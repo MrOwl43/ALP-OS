@@ -242,6 +242,15 @@ fn systemctl(args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// systemd says that nginx does not run (3: not active, 4: no such unit). No
+/// answer from systemd is not that.
+fn stopped() -> bool {
+    Command::new("systemctl")
+        .args(["is-active", "--quiet", "nginx.service"])
+        .status()
+        .is_ok_and(|s| matches!(s.code(), Some(3 | 4)))
+}
+
 /// Make sure phones connecting to every one of `addresses` get a
 /// certificate that names it: run `alp-live-tls`, reload nginx when the
 /// certificate changed, then check what nginx really sends. When it is not
@@ -306,9 +315,7 @@ pub fn ensure(addresses: &[String]) -> Result<(), NotServed> {
     // Decided by what answers on 443, not only by systemd's state (security
     // review of 976b802): an nginx that is activating, reloading or failing
     // but still answers TLS gets the full check below.
-    if !systemctl(&["is-active", "--quiet", "nginx.service"])
-        && served.iter().all(|s| s.sha256.is_none())
-    {
+    if stopped() && served.iter().all(|s| s.sha256.is_none()) {
         // Nothing answers: nginx runs only with Immich. While it is stopped nothing stale can
         // be served: the file now names every address, and nginx reads that
         // file when it starts. The phone screen says that the photo service

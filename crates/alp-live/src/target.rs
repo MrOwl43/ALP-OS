@@ -20,7 +20,7 @@
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -306,31 +306,56 @@ pub(crate) fn carry_over(from: &Path, to: &Path) -> Result<(), String> {
         if let Some(dir) = dst.parent() {
             fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(dst)
-            .map_err(|e| format!("{}: {e}", dst.display()))?;
-        std::io::Write::write_all(&mut f, &body)
-            .and_then(|()| f.sync_all())
-            .map_err(|e| format!("{}: {e}", dst.display()))
+        // Beside it first: a second try never leaves half of a good copy.
+        let mut new = dst.as_os_str().to_owned();
+        new.push(".new");
+        let new = PathBuf::from(new);
+        let gone = match fs::remove_file(&new) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+        gone.and_then(|()| {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&new)?;
+            std::io::Write::write_all(&mut f, &body)?;
+            f.sync_all()?;
+            fs::rename(&new, dst)?;
+            match dst.parent() {
+                Some(dir) => fs::File::open(dir)?.sync_all(),
+                None => Ok(()),
+            }
+        })
+        .map_err(|e| format!("{}: {e}", dst.display()))
+    };
+    // Only what is not there is left out, never what cannot be read.
+    let there = |r: std::io::Result<fs::Metadata>, at: &Path| match r {
+        Ok(m) => Ok(m.is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", at.display())),
     };
     for rel in CARRY_FILES {
         let file = from.join(rel);
-        if file.is_file() {
+        if there(fs::metadata(&file), &file)? {
             copy(&file, &to.join(rel))?;
         }
     }
     let dir = from.join(CARRY_DIR);
-    if let Ok(entries) = fs::read_dir(&dir) {
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    if let Some(entries) = entries {
         let out = to.join(CARRY_DIR);
         fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
         fs::set_permissions(&out, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-        for e in entries.flatten() {
+        for e in entries {
+            let e = e.map_err(|e| format!("{}: {e}", dir.display()))?;
             let p = e.path();
-            if e.file_type().is_ok_and(|t| t.is_file()) {
+            if there(fs::symlink_metadata(&p), &p)? {
                 copy(&p, &out.join(e.file_name()))?;
             }
         }
@@ -375,8 +400,11 @@ fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Not known counts as mounted: nothing goes on, or is called closed, then.
 fn mounted(at: &str) -> bool {
-    crate::mountinfo().is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
+    crate::mountinfo().map_or(true, |m| {
+        m.lines().any(|l| l.split_whitespace().nth(4) == Some(at))
+    })
 }
 
 /// This process has its own mount namespace (never the machine's): binding
@@ -436,7 +464,7 @@ fn enter(target: &str, carry: bool) -> Result<(), Failed> {
     // mappings open (its mounts ended with it): close them first, so a
     // resumed prepare can open or make them again. Only ours, and only
     // because the stick has none of its own (check_stick).
-    for m in leftover_mappers(&mapper_names()) {
+    for m in leftover_mappers(&mapper_names().map_err(failed)?) {
         close_leftover(&m).map_err(|e| failed(format!("closing what a stopped run left: {e}")))?;
     }
     let _ = run("udevadm", &["settle", "--timeout=30"]);
@@ -513,21 +541,29 @@ fn leave() -> Result<(), String> {
             note(run("umount", &[at]));
         }
     }
-    for m in leftover_mappers(&mapper_names()) {
-        note(run("cryptsetup", &["close", &m]));
+    match mapper_names() {
+        Ok(names) => {
+            for m in leftover_mappers(&names) {
+                note(run("cryptsetup", &["close", &m]));
+            }
+        }
+        Err(e) => note(Err(e)),
     }
     let _ = Command::new("sync").status();
     first.map_or(Ok(()), Err)
 }
 
-fn mapper_names() -> Vec<String> {
-    fs::read_dir("/dev/mapper")
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default()
+fn mapper_names() -> Result<Vec<String>, String> {
+    let read = || -> std::io::Result<Vec<String>> {
+        fs::read_dir("/dev/mapper")?
+            .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
+            .collect()
+    };
+    match read() {
+        // No device mapper, so no mapping.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        r => r.map_err(|e| format!("the open disks cannot be listed: {e}")),
+    }
 }
 
 /// `prepare` (`disk`: the installed disk's `alp-state` partition UUID): the index (with the password, or plain), the TPM slot, the
@@ -678,16 +714,15 @@ pub fn cancel(disk: &str, password: &str) -> Result<(), Failed> {
 /// after its last process, so the mapping can stay busy for a second or two
 /// (T-INST-06): try again for up to 10 s.
 fn close_leftover(m: &str) -> Result<(), String> {
-    let mut last = Ok(());
-    for _ in 0..10 {
-        last = run("cryptsetup", &["close", m]);
-        if last.is_ok() {
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let last = run("cryptsetup", &["close", m]);
+        if last.is_ok() || std::time::Instant::now() >= by {
             return last;
         }
-        let _ = run("udevadm", &["settle", "--timeout=5"]);
+        let _ = run("udevadm", &["settle", "--timeout=2"]);
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    last
 }
 
 /// LUKS mappings a run may have left (a crash in the middle).
@@ -708,7 +743,7 @@ pub fn finish() -> Result<(), Failed> {
         ));
     }
     check_stick()?;
-    for m in leftover_mappers(&mapper_names()) {
+    for m in leftover_mappers(&mapper_names().map_err(failed)?) {
         close_leftover(&m).map_err(failed)?;
     }
     if mounted(FILES_MNT) {
@@ -717,10 +752,18 @@ pub fn finish() -> Result<(), Failed> {
     Ok(())
 }
 
-fn read_stdin() -> Zeroizing<String> {
-    let mut s = Zeroizing::new(String::new());
-    let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut s);
-    s
+/// All of it or an error: half a password is another password.
+fn read_stdin() -> Result<Zeroizing<String>, Failed> {
+    const MOST: u64 = 64 * 1024;
+    let mut s = Zeroizing::new(String::with_capacity(MOST as usize + 1));
+    let n = std::io::stdin()
+        .take(MOST + 1)
+        .read_to_string(&mut s)
+        .map_err(|e| failed(format!("the input: {e}")))?;
+    if n as u64 > MOST {
+        return Err(not_ready("the input is too long"));
+    }
+    Ok(s)
 }
 
 /// `alpctl live target prepare <state-partuuid> <password|console|none> | bind <state-partuuid>
@@ -728,10 +771,17 @@ fn read_stdin() -> Zeroizing<String> {
 /// lines and `RESULT ok` or `RESULT <code>` (the detail on stderr).
 pub fn cli(args: &[&str]) -> i32 {
     let mut say = |m: &str| println!("PROGRESS {m}");
+    let input = match args {
+        ["prepare", ..] | ["bind" | "commit" | "cancel", _] => read_stdin(),
+        _ => Ok(Zeroizing::new(String::new())),
+    };
+    let input = match input {
+        Ok(i) => i,
+        Err(f) => return said(Err(f)),
+    };
     let r = match args {
         ["prepare", disk, level] => match Protection::parse(level) {
             Some(p) => {
-                let input = read_stdin();
                 let (pw, secret) = split_secrets(&input);
                 prepare(
                     disk,
@@ -743,18 +793,15 @@ pub fn cli(args: &[&str]) -> i32 {
             }
             None => Err(not_ready("unknown protection")),
         },
-        ["bind", disk] => {
-            let input = read_stdin();
-            match split_secrets(&input) {
-                (pw, Some(secret)) => bind(disk, &pw, &secret),
-                _ => Err(not_ready("bind needs the password and the code")),
-            }
-        }
+        ["bind", disk] => match split_secrets(&input) {
+            (pw, Some(secret)) => bind(disk, &pw, &secret),
+            _ => Err(not_ready("bind needs the password and the code")),
+        },
         ["commit", disk] => {
-            let (pw, words) = split_secrets(&read_stdin());
+            let (pw, words) = split_secrets(&input);
             commit(disk, &pw, words.as_deref().map(String::as_str))
         }
-        ["cancel", disk] => cancel(disk, &split_secrets(&read_stdin()).0),
+        ["cancel", disk] => cancel(disk, &split_secrets(&input).0),
         ["finish"] => finish(),
         _ => {
             eprintln!(
@@ -763,6 +810,10 @@ pub fn cli(args: &[&str]) -> i32 {
             return 2;
         }
     };
+    said(r)
+}
+
+fn said(r: Result<(), Failed>) -> i32 {
     match r {
         Ok(()) => {
             println!("RESULT ok");

@@ -22,7 +22,8 @@ impl Output {
 }
 
 /// Runs `program` with `args` and, if given, `stdin` as its input.
-/// `Err` only when the program could not be started at all.
+/// `Err`: the program could not be started, or it ended well without
+/// having taken all of its input.
 pub trait Runner {
     fn run(
         &mut self,
@@ -66,10 +67,20 @@ impl Runner for SystemRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            pipe.write_all(input)?;
+        let pipe = child.stdin.take();
+        // Written from beside: a full pipe on both sides would hang. The
+        // program is always waited for, also when it did not read it all.
+        let (out, written) = std::thread::scope(|s| {
+            let w = s.spawn(move || match (stdin, pipe) {
+                (Some(input), Some(mut pipe)) => pipe.write_all(input),
+                _ => Ok(()),
+            });
+            (child.wait_with_output(), w.join())
+        });
+        let out = out?;
+        if out.status.success() {
+            written.unwrap_or_else(|_| Err(std::io::Error::other("its input was not written")))?;
         }
-        let out = child.wait_with_output()?;
         Ok(Output {
             status: out.status.code(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),

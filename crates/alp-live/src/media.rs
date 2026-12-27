@@ -735,8 +735,25 @@ pub(crate) fn let_go_of_old() -> bool {
 }
 
 /// Mount `id` for an export: the same checks as [`mount_ro`], then writable
-/// and still without programs, devices or links. One at a time.
+/// and still without programs, devices or links. One at a time. When that
+/// fails, a disk that was open for looking is open again.
 pub fn mount_rw(id: &str) -> Result<Writable, Fail> {
+    let was = valid_id(id) && is_mounted(&mount_point(id));
+    let res = mount_rw_only(id);
+    if was
+        && res.is_err()
+        && !is_mounted(&mount_point(id))
+        && let Err(e) = mount_ro(id)
+    {
+        eprintln!(
+            "ALP-OS Live: media: {id}: not open for looking again: {}",
+            e.key
+        );
+    }
+    res
+}
+
+fn mount_rw_only(id: &str) -> Result<Writable, Fail> {
     let _g = locked();
     let p = resolve(id)?;
     let Some((_, options)) = WRITE_FS.iter().find(|(t, _)| *t == p.fs_type) else {
@@ -816,6 +833,7 @@ impl Writable {
         self.done = true;
         let at = self.root.to_string_lossy().into_owned();
         let mut res = Ok(());
+        let mut gone = true;
         if is_mounted(&self.root) {
             // First everything goes to the disk, whatever the unmount says.
             let sync = run("sync", &["--file-system", &at]).map(|_| ());
@@ -828,7 +846,8 @@ impl Writable {
                 std::thread::sleep(std::time::Duration::from_secs(1));
                 res = run("umount", &[&at]).map(|_| ());
             }
-            if res.is_err() {
+            gone = res.is_ok();
+            if !gone {
                 // Unplugged, or still busy: nobody writes there any more.
                 let _ = run("umount", &["-l", &at]);
             }
@@ -838,7 +857,7 @@ impl Writable {
         // Not under a file system that is still open somewhere: it could
         // not finish writing, and the person's disk would be left damaged.
         match self.hold.take() {
-            Some(h) if res.is_err() => h.leave_open(),
+            Some(h) if !gone => h.leave_open(),
             h => drop(h),
         }
         *written() = None;
@@ -920,8 +939,23 @@ impl MountedMedia {
             Fail::new("media.failed", "This folder cannot be read.")
         })?;
         let mut seen = 0usize;
-        for e in it.flatten() {
-            let Ok(t) = e.file_type() else { continue };
+        for e in it {
+            let e = match e {
+                Ok(e) => e,
+                // A broken folder can repeat its error for ever.
+                Err(e) if out.entries.is_empty() => {
+                    eprintln!("ALP-OS Live: media: {}: {e}", self.id);
+                    return Err(Fail::new("media.failed", "This folder cannot be read."));
+                }
+                Err(e) => {
+                    eprintln!("ALP-OS Live: media: {}: the rest of a folder: {e}", self.id);
+                    break;
+                }
+            };
+            let Ok(t) = e.file_type() else {
+                out.skipped += 1;
+                continue;
+            };
             if t.is_symlink()
                 || t.is_block_device()
                 || t.is_char_device()

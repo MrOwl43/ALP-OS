@@ -84,41 +84,124 @@ pub fn request_within(
     if let Some(b) = body {
         s.write_all(b)?;
     }
+    read_answer(&mut s, LARGEST)
+}
+
+/// The most an answer may be, with its head.
+const LARGEST: usize = 16 << 20;
+
+/// Reads until the answer is whole, not until the other side closes: one
+/// that closes late would hold the caller up.
+fn read_answer(s: &mut impl Read, most: usize) -> std::io::Result<Response> {
+    let bad = || std::io::Error::other("malformed HTTP response");
     let mut raw = Vec::new();
-    s.take(16 << 20).read_to_end(&mut raw)?;
-    parse(&raw).ok_or_else(|| std::io::Error::other("malformed HTTP response"))
+    let mut buf = [0u8; 16 << 10];
+    // Where the final answer begins, and how long it will be, once known.
+    let mut needs: Option<usize> = None;
+    let mut head_read = false;
+    let mut chunked = false;
+    loop {
+        let n = match s.read(&mut buf) {
+            Ok(0) => return parse(&raw).ok_or_else(bad),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        raw.extend_from_slice(&buf[..n]);
+        if raw.len() > most {
+            return Err(std::io::Error::other("the HTTP response is too large"));
+        }
+        if !head_read && let Some(at) = body_start(&raw) {
+            head_read = true;
+            let h = Head::parse(&raw[at.0..at.1 - 4]).ok_or_else(bad)?;
+            chunked = h.chunked;
+            needs = h.len.map(|n| at.1.saturating_add(n));
+        }
+        let whole = if chunked {
+            // The last chunk ends with an empty line; that a chunk may end
+            // so too is told by the parsing.
+            raw.ends_with(b"\r\n\r\n")
+        } else {
+            needs.is_some_and(|n| raw.len() >= n)
+        };
+        if whole && let Some(r) = parse(&raw) {
+            return Ok(r);
+        }
+    }
+}
+
+/// Start and end of the head of the final answer; those before it (100
+/// "go on", 103) only say that it comes.
+fn body_start(raw: &[u8]) -> Option<(usize, usize)> {
+    let mut from = 0;
+    loop {
+        let end = from + raw.get(from..)?.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+        let status = raw[from..end]
+            .split(|b| *b == b' ')
+            .nth(1)
+            .unwrap_or_default();
+        if status.len() == 3 && status[0] == b'1' && status != b"101" {
+            from = end;
+        } else {
+            return Some((from, end));
+        }
+    }
+}
+
+struct Head {
+    status: u16,
+    chunked: bool,
+    len: Option<usize>,
+    headers: Vec<(String, String)>,
+}
+
+impl Head {
+    fn parse(head: &[u8]) -> Option<Self> {
+        let mut lines = std::str::from_utf8(head).ok()?.split("\r\n");
+        let mut h = Self {
+            status: lines.next()?.split_whitespace().nth(1)?.parse().ok()?,
+            chunked: false,
+            len: None,
+            headers: Vec::new(),
+        };
+        for l in lines {
+            let (k, v) = l.split_once(':')?;
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            if k == "transfer-encoding" && v.eq_ignore_ascii_case("chunked") {
+                h.chunked = true;
+            } else if k == "content-length" {
+                // Digits only, and one length: with two nobody knows where
+                // the answer ends.
+                if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let n = v.parse::<usize>().ok()?;
+                if h.len.is_some_and(|l| l != n) {
+                    return None;
+                }
+                h.len = Some(n);
+            }
+            h.headers.push((k, v.to_string()));
+        }
+        Some(h)
+    }
 }
 
 /// Parse a complete HTTP/1.1 response (Content-Length, chunked or EOF).
 pub fn parse(raw: &[u8]) -> Option<Response> {
-    let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let head = std::str::from_utf8(&raw[..end]).ok()?;
-    let mut lines = head.split("\r\n");
-    let status = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
-    let mut chunked = false;
-    let mut len = None;
-    let mut headers = Vec::new();
-    for l in lines {
-        let (k, v) = l.split_once(':')?;
-        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-        headers.push((k.clone(), v.to_string()));
-        if k == "transfer-encoding" && v.eq_ignore_ascii_case("chunked") {
-            chunked = true;
-        } else if k == "content-length" {
-            len = v.parse::<usize>().ok();
-        }
-    }
-    let rest = &raw[end + 4..];
-    let body = if chunked {
+    let (from, end) = body_start(raw)?;
+    let h = Head::parse(&raw[from..end - 4])?;
+    let rest = &raw[end..];
+    let body = if h.chunked {
         dechunk(rest)?
-    } else if let Some(n) = len {
+    } else if let Some(n) = h.len {
         rest.get(..n)?.to_vec()
     } else {
         rest.to_vec()
     };
     Some(Response {
-        status,
-        headers,
+        status: h.status,
+        headers: h.headers,
         body,
     })
 }
@@ -131,10 +214,12 @@ fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
         let size = usize::from_str_radix(size_txt.split(';').next()?.trim(), 16).ok()?;
         b = &b[eol + 2..];
         if size == 0 {
-            return Some(out);
+            // Lines after it, if any, up to an empty one.
+            return (b.starts_with(b"\r\n") || b.windows(4).any(|w| w == b"\r\n\r\n"))
+                .then_some(out);
         }
         out.extend_from_slice(b.get(..size)?);
-        b = b.get(size + 2..)?;
+        b = b.get(size..)?.strip_prefix(b"\r\n")?;
     }
 }
 
@@ -149,6 +234,62 @@ mod tests {
         let r = parse(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n{\"a\r\n4\r\n\":1}\r\n0\r\n\r\n").unwrap();
         assert_eq!(r.json().unwrap()["a"], 1);
         assert!(parse(b"garbage").is_none());
+    }
+
+    /// Gives its parts one by one, then never ends: like a service that does
+    /// not close.
+    struct Open(Vec<&'static [u8]>);
+    impl Read for Open {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            assert!(!self.0.is_empty(), "read after the answer was whole");
+            let p = self.0.remove(0);
+            b[..p.len()].copy_from_slice(p);
+            Ok(p.len())
+        }
+    }
+
+    #[test]
+    fn an_answer_is_read_to_its_own_end() {
+        let get = |p: &[&'static [u8]]| read_answer(&mut Open(p.to_vec()), 200);
+        let r = get(&[
+            b"HTTP/1.1 200 OK\r\nContent-Le",
+            b"ngth: 4\r\n\r\nab",
+            b"cd",
+        ])
+        .unwrap();
+        assert_eq!(r.body, b"abcd");
+        // A chunk that ends like the last one does.
+        let r = get(&[
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+            b"4\r\nab\r\n\r\n",
+            b"0\r\n",
+            b"\r\n",
+        ])
+        .unwrap();
+        assert_eq!(r.body, b"ab\r\n");
+        // Told first that it comes.
+        let r = get(&[
+            b"HTTP/1.1 100 Continue\r\n\r\n",
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+        ])
+        .unwrap();
+        assert_eq!(r.status, 204);
+        assert!(
+            get(&[
+                b"HTTP/1.1 200 OK\r\nContent-Length: 400\r\n\r\n",
+                &[b'x'; 180]
+            ])
+            .is_err()
+        );
+        // Cut off in the last lines.
+        assert!(
+            parse(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n")
+                .is_none()
+        );
+        assert!(
+            parse(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nabc0\r\n\r\n")
+                .is_none()
+        );
     }
 
     #[test]
@@ -176,27 +317,17 @@ mod tests {
             "body longer than Content-Length"
         );
 
-        // 5. Duplicate Content-Length; last one wins.
+        // 5. Content-Length twice: the same one is fine, another is not.
+        let raw = to_raw("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\n123");
+        assert_eq!(super::parse(&raw).unwrap().body, b"123");
         let raw = to_raw("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 3\r\n\r\n123");
-        let resp = super::parse(&raw).expect("duplicate Content-Length");
-        assert!(
-            resp.body == b"123",
-            "duplicate Content-Length: expected body length 3"
-        );
+        assert!(super::parse(&raw).is_none(), "two lengths");
 
-        // 6. Negative Content-Length (currently accepted, body empty).
-        let raw = to_raw("HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n");
-        assert!(
-            super::parse(&raw).is_some(),
-            "negative Content-Length: should be accepted"
-        );
-
-        // 7. Huge Content-Length that cannot parse to usize (currently accepted).
-        let raw = to_raw("HTTP/1.1 200 OK\r\nContent-Length: 999999999999999999999999999\r\n\r\n");
-        assert!(
-            super::parse(&raw).is_some(),
-            "huge Content-Length: should be accepted"
-        );
+        // 6. and 7. A Content-Length that is no length.
+        for n in ["-1", "+1", "", "999999999999999999999999999"] {
+            let raw = to_raw(&format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n\r\n"));
+            assert!(super::parse(&raw).is_none(), "Content-Length {n}");
+        }
 
         // 8. No Content-Length but body present; body is all rest.
         let raw = to_raw("HTTP/1.1 200 OK\r\n\r\nhello");

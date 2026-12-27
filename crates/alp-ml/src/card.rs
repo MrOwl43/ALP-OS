@@ -65,7 +65,9 @@ impl Status {
         if std::fs::read_to_string(path).is_ok_and(|old| old == t) {
             return;
         }
-        if let Err(e) = std::fs::write(path, t) {
+        // Whole or not at all: alpd may read it now.
+        let new = path.with_extension("new");
+        if let Err(e) = std::fs::write(&new, t).and_then(|()| std::fs::rename(&new, path)) {
             eprintln!("alp-ml: {}: {e}", path.display());
         }
     }

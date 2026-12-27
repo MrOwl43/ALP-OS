@@ -341,7 +341,9 @@ mod tests {
     #[test]
     fn storage_seam_messages() {
         // No archive here (no record on a development machine): not open.
-        if !std::path::Path::new("/var/lib/alp/live/archive.toml").exists() {
+        if !std::path::Path::new("/var/lib/alp/live/archive.toml").exists()
+            && !crate::pool::record_there()
+        {
             assert_eq!(bind("x").unwrap_err(), NOT_OPEN);
         }
         assert!(OLD_ARCHIVE.contains("64-letter recovery key still works"));

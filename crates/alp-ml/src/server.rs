@@ -149,12 +149,17 @@ pub fn serve(
             continue;
         }
         let (engine, health, open) = (engine.clone(), health.clone(), open.clone());
-        std::thread::spawn(move || {
-            // Given back also when the answer falls (a panic): a place that
-            // stays taken would end in "busy" for ever.
-            let _place = Place(open);
+        // Given back also when the answer falls (a panic) or no thread is to
+        // be had: a place that stays taken would end in "busy" for ever.
+        let place = Place(open);
+        let begun = std::thread::Builder::new().spawn(move || {
+            let _place = place;
             one(stream, &engine, &health, limits);
         });
+        if let Err(e) = begun {
+            eprintln!("alp-ml: a connection was not answered: {e}");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
     }
     Ok(())
 }

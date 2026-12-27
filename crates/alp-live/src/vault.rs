@@ -114,7 +114,10 @@ pub fn mount_args(passfile: &Path, cipherdir: &Path, mountpoint: &Path) -> Vec<S
 /// (`gocryptfs.diriv`, 16 bytes, never changes), as hex. Not secret: it is
 /// stored plain on the disk; it tells this archive apart from another one.
 pub fn archive_id(cipherdir: &Path) -> Result<String, String> {
-    let b = fs::read(cipherdir.join("gocryptfs.diriv"))
+    use std::io::Read;
+    let mut b = Vec::new();
+    fs::File::open(cipherdir.join("gocryptfs.diriv"))
+        .and_then(|f| f.take(17).read_to_end(&mut b))
         .map_err(|e| format!("the archive's folder cannot be read: {e}"))?;
     if b.len() != 16 {
         return Err("the archive's folder is damaged (gocryptfs.diriv)".into());

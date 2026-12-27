@@ -337,8 +337,14 @@ pub fn to_json(s: &Settings) -> Value {
 /// (the caller then uses the defaults) when it is unreadable or holds
 /// anything [`parse_request`] would refuse.
 pub fn load(path: &Path) -> Result<Settings, String> {
-    let raw = match fs::read(path) {
-        Ok(r) => r,
+    // Some hundred bytes; more is not ours.
+    const MOST: u64 = 64 << 10;
+    let mut raw = Vec::new();
+    let read = fs::File::open(path)
+        .and_then(|f| io::Read::read_to_end(&mut io::Read::take(f, MOST + 1), &mut raw));
+    match read {
+        Ok(n) if n as u64 > MOST => return Err(format!("{}: too long", path.display())),
+        Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
@@ -492,18 +498,20 @@ fn write_all(dir: &Path, s: &Settings) -> io::Result<bool> {
     let mut changed = false;
     for name in OWN_FILES {
         let path = dir.join(name);
-        let have = fs::read_to_string(&path).ok();
         match want.iter().find(|(n, _)| *n == name) {
-            Some((_, text)) if have.as_deref() != Some(text.as_str()) => {
-                write_atomic(&path, text.as_bytes())?;
-                changed = true;
+            Some((_, text)) => {
+                // What cannot be read is written anew.
+                if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+                    write_atomic(&path, text.as_bytes())?;
+                    changed = true;
+                }
             }
-            Some(_) => {}
-            None if have.is_some() || path.exists() => {
-                fs::remove_file(&path)?;
-                changed = true;
-            }
-            None => {}
+            // Asked by name: a link to nowhere is there too.
+            None => match fs::remove_file(&path) {
+                Ok(()) => changed = true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            },
         }
     }
     Ok(changed)

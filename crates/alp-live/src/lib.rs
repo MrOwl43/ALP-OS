@@ -76,5 +76,19 @@ pub mod wordcheck;
 pub mod work;
 pub mod writing;
 
+/// A small text file: one that is larger than `most` bytes is not ours and
+/// is not read into memory.
+pub(crate) fn read_small(at: &std::path::Path, most: u64) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(at)?
+        .take(most + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > most {
+        return Err(std::io::Error::other("the file is too large"));
+    }
+    Ok(text)
+}
+
 /// No secret in a log (ADR 0062): for `alpd` and `alpctl` too.
 pub use alp_crypto::hide;

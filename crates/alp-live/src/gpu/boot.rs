@@ -262,6 +262,21 @@ fn minor(information: &str) -> Option<u32> {
         .and_then(|n| n.trim().parse().ok())
 }
 
+/// Is it the character device with these numbers?
+fn is_device(m: &fs::Metadata, major: u64, minor: u32) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    // As the C library packs them (makedev(3)), for numbers below 4096/256.
+    m.file_type().is_char_device() && m.rdev() == (major << 8 | u64::from(minor))
+}
+
+/// Whole or not at all, for who reads it meanwhile.
+fn publish(at: &Path, text: &str) -> Result<(), String> {
+    let new = at.with_extension("new");
+    fs::write(&new, text)
+        .and_then(|()| fs::rename(&new, at))
+        .map_err(|e| e.to_string())
+}
+
 impl Machine for Real {
     fn modprobe(&self, args: &[&str]) -> Result<(), String> {
         command("modprobe", args)
@@ -306,13 +321,22 @@ impl Machine for Real {
             ("/dev/nvidiactl".to_string(), 255),
             ("/dev/nvidia-modeset".to_string(), 254),
         ] {
-            if !Path::new(&name).exists() {
+            // One that is not this very device goes first.
+            let stale = match fs::symlink_metadata(&name) {
+                Ok(m) => !is_device(&m, 195, number),
+                Err(_) => false,
+            };
+            if stale {
+                fs::remove_file(&name).map_err(|e| format!("{name}: {e}"))?;
+            }
+            if fs::symlink_metadata(&name).is_err() {
                 command(
                     "mknod",
                     &["-m", "0660", &name, "c", "195", &number.to_string()],
                 )?;
             }
             command("chown", &["root:alp-ml", &name])?;
+            command("chmod", &["0660", &name])?;
         }
         Ok(())
     }
@@ -330,17 +354,36 @@ pub fn main() -> i32 {
         &Real,
     );
     let report = Path::new(BOOT_REPORT);
+    // Said only: the driver is loaded, and a failed service would load the
+    // other one on top of it.
+    let said = |what: &str, r: Result<(), String>| {
+        if let Err(e) = r {
+            eprintln!("alp-gpu: {what}: {e}");
+        }
+    };
     if let Some(d) = report.parent() {
-        let _ = fs::create_dir_all(d);
+        said(
+            "the folder of the report",
+            fs::create_dir_all(d).map_err(|e| e.to_string()),
+        );
     }
-    let _ = fs::write(report, did.json().to_string());
+    said("the report", publish(report, &did.json().to_string()));
     // Only when the start screen itself came from the card: then it is the
     // one the screen program draws on.
     let first = gpu::pick(&cards).is_some_and(|c| c.first_screen);
     if did.loaded == (Load::Nvidia { screen: true }) && first {
-        let _ = fs::write(SCREEN_ENV, SCREEN_ENV_TEXT);
+        said(
+            "the screen's settings",
+            publish(Path::new(SCREEN_ENV), SCREEN_ENV_TEXT),
+        );
     } else {
-        let _ = fs::remove_file(SCREEN_ENV);
+        said(
+            "the screen's old settings",
+            match fs::remove_file(SCREEN_ENV) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            },
+        );
     }
     println!("alp-gpu: {}", did.json());
     i32::from(did.dark)

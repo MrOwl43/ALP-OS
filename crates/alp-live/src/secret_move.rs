@@ -862,7 +862,7 @@ impl From for Real {
 
     fn ids(&mut self, at: &HashSet<PathBuf>) -> Result<Vec<String>, String> {
         (self.fresh)()?;
-        Ok(Self::list().ids_in(at))
+        Self::list().ids_in(at).map_err(|e| e.to_string())
     }
 
     fn delete(&mut self, ids: &[String]) -> Result<(), String> {

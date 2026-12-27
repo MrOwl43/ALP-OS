@@ -915,10 +915,15 @@ fn dirty(p: &Part) -> bool {
 
 /// Mount read-only, look, unmount. Writes nothing.
 pub fn probe(p: &Part) -> Result<Probe, String> {
+    use std::os::unix::fs::MetadataExt;
     let at = format!("{PROBE_MNT}/{}", p.name);
     mount(p, &at, false)?;
-    let partial_bytes = fs::metadata(Path::new(&at).join(DIR).join(format!("{FILE}.partial")))
-        .map_or(0, |m| m.len());
+    // What deleting it would give back: only the room it really takes.
+    let partial_bytes =
+        fs::symlink_metadata(Path::new(&at).join(DIR).join(format!("{FILE}.partial")))
+            .ok()
+            .filter(|m| m.is_file() && m.nlink() == 1)
+            .map_or(0, |m| m.len().min(m.blocks().saturating_mul(512)));
     let pr = Probe {
         free_bytes: free_bytes(&at).saturating_add(partial_bytes),
         hibernated: p.fs_type == "ntfs" && hibernated(&at),
@@ -1600,6 +1605,11 @@ impl Record {
 /// Write a file atomically: temporary file, fsync, rename, fsync the
 /// directory (without the last step a power cut can lose the rename).
 fn write_atomic(path: &str, body: &str) -> Result<(), String> {
+    // Two at a time would write into one temporary file.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let tmp = format!("{path}.tmp");
     let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
     f.write_all(body.as_bytes())
@@ -3448,30 +3458,36 @@ const REPLACED_PREFIX: &str = "gocryptfs.conf.replaced-";
 /// Anything else in it (and anything outside it) stays; symbolic links are
 /// never followed. Returns whether an archive was deleted.
 pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
-    if !fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir()) {
+    // What cannot be looked at may still be there: never "nothing found".
+    let kind = |f: &Path| match fs::symlink_metadata(f) {
+        Ok(m) => Ok(Some(m.file_type())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", f.display())),
+    };
+    if !kind(dir)?.is_some_and(|t| t.is_dir()) {
         // Not there, or a link (never followed): nothing of ours to delete.
         return Ok(false);
     }
     let mut archive = false;
-    let is_file = |f: &Path| fs::symlink_metadata(f).is_ok_and(|m| m.file_type().is_file());
     let mut names: Vec<String> = OWN_FILES.iter().map(|s| s.to_string()).collect();
-    if let Ok(it) = fs::read_dir(dir) {
-        names.extend(
-            it.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.starts_with(REPLACED_PREFIX)),
-        );
+    let unread = |e: std::io::Error| format!("{}: {e}", dir.display());
+    for e in fs::read_dir(dir).map_err(unread)? {
+        let name = e.map_err(unread)?.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(REPLACED_PREFIX) {
+            names.push(name.into_owned());
+        }
     }
     for name in &names {
         let f = dir.join(name);
-        if is_file(&f) {
+        if kind(&f)?.is_some_and(|t| t.is_file()) {
             fs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?;
             archive |= name == FILE || name == "archive.alp.partial";
         }
     }
     for name in OWN_DIRS {
         let d = dir.join(name);
-        if fs::symlink_metadata(&d).is_ok_and(|m| m.file_type().is_dir()) {
+        if kind(&d)?.is_some_and(|t| t.is_dir()) {
             // Never follows symbolic links (std's remove_dir_all).
             fs::remove_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
             archive |= name == DATA;
@@ -3556,7 +3572,13 @@ fn delete_archive(rec: &Record) -> Result<String, String> {
     if rec.format == Format::Plain {
         // Unprotected: the photos are normal files of the user now; they
         // stay (ADR 0016). Only our id file goes, so it is not reopened.
-        let _ = fs::remove_file(Path::new(HOST_MNT).join(DIR).join(PLAIN_ID));
+        let dir = Path::new(HOST_MNT).join(DIR);
+        match fs::remove_file(dir.join(PLAIN_ID)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{PLAIN_ID}: {e}"));
+            }
+            _ => sync_dir(&dir)?,
+        }
         return Ok(
             "the archive was forgotten; its photos stay on the backup disk in ALPArchive/files"
                 .into(),

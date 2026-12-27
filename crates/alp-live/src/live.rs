@@ -62,11 +62,12 @@ pub fn minimums(profile_toml: &str) -> Result<Minimums, String> {
 /// If the system disk cannot be found, every disk is protected.
 /// Safe to run again for each newly added disk (udev rule).
 pub fn protect_disks() -> i32 {
+    // The allowance is read and acted on under the guard: never between an
+    // allowance and its `--setrw` (archive::disk_guard). The disks too, so
+    // that their names are from now.
+    let _guard = crate::archive::disk_guard();
     let report = inspect::inspect(&inspect::Roots::system());
     let known = report.disks.iter().any(|d| d.is_system_disk);
-    // The allowance is read and acted on under the guard: never between an
-    // allowance and its `--setrw` (archive::disk_guard).
-    let _guard = crate::archive::disk_guard();
     // The one partition the archive is on (archive::allow_write): its disk
     // stays writable, every other partition of that disk read-only.
     // By name and disk id (review G2): a stale file never allows a disk
@@ -193,9 +194,16 @@ pub fn report() -> i32 {
     let now = now_utc();
     let text = render(&r, &checks, &now, false);
     let saved = save(&r, &text, &now);
+    // Whole or not at all: the screen may read it now.
+    let publish = |at: &str, text: &str| {
+        let new = format!("{at}.new");
+        if let Err(e) = fs::write(&new, text).and_then(|()| fs::rename(&new, at)) {
+            eprintln!("ALP-OS Live: {at}: {e}");
+        }
+    };
     let _ = fs::create_dir_all("/run/alp");
-    let _ = fs::write("/run/alp/hwreport.txt", &text);
-    let _ = fs::write(REPORT_NAME_FILE, saved.as_deref().unwrap_or(""));
+    publish("/run/alp/hwreport.txt", &text);
+    publish(REPORT_NAME_FILE, saved.as_deref().unwrap_or(""));
     let mut screen = render(&r, &checks, &now, true);
     screen += &match &saved {
         Ok(name) => format!(
@@ -207,7 +215,7 @@ pub fn report() -> i32 {
             paint("\x1b[1;33m", "■", true)
         ),
     };
-    let _ = fs::write(SCREEN_FILE, &screen);
+    publish(SCREEN_FILE, &screen);
     println!("{text}");
     println!("SAVED: {}", saved.as_deref().unwrap_or("no"));
     let _ = std::io::stdout().flush();
@@ -282,7 +290,7 @@ fn screen_report(installed: bool, saved: Option<String>) -> String {
 /// network line current (cable, address). Runs until the computer stops.
 pub fn screen() -> i32 {
     let installed = Path::new(SCREEN_UNIT_FILE).exists();
-    let report = screen_report(installed, fs::read_to_string(SCREEN_FILE).ok());
+    let mut saved: Option<String> = None;
     // Lines typed on the keyboard arrive through a channel, so the screen
     // keeps updating while it waits for Enter.
     let (tx, rx) = std::sync::mpsc::channel::<String>();
@@ -295,9 +303,14 @@ pub fn screen() -> i32 {
     });
     let mut last = String::new();
     loop {
+        // The report may come after this screen did.
+        if saved.is_none() {
+            saved = fs::read_to_string(SCREEN_FILE).ok();
+        }
         let net = network_status();
-        if net != last {
-            let _ = fs::write("/run/alp/network.txt", &net);
+        // Drawn again when anything on it changed, not only the network.
+        let page = {
+            let report = screen_report(installed, saved.clone());
             let mut wifi_hint = String::new();
             if crate::wifi::device().is_some() {
                 wifi_hint += " To connect to Wi-Fi, type w and press Enter.\n";
@@ -309,9 +322,13 @@ pub fn screen() -> i32 {
             } else {
                 " Nothing on this computer's disks is deleted or formatted.\n To finish, press the power button briefly; the computer turns off.\n"
             };
-            print!("\x1b[H\x1b[2J\x1b[?25l{top}{report}\n{net}\n{wifi_hint}{end}");
+            format!("\x1b[H\x1b[2J\x1b[?25l{top}{report}\n{net}\n{wifi_hint}{end}")
+        };
+        if page != last {
+            let _ = fs::write("/run/alp/network.txt", &net);
+            print!("{page}");
             let _ = std::io::stdout().flush();
-            last = net;
+            last = page;
         }
         let line = rx.recv_timeout(std::time::Duration::from_secs(2));
         if line == Err(std::sync::mpsc::RecvTimeoutError::Disconnected) {
@@ -423,12 +440,17 @@ pub fn parse_ip_addr(out: &str) -> Option<String> {
 /// Every IPv4 address of the home network ports, wired first.
 pub fn addresses(ports: &[Port]) -> Vec<String> {
     let mut v: Vec<&Port> = ports.iter().filter(|p| p.address.is_some()).collect();
-    v.sort_by_key(|p| p.wifi);
+    v.sort_by_key(|p| (!p.carrier, p.wifi));
     v.iter().filter_map(|p| p.address.clone()).collect()
 }
 
+/// Never one whose cable is out: it keeps its address for a while, and no
+/// phone can reach it.
 pub fn main_address(ports: &[Port]) -> Option<String> {
-    let mut v: Vec<&Port> = ports.iter().filter(|p| p.address.is_some()).collect();
+    let mut v: Vec<&Port> = ports
+        .iter()
+        .filter(|p| p.carrier && p.address.is_some())
+        .collect();
     v.sort_by_key(|p| p.wifi);
     v.first().and_then(|p| p.address.clone())
 }
@@ -440,7 +462,7 @@ fn network_status() -> String {
         let kind = if p.wifi { "Wi-Fi" } else { "Home network" };
         let name = &p.name;
         lines.push(match (p.carrier, p.address) {
-            (_, Some(a)) => format!(
+            (true, Some(a)) => format!(
                 " {} {kind}: connected on {name}, address {a}",
                 paint("\x1b[1;32m", "■", true)
             ),
@@ -449,7 +471,7 @@ fn network_status() -> String {
                 paint("\x1b[1;33m", "■", true),
                 if p.wifi { "joined" } else { "cable connected" }
             ),
-            (false, None) => format!(
+            (false, _) => format!(
                 " {} {kind}: {} {name}",
                 paint("\x1b[2m", "■", true),
                 if p.wifi {
@@ -669,17 +691,43 @@ fn clip(s: &str, n: usize) -> String {
 /// carry the same label). Returns the file name.
 fn save(r: &HwReport, text: &str, now: &str) -> Result<String, String> {
     let name = file_name(&r.machine, now);
-    save_as(r, &name, text).map(|()| name)
+    save_as(r, &name, text)
 }
 
-/// Write `text` as file `name` on the stick's report partition.
-fn save_as(r: &HwReport, name: &str, text: &str) -> Result<(), String> {
+/// Write `text` as file `name` on the stick's report partition. The name it
+/// got: a second one in the same minute does not take the place of the
+/// first.
+fn save_as(r: &HwReport, name: &str, text: &str) -> Result<String, String> {
+    let mut got = name.to_string();
     on_report_drive(r, |dir| {
-        let mut f = fs::File::create(dir.join(name)).map_err(|e| e.to_string())?;
+        let mut f = new_file(dir, name)
+            .map_err(|e| e.to_string())
+            .map(|(f, n)| {
+                got = n;
+                f
+            })?;
         f.write_all(text.replace('\n', "\r\n").as_bytes())
             .map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())
-    })
+    })?;
+    Ok(got)
+}
+
+fn new_file(dir: &Path, name: &str) -> std::io::Result<(fs::File, String)> {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "txt"));
+    for n in 1..100 {
+        let name = if n == 1 {
+            name.to_string()
+        } else {
+            format!("{stem}-{n}.{ext}")
+        };
+        match fs::File::create_new(dir.join(&name)) {
+            Ok(f) => return Ok((f, name)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("no free name"))
 }
 
 /// `on_report_drive` when the stick has no ALP-REPORT drive.
@@ -802,7 +850,13 @@ fn on_report_drive(
             break;
         }
         eprintln!("ALP-OS Live: unmounting a stale {REPORT_MOUNT}");
-        let _ = run("umount", &[REPORT_MOUNT]);
+        if let Err(e) = run("umount", &[REPORT_MOUNT]) {
+            eprintln!("ALP-OS Live: {e}");
+        }
+    }
+    // Never mounted over another one, which would stay hidden below.
+    if is_mountpoint(REPORT_MOUNT) {
+        return Err("the report drive is still in use".into());
     }
     fs::create_dir_all(REPORT_MOUNT).map_err(|e| e.to_string())?;
     repair_report_once(&dev);
@@ -841,11 +895,21 @@ pub fn shutdown_log(line: &str) -> Result<(), String> {
     let r = inspect::inspect(&inspect::Roots::system());
     on_report_drive(&r, |dir| {
         let path = dir.join(SHUTDOWN_LOG);
-        let old = fs::read_to_string(&path).unwrap_or_default();
+        // One that cannot be read now is not an empty one.
+        let old = match fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.to_string()),
+        };
         let text = log_with(&old, line, SHUTDOWN_LINES).replace('\n', "\r\n");
-        let mut f = fs::File::create(&path).map_err(|e| e.to_string())?;
-        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())
+        let new = dir.join("shutdown-log.tmp");
+        fs::File::create(&new)
+            .and_then(|mut f| {
+                f.write_all(text.as_bytes())?;
+                f.sync_all()
+            })
+            .and_then(|()| fs::rename(&new, &path))
+            .map_err(|e| e.to_string())
     })
 }
 
@@ -1416,11 +1480,9 @@ fn last_lines(text: &str, keep: impl Fn(&str) -> bool, n: usize) -> String {
     v[v.len().saturating_sub(n)..].join("\n")
 }
 
+/// For a diagnosis, which is asked for when something hangs.
 fn out(cmd: &str, args: &[&str]) -> String {
-    match Command::new(cmd).args(args).output() {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Err(e) => format!("({cmd}: {e})"),
-    }
+    out_bounded(20, cmd, args)
 }
 
 /// The diagnosis text: last job status, disks, loop devices, dirty memory,
@@ -1547,10 +1609,13 @@ fn kernel_line_wifi(line: &str, dev: &str) -> bool {
 
 /// Save the diagnosis on the stick's ALP-REPORT drive; returns its name.
 pub fn diag_save() -> Result<String, String> {
-    let r = inspect::inspect(&inspect::Roots::system());
     let now = now_utc();
-    let name = diag_file_name(&r.machine, &now);
-    save_as(&r, &name, &diag_text(&now).replace('\n', "\r\n")).map(|()| name)
+    save_diag(&now, &diag_text(&now))
+}
+
+fn save_diag(now: &str, text: &str) -> Result<String, String> {
+    let r = inspect::inspect(&inspect::Roots::system());
+    save_as(&r, &diag_file_name(&r.machine, now), text)
 }
 
 /// `diag-<machine>-<YYYYMMDD-HHMM>.txt`.
@@ -1561,7 +1626,9 @@ pub fn diag_file_name(machine: &str, now: &str) -> String {
 /// `alpctl live diag`: save the diagnosis on the ALP-REPORT drive (the
 /// owner sends that file).
 pub fn diag() -> i32 {
-    match diag_save() {
+    let now = now_utc();
+    let text = diag_text(&now);
+    match save_diag(&now, &text) {
         Ok(name) => {
             println!("Saved on the stick: drive {REPORT_LABEL}, file {name}");
             0
@@ -1570,16 +1637,25 @@ pub fn diag() -> i32 {
             eprintln!(
                 "ALP-OS Live: the diagnosis could not be saved on the stick ({e}); here it is:"
             );
-            println!("{}", diag_text(&now_utc()));
+            println!("{text}");
             1
         }
     }
 }
 
+/// The report drive's commands: a stick that hangs must not hold the
+/// shutdown up.
 fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
-    match Command::new(cmd).args(args).status() {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("{cmd} failed ({s})")),
+    match crate::within::output(
+        Command::new(cmd).args(args),
+        std::time::Duration::from_secs(30),
+    ) {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(format!(
+            "{cmd} failed ({}): {}",
+            o.status,
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
         Err(e) => Err(format!("{cmd}: {e}")),
     }
 }

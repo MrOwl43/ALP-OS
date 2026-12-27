@@ -290,13 +290,9 @@ impl Sort {
         })
     }
 
-    fn order(self, a: &File, b: &File) -> Ordering {
-        let name = || {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.key.cmp(&b.key))
-        };
+    /// Each file with its name in lower case.
+    fn order(self, (a_name, a): &(String, File), (b_name, b): &(String, File)) -> Ordering {
+        let name = || a_name.cmp(b_name).then_with(|| a.key.cmp(&b.key));
         match self {
             Self::Name => name(),
             Self::NameBack => name().reverse(),
@@ -351,6 +347,11 @@ impl Ask {
 
     /// Is the file wanted, whatever its folder?
     fn wants(&self, f: &File, words: &[String]) -> bool {
+        self.of_kind(f) && f.matches(words)
+    }
+
+    /// The quick part of [`Self::wants`], without the words.
+    fn of_kind(&self, f: &File) -> bool {
         self.kind.is_none_or(|k| k == f.kind)
             && (!self.pictures || matches!(f.kind, Kind::Photo | Kind::Video))
             && self
@@ -358,7 +359,6 @@ impl Ask {
                 .as_ref()
                 .is_none_or(|x| extension(&f.name) == *x)
             && self.device.as_ref().is_none_or(|d| *d == f.device)
-            && f.matches(words)
     }
 }
 
@@ -462,7 +462,7 @@ pub fn cataloged(catalog: &Path, say: &mut dyn FnMut(File)) {
 /// Every file of the archive, one after the other.
 pub fn each(catalog: &Path, gallery: &List, whose: &Whose, say: &mut dyn FnMut(File)) {
     cataloged(catalog, say);
-    gallery.each(&mut |a| {
+    let read = gallery.each(&mut |a| {
         // Imported files are in the catalog already.
         if a.at.is_none() {
             let place = whose.place(&a);
@@ -480,6 +480,9 @@ pub fn each(catalog: &Path, gallery: &List, whose: &Whose, say: &mut dyn FnMut(F
             });
         }
     });
+    if let Err(e) = read {
+        eprintln!("alpd: files: the list of phone photos was not read to its end: {e}");
+    }
 }
 
 /// Answers `ask` from the files `each` gives.
@@ -493,7 +496,8 @@ pub fn page(ask: &Ask, each: Each) -> Page {
     let mut formats = BTreeSet::new();
     let mut devices = BTreeMap::new();
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    let mut best: Vec<File> = Vec::new();
+    // With its name in lower case, made once.
+    let mut best: Vec<(String, File)> = Vec::new();
     let mut dirs = Dirs {
         depth: MENU_DEPTH,
         list: BTreeSet::new(),
@@ -520,13 +524,16 @@ pub fn page(ask: &Ask, each: Each) -> Page {
         if devices.len() < MOST_NAMES && !devices.contains_key(&f.device) {
             devices.insert(f.device.clone(), f.device_kind());
         }
+        if !ask.of_kind(&f) {
+            return;
+        }
         // Where it is below the open folder.
         let rest = match f.below(&ask.path) {
             None => return,
             Some(_) if ask.path.is_empty() => None,
             Some(rest) => Some(rest.first().cloned()),
         };
-        if !ask.wants(&f, &words) {
+        if !f.matches(&words) {
             return;
         }
         if !flat {
@@ -548,7 +555,7 @@ pub fn page(ask: &Ask, each: Each) -> Page {
         }
         p.all += 1;
         p.bytes += f.size;
-        best.push(f);
+        best.push((f.name.to_lowercase(), f));
         // Only the rows of this page and those before it stay.
         if best.len() >= keep * 2 + 1000 {
             best.sort_by(|a, b| ask.sort.order(a, b));
@@ -556,7 +563,12 @@ pub fn page(ask: &Ask, each: Each) -> Page {
         }
     });
     best.sort_by(|a, b| ask.sort.order(a, b));
-    p.files = best.into_iter().skip(offset).take(PAGE).collect();
+    p.files = best
+        .into_iter()
+        .skip(offset)
+        .take(PAGE)
+        .map(|(_, f)| f)
+        .collect();
     p.more = p.all > (offset + p.files.len()) as u64 && offset + PAGE < DEEPEST;
     p.folders = folders.into_iter().collect();
     p.folders.sort_by_key(|(n, _)| n.to_lowercase());

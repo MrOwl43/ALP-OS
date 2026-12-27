@@ -390,6 +390,7 @@ static TRIES: Mutex<Tries> = Mutex::new(Tries {
     failed: 0,
     ended: None,
     of: None,
+    over: None,
 });
 
 struct Tries {
@@ -397,6 +398,8 @@ struct Tries {
     ended: Option<Instant>,
     /// The backup they were for: another one starts anew.
     of: Option<String>,
+    /// The backup that is back, while its marker could not be taken away.
+    over: Option<String>,
 }
 
 fn tries() -> std::sync::MutexGuard<'static, Tries> {
@@ -435,6 +438,16 @@ pub fn tick() {
                 (t.of, t.failed) = (name, 0);
             }
         }
+        if tries().over.is_some() && tries().over == marker_now() {
+            // It is back: only the marker has to go, not all of it again.
+            tries().ended = Some(Instant::now());
+            match unmark() {
+                Ok(()) => tries().over = None,
+                Err(e) => eprintln!("alpd: gallery: the end of the restore was not noted: {e}"),
+            }
+            RUNNING.store(false, Ordering::SeqCst);
+            return;
+        }
         if given_up() {
             give_up();
             RUNNING.store(false, Ordering::SeqCst);
@@ -447,6 +460,8 @@ pub fn tick() {
                 tries().failed = 0;
                 if let Err(e) = unmark() {
                     eprintln!("alpd: gallery: the end of the restore was not noted: {e}");
+                    let mut t = tries();
+                    (t.over, t.ended) = (Some(name), Some(Instant::now()));
                 }
             }
             Err(e) => {
@@ -755,16 +770,21 @@ fn adopt() -> Result<(), Fail> {
             )
         });
     for queue in ["thumbnailGeneration", "videoConversion"] {
-        let r = immich::call(
-            "PUT",
-            // `PUT /queues/<name>` only pauses a queue; this one runs it
-            // (job.controller.ts, v3.3.3).
-            &format!("/jobs/{queue}"),
-            &auth,
-            // All of them: the database still lists the old files.
-            Some(&json!({"command": "start", "force": all})),
-        );
-        if !r.is_ok_and(|r| (200..300).contains(&r.status)) {
+        let start = || {
+            immich::call(
+                "PUT",
+                // `PUT /queues/<name>` only pauses a queue; this one runs it
+                // (job.controller.ts, v3.3.3).
+                &format!("/jobs/{queue}"),
+                &auth,
+                // All of them: the database still lists the old files.
+                Some(&json!({"command": "start", "force": all})),
+            )
+            .is_ok_and(|r| (200..300).contains(&r.status))
+        };
+        // The service came up a moment ago; and a home computer is off at
+        // night, when it would do it by itself.
+        if !wait_for(Duration::from_secs(60), start) {
             eprintln!("alpd: gallery: {queue} not started; Immich does it at night");
         }
     }
@@ -802,9 +822,12 @@ pub(crate) fn reset_admin_password(password: &str) -> Result<(), Fail> {
             if n == 0 {
                 break;
             }
-            sink.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend_from_slice(&buf[..n]);
+            // Read to its end, kept only as far as the questions reach.
+            let mut s = sink
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let room = (64usize << 10).saturating_sub(s.len());
+            s.extend_from_slice(&buf[..n.min(room)]);
         }
     });
     let has = |word: &str| {
@@ -816,8 +839,13 @@ pub(crate) fn reset_admin_password(password: &str) -> Result<(), Fail> {
     let wait_word = |word: &str, secs: u64| {
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(secs) {
+            // Asked before the look: what came last is seen too.
+            let ended = reader.is_finished();
             if has(word) {
                 return true;
+            }
+            if ended {
+                return false;
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -922,7 +950,12 @@ impl Ask {
         if AGAIN.load(Ordering::SeqCst) {
             return;
         }
-        let _ = immich::write_secret(&count_path(), &format!("{}\n", self.n));
+        if let Err(e) = immich::write_secret(&count_path(), &format!("{}\n", self.n)) {
+            eprintln!(
+                "alpd: gallery: that the backup is made was not noted: {}",
+                e.message
+            );
+        }
     }
 }
 
@@ -937,14 +970,22 @@ pub fn backup_again() {
 }
 
 /// The names of the backups in `dir`, also of those Immich is writing now.
-fn names_taken(dir: &Path) -> Vec<String> {
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .map(|n| n.strip_suffix(".tmp").map_or(n.clone(), str::to_string))
-        .filter(|n| backup_name_ok(n))
-        .collect()
+/// An error is not "none": every old one would count as new later.
+fn names_taken(dir: &Path) -> std::io::Result<Vec<String>> {
+    let all = match fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        r => r?,
+    };
+    let mut names = Vec::new();
+    for e in all {
+        if let Ok(n) = e?.file_name().into_string() {
+            let n = n.strip_suffix(".tmp").map_or(n.clone(), str::to_string);
+            if backup_name_ok(&n) {
+                names.push(n);
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// Ask Immich for a database backup now (its own job, as from its
@@ -952,8 +993,10 @@ fn names_taken(dir: &Path) -> Vec<String> {
 /// ([`Ask::arrived`]): one that is cut off (the computer turned off, the
 /// disk full) must be asked for again.
 fn ask_backup(auth: &str, n: u64) -> Option<Ask> {
+    let before = names_taken(&backups_dir())
+        .inspect_err(|e| eprintln!("alpd: gallery: the backups cannot be listed: {e}"))
+        .ok()?;
     AGAIN.store(false, Ordering::SeqCst);
-    let before = names_taken(&backups_dir());
     immich::call(
         "POST",
         "/jobs",
@@ -1019,18 +1062,30 @@ pub fn backup_tick() {
     if pending() || !crate::index::is_open() || !crate::archive::is_open() {
         return;
     }
-    {
+    // The disk is asked without the lock: the state answer takes it too.
+    let waiting = asked().waiting.clone();
+    if let Some(w) = waiting {
+        let arrived = w.arrived(&backups_dir());
+        if arrived {
+            w.note_done();
+        } else if w.at.elapsed() < BACKUP_LIMIT {
+            return;
+        } else {
+            eprintln!("alpd: gallery: the database backup did not arrive; asking again");
+        }
         let mut a = asked();
-        if let Some(w) = a.waiting.clone() {
-            if w.arrived(&backups_dir()) {
-                w.note_done();
-                a.last = Some((Instant::now(), gap_after(w.at.elapsed())));
-            } else if w.at.elapsed() < BACKUP_LIMIT {
-                return;
-            } else {
-                eprintln!("alpd: gallery: the database backup did not arrive; asking again");
-            }
+        // Turning off may have asked for another one meanwhile.
+        if a.waiting.as_ref().is_some_and(|o| o.at == w.at) {
             a.waiting = None;
+            if arrived {
+                a.last = Some((Instant::now(), gap_after(w.at.elapsed())));
+            }
+        }
+    }
+    {
+        let a = asked();
+        if a.waiting.is_some() {
+            return;
         }
         if a.last.is_some_and(|(t, gap)| t.elapsed() < gap) {
             return;
@@ -1317,7 +1372,7 @@ mod tests {
         let none = Ask {
             at: Instant::now(),
             n: 5,
-            before: names_taken(&dir),
+            before: names_taken(&dir).unwrap(),
         };
         assert!(!none.arrived(&dir), "no backup at all");
         fs::write(dir.join(old), b"x").unwrap();
@@ -1328,7 +1383,7 @@ mod tests {
         let w = Ask {
             at: Instant::now(),
             n: 5,
-            before: names_taken(&dir),
+            before: names_taken(&dir).unwrap(),
         };
         assert!(!w.arrived(&dir), "only asked for");
         fs::rename(dir.join(format!("{earlier}.tmp")), dir.join(earlier)).unwrap();

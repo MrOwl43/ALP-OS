@@ -148,11 +148,16 @@ fn run_stdin_at(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{cmd}: {e}"))?;
-    if let Some(mut i) = c.stdin.take() {
-        i.write_all(secret.as_bytes())
-            .map_err(|e| format!("{cmd}: {e}"))?;
-    }
+    // Waited for also when it did not take its input: a program that ended
+    // is said by its own words, and none stays behind.
+    let wrote = c
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut i| i.write_all(secret.as_bytes()));
     let o = c.wait_with_output().map_err(|e| format!("{cmd}: {e}"))?;
+    if o.status.success() {
+        wrote.map_err(|e| format!("{cmd}: {e}"))?;
+    }
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
     } else {
@@ -423,17 +428,16 @@ pub fn abort_unstarted_encrypt() -> Result<(), String> {
         return Ok(());
     }
     let (name, _) = index_partition()?;
-    let dev = format!("/dev/{name}");
-    let luks = Command::new("cryptsetup")
-        .args(["isLuks", &dev])
-        .status()
-        .is_ok_and(|s| s.success());
-    if luks {
-        return Ok(()); // started: it resumes after the password
+    match is_luks_code(&name) {
+        Some(0) => return Ok(()), // started: it resumes after the password
+        Some(1) => {}
+        // Never forgotten on a guess: the next start looks again.
+        _ => return Err("the stick did not say whether it is encrypted".into()),
     }
-    if is_open() {
-        let _ = run("btrfs", &["filesystem", "resize", "max", MNT]);
+    if !is_open() {
+        return Err("the index is not open, so its room stays as it is".into());
     }
+    run("btrfs", &["filesystem", "resize", "max", MNT])?;
     set_encrypt_step(None)
 }
 
@@ -1127,14 +1131,22 @@ fn mount_dev(dev: &str) -> Result<(), String> {
     if let Err(e) = limit_unwritten(Path::new("/sys/fs/btrfs"), dev) {
         eprintln!("alp-live: saves to the index can be slow: {e}");
     }
-    for d in ["keys", "immich", "alp"] {
-        fs::create_dir_all(path(d)).map_err(|e| e.to_string())?;
-    }
-    fs::set_permissions(
-        path("keys"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .map_err(|e| e.to_string())
+    let ready = ["keys", "immich", "alp"]
+        .iter()
+        .try_for_each(|d| fs::create_dir_all(path(d)))
+        .and_then(|()| {
+            fs::set_permissions(
+                path("keys"),
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )
+        });
+    ready.map_err(|e| {
+        // Mounted means ready for everybody else: so not left half ready.
+        match run("umount", &[MNT]) {
+            Ok(_) => e.to_string(),
+            Err(u) => format!("{e}; and {u}"),
+        }
+    })
 }
 
 /// Unlock with the password. A wrong password is `password.wrong`.
@@ -1870,13 +1882,18 @@ pub fn words_check() -> Option<crate::wordcheck::Check> {
     Some(check)
 }
 
-fn marker_read() -> Option<u8> {
-    let text = fs::read_to_string(path(CHANGE_MARKER_REL)).ok()?;
+/// `Ok(None)`: none, or one that names nothing. An error is neither: the
+/// marker may be there, and must not be taken for a damaged one.
+fn marker_read() -> Result<Option<u8>, String> {
+    let text = match fs::read(path(CHANGE_MARKER_REL)) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("the note about the password change: {e}")),
+    };
     let mut l = text.lines();
-    if l.next()? != CHANGE_MARKER_MAGIC {
-        return None;
-    }
-    l.next()?.strip_prefix("slot ")?.trim().parse().ok()
+    Ok((l.next() == Some(CHANGE_MARKER_MAGIC))
+        .then(|| l.next()?.strip_prefix("slot ")?.trim().parse().ok())
+        .flatten())
 }
 
 fn marker_write(slot: Option<u8>) -> Result<(), String> {
@@ -1919,7 +1936,7 @@ pub fn password_change_settle(typed: &str) -> Result<Option<ChangeSettled>, Stri
     if !encrypted_open() {
         return Ok(None);
     }
-    let Some(n) = marker_read() else {
+    let Some(n) = marker_read()? else {
         // A damaged marker names nothing: it goes (the slots stay as they
         // are; both passwords may open until the next change).
         if path(CHANGE_MARKER_REL).exists() {
@@ -2075,7 +2092,7 @@ pub fn change_password(new: &str, current: Option<&str>) -> Result<(), Fail> {
         &dev,
         &proof,
         new,
-        marker_read(),
+        marker_read().map_err(change_failed)?,
         &mut marker_write,
     )
     .map(drop)

@@ -88,6 +88,9 @@ fn read_exact(r: &mut impl Read, n: usize, out: &mut Vec<u8>) -> Result<(), Http
         .map_err(|e| HttpError::Io(e.to_string()))
 }
 
+/// The lengths of all chunks of a body: 100,000 chunks and more.
+const MOST_FRAMING: usize = 1 << 20;
+
 /// Reads one request. `Ok(None)` means the client closed the connection
 /// cleanly before sending anything.
 pub fn read_request(r: &mut impl BufRead, limits: Limits) -> Result<Option<Request>, HttpError> {
@@ -147,10 +150,14 @@ pub fn read_request(r: &mut impl BufRead, limits: Limits) -> Result<Option<Reque
     }
     let mut body = Vec::new();
     if chunked {
+        // Of the whole body: many tiny pieces would keep a place for long.
+        let mut framing = MOST_FRAMING;
         loop {
-            let mut head_left = limits.head;
+            let mut head_left = limits.head.min(framing);
+            let had = head_left;
             let size_line =
                 line(r, &mut head_left)?.ok_or_else(|| HttpError::Io("closed in body".into()))?;
+            framing -= had - head_left;
             let hex = size_line.split(';').next().unwrap_or("").trim();
             let size = usize::from_str_radix(hex, 16)
                 .map_err(|_| HttpError::Bad("bad chunk size".into()))?;
@@ -169,9 +176,10 @@ pub fn read_request(r: &mut impl BufRead, limits: Limits) -> Result<Option<Reque
                 return Err(HttpError::TooLarge);
             }
             read_exact(r, size, &mut body)?;
-            let mut crlf = Vec::new();
-            read_exact(r, 2, &mut crlf)?;
-            if crlf != b"\r\n" {
+            let mut crlf = [0u8; 2];
+            r.read_exact(&mut crlf)
+                .map_err(|e| HttpError::Io(e.to_string()))?;
+            if crlf != *b"\r\n" {
                 return Err(HttpError::Bad("chunk without its line end".into()));
             }
         }
@@ -234,9 +242,10 @@ pub fn write_response(
 
 /// One field of a `multipart/form-data` body.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Part {
+pub struct Part<'a> {
     pub name: String,
-    pub data: Vec<u8>,
+    /// In the request's body: a photo is not copied.
+    pub data: &'a [u8],
 }
 
 fn boundary(content_type: &str) -> Option<String> {
@@ -288,7 +297,11 @@ fn field_name(disposition: &str) -> Option<String> {
 
 /// Splits a `multipart/form-data` body into its fields. At most
 /// `max_parts` fields are read.
-pub fn multipart(content_type: &str, body: &[u8], max_parts: usize) -> Result<Vec<Part>, String> {
+pub fn multipart<'a>(
+    content_type: &str,
+    body: &'a [u8],
+    max_parts: usize,
+) -> Result<Vec<Part<'a>>, String> {
     let b = boundary(content_type).ok_or("not multipart/form-data with a boundary")?;
     let delim = format!("--{b}").into_bytes();
     let next_delim = format!("\r\n--{b}").into_bytes();
@@ -317,14 +330,23 @@ pub fn multipart(content_type: &str, body: &[u8], max_parts: usize) -> Result<Ve
             }
         }
         let data_start = head_end + 4;
-        let end = find(body, &next_delim, data_start).ok_or("part without a closing boundary")?;
+        // A photo may hold the same bytes with something else behind them.
+        let mut end = data_start;
+        loop {
+            end = find(body, &next_delim, end).ok_or("part without a closing boundary")?;
+            let rest = &body[end + next_delim.len()..];
+            if rest.starts_with(b"\r\n") || rest.starts_with(b"--") {
+                break;
+            }
+            end += 1;
+        }
         let name = name.ok_or("part without a field name")?;
         if parts.len() == max_parts {
             return Err("too many parts".into());
         }
         parts.push(Part {
             name,
-            data: body[data_start..end].to_vec(),
+            data: &body[data_start..end],
         });
         at = end + next_delim.len();
     }
