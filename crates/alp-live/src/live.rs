@@ -1547,6 +1547,20 @@ fn kernel_line_wifi(line: &str, dev: &str) -> bool {
         .any(|w| l.contains(w))
 }
 
+/// All that helps to find a fault, as one text: this start's log and the
+/// diagnosis (disks, jobs, Wi-Fi).
+pub fn report_text() -> String {
+    let now = now_utc();
+    format!("{}\n\n{}", boot_log_text(&now), diag_text(&now))
+}
+
+/// "Save report" on ALP-OS's own report drive: this start's log, and the
+/// diagnosis beside it.
+pub fn report_save() -> Result<(), String> {
+    save_boot_log()?;
+    diag_save().map(|_| ())
+}
+
 /// Save the diagnosis on the stick's ALP-REPORT drive; returns its name.
 pub fn diag_save() -> Result<String, String> {
     let r = inspect::inspect(&inspect::Roots::system());

@@ -210,6 +210,19 @@ pub fn log_save(
     Ok(Response::json(200, &json!({"file": file})))
 }
 
+/// `POST report/save {media}`: the report for whoever helps, as a text file
+/// on the disk.
+pub fn report_save(b: &Value, zone: Option<&str>) -> Result<Response, Fail> {
+    let id = media_id(b)?;
+    let offset = |t: u64| {
+        zone.and_then(|z| alp_live::clock::zone_offset(z, t).ok())
+            .unwrap_or(0)
+    };
+    let file = logsave::save_report(&id, &alp_live::live::report_text(), &offset)?;
+    forget_state();
+    Ok(Response::json(200, &json!({"file": file})))
+}
+
 /// `%XX` decoding of one query value (`encodeURIComponent`); `None` on a
 /// broken escape or text that is not UTF-8.
 pub fn url_decode(s: &str) -> Option<String> {

@@ -422,23 +422,9 @@ impl MessagesUi {
         if set::has(&self.state.borrow(), "events") {
             let b = style::button("document-save-symbolic", &ctx.t("errs.save"), &[]);
             b.set_halign(gtk4::Align::Start);
-            let (me, res2) = (self.clone(), res.clone());
-            b.connect_clicked(move |_| {
-                let (me, res) = (me.clone(), res2.clone());
-                me.ctx
-                    .clone()
-                    .post("live/report/save", json!({}), move |r| {
-                        res.set_visible(true);
-                        match r {
-                            Ok(_) => res.set_label(&me.ctx.t("errs.saved")),
-                            Err(e) => {
-                                res.set_label(&me.ctx.err_text(&e));
-                                me.ctx.fail(&e);
-                            }
-                        }
-                    });
-            });
+            let place = crate::notes_page::logsave::report(ctx, &b);
             self.body.append(&b);
+            self.body.append(&place);
         }
         self.body.append(&res);
         *self.saved.borrow_mut() = Some(res);

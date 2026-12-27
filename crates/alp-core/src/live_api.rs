@@ -4309,10 +4309,17 @@ impl Live {
             "events" if get => Ok(Response::json(200, &events::recent_json())),
             // The system's own log, to read on the screen (owner, 2026-12-25).
             "log/system" if get => system_log(req),
-            // The same as a file on ALP-OS's own report drive.
-            "report/save" if post => body(req)
-                .and_then(|_| alp_live::live::save_boot_log().map_err(|e| log_fail(&e)))
-                .map(|()| Response::json(200, &json!({}))),
+            // The same with the diagnosis, as a file on the disk `media`, or
+            // without one on ALP-OS's own report drive.
+            "report/save" if post => body(req).and_then(|b| {
+                if b.get("media").is_some() {
+                    let zone = lock(&self.prefs).time_zone.clone();
+                    return live_media::report_save(&b, zone.as_deref());
+                }
+                alp_live::live::report_save()
+                    .map(|()| Response::json(200, &json!({})))
+                    .map_err(|e| log_fail(&e))
+            }),
             // "Save log to USB": the screen's messages as a text file.
             "log/save" if post => body(req).and_then(|b| {
                 let zone = lock(&self.prefs).time_zone.clone();
@@ -10259,6 +10266,14 @@ mod tests {
         // No report drive on the test machine: it says so.
         assert_eq!(ask("GET", "log/system", "start=1").status, 404);
         assert_eq!(ask("POST", "report/save", "").status, 404);
+        // A disk that is not a name is refused before anything is gathered.
+        let r = l.handle(&Request {
+            method: "POST".into(),
+            path: format!("{PREFIX}report/save"),
+            body: br#"{"media": 7}"#.to_vec().into(),
+            ..Request::default()
+        });
+        assert_eq!(r.status, 400);
         assert!(features().contains(&"system_log"));
     }
 

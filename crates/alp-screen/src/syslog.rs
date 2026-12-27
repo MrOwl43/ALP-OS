@@ -8,7 +8,6 @@ use std::rc::Rc;
 
 use alp_screen::syslog_view::{Kind, Line, STARTS, lines, programs, shown};
 use gtk4::{gio, glib, prelude::*};
-use serde_json::json;
 
 use crate::dialogs::Ctx;
 use crate::style;
@@ -88,6 +87,7 @@ impl SysLogUi {
             line.append(w);
         }
         body.append(&line);
+        body.append(&crate::notes_page::logsave::report(ctx, &save));
         let says = style::text("", &["dim-label"], false);
         says.set_visible(false);
         body.append(&says);
@@ -187,8 +187,6 @@ impl SysLogUi {
         });
         let m = me.clone();
         again.connect_clicked(move |_| m.read());
-        let m = me.clone();
-        save.connect_clicked(move |b| m.save(b));
         let m = me.clone();
         back.connect_clicked(move |_| {
             let from = m.from.borrow().clone();
@@ -296,22 +294,5 @@ impl SysLogUi {
                 glib::ControlFlow::Continue
             });
         }
-    }
-
-    fn save(self: &Rc<Self>, b: &gtk4::Button) {
-        b.set_sensitive(false);
-        self.spin.start();
-        let (me, b) = (self.clone(), b.clone());
-        self.ctx.run(
-            |c| c.post_slow("live/report/save", &json!({})),
-            move |r| {
-                b.set_sensitive(true);
-                me.spin.stop();
-                me.say(&match r {
-                    Ok(_) => me.ctx.t("errs.saved"),
-                    Err(e) => me.ctx.err_text(&e),
-                });
-            },
-        );
     }
 }

@@ -160,13 +160,13 @@ fn file(messages: &[Message], now: u64, zone: &dyn Fn(u64) -> i64) -> Vec<Line> 
     lines
 }
 
-/// `ALP-OS log 2026-12-22.txt`; the first that is free.
-fn free(root: &Path, day: &str) -> std::io::Result<(fs::File, PathBuf)> {
+/// `ALP-OS log 2026-12-22.txt` (`what` is "log"); the first that is free.
+fn free(root: &Path, what: &str, day: &str) -> std::io::Result<(fs::File, PathBuf)> {
     for n in 1..1000 {
         let name = if n == 1 {
-            format!("ALP-OS log {day}.txt")
+            format!("ALP-OS {what} {day}.txt")
         } else {
-            format!("ALP-OS log {day} ({n}).txt")
+            format!("ALP-OS {what} {day} ({n}).txt")
         };
         let at = root.join(name);
         match fs::File::create_new(&at) {
@@ -179,13 +179,17 @@ fn free(root: &Path, day: &str) -> std::io::Result<(fs::File, PathBuf)> {
 }
 
 fn write(root: &Path, day: &str, lines: &[Line]) -> std::io::Result<String> {
-    let (mut f, at) = free(root, day)?;
     let mut text = String::new();
     for l in lines {
         text.push_str(&l.0);
         // Opened on Windows as often as not.
         text.push_str("\r\n");
     }
+    put(root, "log", day, &text)
+}
+
+fn put(root: &Path, what: &str, day: &str, text: &str) -> std::io::Result<String> {
+    let (mut f, at) = free(root, what, day)?;
     let done = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
     if let Err(e) = done {
         drop(f);
@@ -214,6 +218,21 @@ fn own_words(f: Fail) -> Fail {
 /// the disk is touched, and it can be unplugged afterwards. `zone`: seconds
 /// from UTC at a time.
 pub fn save(media: &str, messages: &[Message], zone: &dyn Fn(u64) -> i64) -> Result<String, Fail> {
+    let now = crate::events::now();
+    let day = when(now, zone)[..10].to_string();
+    on_disk(media, &|root| write(root, &day, &file(messages, now, zone)))
+}
+
+/// Writes the report for whoever helps (`text`, [`crate::live::report_text`])
+/// to the disk `media`; the file's name. Unlike the log it is free text: it
+/// names networks and disks, and the screen says so.
+pub fn save_report(media: &str, text: &str, zone: &dyn Fn(u64) -> i64) -> Result<String, Fail> {
+    let day = when(crate::events::now(), zone)[..10].to_string();
+    let text = text.replace('\n', "\r\n");
+    on_disk(media, &|root| put(root, "report", &day, &text))
+}
+
+fn on_disk(media: &str, write: &dyn Fn(&Path) -> std::io::Result<String>) -> Result<String, Fail> {
     if crate::importjob::uses(media) {
         return Err(Fail::new(
             "media.busy",
@@ -228,9 +247,7 @@ pub fn save(media: &str, messages: &[Message], zone: &dyn Fn(u64) -> i64) -> Res
         )
     };
     let w = media::mount_rw(media).map_err(own_words)?;
-    let now = crate::events::now();
-    let name = write(&w.root, &when(now, zone)[..10], &file(messages, now, zone))
-        .map_err(|e| gone(e.to_string()))?;
+    let name = write(&w.root).map_err(|e| gone(e.to_string()))?;
     w.finish().map_err(gone)?;
     Ok(name)
 }

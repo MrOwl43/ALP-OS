@@ -13,6 +13,8 @@ use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
+use serde_json::Value;
+
 const IWD_DIR: &str = "/var/lib/iwd";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,68 +40,109 @@ pub fn bars(raw: i32) -> u8 {
     }
 }
 
-/// Remove ANSI escape sequences (iwctl colours its tables).
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::new();
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            for c2 in chars.by_ref() {
-                if c2.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
+/// iwd as it is on the bus: every object with what it says of itself. Its own
+/// `iwctl` prints tables, filled up with spaces, so a network name that ends
+/// in a space came back without it, and no network of that name was there to
+/// join (ADR 0093, field report on 0.3.6).
+struct Iwd(Value);
+
+const BUS: &str = "net.connman.iwd";
+
+/// One call to iwd; its answer, or its words for the refusal.
+fn call(secs: u32, path: &str, interface: &str, method: &str) -> Result<Value, String> {
+    let o = Command::new("busctl")
+        .args([
+            "--json=short",
+            &format!("--timeout={secs}"),
+            "call",
+            BUS,
+            path,
+            interface,
+            method,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !o.status.success() {
+        return Err(String::from_utf8_lossy(&o.stderr).trim().to_string());
     }
-    out
+    Ok(serde_json::from_slice::<Value>(&o.stdout).unwrap_or_default()["data"][0].take())
 }
 
-/// Parse `iwctl station <dev> get-networks`: after the header rows, each
-/// row is `[>] <ssid> <security> <signal stars>`; the SSID may contain
-/// spaces, the security word is the last word before the signal column.
-pub fn parse_networks(output: &str) -> Vec<Network> {
-    let mut nets = Vec::new();
-    let mut in_table = false;
-    for line in strip_ansi(output).lines() {
-        let t = line.trim();
-        if t.starts_with("---") {
-            in_table = true;
-            continue;
-        }
-        if !in_table || t.is_empty() || t.starts_with("Network name") {
-            continue;
-        }
-        let connected = t.starts_with('>');
-        let t = t.strip_prefix('>').unwrap_or(t).trim();
-        let words: Vec<&str> = t.split_whitespace().collect();
-        let Some(pos) = words
-            .iter()
-            .rposition(|w| matches!(*w, "open" | "psk" | "8021x" | "wep"))
-        else {
-            continue;
+impl Iwd {
+    /// Empty when iwd does not answer.
+    fn look() -> Self {
+        Self(
+            call(
+                10,
+                "/",
+                "org.freedesktop.DBus.ObjectManager",
+                "GetManagedObjects",
+            )
+            .unwrap_or_default(),
+        )
+    }
+
+    fn get(&self, path: &str, of: &str, what: &str) -> &Value {
+        &self.0[path][format!("{BUS}.{of}")][what]["data"]
+    }
+
+    /// The object of the wireless interface `dev`, when iwd looks after it.
+    fn station(&self, dev: &str) -> Option<&str> {
+        self.0.as_object()?.keys().map(String::as_str).find(|p| {
+            self.get(p, "Device", "Name") == dev && self.get(p, "Station", "State").is_string()
+        })
+    }
+
+    /// The network of exactly this name and kind of security.
+    fn network(&self, dev: &str, ssid: &str, security: &str) -> Option<&str> {
+        let station = self.station(dev)?;
+        self.0.as_object()?.keys().map(String::as_str).find(|p| {
+            self.get(p, "Network", "Device") == station
+                && self.get(p, "Network", "Name") == ssid
+                && self.get(p, "Network", "Type") == security
+        })
+    }
+
+    /// State of `dev`, and the name of the network it is on or joins.
+    fn state(&self, dev: &str) -> (Option<&str>, Option<&str>) {
+        let Some(s) = self.station(dev) else {
+            return (None, None);
         };
-        if pos == 0 {
-            continue;
-        }
-        // Rebuild the SSID from the original text to keep inner spacing.
-        let sec_at = t.rfind(&format!(" {}", words[pos])).unwrap_or(t.len());
-        let ssid = t[..sec_at].trim_end().to_string();
-        let signal = words
-            .get(pos + 1)
-            .and_then(|w| w.parse::<i32>().ok())
-            .map_or(0, bars);
-        if !nets.iter().any(|n: &Network| n.ssid == ssid) {
+        let on = self.get(s, "Station", "ConnectedNetwork").as_str();
+        (
+            self.get(s, "Station", "State").as_str(),
+            on.and_then(|n| self.get(n, "Network", "Name").as_str()),
+        )
+    }
+
+    /// The networks of `ordered`, iwd's list of `[path, signal]`, the best
+    /// first; of one name the first counts.
+    fn networks(&self, ordered: &Value) -> Vec<Network> {
+        let mut nets: Vec<Network> = Vec::new();
+        for n in ordered.as_array().into_iter().flatten() {
+            let path = n[0].as_str().unwrap_or_default();
+            let (Some(ssid), Some(security)) = (
+                self.get(path, "Network", "Name").as_str(),
+                self.get(path, "Network", "Type").as_str(),
+            ) else {
+                continue;
+            };
+            if ssid.is_empty() || nets.iter().any(|n| n.ssid == ssid) {
+                continue;
+            }
             nets.push(Network {
-                ssid,
-                security: words[pos].to_string(),
-                signal,
-                connected,
+                ssid: ssid.to_string(),
+                security: security.to_string(),
+                signal: n[1]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .map_or(0, bars),
+                connected: self.get(path, "Network", "Connected") == true,
             });
         }
+        nets
     }
-    nets
 }
 
 /// iwd's file name for a network (iwd.network(5)): the SSID itself when it
@@ -139,12 +182,8 @@ pub fn device() -> Option<String> {
 /// `iwctl` waits for iwd without a limit; the console state asks it on
 /// every poll, so a busy iwd must not hold the state up (T28).
 fn iwctl(args: &[&str]) -> String {
-    iwctl_for(10, args)
-}
-
-fn iwctl_for(secs: u32, args: &[&str]) -> String {
     Command::new("timeout")
-        .args([&secs.to_string(), "iwctl"])
+        .args(["10", "iwctl"])
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -163,15 +202,20 @@ fn set_echo(on: bool) {
 pub fn scan(dev: &str) -> Vec<Network> {
     iwctl(&["station", dev, "scan"]);
     sleep(Duration::from_secs(4));
-    let mut nets = parse_networks(&iwctl(&["station", dev, "get-networks", "rssi-dbms"]));
+    let iwd = Iwd::look();
+    let list = iwd
+        .station(dev)
+        .and_then(|s| call(10, s, &format!("{BUS}.Station"), "GetOrderedNetworks").ok())
+        .unwrap_or_default();
+    let mut nets = iwd.networks(&list);
     nets.sort_by_key(|n| std::cmp::Reverse(n.signal));
     nets
 }
 
-/// The network `dev` is connected to (`iwctl station <dev> show`).
+/// The network `dev` is connected to.
 pub fn connected_ssid(dev: &str) -> Option<String> {
-    match station(&iwctl(&["station", dev, "show"])) {
-        (Some(state), ssid) if state == "connected" => ssid,
+    match Iwd::look().state(dev) {
+        (Some("connected"), ssid) => ssid.map(str::to_string),
         _ => None,
     }
 }
@@ -216,22 +260,6 @@ fn psk_body(pass: &str) -> String {
     }
 }
 
-/// `State` and `Connected network` of `iwctl station <dev> show`.
-fn station(out: &str) -> (Option<String>, Option<String>) {
-    let mut state = None;
-    let mut ssid = None;
-    for l in strip_ansi(out).lines() {
-        let t = l.trim();
-        if let Some(v) = t.strip_prefix("State") {
-            state = Some(v.trim().to_string());
-        }
-        if let Some(v) = t.strip_prefix("Connected network") {
-            ssid = Some(v.trim().to_string());
-        }
-    }
-    (state, ssid)
-}
-
 /// What one look at the station says about a join that iwd already
 /// answered: joined, refused (iwd is back to "disconnected"), or still
 /// working (connecting, roaming, or no answer).
@@ -242,10 +270,10 @@ enum Join {
     Working,
 }
 
-fn join_state(out: &str, ssid: &str) -> Join {
-    match station(out) {
-        (Some(s), Some(n)) if s == "connected" && n == ssid => Join::Joined,
-        (Some(s), _) if s == "disconnected" => Join::Refused,
+fn join_state(now: (Option<&str>, Option<&str>), ssid: &str) -> Join {
+    match now {
+        (Some("connected"), Some(n)) if n == ssid => Join::Joined,
+        (Some("disconnected"), _) => Join::Refused,
         _ => Join::Working,
     }
 }
@@ -279,6 +307,9 @@ const SIGN_IN_STATUS: u32 = 15;
 /// Status 1 is "unspecified": iwd also uses it for its own errors.
 const NO_STATUS: u32 = 1;
 
+/// Our own answer for a network that iwd does not list.
+const NOT_THERE: &str = "not in iwd's list";
+
 /// Read iwd's answer to `connect` and what it logged during the try (its
 /// `event:` lines, iwd src/iwd.h `iwd_notice`). iwd goes through all radios of
 /// the network in one try, so one that came as far as the password counts more
@@ -288,7 +319,7 @@ const NO_STATUS: u32 = 1;
 /// four-message sign-in (netdev.c, `netdev_handshake_failed`): whatever the
 /// number, the router had let the computer in and the password was in use.
 fn why(answer: &str, log: &str) -> Why {
-    if answer.contains("Invalid network name") {
+    if answer == NOT_THERE {
         return Why::NotFound;
     }
     if answer.contains("not supported") {
@@ -401,24 +432,44 @@ fn cursor(out: &str) -> Option<&str> {
         .find_map(|l| l.strip_prefix("-- cursor: "))
 }
 
-/// Ask iwd to join `ssid`. `iwctl station connect` waits for iwd's answer,
+/// One request to join; iwd's words when it refuses, nothing when it joined.
+fn connect_once(dev: &str, net: &Network) -> String {
+    for look in 1.. {
+        let iwd = Iwd::look();
+        let Some(path) = iwd.network(dev, &net.ssid, &net.security) else {
+            return NOT_THERE.into();
+        };
+        // iwd reads a password file a moment after it is written. Without it
+        // iwd would ask for the password, and nobody answers there.
+        let known = !iwd.get(path, "Network", "KnownNetwork").is_null();
+        if net.security == "psk" && !known && look < 6 {
+            sleep(Duration::from_millis(500));
+            continue;
+        }
+        return call(30, path, &format!("{BUS}.Network"), "Connect")
+            .err()
+            .unwrap_or_default();
+    }
+    String::new()
+}
+
+/// Ask iwd to join `net`. Its `Connect` waits for the end of the sign-in,
 /// so a failed sign-in (iwd back to "disconnected") is known at once;
 /// otherwise this waits up to 20 s for "connected". (0.2.7 laptop test: a
 /// wrong password took a full minute to report.) `how` names the try in the
 /// log; no network name and no password goes there.
-fn try_join(dev: &str, ssid: &str, how: &str) -> Result<(), Why> {
+fn try_join(dev: &str, net: &Network, how: &str) -> Result<(), Why> {
     let before = iwd_log(None);
-    let connect = || iwctl_for(30, &["station", dev, "connect", ssid]);
-    let mut answer = connect();
+    let mut answer = connect_once(dev, net);
     // A crowded band can leave the network out of one search.
     if why(&answer, "") == Why::NotFound {
         iwctl(&["station", dev, "scan"]);
         sleep(Duration::from_secs(5));
-        answer = connect();
+        answer = connect_once(dev, net);
     }
     let mut refused = 0;
     for _ in 0..20 {
-        match join_state(&iwctl(&["station", dev, "show"]), ssid) {
+        match join_state(Iwd::look().state(dev), &net.ssid) {
             Join::Joined => {
                 eprintln!("alp: Wi-Fi joined ({how})");
                 return Ok(());
@@ -604,10 +655,7 @@ fn restart_iwd(dev: &str) -> String {
     for _ in 0..15 {
         sleep(Duration::from_secs(1));
         let d = device().unwrap_or_else(|| dev.to_string());
-        if strip_ansi(&iwctl(&["station", &d, "show"]))
-            .lines()
-            .any(|l| l.trim().starts_with("State"))
-        {
+        if Iwd::look().station(&d).is_some() {
             iwctl(&["station", &d, "scan"]);
             sleep(Duration::from_secs(4));
             return d;
@@ -645,12 +693,17 @@ fn told(all: &[Why]) -> crate::fail::Fail {
     let tried = || all.iter().filter(|w| **w != Why::NotThisWay);
     if all.contains(&Why::SignIn) {
         Fail::new("wifi.password_refused", REFUSED)
+    } else if all.iter().all(|w| *w == Why::NotFound) {
+        Fail::new("wifi.not_found", NOT_FOUND)
     } else if tried().next().is_none() || all.contains(&Why::Unknown) {
         Fail::new("wifi.failed", FAILED)
     } else {
         Fail::new("wifi.no_answer", NO_ANSWER)
     }
 }
+
+/// It was not there to join, so nothing was tried.
+pub const NOT_FOUND: &str = "This network is not in range any more. Please look again.";
 
 const FAILED: &str = "ALPArchive could not join this network. Please try again.";
 
@@ -703,10 +756,14 @@ fn join(
         write_psk(&net.ssid, password).map_err(stored)?;
     }
     let was = mode_now();
-    let mut whys = match try_join(dev, &net.ssid, &format!("{was:?}")) {
+    let mut whys = match try_join(dev, net, &format!("{was:?}")) {
         Ok(()) => return Ok(None),
         Err(w) => vec![w],
     };
+    // Another way to sign in does not bring back a network that is not there.
+    if whys == [Why::NotFound] {
+        return Err(told(&whys));
+    }
     if net.security != "psk" {
         return Err(Fail::new("wifi.failed", FAILED));
     }
@@ -727,7 +784,7 @@ fn join(
             restart_iwd(&dev);
             return Err(stored(e));
         }
-        match try_join(&dev, &net.ssid, &format!("{mode:?}, driver {driver}")) {
+        match try_join(&dev, net, &format!("{mode:?}, driver {driver}")) {
             Ok(()) => {
                 return Ok(match mode {
                     Mode::Normal => None,
@@ -830,7 +887,7 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
         " Connecting to {}…\n",
         crate::fail::display_safe(&net.ssid, 40)
     ));
-    iwctl(&["station", &dev, "connect", &net.ssid]);
+    connect_once(&dev, &net);
 }
 
 /// Escape a value for an iwd settings file (iwd.network(5)): backslash,
@@ -882,6 +939,7 @@ fn put_network(dir: &Path, name: &str, body: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn an_earlier_network_file_is_put_back_whole() {
@@ -902,36 +960,62 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// As `busctl --json=short` gives it (systemd 257, sd-json).
+    fn iwd() -> Iwd {
+        let net = |name: &str, kind: &str, on: bool| {
+            json!({"net.connman.iwd.Network": {
+                "Name": {"type": "s", "data": name},
+                "Type": {"type": "s", "data": kind},
+                "Connected": {"type": "b", "data": on},
+                "Device": {"type": "o", "data": "/net/connman/iwd/0/4"}}})
+        };
+        Iwd(json!({
+            "/net/connman/iwd/0/4": {
+                "net.connman.iwd.Device": {"Name": {"type": "s", "data": "wlan0"}},
+                "net.connman.iwd.Station": {
+                    "State": {"type": "s", "data": "connected"},
+                    "ConnectedNetwork": {"type": "o", "data": "/a"}}},
+            "/a": net("Home WiFi 5G", "psk", true),
+            "/b": net("Home ", "psk", false),
+            "/c": net("Cafe", "open", false),
+            "/d": net("Office", "8021x", false),
+            "/e": net("Cafe", "psk", false),
+        }))
+    }
+
     #[test]
-    fn parses_iwctl_networks() {
-        let out = "\x1b[0m                               Available networks\n\
---------------------------------------------------------------------------------\n\
-      Network name                      Security            Signal\n\
---------------------------------------------------------------------------------\n\
-  \x1b[1;90m> \x1b[0m Home WiFi 5G                     psk                 -5200\n\
-      Cafe                              open                -8000\n\
-      Office                            8021x               ****\n\
-      Home WiFi 5G                      psk                 -9000\n";
-        let n = parse_networks(out);
-        let got: Vec<(&str, &str)> = n
+    fn a_network_keeps_its_name_to_the_last_space() {
+        let i = iwd();
+        let n = i.networks(&json!([
+            ["/a", -5200],
+            ["/b", -7000],
+            ["/c", -8000],
+            ["/gone", -8000],
+            ["/d", -9000],
+            ["/e", -9000]
+        ]));
+        let got: Vec<_> = n
             .iter()
-            .map(|n| (n.ssid.as_str(), n.security.as_str()))
+            .map(|n| (n.ssid.as_str(), n.security.as_str(), n.signal, n.connected))
             .collect();
         assert_eq!(
             got,
             [
-                ("Home WiFi 5G", "psk"),
-                ("Cafe", "open"),
-                ("Office", "8021x")
+                ("Home WiFi 5G", "psk", 4, true),
+                ("Home ", "psk", 2, false),
+                ("Cafe", "open", 1, false),
+                ("Office", "8021x", 0, false)
             ]
         );
-        assert_eq!(
-            n.iter()
-                .map(|n| (n.signal, n.connected))
-                .collect::<Vec<_>>(),
-            [(4, true), (1, false), (0, false)]
-        );
-        assert!(parse_networks("No networks available\n").is_empty());
+        assert_eq!(i.network("wlan0", "Home ", "psk"), Some("/b"));
+        assert_eq!(i.network("wlan0", "Home", "psk"), None);
+        assert_eq!(i.network("wlan0", "Cafe", "psk"), Some("/e"));
+        assert_eq!(i.network("wlan1", "Home ", "psk"), None);
+        assert_eq!(i.state("wlan0"), (Some("connected"), Some("Home WiFi 5G")));
+        let none = Iwd(Value::Null);
+        assert_eq!(none.state("wlan0"), (None, None));
+        assert!(none.networks(&Value::Null).is_empty());
+        assert_eq!(iwd_file_name("Home ", "psk"), "Home .psk");
     }
 
     #[test]
@@ -1043,7 +1127,7 @@ mod tests {
         );
         assert_eq!(is(no, "event: connect-failed, status: 1\n"), Why::Unknown);
         assert_eq!(is(no, ""), Why::Unknown);
-        assert_eq!(why("Invalid network name 'Home'", ""), Why::NotFound);
+        assert_eq!(why(NOT_THERE, ""), Why::NotFound);
         assert_eq!(why("Operation not supported", ""), Why::NotThisWay);
         assert_eq!(cursor("event: x\n-- cursor: s=ab;i=1\n"), Some("s=ab;i=1"));
     }
@@ -1079,6 +1163,7 @@ mod tests {
         );
         assert_eq!(key(&[Unknown, BeforePassword]), "wifi.failed");
         assert_eq!(key(&[NotThisWay]), "wifi.failed");
+        assert_eq!(key(&[NotFound]), "wifi.not_found");
         // The screen's texts are the same words.
         let en = include_str!("../../../ui/live/i18n/en.json");
         assert!(en.contains(&format!("\"err.wifi.password_refused\": \"{REFUSED}\"")));
@@ -1100,38 +1185,13 @@ mod tests {
 
     #[test]
     fn a_refused_join_is_known_at_once() {
-        let show = |state: &str, net: &str| {
-            format!(
-                "                            Station: wlan0\n\
-                 --------------------------------------------------------------------------------\n\
-                   Settable  Property              Value\n\
-                 --------------------------------------------------------------------------------\n\
-                             Scanning              no\n\
-                             State                 {state}\n\
-                             Connected network     {net}\n"
-            )
-        };
-        assert_eq!(join_state(&show("connected", "Home"), "Home"), Join::Joined);
-        assert_eq!(
-            join_state(&show("connected", "Other"), "Home"),
-            Join::Working
-        );
-        assert_eq!(
-            join_state(&show("connecting", "Home"), "Home"),
-            Join::Working
-        );
-        assert_eq!(
-            join_state("State                 disconnected", "Home"),
-            Join::Refused
-        );
-        assert_eq!(join_state("", "Home"), Join::Working);
-        assert_eq!(
-            join_state(
-                "\x1b[0m    State   \x1b[1mconnected\x1b[0m\n Connected network  Home",
-                "Home"
-            ),
-            Join::Joined
-        );
+        let is = |state, net| join_state((state, net), "Home");
+        assert_eq!(is(Some("connected"), Some("Home")), Join::Joined);
+        assert_eq!(is(Some("connected"), Some("Other")), Join::Working);
+        assert_eq!(is(Some("connected"), Some("Home ")), Join::Working);
+        assert_eq!(is(Some("connecting"), Some("Home")), Join::Working);
+        assert_eq!(is(Some("disconnected"), None), Join::Refused);
+        assert_eq!(is(None, None), Join::Working);
     }
 
     #[test]
@@ -1334,64 +1394,6 @@ mod tests {
         assert_eq!(
             empty_pass, "[Security]\nPassphrase=\n",
             "psk_body(empty explicit)"
-        );
-
-        // --- station -----------------------------------------------------
-        let out1 = "State connected\nConnected network MySSID\n";
-        assert_eq!(
-            station(out1),
-            (Some("connected".into()), Some("MySSID".into())),
-            "station(out1)"
-        );
-
-        let out2 = "Connected network MySSID\n";
-        assert_eq!(
-            station(out2),
-            (None, Some("MySSID".into())),
-            "station(out2)"
-        );
-
-        let out3 = "State connected\n";
-        assert_eq!(
-            station(out3),
-            (Some("connected".into()), None),
-            "station(out3)"
-        );
-
-        let out4 = "Connected network Another\nState connected\n";
-        assert_eq!(
-            station(out4),
-            (Some("connected".into()), Some("Another".into())),
-            "station(out4) reverse order"
-        );
-
-        // --- join_state ---------------------------------------------------
-        let joined_out = "State connected\nConnected network MySSID\n";
-        assert_eq!(
-            join_state(joined_out, "MySSID"),
-            Join::Joined,
-            "join_state(joined)"
-        );
-
-        let refused_out = "State disconnected\nConnected network MySSID\n";
-        assert_eq!(
-            join_state(refused_out, "MySSID"),
-            Join::Refused,
-            "join_state(refused)"
-        );
-
-        let working_out = "State connected\nConnected network Other\n";
-        assert_eq!(
-            join_state(working_out, "MySSID"),
-            Join::Working,
-            "join_state(working diff ssid)"
-        );
-
-        let working_no_ssid = "State connected\n";
-        assert_eq!(
-            join_state(working_no_ssid, "MySSID"),
-            Join::Working,
-            "join_state(working no ssid)"
         );
 
         // --- quirks_say_wpa3_off -----------------------------------------
