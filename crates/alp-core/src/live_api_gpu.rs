@@ -402,8 +402,13 @@ impl Live {
     /// once on the card.
     fn card_check(&self, card: &Card) {
         let c = &self.cards;
-        if c.checking.swap(true, Ordering::SeqCst) {
-            return;
+        {
+            // Under `step`, like the start of an install: never both, or the
+            // files are looked at while they change (audit K003-04).
+            let step = lock(&c.step);
+            if step.is_some() || c.checking.swap(true, Ordering::SeqCst) {
+                return;
+            }
         }
         let model = c.now(card).model;
         let key = gpu::check_key(card, &model);
@@ -471,6 +476,9 @@ impl Live {
                     "driver.busy",
                     "A driver is already being installed.",
                 ));
+            }
+            if c.checking.load(Ordering::SeqCst) {
+                return Err(busy());
             }
             *s = Some(Step::Driver(0, None));
         }

@@ -1230,29 +1230,49 @@ const IMMICH_STOP_SECS: u64 = 35;
 
 /// Run a command, waiting at most `secs`; true when it ended well in time
 /// (a late one is killed; a `systemctl` job it started goes on).
-fn bounded(cmd: &str, args: &[&str], secs: u64) -> bool {
-    let Ok(mut child) = Command::new(cmd)
+pub(crate) fn bounded(cmd: &str, args: &[&str], secs: u64) -> bool {
+    bounded_code(cmd, args, secs) == Some(0)
+}
+
+/// [`bounded`], with the exit code; `None`: not started, late or killed.
+fn bounded_code(cmd: &str, args: &[&str], secs: u64) -> Option<i32> {
+    let mut child = Command::new(cmd)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .spawn()
-    else {
-        return false;
-    };
+        .ok()?;
     let t = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(s)) => return s.success(),
+            Ok(Some(s)) => return s.code(),
             Ok(None) if t.elapsed() < Duration::from_secs(secs) => {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(100));
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
+}
+
+/// Has every unit of this name or pattern ended? False also when systemd
+/// did not answer: a shell that may still run is not said to be closed, and
+/// is still watched (audit K009-02).
+pub(crate) fn unit_ended(unit: &str) -> bool {
+    ended(bounded_code(
+        "systemctl",
+        &["is-active", "--quiet", unit],
+        5,
+    ))
+}
+
+/// `systemctl is-active`: 3 is a unit that does not run, 4 one that systemd
+/// does not know (any more). Everything else may be a question gone wrong.
+fn ended(code: Option<i32>) -> bool {
+    matches!(code, Some(3 | 4))
 }
 
 /// Ctrl+Alt+F2 on the screen (ADR 0047, owner decision 2026-12-18): the
@@ -5433,6 +5453,7 @@ impl Live {
                 // the seconds left for a change waiting for "Keep".
                 "ipv4_mode": self.net.mode(),
                 "settings_pending": self.net.pending_seconds(),
+                "settings_change": self.net.pending_change(),
                 // Known Wi-Fi chips whose driver files may not be shipped
                 // and are installed on the computer (ADR 0042).
                 "drivers": alp_hw::wifidrivers::found(
@@ -7775,11 +7796,12 @@ impl Live {
         bounded("systemctl", &[verb, "--force"], 30);
         std::thread::sleep(Duration::from_secs(30));
         bounded("systemctl", &[verb, "--force", "--force"], 30);
-        // Still here: the restart never happened. The one-time unlock goes
-        // when its time is up (ADR 0053).
-        if let Some(t) = armed_at {
-            let limit = Duration::from_secs(alp_live::index::RESTART_MAX_AGE_SECS);
-            std::thread::sleep(limit.saturating_sub(t.elapsed()));
+        std::thread::sleep(Duration::from_secs(30));
+        // Still here: every way failed. The one-time unlock goes (ADR 0053),
+        // then the screen stops saying that the computer goes off, and it can
+        // be asked again (audit K002-02).
+        eprintln!("alpd: the computer is still on; {verb} failed");
+        if armed_at.is_some() {
             match index::restart_disarm() {
                 Ok(()) => {
                     eprintln!("alpd: the restart did not happen; planned-restart unlock removed")
@@ -7787,6 +7809,7 @@ impl Live {
                 Err(e) => eprintln!("alpd: planned-restart unlock not removed: {e}"),
             }
         }
+        *lock(&self.power_job) = None;
     }
 
     fn chain_create(&self) -> Result<Response, Fail> {
@@ -9496,6 +9519,17 @@ mod rating_tests {
 
 #[cfg(test)]
 mod tests {
+    /// Audit K009-02: a question systemd did not answer is not an ended unit.
+    #[test]
+    fn only_a_clear_answer_ends_a_unit() {
+        assert!(ended(Some(3)) && ended(Some(4)));
+        for unclear in [None, Some(0), Some(1)] {
+            assert!(!ended(unclear), "{unclear:?}");
+        }
+        assert_eq!(bounded_code("sleep", &["5"], 0), None);
+        assert_eq!(bounded_code("sh", &["-c", "exit 3"], 5), Some(3));
+    }
+
     #[test]
     fn stop_is_offered_only_where_it_stops_something() {
         let mut j = Job::start("archive.create", "preparing", "", Some(0));

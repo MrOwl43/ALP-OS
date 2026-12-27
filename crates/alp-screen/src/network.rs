@@ -34,6 +34,8 @@ pub struct NetworkUi {
     speed: Rc<speed::Speed>,
     wait_row: adw::ActionRow,
     left: Cell<u64>,
+    /// The change the row asks about: Keep and Undo name it.
+    change: Cell<Option<u64>>,
     address: RefCell<String>,
     needs_pw: Cell<bool>,
 }
@@ -85,6 +87,7 @@ impl NetworkUi {
             speed,
             wait_row,
             left: Cell::new(0),
+            change: Cell::new(None),
             address: RefCell::new(String::new()),
             needs_pw: Cell::new(true),
         });
@@ -126,6 +129,7 @@ impl NetworkUi {
         self.wait_group.set_visible(pending.is_some());
         if let Some(n) = pending {
             self.left.set(n);
+            self.change.set(netset::pending_change(w));
             *self.address.borrow_mut() = w["network"]["address"]
                 .as_str()
                 .unwrap_or_default()
@@ -152,7 +156,11 @@ impl NetworkUi {
     /// Keep or Undo.
     fn answer(self: &Rc<Self>, path: &'static str, done_key: &'static str) {
         let u = self.clone();
-        self.ctx.post(path, json!({}), move |r| {
+        let about = self
+            .change
+            .get()
+            .map_or_else(|| json!({}), |c| json!({"change": c}));
+        self.ctx.post(path, about, move |r| {
             match r {
                 Ok(_) => u.ctx.note.say("ok", &u.ctx.t(done_key)),
                 // network.no_pending: alpd already went back.

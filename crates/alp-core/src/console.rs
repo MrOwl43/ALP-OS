@@ -211,6 +211,21 @@ const MOST_OPEN: usize = 200;
 const ACCEPT_PAUSE: Duration = Duration::from_millis(200);
 const READ_WITHIN: Duration = Duration::from_secs(10);
 const WRITE_WITHIN: Duration = Duration::from_secs(30);
+/// The whole question must be here by then: one that comes a byte at a time
+/// passes [`READ_WITHIN`] for ever and keeps a place (audit K001-04).
+const ASKED_WITHIN: Duration = Duration::from_secs(30);
+
+/// Reads until a moment, whatever still comes.
+struct Until<R>(R, Instant);
+
+impl<R: Read> Read for Until<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() >= self.1 {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.0.read(buf)
+    }
+}
 
 pub type Handler = dyn Fn(&Request) -> Response + Send + Sync;
 
@@ -295,7 +310,8 @@ impl Server {
     }
 
     fn connection(&self, mut s: impl Read + Write, surface: Surface) {
-        let resp = match read_request(&mut s) {
+        let asked = read_request(&mut Until(&mut s, Instant::now() + ASKED_WITHIN));
+        let resp = match asked {
             Ok(req) => self.handle_on(&req, surface),
             Err(r) => r,
         };
@@ -556,6 +572,18 @@ fn write_response(s: &mut impl Write, r: &Response) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Audit K001-04: bytes that trickle in do not keep a place for ever.
+    #[test]
+    fn a_question_that_trickles_in_ends() {
+        let mut late = Until(std::io::repeat(b'a'), Instant::now());
+        assert_eq!(
+            late.read(&mut [0; 4]).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        let mut early = Until(&b"abc"[..], Instant::now() + ASKED_WITHIN);
+        assert_eq!(early.read(&mut [0; 4]).unwrap(), 3);
+    }
+
     #[test]
     fn a_requests_json_is_never_printed_and_can_be_wiped() {
         let r = Request {

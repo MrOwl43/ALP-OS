@@ -20,13 +20,14 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once};
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use serde_json::{Value, json};
+
+use crate::live_api::{bounded, unit_ended};
 
 pub const UNIT: &str = "alp-terminal.service";
 /// ttyd's port: an origin of its own, separate from the console (8411) and
@@ -45,9 +46,6 @@ const START_SECS: u64 = 15;
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// One start or stop at a time.
 static TURN: Mutex<()> = Mutex::new(());
-/// A session left by an earlier alpd is ended once (its console sign-in
-/// is gone with that alpd).
-static CLEAN: Once = Once::new();
 
 /// The feature is offered only when the image carries the unit and ttyd
 /// (and with them the user and the firewall rule, all in one drop-in).
@@ -55,14 +53,18 @@ pub fn available() -> bool {
     Path::new(UNIT_FILE).exists() && Path::new(TTYD).exists()
 }
 
+/// At alpd's start, before it serves: a session left by an earlier alpd ends
+/// (its console sign-in is gone with that alpd). Never from the state: the
+/// first look at it ended a session just opened (audit K009-06).
+pub fn end_leftover() {
+    if available() && unit_active() {
+        eprintln!("alpd: terminal: ending a session left by an earlier start");
+        stop_unit();
+    }
+}
+
 /// `terminal` in the state. Never the address.
 pub fn state_json() -> Value {
-    CLEAN.call_once(|| {
-        if available() && unit_active() {
-            eprintln!("alpd: terminal: ending a session left by an earlier start");
-            stop_unit();
-        }
-    });
     json!({"state": if RUNNING.load(Ordering::SeqCst) { "running" } else { "off" }})
 }
 
@@ -112,7 +114,7 @@ pub fn start(signed_in: impl Fn() -> bool + Send + 'static) -> Result<String, Fa
         eprintln!("alpd: terminal: session file: {}", e.kind());
         failed()
     })?;
-    let started = run_bounded("systemctl", &["start", UNIT], START_SECS);
+    let started = bounded("systemctl", &["start", UNIT], START_SECS);
     // systemd has read the file by now (or will never): it goes at once.
     let _ = fs::remove_file(ENV_FILE);
     if !started || !port_open(Duration::from_secs(5)) {
@@ -143,13 +145,20 @@ pub fn stop() {
 fn watch(signed_in: impl Fn() -> bool) {
     loop {
         std::thread::sleep(Duration::from_secs(2));
-        if !unit_active() {
+        if unit_ended(UNIT) {
             break;
         }
         if !signed_in() {
             eprintln!("alpd: terminal: the console locked, ending the session");
             stop();
             break;
+        }
+    }
+    // Never leave a session nobody watches.
+    while !unit_ended(UNIT) {
+        stop_unit();
+        if !unit_ended(UNIT) {
+            std::thread::sleep(Duration::from_secs(2));
         }
     }
     RUNNING.store(false, Ordering::SeqCst);
@@ -159,16 +168,16 @@ fn watch(signed_in: impl Fn() -> bool) {
 }
 
 fn stop_unit() {
-    if !run_bounded("systemctl", &["stop", UNIT], START_SECS) {
+    if !bounded("systemctl", &["stop", UNIT], START_SECS) {
         // The stop job goes on in systemd; kill what is left at once.
-        let _ = run_bounded("systemctl", &["kill", "--signal=SIGKILL", UNIT], 5);
+        let _ = bounded("systemctl", &["kill", "--signal=SIGKILL", UNIT], 5);
     }
     let _ = fs::remove_file(ENV_FILE);
     alp_live::live::term_logs_clear();
 }
 
 fn unit_active() -> bool {
-    run_bounded("systemctl", &["is-active", "--quiet", UNIT], 5)
+    bounded("systemctl", &["is-active", "--quiet", UNIT], 5)
 }
 
 /// The session file: root only, created fresh (a leftover is replaced).
@@ -201,33 +210,7 @@ fn port_open(within: Duration) -> bool {
 
 /// A start or stop in the journal under the tag `alp-terminal` (T5).
 fn note(msg: &str) {
-    let _ = run_bounded("logger", &["-t", TAG, "--", msg], 5);
-}
-
-/// Run a command for at most `secs`; true when it ended well in time.
-fn run_bounded(cmd: &str, args: &[&str], secs: u64) -> bool {
-    let Ok(mut child) = Command::new(cmd)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let t = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(s)) => return s.success(),
-            Ok(None) if t.elapsed() < Duration::from_secs(secs) => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
+    let _ = bounded("logger", &["-t", TAG, "--", msg], 5);
 }
 
 #[cfg(test)]

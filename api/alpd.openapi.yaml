@@ -269,6 +269,7 @@ paths:
                 type: object
                 properties:
                   revert_in: { type: integer, description: Seconds until it goes back by itself }
+                  change: { type: integer, description: Names this change for keep and revert }
                   unchanged: { type: boolean }
         default: { $ref: "#/components/responses/Problem" }
   /live/network/settings/keep:
@@ -277,7 +278,7 @@ paths:
       x-alp-listeners: [console]
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: "#/components/schemas/Empty" } } }
+        content: { application/json: { schema: { $ref: "#/components/schemas/NetworkAnswer" } } }
       responses:
         "200": { description: Kept }
         default: { $ref: "#/components/responses/Problem" }
@@ -287,7 +288,7 @@ paths:
       x-alp-listeners: [console]
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: "#/components/schemas/Empty" } } }
+        content: { application/json: { schema: { $ref: "#/components/schemas/NetworkAnswer" } } }
       responses:
         "200": { description: Back to the kept settings }
         default: { $ref: "#/components/responses/Problem" }
@@ -536,6 +537,11 @@ components:
         prefix: { description: "24, \"/24\" or a netmask such as \"255.255.255.0\"", oneOf: [{ type: integer }, { type: string }] }
         gateway: { type: string }
         dns: { type: array, maxItems: 3, items: { type: string } }
+    NetworkAnswer:
+      type: object
+      additionalProperties: false
+      properties:
+        change: { type: integer, description: Only this change; without it the one that waits (network.no_pending when it is over) }
     NetworkSettingsView:
       type: object
       required: [settings, port, current, pending, revert_after]
@@ -557,6 +563,7 @@ components:
         pending:
           type: [object, "null"]
           properties:
+            change: { type: integer, description: Names this change for keep and revert }
             settings: { $ref: "#/components/schemas/NetworkSettings" }
             seconds_left: { type: integer }
         revert_after: { type: integer }

@@ -25,6 +25,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -91,6 +92,9 @@ pub struct Faces {
     /// Photo ids named in the last review: the only ones `faces/face`
     /// serves.
     review: Mutex<HashSet<String>>,
+    /// Counts [`Faces::forget_review`]: a review that was still being read
+    /// then is not shown any more (audit K006-04).
+    forgotten: AtomicUsize,
     /// `alp-faces off` runs in the background.
     off: Arc<AtomicBool>,
     runs: Arc<AtomicUsize>,
@@ -117,6 +121,7 @@ impl Faces {
             bin: bin.into(),
             sandbox: true,
             review: Mutex::new(HashSet::new()),
+            forgotten: AtomicUsize::new(0),
             off: Arc::new(AtomicBool::new(false)),
             runs: Arc::new(AtomicUsize::new(0)),
             last_off_try: Mutex::new(None),
@@ -142,7 +147,9 @@ impl Faces {
 
     /// Forget the photos of the last review (the console locked).
     pub fn forget_review(&self) {
-        lock(&self.review).clear();
+        let mut r = lock(&self.review);
+        self.forgotten.fetch_add(1, Ordering::SeqCst);
+        r.clear();
     }
 
     /// `faces/<route>`, after sign-in and with the index open (live_api).
@@ -165,7 +172,7 @@ impl Faces {
             Call::Review => self.review(),
             Call::Face(id) => self.face(&id, req),
             Call::On => self.turn_on(),
-            Call::Off => Ok(self.turn_off()),
+            Call::Off => self.turn_off(),
             Call::Answer(args) => {
                 if self.off.load(Ordering::SeqCst) {
                     return Err(busy());
@@ -191,12 +198,18 @@ impl Faces {
             self.forget_review();
             return Ok(Response::json(200, &json!({"enabled": false})));
         }
+        let before = self.forgotten.load(Ordering::SeqCst);
         let v = self.run(&["review".into()], REVIEW_SECS)?;
         if !v["enabled"].is_boolean() {
             eprintln!("alpd: faces: the review is not a review");
             return Err(failed());
         }
-        *lock(&self.review) = review_photos(&v);
+        let mut r = lock(&self.review);
+        if self.forgotten.load(Ordering::SeqCst) != before {
+            return Err(busy());
+        }
+        *r = review_photos(&v);
+        drop(r);
         Ok(Response::json(200, &v))
     }
 
@@ -220,6 +233,10 @@ impl Faces {
                 "faces.picture",
                 "This face picture could not be shown.",
             ));
+        }
+        // Locked or turned off while it was fetched.
+        if !lock(&self.review).contains(id) {
+            return Err(not_in_review());
         }
         Ok(Response {
             status: 200,
@@ -246,20 +263,31 @@ impl Faces {
     }
 
     /// Stops the timer and any run, then `alp-faces off` in the background.
-    fn turn_off(&self) -> Response {
+    fn turn_off(&self) -> Result<Response, Fail> {
         self.forget_review();
         if !self.off.swap(true, Ordering::SeqCst) {
+            // The mark goes before the answer: after a restart in between,
+            // the tick finishes the turn-off and does not start the timer
+            // again (audit K006-02).
+            if self.sandbox
+                && let Err(e) = std::fs::remove_file(ENABLED)
+                && !gone(&e)
+            {
+                eprintln!("alpd: faces: {CODE_FAILED}: the mark could not be removed: {e}");
+                self.off.store(false, Ordering::SeqCst);
+                return Err(failed());
+            }
             eprintln!("alpd: faces: turning off from the screen");
             self.spawn_off();
         }
-        Response::json(202, &json!({"enabled": false}))
+        Ok(Response::json(202, &json!({"enabled": false})))
     }
 
     /// `self.off` is set by the caller and cleared by the thread.
     fn spawn_off(&self) {
         *lock(&self.last_off_try) = Some(Instant::now());
         let (bin, off, runs) = (self.bin.clone(), self.off.clone(), self.runs.clone());
-        let (sandbox, missing) = (self.sandbox, self.folder_missing());
+        let sandbox = self.sandbox;
         std::thread::spawn(move || {
             // On the live panel (ADR 0061): removing everything from the
             // gallery can take long, and the person has left the page. The
@@ -271,13 +299,16 @@ impl Faces {
             // A running sync is not killed: `off` takes the "enabled" mark
             // away first, the run stops by itself and writes down what it
             // made in the gallery, and only then `off` removes that.
-            // Waits for a place: an answer that runs now ends first.
+            // Waits for every place: an answer or a turning on that runs now
+            // ends first (`off` lets no new one start). Only then is known
+            // what there is to erase (audit K006-01).
             let slot = loop {
-                if let Some(s) = Slot::take(&runs) {
+                if let Some(s) = Slot::take_all(&runs) {
                     break s;
                 }
                 std::thread::sleep(Duration::from_millis(200));
             };
+            let missing = sandbox && folder_missing();
             let (cmd, args) = command(&bin, sandbox, &["off".into()], OFF_SECS, As::User);
             let r = if missing {
                 // Never turned on (or already erased): nothing to do.
@@ -309,9 +340,16 @@ impl Faces {
         if !self.available() || !index::is_open() || self.off.load(Ordering::SeqCst) {
             return;
         }
+        // What cannot be looked up is not "off": nothing is erased for it, the
+        // next tick looks again (audit K006-05).
+        let (Ok(enabled), Ok(map)) = (Path::new(ENABLED).try_exists(), Path::new(MAP).try_exists())
+        else {
+            eprintln!("alpd: faces: the face folder cannot be read");
+            return;
+        };
         let step = next_step(
-            Path::new(ENABLED).exists(),
-            Path::new(MAP).exists() && Path::new(DIR).is_dir(),
+            enabled,
+            map && Path::new(DIR).is_dir(),
             || unit_active(immich::UNIT),
             || unit_active(TIMER),
             lock(&self.last_off_try).is_none_or(|t| t.elapsed() >= OFF_RETRY),
@@ -334,7 +372,7 @@ impl Faces {
     /// Runs `alp-faces` and reads its answer as one JSON object.
     /// `true` when the face folder was never made (the sandbox binds it).
     fn folder_missing(&self) -> bool {
-        self.sandbox && !Path::new(DIR).is_dir()
+        self.sandbox && folder_missing()
     }
 
     fn run(&self, args: &[String], secs: u64) -> Result<Value, Fail> {
@@ -350,6 +388,10 @@ impl Faces {
 
     fn run_bytes(&self, args: &[String], secs: u64, who: As) -> Result<Vec<u8>, Fail> {
         let _slot = Slot::take(&self.runs).ok_or_else(busy)?;
+        // Asked again with the place taken: turning off waits for it.
+        if self.off.load(Ordering::SeqCst) {
+            return Err(busy());
+        }
         let what = args.first().map_or("", String::as_str);
         let (cmd, cmd_args) = command(&self.bin, self.sandbox, args, secs, who);
         // The sandbox's own limit stops the program; this one, a little
@@ -506,7 +548,20 @@ pub fn next_step(
 }
 
 /// One of [`RUNS_MAX`] places for a run; given back when dropped.
-struct Slot<'a>(&'a AtomicUsize);
+struct Slot<'a>(&'a AtomicUsize, usize);
+
+/// Certainly no face folder. One that cannot be looked up counts as there:
+/// the program is asked, and says what is wrong.
+fn folder_missing() -> bool {
+    match std::fs::metadata(DIR) {
+        Ok(m) => !m.is_dir(),
+        Err(e) => gone(&e),
+    }
+}
+
+fn gone(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound
+}
 
 impl<'a> Slot<'a> {
     fn take(n: &'a AtomicUsize) -> Option<Self> {
@@ -514,13 +569,20 @@ impl<'a> Slot<'a> {
             (v < RUNS_MAX).then_some(v + 1)
         })
         .ok()
-        .map(|_| Slot(n))
+        .map(|_| Slot(n, 1))
+    }
+
+    /// Every place, when nothing runs.
+    fn take_all(n: &'a AtomicUsize) -> Option<Self> {
+        n.compare_exchange(0, RUNS_MAX, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Slot(n, RUNS_MAX))
     }
 }
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.fetch_sub(self.1, Ordering::SeqCst);
     }
 }
 
@@ -676,8 +738,16 @@ pub fn run_capped(
             }
         }
     };
-    let (out, too_long) = out.join().unwrap_or_default();
-    let (err, _) = err.join().unwrap_or_default();
+    // Something it started may still hold a pipe: not waited for past the
+    // limit either (audit K006-03).
+    let rest = || {
+        limit
+            .saturating_sub(t.elapsed())
+            .max(Duration::from_secs(1))
+    };
+    let late = |_| format!("its output did not end within {} s", limit.as_secs());
+    let (out, too_long) = out.recv_timeout(rest()).map_err(late)?;
+    let (err, _) = err.recv_timeout(rest()).map_err(late)?;
     if !status.success() {
         return Err(format!("{status} ({} bytes of errors)", err.len()));
     }
@@ -689,20 +759,18 @@ pub fn run_capped(
 
 /// Reads at most `max` bytes, then drains the rest (so the program never
 /// waits on a full pipe); true when there was more.
-fn capped(
-    pipe: Option<impl Read + Send + 'static>,
-    max: usize,
-) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
+fn capped(pipe: Option<impl Read + Send + 'static>, max: usize) -> Receiver<(Vec<u8>, bool)> {
+    let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let Some(p) = pipe else {
-            return (buf, false);
-        };
-        let mut p = p;
-        let _ = (&mut p).take(max as u64).read_to_end(&mut buf);
-        let more = std::io::copy(&mut p, &mut std::io::sink()).unwrap_or(0) > 0;
-        (buf, more)
-    })
+        let mut more = false;
+        if let Some(mut p) = pipe {
+            let _ = (&mut p).take(max as u64).read_to_end(&mut buf);
+            more = std::io::copy(&mut p, &mut std::io::sink()).unwrap_or(0) > 0;
+        }
+        let _ = tx.send((buf, more));
+    });
+    rx
 }
 
 fn unit_active(unit: &str) -> bool {
@@ -765,6 +833,17 @@ fn not_in_review() -> Fail {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// Audit K006-03: the limit holds also when a helper's helper keeps the
+    /// pipe open.
+    #[test]
+    fn a_pipe_that_stays_open_does_not_hold_the_answer() {
+        let t = Instant::now();
+        let args = ["-c".to_string(), "sleep 30 & echo hi".to_string()];
+        let r = run_capped(Path::new("/bin/sh"), &args, Duration::from_secs(1), 100);
+        assert!(r.unwrap_err().contains("did not end"));
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
 
     fn req(method: &str, query: &str, body: &str) -> Request {
         Request {

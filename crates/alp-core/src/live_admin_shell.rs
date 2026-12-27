@@ -31,7 +31,6 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -40,6 +39,8 @@ use alp_live::archive::{self, STATE_DIR};
 use alp_live::events;
 use alp_live::fail::Fail;
 use serde_json::{Value, json};
+
+use crate::live_api::{bounded, unit_ended};
 
 /// Every session's unit (`systemctl` patterns).
 pub const UNITS: &str = "alp-admin-shell@*.service";
@@ -77,7 +78,24 @@ pub fn end_leftover() {
     let was_active = any_active();
     // Always: a unit still "activating" is not active yet (round 2 note).
     stop_all();
-    if was_active {
+    if was_active && !unit_ended(UNITS) {
+        // Not ended yet: written down only once it has (audit K001-02).
+        eprintln!("alpd: admin shell: a session of an earlier alpd does not stop, trying again");
+        std::thread::spawn(|| {
+            while !unit_ended(UNITS) {
+                std::thread::sleep(Duration::from_secs(2));
+                // Under TURN: never the session of a start made meanwhile.
+                let _turn = TURN
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if RUNNING.load(Ordering::SeqCst) {
+                    return;
+                }
+                stop_all();
+            }
+            record_end("left by an earlier alpd");
+        });
+    } else if was_active {
         eprintln!("alpd: admin shell: ended a session left by an earlier alpd");
         record_end("left by an earlier alpd");
     } else if fs::read_to_string(log_file()).is_ok_and(|t| ends_open(&t)) {
@@ -158,7 +176,7 @@ pub fn start(console: Console, pts: u32) -> Result<(), Fail> {
     if let Err(e) = write_ticket() {
         return Err(failed_start(&format!("start ticket: {}", e.kind())));
     }
-    let started = run_bounded("systemctl", &["start", &unit], START_SECS);
+    let started = bounded("systemctl", &["start", &unit], START_SECS);
     // Used by the unit, or never to be used.
     let _ = fs::remove_file(TICKET);
     if !started || !unit_active(&unit) {
@@ -206,7 +224,7 @@ fn watch(c: &Console, unit: &str, pts: u32, started: Instant) {
     let tty = crate::live_pty::path(pts);
     loop {
         std::thread::sleep(Duration::from_secs(2));
-        if !unit_active(unit) {
+        if unit_ended(unit) {
             break;
         }
         let signed_in = (c.signed_in)();
@@ -230,9 +248,9 @@ fn watch(c: &Console, unit: &str, pts: u32, started: Instant) {
     // Once at least, whatever the questions above answered: a question that
     // timed out is not the same as a unit that has ended (audit K001-01).
     stop_all();
-    while any_active() {
+    while !unit_ended(UNITS) {
         stop_all();
-        if any_active() {
+        if !unit_ended(UNITS) {
             eprintln!("alpd: admin shell: the session did not stop, trying again");
             std::thread::sleep(Duration::from_secs(2));
         }
@@ -277,13 +295,13 @@ fn typed_ago(tty: &str, started: Instant) -> Duration {
 
 /// Stops every session unit (a pattern matches the loaded ones).
 fn stop_all() {
-    if !run_bounded("systemctl", &["stop", UNITS], START_SECS) {
-        let _ = run_bounded("systemctl", &["kill", "--signal=SIGKILL", UNITS], 5);
+    if !bounded("systemctl", &["stop", UNITS], START_SECS) {
+        let _ = bounded("systemctl", &["kill", "--signal=SIGKILL", UNITS], 5);
     }
 }
 
 fn unit_active(unit: &str) -> bool {
-    run_bounded("systemctl", &["is-active", "--quiet", unit], 5)
+    bounded("systemctl", &["is-active", "--quiet", unit], 5)
 }
 
 /// Is a session open, or starting?
@@ -317,7 +335,7 @@ fn console_login(session: &str) -> bool {
 
 /// Any session unit active (or starting).
 fn any_active() -> bool {
-    run_bounded("systemctl", &["is-active", "--quiet", UNITS], 5)
+    bounded("systemctl", &["is-active", "--quiet", UNITS], 5)
 }
 
 /// The end in every record: the lasting line, the event and the journal.
@@ -408,33 +426,7 @@ fn record_event(result: &'static str) {
         code: None,
     });
     let msg = format!("maintenance terminal {result}");
-    let _ = run_bounded("logger", &["-t", TAG, "--", &msg], 5);
-}
-
-/// Run a command for at most `secs`; true when it ended well in time.
-fn run_bounded(cmd: &str, args: &[&str], secs: u64) -> bool {
-    let Ok(mut child) = Command::new(cmd)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let t = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(s)) => return s.success(),
-            Ok(None) if t.elapsed() < Duration::from_secs(secs) => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
+    let _ = bounded("logger", &["-t", TAG, "--", &msg], 5);
 }
 
 #[cfg(test)]
