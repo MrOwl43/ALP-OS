@@ -11,6 +11,10 @@ fails with a clear message until the file is smaller or kept elsewhere; the unus
 **0.3.65 (2026-12-27, `M/0.3.65`):** the second outside review plus the audit fixes, built as a test image. Checklist: `docs/qa/test-0.3.65-checklist.md`.
 Tests brought up to date: a restart is now seen by the VM ending (`ALP_RESTART_WAIT` in `run-vm.sh`; it was
 stopped too early before), T-LIVE-04 asks for the archive to be erased (Start over keeps it otherwise), T-LIVE-05, T-PHONEPW-01, T-MIRROR-02.
+Found by T-LIVE-04 and fixed (`80414a1b`): Start over could leave the old maintenance password (`admin.pwd`) on the stick, because
+a sign-in's key work wrote it again; the reset now takes the same lock. CI run 52137091622: all 12 VM groups and all checks pass.
+On the Mac (emulated) the image passes T-LOCAL-SCREEN, T-BOOT-04, T-NET-01 and T-API-01. T-PAIR-01 and T-UI-01 cannot run there
+(no `sfdisk`, `mkfs.ext4`, `socat` or GNU `mktemp`); both pass on CI. The image is in `builds/0.3.65/` on the owner's Mac. Next: the owner's laptop test. `M/0.3.6-audited` does not have this fix.
 
 **Second outside review (2026-12-27, for the build after 0.3.6, not merged):** all 1,099 findings are fixed, answered with a reason, or wait
 for the demo (texts and looks). ADR 0095. Only unit tests, the screen tests and stand-ins ran; T-REMOTE and `cargo deny` did not. Real

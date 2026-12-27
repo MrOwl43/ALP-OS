@@ -74,6 +74,8 @@ box. For any ✗: take a photo of the screen, note the time, and save a report (
     - [ ] It opens, and your passwords and recovery words are not in it (search for them).
 22. Start over, once **keeping** the archive, once **deleting** it
     - [ ] Both end on Welcome. Kept: your 12 words bring all photos back. Deleted: no archive is found.
+    - Also fixed here: the old maintenance password could stay on the stick. You cannot see this on the screen; an
+      automatic test checks it.
 
 ## Send back
 
