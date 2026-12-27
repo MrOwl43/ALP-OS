@@ -507,7 +507,22 @@ pub fn unix_of_iso(t: &str) -> Option<u64> {
     let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<u64>().ok();
     let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
     let (h, mi, s) = (n(11..13)?, n(14..16)?, n(17..19)?);
-    if y < 1970 || !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+    if y < 1970 || !(1..=12).contains(&m) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    // A day that is in the calendar, and nothing but a fraction at the end.
+    let last = match m {
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=last).contains(&d) {
+        return None;
+    }
+    let end = &t[19..t.len() - 1];
+    let fraction = |f: &str| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit());
+    if !end.is_empty() && !end.strip_prefix('.').is_some_and(fraction) {
         return None;
     }
     // Days from 1970-01-01 (the civil-date algorithm; March-based years).
@@ -3503,6 +3518,8 @@ mod tests {
             "2026-11-14 08:15:55",
             "2026-13-01T00:00:00Z",
             "2026-11-14T08:15:55+02:00",
+            "2026-02-31T00:00:00Z",
+            "2026-11-14T08:15:55 Sat Z",
         ] {
             assert_eq!(super::unix_of_iso(bad), None, "{bad}");
         }

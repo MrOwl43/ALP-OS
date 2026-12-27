@@ -351,12 +351,24 @@ pub fn utc_seconds(s: &str) -> Option<u64> {
     let (date, time) = body.split_once('T')?;
     let mut d = date.split('-').map(str::parse::<i64>);
     let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);
-    let time = time.split('.').next()?;
+    let time = match time.split_once('.') {
+        Some((t, f)) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => t,
+        Some(_) => return None,
+        None => time,
+    };
     let mut t = time.split(':').map(str::parse::<i64>);
     let (h, min, sec) = (t.next()?.ok()?, t.next()?.ok()?, t.next()?.ok()?);
-    if !(1970..=9999).contains(&y)
+    let last = match m {
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if d.next().is_some()
+        || t.next().is_some()
+        || !(1970..=9999).contains(&y)
         || !(1..=12).contains(&m)
-        || !(1..=31).contains(&day)
+        || !(1..=last).contains(&day)
         || !(0..24).contains(&h)
         || !(0..60).contains(&min)
         || !(0..61).contains(&sec)

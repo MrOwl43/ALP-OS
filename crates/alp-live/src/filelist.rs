@@ -554,7 +554,7 @@ pub fn page(ask: &Ask, each: Each) -> Page {
             }
         }
         p.all += 1;
-        p.bytes += f.size;
+        p.bytes = p.bytes.saturating_add(f.size);
         best.push((f.name.to_lowercase(), f));
         // Only the rows of this page and those before it stay.
         if best.len() >= keep * 2 + 1000 {

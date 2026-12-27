@@ -1182,7 +1182,8 @@ mod http {
     }
 }
 
-/// Seconds since 1970 of an ISO 8601 UTC time like `2024-05-01T10:20:30.000Z`.
+/// Seconds since 1970 of an ISO 8601 UTC time like `2024-05-01T10:20:30.000Z`;
+/// `None` for another zone or a day that is not in the calendar.
 #[must_use]
 pub fn unix_of_iso(t: &str) -> Option<i64> {
     let b = t.as_bytes();
@@ -1195,10 +1196,26 @@ pub fn unix_of_iso(t: &str) -> Option<i64> {
     {
         return None;
     }
-    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    // Digits only: "-1" and "+1" are numbers too.
+    let n = |r: std::ops::Range<usize>| {
+        let x = t.get(r).filter(|x| x.bytes().all(|b| b.is_ascii_digit()))?;
+        x.parse::<i64>().ok()
+    };
+    let end = t.get(19..)?;
+    let end = end.strip_suffix('Z').unwrap_or(end);
+    let fraction = |f: &str| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit());
+    if !end.is_empty() && !end.strip_prefix('.').is_some_and(fraction) {
+        return None;
+    }
     let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
     let (hh, mm, ss) = (n(11..13)?, n(14..16)?, n(17..19)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+    let days = match m {
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=12).contains(&m) || !(1..=days).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
         return None;
     }
     // Days from civil (Howard Hinnant).
@@ -1901,5 +1918,12 @@ mod tests {
         assert_eq!(unix_of_iso("2024-02-29T12:00:00Z"), Some(1_709_208_000));
         assert_eq!(unix_of_iso("2024-13-01T00:00:00Z"), None);
         assert_eq!(unix_of_iso("yesterday"), None);
+        for bad in [
+            "2026-02-30T10:00:00Z",
+            "2026-02-28T10:00:00+02:00",
+            "2026-02-28T-1:00:00Z",
+        ] {
+            assert_eq!(unix_of_iso(bad), None, "{bad}");
+        }
     }
 }

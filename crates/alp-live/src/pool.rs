@@ -2733,7 +2733,8 @@ pub fn start_over(
     }
     let (mut erased, mut missing) = (Vec::new(), Vec::new());
     let never = std::sync::atomic::AtomicBool::new(false);
-    for m in plan {
+    let disks = plan.len().max(1) as u64;
+    for (nth, m) in (0u64..).zip(plan) {
         match m {
             MemberAt::Missing { name } => missing.push(name),
             MemberAt::Erase {
@@ -2753,9 +2754,13 @@ pub fn start_over(
                     rec.encrypted,
                     &never,
                     &mut |u| {
-                        // The disk's own steps, under this job's one step.
-                        let _ = u;
-                        say(&crate::job::Update::step("deleting", text.clone(), 5));
+                        // The disk's own steps, as this disk's share.
+                        let at = (nth * 90 + u64::from(u.percent.min(100)) * 90 / 100) / disks;
+                        say(&crate::job::Update::step(
+                            "deleting",
+                            text.clone(),
+                            5 + at.min(90) as u8,
+                        ));
                     },
                 )
                 .map_err(|e| {
