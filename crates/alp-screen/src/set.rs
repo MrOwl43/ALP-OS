@@ -355,10 +355,11 @@ pub const SCALE_STEPS: [f64; 12] = [
     0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0,
 ];
 /// The narrowest screen the pages are made for, in pixels at 100%: the text
-/// can be made larger until the screen has only this much room.
-pub const LEAST_WIDTH: f64 = 680.0;
-/// The same for its height: 1366 x 768 at 200%.
-pub const LEAST_HEIGHT: f64 = 384.0;
+/// can be made larger until the screen has only this much room. Files needs
+/// the most: with less, its buttons at the edge leave the screen.
+pub const LEAST_WIDTH: f64 = 760.0;
+/// The same for its height: 1366 x 768 at 150%.
+pub const LEAST_HEIGHT: f64 = 512.0;
 
 /// The largest scale at which a screen of `size` pixels still holds every
 /// page, in whole percent; 100% always is.
@@ -1667,11 +1668,11 @@ mod tests {
     #[test]
     fn larger_text_stays_on_the_screen() {
         let most = |w, h| *scale_list((w, h), 1.0).last().unwrap();
-        assert_eq!((most(640, 480), most(1024, 600)), (1.0, 1.5));
-        assert_eq!((most(1280, 800), most(1366, 768)), (1.75, 2.0));
-        assert_eq!((most(1920, 1080), most(3840, 2160)), (2.75, 3.0));
+        assert_eq!((most(640, 480), most(1024, 600)), (1.0, 1.0));
+        assert_eq!((most(1280, 800), most(1366, 768)), (1.5, 1.5));
+        assert_eq!((most(1920, 1080), most(3840, 2160)), (2.0, 3.0));
         // Very wide: the height has the last word.
-        assert_eq!(most_scale((2560, 1080)), 2.81);
+        assert_eq!(most_scale((2560, 1080)), 2.1);
     }
 
     #[test]
@@ -2065,7 +2066,7 @@ mod tests {
         }
         // A size of one's own stands in its place.
         let l = scale_list((1366, 768), 1.1);
-        assert_eq!((l[scale_index(&l, 1.1)], l.len()), (1.1, 9));
+        assert_eq!((l[scale_index(&l, 1.1)], l.len()), (1.1, 7));
         assert_eq!(scale_to_save(1.5, 1.5), Value::Null);
         assert_eq!(scale_to_save(1.1, 1.5), json!(1.1));
     }

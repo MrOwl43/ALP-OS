@@ -451,10 +451,12 @@ impl Client {
         {
             *s = Some(zeroize::Zeroizing::new(c));
         }
+        // Also after a refusal: a state from before it would draw the page
+        // anew, and the line that says why would be gone.
+        if method != "GET" {
+            self.order.changed(Instant::now());
+        }
         if (200..300).contains(&answer.status) {
-            if method != "GET" {
-                self.order.changed(Instant::now());
-            }
             return Ok(answer.body);
         }
         let e = &answer.body["error"];

@@ -260,7 +260,9 @@ One disk keeps one copy (2026-12-22, ADR 0055, branch claude/0.3-one-copy): a ne
 setup recommends a second disk, Backup Disk and the damage alert say what one disk means. Not run in a VM yet (`t-inst-04` expects it).
 
 Secret folder (2026-12-22, ADR 0057, branch claude/0.3-secret-folder): an encrypted folder of its own in every archive, on the Files page,
-in Settings and from the gallery's window. Unit tests run the real gocryptfs; not run in a VM or on a real computer yet.
+in Settings and from the gallery's window. Unit tests run the real gocryptfs; T-SECRET-01 (CI, `only=fileman`)
+makes, locks and opens it through the real alpd in its unit on btrfs, ext4, exFAT and NTFS. On a real computer (0.3.6) it could not be made:
+cause not known; a refusal is in the saved report from 0.3.7 on.
 
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
 

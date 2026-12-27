@@ -28,8 +28,8 @@ impl Order {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// alpd has just said yes to something: answers begun before now do not
-    /// know of it.
+    /// alpd has just answered a request to change something: answers begun
+    /// before now do not know of it.
     pub fn changed(&self, now: Instant) {
         self.lock().changed = Some(now);
     }

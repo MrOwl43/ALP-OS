@@ -24,8 +24,9 @@ one's own.
    step of 25%.
 5. The list runs from 25% to 300% and ends with "Custom…", which takes any whole percent. The
    automatic one is marked "(recommended)"; choosing it means automatic again.
-6. A scale that leaves a page fewer than 680 x 384 pixels is not offered: the buttons would stand
-   outside the screen. 1280 pixels allow 188%, 1366 pixels 200%, and a 4K screen 300%.
+6. A scale that leaves a page fewer than 760 x 512 pixels is not offered: in Files, which
+   needs the most, the buttons at the edge would stand outside the screen. 1280 x 800 allows
+   156%, 1366 x 768 150%, 1920 x 1080 210%, and a 4K screen 300%.
 7. Automatic never goes above 200%.
 
 ## Consequences

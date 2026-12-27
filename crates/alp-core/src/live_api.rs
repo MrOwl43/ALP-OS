@@ -3434,6 +3434,18 @@ impl Live {
     /// `secret/…` (ADR 0037): only on the screen's own socket, and only for
     /// a signed-in console (both checked before this).
     fn secret_route(self: &Arc<Self>, route: &str, req: &Request) -> Result<Response, Fail> {
+        let r = self.secret_step(route, req);
+        // Why there is no folder: the saved report says it (never what was
+        // typed, only the name of the refusal).
+        if route == "secret/create"
+            && let Err(f) = &r
+        {
+            eprintln!("alpd: secret folder: making it was refused: {}", f.key);
+        }
+        r
+    }
+
+    fn secret_step(self: &Arc<Self>, route: &str, req: &Request) -> Result<Response, Fail> {
         let ok = || Response::json(200, &json!({}));
         screen_only()?;
         self.need_open()?;

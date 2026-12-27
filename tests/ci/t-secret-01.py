@@ -87,6 +87,7 @@ for fs, mk, opts in (("btrfs", ["mkfs.btrfs", "-q"], []), ("ext4", ["mkfs.ext4",
     check(f"{fs}: there is none", phase() == "none", phase())
     s, v = api("secret/create", {"password": PW})
     check(f"{fs}: not with the ALP-OS Password", v.get("error", {}).get("key") == "secret.password_same", (s, v))
+    check(f"{fs}: the log says why", "making it was refused: secret.password_same" in LOG.read_text())
     t = time.time()
     s, v = api("secret/create", {"password": OWN})
     if check(f"{fs}: it is made", s == 200, (s, v)):
