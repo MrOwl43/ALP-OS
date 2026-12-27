@@ -155,9 +155,17 @@ fn engine(a: &Args, spec: Spec) -> Result<engine::Onnx, String> {
 /// it is written down and the server ends; systemd starts it again, then
 /// on the processor.
 fn use_card(onnx: &mut engine::Onnx, dir: &Path, status: Option<&Path>) {
-    let before = status
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| Status::parse(&t));
+    // What cannot be read may say that the card hung (K052-01).
+    let before = match status.map(std::fs::read_to_string) {
+        Some(Ok(t)) => Some(
+            Status::parse(&t)
+                .unwrap_or_else(|| Status::Processor("its notes are damaged".to_string())),
+        ),
+        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+            Some(Status::Processor(format!("its notes cannot be read: {e}")))
+        }
+        _ => None,
+    };
     if let Some(Status::Processor(why)) = before {
         eprintln!("alp-ml: the graphics card stays unused until it is tried again: {why}");
         return;
@@ -234,6 +242,10 @@ fn run(a: &Args) -> Result<(), String> {
             let mut onnx = engine(a, spec)?;
             onnx.keep_text(a.keep_text);
             if let Some(dir) = &a.card_models {
+                // Without it a card that hangs would be used again and again.
+                if a.card_status.is_none() {
+                    return Err("--card-models needs --card-status".into());
+                }
                 use_card(&mut onnx, dir, a.card_status.as_deref());
             }
             let e: server::Shared = Arc::new(Mutex::new(alp_ml::search::Search::new(onnx, spec)));

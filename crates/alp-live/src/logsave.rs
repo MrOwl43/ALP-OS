@@ -33,15 +33,15 @@ const LEFT_OUT: &str = "\u{2026}";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Message {
     /// Seconds since 1970.
-    pub time: u64,
-    pub category: &'static str,
-    pub level: &'static str,
+    time: u64,
+    category: &'static str,
+    level: &'static str,
     /// The key of its text in `en.json`.
-    pub text: Option<&'static str>,
+    text: Option<&'static str>,
     /// alpd's name for an error.
-    pub key: Option<String>,
+    key: Option<String>,
     /// A code of the error catalog, and its title.
-    pub code: Option<(&'static str, &'static str)>,
+    code: Option<(&'static str, &'static str)>,
 }
 
 /// One line of the file: only [`file`] makes one, from words compiled in and

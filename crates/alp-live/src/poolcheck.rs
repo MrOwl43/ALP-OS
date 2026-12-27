@@ -503,9 +503,17 @@ fn look(working: bool) {
             }
         }
         Step::Start => {
-            // The old result must not be read as the new one's.
-            let _ = fs::remove_file(&here);
-            let _ = fs::remove_file(PLACE);
+            // The old result must not be read as the new one's: while it
+            // cannot be taken away, nothing starts (K045-02).
+            for old in [here.as_path(), Path::new(PLACE)] {
+                if let Err(e) = fs::remove_file(old)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("alpd: damage check: not started: {}: {e}", old.display());
+                    w.started = Some(Instant::now());
+                    return;
+                }
+            }
             w.notes.open = true;
             w.notes.writes = crate::repair::writes().unwrap_or(0);
             if !keep(&w.notes) {
@@ -513,9 +521,17 @@ fn look(working: bool) {
                 return;
             }
             w.again = doubtful;
-            begin(w, "start");
+            if !begin(w, "start") {
+                // Nothing runs, so nothing is half done.
+                w.notes.open = false;
+                w.percent = None;
+                keep(&w.notes);
+                return;
+            }
         }
-        Step::Resume => begin(w, "resume"),
+        Step::Resume => {
+            begin(w, "resume");
+        }
         Step::Stop => {
             eprintln!(
                 "alpd: damage check: stopped at {}%, other work first",
@@ -525,17 +541,26 @@ fn look(working: bool) {
             w.running = false;
         }
         Step::Note => {
+            let done = Notes {
+                open: false,
+                last: Some(events::now()),
+                repaired: status.repaired,
+                lost: status.lost,
+                ..w.notes.clone()
+            };
+            // Written down before anything else says that it is done; the
+            // next look tries again (K045-03).
+            if !keep(&done) {
+                return;
+            }
             ASKED.store(false, Ordering::Relaxed);
-            w.notes.open = false;
-            w.notes.last = Some(events::now());
-            w.notes.repaired = status.repaired;
-            w.notes.lost = status.lost;
+            w.notes = done;
             let whole = !repairing || crate::repair::finish(status.lost, w.notes.writes);
             if whole {
                 settle_counters(&rec);
             }
             w.percent = None;
-            if keep(&w.notes) && whole {
+            if whole {
                 // It worked, however short: the next one need not wait.
                 w.started = None;
                 compared();
@@ -729,13 +754,14 @@ fn forget(at: &Path) {
     }
 }
 
-fn begin(w: &mut Watch, how: &str) {
+/// `false`: it did not start.
+fn begin(w: &mut Watch, how: &str) -> bool {
     w.started = Some(Instant::now());
     let on = crate::repair::only().unwrap_or_else(|| TOP_MNT.into());
     let on = format!("ON={on}\n");
     if let Err(e) = pool::write_atomic(Path::new(ON), on.as_bytes(), 0o644) {
         eprintln!("alpd: damage check: not started: {e}");
-        return;
+        return false;
     }
     let unit = format!("alp-pool-check@{how}.service");
     let ok = systemctl(&["start", "--no-block", &unit]);
@@ -743,6 +769,7 @@ fn begin(w: &mut Watch, how: &str) {
         "alpd: damage check: {how}{}",
         if ok { "" } else { " did not work" }
     );
+    ok
 }
 
 fn keep(notes: &Notes) -> bool {

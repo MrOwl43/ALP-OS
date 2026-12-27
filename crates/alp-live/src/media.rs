@@ -247,16 +247,28 @@ fn part_key(p: &Part) -> String {
     )
 }
 
-fn load_ids() -> BTreeMap<String, String> {
-    fs::read_to_string(IDS)
-        .ok()
-        .and_then(|s| s.parse::<toml::Table>().ok())
-        .map(|t| {
-            t.into_iter()
-                .filter_map(|(k, v)| Some((k, v.as_str()?.to_string())))
-                .collect()
-        })
-        .unwrap_or_default()
+/// Only a map that is not there is empty: with one that cannot be read, every
+/// open disk would count as nobody's and be let go of (K041-04).
+fn load_ids() -> Result<BTreeMap<String, String>, Fail> {
+    ids_from(fs::read_to_string(IDS)).map_err(|e| {
+        eprintln!("ALP-OS Live: media: {IDS}: {e}");
+        Fail::new(
+            "media.failed",
+            "ALPArchive could not open this disk. Unplug it, plug it in again and try once more.",
+        )
+    })
+}
+
+fn ids_from(text: std::io::Result<String>) -> Result<BTreeMap<String, String>, String> {
+    let t: toml::Table = match text {
+        Ok(s) => s.parse().map_err(|_| "damaged".to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    t.into_iter()
+        .map(|(k, v)| Some((k, v.as_str()?.to_string())))
+        .collect::<Option<_>>()
+        .ok_or_else(|| "damaged".into())
 }
 
 fn save_ids(ids: &BTreeMap<String, String>) -> Result<(), String> {
@@ -336,8 +348,11 @@ pub fn mount_dev(mountinfo: &str, at: &str) -> Option<String> {
 
 fn is_mounted(at: &Path) -> bool {
     let at = at.to_string_lossy();
-    fs::read_to_string("/proc/self/mountinfo")
-        .is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(&*at)))
+    // Not known counts as mounted: then an eject fails, instead of saying
+    // that the disk can be unplugged (K041-03).
+    crate::mountinfo().map_or(true, |m| {
+        m.lines().any(|l| l.split_whitespace().nth(4) == Some(&*at))
+    })
 }
 
 /// Every partition of every external disk, with an id and its verdict.
@@ -345,7 +360,7 @@ pub fn list() -> Result<Vec<Media>, Fail> {
     let _g = locked();
     let parts = archive::partitions();
     let adisks = archive_disks(&parts);
-    let mut ids = load_ids();
+    let mut ids = load_ids()?;
     let mut out = Vec::new();
     for p in parts.iter().filter(|p| p.external) {
         let key = part_key(p);
@@ -427,7 +442,7 @@ fn resolve(id: &str) -> Result<Part, Fail> {
     if !valid_id(id) {
         return Err(not_found());
     }
-    let key = load_ids().get(id).cloned().ok_or_else(not_found)?;
+    let key = load_ids()?.get(id).cloned().ok_or_else(not_found)?;
     let parts = archive::partitions();
     let p = parts
         .iter()
@@ -456,7 +471,7 @@ fn resolve(id: &str) -> Result<Part, Fail> {
 pub(crate) fn let_look_only_go(p: &Part) -> Result<(), Fail> {
     let _g = locked();
     let key = part_key(p);
-    let Some(id) = load_ids()
+    let Some(id) = load_ids()?
         .into_iter()
         .find_map(|(id, k)| (k == key).then_some(id))
     else {
@@ -508,11 +523,13 @@ pub fn mount_ro(id: &str) -> Result<MountedMedia, Fail> {
         )
     };
     if is_mounted(&at) {
+        mounted_is(&p, &at).map_err(failed)?;
         return Ok(MountedMedia {
             id: id.into(),
             root: at,
         });
     }
+    let plugged = archive::disk_key(&p.disk);
     let dev = format!("/dev/{}", p.name);
     run("blockdev", &["--setro", &dev]).map_err(failed)?;
     if fs::read_to_string(Path::new("/sys/class/block").join(&p.name).join("ro"))
@@ -550,7 +567,7 @@ pub fn mount_ro(id: &str) -> Result<MountedMedia, Fail> {
     }
     // The mount really is the device that was checked (review S1): the
     // device name could have moved to another disk in between.
-    if let Err(e) = mounted_is(&p, &at) {
+    if let Err(e) = mounted_is(&p, &at).and_then(|()| same_plug(&p, &plugged)) {
         let _ = run("umount", &[&at.to_string_lossy()]);
         let _ = fs::remove_dir(&at);
         return Err(failed(e));
@@ -566,7 +583,7 @@ pub(crate) fn mounted_is(p: &Part, at: &Path) -> Result<(), String> {
     let want = fs::read_to_string(Path::new("/sys/class/block").join(&p.name).join("dev"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let got = fs::read_to_string("/proc/self/mountinfo")
+    let got = crate::mountinfo()
         .ok()
         .and_then(|m| mount_dev(&m, &at.to_string_lossy()));
     if want.is_empty() || got.as_deref() != Some(want.as_str()) {
@@ -575,6 +592,17 @@ pub(crate) fn mounted_is(p: &Part, at: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The disk is still the one that was chosen (`plugged`: its key then, new
+/// for every plug-in). [`mounted_is`] compares with whatever has the name
+/// now, and a quick swap can hand the name on (K041-01).
+fn same_plug(p: &Part, plugged: &str) -> Result<(), String> {
+    if !plugged.is_empty() && archive::disk_key(&p.disk) == plugged {
+        Ok(())
+    } else {
+        Err(format!("{} is another disk now", p.disk))
+    }
 }
 
 /// The open (mounted) disk `id`, checked again now (role, file system, and
@@ -614,7 +642,7 @@ pub fn eject(id: &str) -> Result<(), Fail> {
         })?;
     }
     let _ = fs::remove_dir(&at);
-    let mut ids = load_ids();
+    let mut ids = load_ids()?;
     if ids.remove(id).is_some() {
         save_ids(&ids).map_err(|e| Fail::new("media.failed", e))?;
     }
@@ -688,17 +716,22 @@ pub struct Writable {
     done: bool,
 }
 
-/// What was left mounted for writing by a run that ended early goes.
-pub(crate) fn let_go_of_old() {
+/// What was left mounted for writing by a run that ended early goes. `false`:
+/// one of them is still mounted.
+pub(crate) fn let_go_of_old() -> bool {
+    let mut free = true;
     for e in fs::read_dir(WRITE_ROOT).into_iter().flatten().flatten() {
         let at = e.path();
         if is_mounted(&at)
             && let Err(e) = run("umount", &[&at.to_string_lossy()])
         {
             eprintln!("ALP-OS Live: media: an old export is still mounted: {e}");
+            free = false;
+            continue;
         }
         let _ = fs::remove_dir(&at);
     }
+    free
 }
 
 /// Mount `id` for an export: the same checks as [`mount_ro`], then writable
@@ -731,7 +764,9 @@ pub fn mount_rw(id: &str) -> Result<Writable, Fail> {
         })?;
         let _ = fs::remove_dir(&ro);
     }
-    let_go_of_old();
+    if !let_go_of_old() {
+        return Err(still_in_use());
+    }
     if let Some(f) = windows_asleep(&p) {
         return Err(f);
     }
@@ -742,6 +777,7 @@ pub fn mount_rw(id: &str) -> Result<Writable, Fail> {
         .mode(0o700)
         .create(&at)
         .map_err(|e| failed(e.to_string()))?;
+    let plugged = archive::disk_key(&p.disk);
     let hold = writing::Hold::take(&p).map_err(failed)?;
     // From here on the drop puts everything back.
     let mut w = Writable {
@@ -763,7 +799,8 @@ pub fn mount_rw(id: &str) -> Result<Writable, Fail> {
             &at.to_string_lossy(),
         ],
     )
-    .and_then(|_| mounted_is(&p, &at));
+    .and_then(|_| mounted_is(&p, &at))
+    .and_then(|()| same_plug(&p, &plugged));
     if let Err(e) = res {
         let _ = w.end();
         return Err(failed(e));

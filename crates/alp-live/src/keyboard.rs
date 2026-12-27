@@ -266,15 +266,19 @@ pub fn reload() -> Result<(), String> {
     let gone = send("remove");
     let mut back = send("add");
     // udev must know every one again, or that keyboard would stay silent.
-    for _ in 0..3 {
+    let silent = || {
         let now = keyboards_in(Path::new(SYS_INPUT), Path::new(UDEV_DATA));
-        if all.iter().filter(|k| k.exists()).all(|k| now.contains(k)) {
+        all.iter().find(|k| k.exists() && !now.contains(k))
+    };
+    for _ in 0..3 {
+        if silent().is_none() {
             break;
         }
         std::thread::sleep(Duration::from_millis(300));
         back = send("add");
     }
-    match back.or(gone) {
+    let still = silent().map(|k| format!("{}: did not come back", k.display()));
+    match still.or(back).or(gone) {
         None => Ok(()),
         Some(e) => Err(e),
     }

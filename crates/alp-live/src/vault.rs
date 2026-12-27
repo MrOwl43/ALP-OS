@@ -272,7 +272,7 @@ pub(crate) fn sync_dir(dir: &Path) -> Result<(), String> {
 
 pub(crate) fn is_mounted(at: &Path) -> bool {
     let at = at.to_string_lossy();
-    fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
+    crate::mountinfo().is_ok_and(|m| {
         m.lines()
             .any(|l| l.split_whitespace().nth(4) == Some(at.as_ref()))
     })
@@ -401,6 +401,9 @@ fn unmount_at(p: &Place) -> Result<(), String> {
             .args(["kill", "--signal=SIGTERM", p.scope])
             .status();
         wait_gone(15);
+        if scope_active(p.scope) {
+            return Err(format!("the folder's program ({}) did not end", p.scope));
+        }
     }
     Ok(())
 }

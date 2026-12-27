@@ -18,7 +18,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -71,7 +71,14 @@ pub struct NotServed {
 
 /// The last (file fingerprint, addresses) that checked out, so the phone
 /// screen's frequent calls do not open a TLS connection each time.
-static VERIFIED: Mutex<Option<(String, Vec<String>)>> = Mutex::new(None);
+static VERIFIED: Mutex<Option<Verified>> = Mutex::new(None);
+
+/// The certificate and addresses that were seen to be right, and when.
+type Verified = (String, Vec<String>, Instant);
+/// Seen to be right counts for so long; nginx may stop or change meanwhile.
+const VERIFIED_FOR: Duration = Duration::from_secs(60);
+/// One whole look, with its waits: the phone screen waits for it.
+const LOOK_MOST: Duration = Duration::from_secs(25);
 
 /// One `ensure` at a time: alp-live-tls writes fixed temporary file names,
 /// and the watcher and the phone screen may call at the same moment.
@@ -81,7 +88,7 @@ static ENSURE: Mutex<()> = Mutex::new(());
 /// minute, however often the phone screen asks.
 static LAST_RESTART: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
-fn verified_lock() -> std::sync::MutexGuard<'static, Option<(String, Vec<String>)>> {
+fn verified_lock() -> std::sync::MutexGuard<'static, Option<Verified>> {
     VERIFIED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -215,6 +222,19 @@ fn served_all(addresses: &[String]) -> Vec<Served> {
     addresses.iter().map(|a| served(a)).collect()
 }
 
+/// Asks those that were not right yet again, up to `times` and until `by`.
+fn look_again(all: &mut [Served], file_sha: &str, times: u32, by: Instant) {
+    for _ in 0..times {
+        if all.iter().all(|s| s.ok(Some(file_sha))) || Instant::now() >= by {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        for s in all.iter_mut().filter(|s| !s.ok(Some(file_sha))) {
+            *s = served(&s.address);
+        }
+    }
+}
+
 fn systemctl(args: &[&str]) -> bool {
     Command::new("systemctl")
         .args(args)
@@ -231,7 +251,11 @@ pub fn ensure(addresses: &[String]) -> Result<(), NotServed> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let addresses = named(addresses);
-    let out = Command::new(TLS_TOOL).args(&addresses).output();
+    let by = Instant::now() + LOOK_MOST;
+    let out = Command::new("timeout")
+        .args(["60", TLS_TOOL])
+        .args(&addresses)
+        .output();
     let changed = match out {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).contains("changed"),
         Ok(o) => {
@@ -270,7 +294,9 @@ pub fn ensure(addresses: &[String]) -> Result<(), NotServed> {
             eprintln!("alpd: tls: nginx reload failed");
         }
     }
-    if verified_lock().as_ref() == Some(&(file_sha.clone(), addresses.clone())) {
+    if verified_lock().as_ref().is_some_and(|(sha, at, t)| {
+        *sha == file_sha && *at == addresses && t.elapsed() < VERIFIED_FOR
+    }) {
         return Ok(());
     }
     if addresses.is_empty() {
@@ -293,13 +319,7 @@ pub fn ensure(addresses: &[String]) -> Result<(), NotServed> {
         return Ok(());
     }
     // A reload takes a moment to reach new connections.
-    for _ in 0..3 {
-        if served.iter().all(|s| s.ok(Some(&file_sha))) {
-            break;
-        }
-        std::thread::sleep(Duration::from_secs(1));
-        served = served_all(&addresses);
-    }
+    look_again(&mut served, &file_sha, 3, by);
     let may_restart = {
         let mut last = LAST_RESTART
             .lock()
@@ -322,20 +342,18 @@ pub fn ensure(addresses: &[String]) -> Result<(), NotServed> {
         if !systemctl(&["restart", "nginx.service"]) {
             eprintln!("alpd: tls: nginx restart failed");
         }
-        for _ in 0..5 {
-            std::thread::sleep(Duration::from_secs(1));
-            served = served_all(&addresses);
-            if served.iter().all(|s| s.ok(Some(&file_sha))) {
-                break;
-            }
+        // It is another nginx now: every address is asked anew.
+        for s in &mut served {
+            s.sha256 = None;
         }
+        look_again(&mut served, &file_sha, 5, by);
     }
     if served.iter().all(|s| s.ok(Some(&file_sha))) {
         eprintln!(
             "alpd: tls: phones get certificate {file_sha} on {}",
             addresses.join(", ")
         );
-        *verified_lock() = Some((file_sha, addresses));
+        *verified_lock() = Some((file_sha, addresses, Instant::now()));
         return Ok(());
     }
     for s in &served {

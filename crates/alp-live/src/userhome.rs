@@ -63,8 +63,10 @@ pub struct Gate {
 }
 
 /// Waits for and takes the lock; it ends when the returned value is
-/// dropped. Without alpd's runtime folder (a test) there is no lock.
-pub fn gate() -> Gate {
+/// dropped. Without alpd's runtime folder (a test) there is no lock. An
+/// error: whoever starts something in the home must not go on; the closing
+/// does (nothing can start then, K049-02).
+pub fn gate() -> Result<Gate, String> {
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -74,18 +76,11 @@ pub fn gate() -> Gate {
         .open(GATE_FILE);
     match file {
         Ok(f) => match f.lock() {
-            Ok(()) => Gate { _file: Some(f) },
-            Err(e) => {
-                eprintln!("alp-live: the Terminal home's lock: {e}");
-                Gate { _file: None }
-            }
+            Ok(()) => Ok(Gate { _file: Some(f) }),
+            Err(e) => Err(format!("the Terminal home's lock: {e}")),
         },
-        Err(e) => {
-            if Path::new("/run/alp").is_dir() {
-                eprintln!("alp-live: the Terminal home's lock: {e}");
-            }
-            Gate { _file: None }
-        }
+        Err(e) if Path::new("/run/alp").is_dir() => Err(format!("the Terminal home's lock: {e}")),
+        Err(_) => Ok(Gate { _file: None }),
     }
 }
 
@@ -139,8 +134,8 @@ pub fn is_open() -> bool {
 /// the user's container settings, as the user). Never fails the archive:
 /// problems are logged.
 pub fn show(top: &str) {
-    let _gate = gate();
-    if let Err(e) = show_inner(top) {
+    let shown = gate().and_then(|_gate| show_inner(top));
+    if let Err(e) = shown {
         eprintln!("alp-live: the Terminal user's home is not available: {e}");
     }
 }
@@ -224,7 +219,7 @@ fn make_image(top: &str, img: &str) -> Result<(), String> {
 /// left is killed, and the unmounting is tried again; as a last resort the
 /// home is detached, and the pool's own unmount decides.
 pub fn hide() {
-    let _gate = gate();
+    let _gate = gate().inspect_err(|e| eprintln!("alp-live: {e}"));
     if !Path::new(HOME).exists() {
         return;
     }

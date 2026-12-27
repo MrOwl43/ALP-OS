@@ -382,18 +382,17 @@ pub fn read() -> Result<Sound, String> {
 }
 
 /// The sink of a card's PCM, once it is there.
-fn sink_of(text: &str, card: u64, pcms: &[u64]) -> Option<u64> {
+/// The card's output for one of `pcms`, and which of them it is.
+fn sink_of(text: &str, card: u64, pcms: &[u64]) -> Option<(u64, u64)> {
     let all: Vec<Value> = serde_json::from_str(text).ok()?;
-    all.iter()
-        .find(|o| {
-            let p = &o["info"]["props"];
-            p["media.class"] == "Audio/Sink"
-                && p["device.id"].as_u64() == Some(card)
-                && p["card.profile.device"]
-                    .as_u64()
-                    .is_some_and(|d| pcms.contains(&d))
-        })
-        .and_then(|o| o["id"].as_u64())
+    all.iter().find_map(|o| {
+        let p = &o["info"]["props"];
+        let pcm = p["card.profile.device"].as_u64()?;
+        (p["media.class"] == "Audio/Sink"
+            && p["device.id"].as_u64() == Some(card)
+            && pcms.contains(&pcm))
+        .then(|| Some((o["id"].as_u64()?, pcm)))?
+    })
 }
 
 /// Plays through this output from now on.
@@ -418,7 +417,6 @@ pub fn choose(o: &Output) -> Result<(), String> {
                     ],
                 )?;
             }
-            let pcm = pcms.first().ok_or("the output has no device")?;
             // After another setting the sink takes a moment.
             let mut sink = None;
             for _ in 0..20 {
@@ -428,7 +426,8 @@ pub fn choose(o: &Output) -> Result<(), String> {
                 }
                 std::thread::sleep(Duration::from_millis(150));
             }
-            let sink = sink.ok_or("the output did not start")?;
+            // The very device this sink plays on, not another of the card's.
+            let (sink, pcm) = sink.ok_or("the output did not start")?;
             run(
                 "pw-cli",
                 &[
@@ -568,13 +567,24 @@ impl Changes {
     }
 }
 
+/// The kinds [`understand`] reads. The others (programs, links, ports) are
+/// not kept: only they grow with what runs (K047-01).
+fn is_read(o: &Value) -> bool {
+    ["Core", "Device", "Metadata", "Node"].iter().any(|t| {
+        o["type"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("PipeWire:Interface:"))
+            == Some(t)
+    })
+}
+
 /// An object that is gone comes as its number with no `info`.
 fn merge(now: &mut BTreeMap<u64, Value>, list: Vec<Value>) {
     for o in list {
         let Some(id) = o["id"].as_u64() else { continue };
         if o["info"].is_null() && o["metadata"].is_null() {
             now.remove(&id);
-        } else {
+        } else if is_read(&o) {
             now.insert(id, o);
         }
     }

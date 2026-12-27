@@ -176,16 +176,89 @@ const POLL: Duration = Duration::from_millis(100);
 /// the job then ends without it.
 const KILL_GRACE: Duration = Duration::from_secs(10);
 
-fn reader(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+/// What a program may say on its standard output; more is an error, never a
+/// quietly shorter answer.
+const OUT_MOST: usize = 16 * 1024 * 1024;
+/// Only the end of its error output is kept: that is what is shown.
+const ERR_KEPT: usize = 64 * 1024;
+
+/// What was read from a pipe so far.
+#[derive(Default)]
+struct Said {
+    bytes: Vec<u8>,
+    too_much: bool,
+    ended: bool,
+}
+
+type Pipe = std::sync::Arc<std::sync::Mutex<Said>>;
+
+fn held(p: &Pipe) -> std::sync::MutexGuard<'_, Said> {
+    p.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Reads `pipe` to its end in a thread of its own, at most `most` bytes kept
+/// (`tail`: the last ones).
+fn reader(pipe: Option<impl Read + Send + 'static>, most: usize, tail: bool) -> Pipe {
+    let said = Pipe::default();
+    let to = said.clone();
     std::thread::spawn(move || {
-        let mut s = String::new();
         if let Some(mut p) = pipe {
-            let mut buf = Vec::new();
-            let _ = p.read_to_end(&mut buf);
-            s = String::from_utf8_lossy(&buf).into_owned();
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = match p.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                let mut s = held(&to);
+                if tail {
+                    s.bytes.extend_from_slice(&buf[..n]);
+                    let over = s.bytes.len().saturating_sub(most);
+                    s.bytes.drain(..over);
+                } else {
+                    let room = most - s.bytes.len();
+                    s.too_much |= n > room;
+                    s.bytes.extend_from_slice(&buf[..n.min(room)]);
+                }
+            }
         }
-        s
-    })
+        held(&to).ended = true;
+    });
+    said
+}
+
+/// The program ended: its pipes end with it, unless something it started
+/// still holds them. That one is not waited for longer than this.
+const PIPE_GRACE: Duration = Duration::from_secs(5);
+
+fn said(p: &Pipe, by: Instant) -> (String, bool) {
+    while !held(p).ended && Instant::now() < by {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let s = held(p);
+    (String::from_utf8_lossy(&s.bytes).into_owned(), s.too_much)
+}
+
+/// Ends the program and everything it started (its process group).
+fn stop(cmd: &str, child: &mut std::process::Child) {
+    let group = format!("-{}", child.id());
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &group])
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let t = Instant::now();
+    while t.elapsed() < KILL_GRACE {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(POLL);
+    }
+    eprintln!(
+        "{LOG_PREFIX} {cmd} (process {}) could not be stopped",
+        child.id()
+    );
 }
 
 /// Run a program; stop it when `cancel` is set or after `timeout`, and call
@@ -269,6 +342,8 @@ fn run_full(
     if cancel.load(Ordering::Relaxed) {
         return Err(RunError::Cancelled);
     }
+    use std::os::unix::process::CommandExt;
+    let start = Instant::now();
     let mut child = Command::new(cmd)
         .args(args)
         .stdin(if input.is_some() {
@@ -278,46 +353,49 @@ fn run_full(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Its own group, so that what it starts can be stopped with it.
+        .process_group(0)
         .spawn()
         .map_err(|e| RunError::Failed(format!("{cmd}: {e}")))?;
     if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
         use std::io::Write;
-        // Small scripts only (they fit in the pipe); closed when dropped.
-        let _ = stdin.write_all(data);
+        // In a thread: a program that does not read may not hold up the
+        // clock or a cancel. Closed when dropped.
+        let data = data.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&data);
+        });
     }
-    let out = reader(child.stdout.take());
-    let err = reader(child.stderr.take());
-    let start = Instant::now();
-    let stop = |child: &mut std::process::Child| {
-        let _ = child.kill();
-        let t = Instant::now();
-        while t.elapsed() < KILL_GRACE {
-            if let Ok(Some(_)) = child.try_wait() {
-                return;
-            }
-            std::thread::sleep(POLL);
-        }
-    };
+    let out = reader(child.stdout.take(), OUT_MOST, false);
+    let err = reader(child.stderr.take(), ERR_KEPT, true);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                let by = Instant::now() + PIPE_GRACE;
+                let (stdout, too_much) = said(&out, by);
+                if too_much {
+                    return Err(RunError::Failed(format!("{cmd}: its answer is too long")));
+                }
                 return Ok(Done {
                     status,
-                    stdout: out.join().unwrap_or_default(),
-                    stderr: err.join().unwrap_or_default(),
+                    stdout,
+                    stderr: said(&err, by).0,
                 });
             }
             Ok(None) => {}
-            Err(e) => return Err(RunError::Failed(format!("{cmd}: {e}"))),
+            Err(e) => {
+                stop(cmd, &mut child);
+                return Err(RunError::Failed(format!("{cmd}: {e}")));
+            }
         }
         if cancel.load(Ordering::Relaxed) {
-            stop(&mut child);
+            stop(cmd, &mut child);
             return Err(RunError::Cancelled);
         }
         if let Some(limit) = timeout
             && start.elapsed() >= limit
         {
-            stop(&mut child);
+            stop(cmd, &mut child);
             return Err(RunError::Timeout(format!(
                 "{cmd} did not finish within {} minutes; the disk may be very slow or not answering",
                 limit.as_secs().div_ceil(60)
@@ -590,6 +668,34 @@ mod tests {
             run("sh", &["-c", "exit 0"], &stop, None, &mut || ()),
             Err(RunError::Cancelled)
         );
+        // What it started goes with it, also when that holds the pipes, and a
+        // program that does not read its input does not hold up the clock.
+        let t = Instant::now();
+        let long = vec![b'x'; 1 << 20];
+        let r = run_full(
+            "sh",
+            &["-c", "sleep 31 & sleep 31"],
+            Some(&long),
+            &no,
+            Some(Duration::from_millis(300)),
+            &mut || (),
+        );
+        assert!(matches!(r, Err(RunError::Timeout(_))));
+        assert!(t.elapsed() < Duration::from_secs(20));
+        // A child that stays behind with the pipes is not waited for.
+        let t = Instant::now();
+        let r = run("sh", &["-c", "sleep 32 & echo done"], &no, None, &mut || ());
+        assert_eq!(r, Ok("done".to_string()));
+        assert!(t.elapsed() < Duration::from_secs(20));
+        // More than it may say is an error, not a shorter answer.
+        let r = run(
+            "sh",
+            &["-c", "head -c 17000000 /dev/zero"],
+            &no,
+            None,
+            &mut || (),
+        );
+        assert!(matches!(r, Err(RunError::Failed(_))), "{r:?}");
         // A program writing a lot does not block on a full pipe.
         let big = run(
             "sh",
