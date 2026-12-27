@@ -1286,7 +1286,7 @@ fn returned(sums: &Path, p: &Places, have: Have) -> Result<Vec<Back>, String> {
             if let Some((sha256, size)) = some.get(&sum)
                 && catalog
                     .find(&p.archive, sha256, *size)
-                    .is_ok_and(|at| at.is_some())
+                    .is_ok_and(|all| !all.is_empty())
             {
                 found.push(Back {
                     id,
@@ -1401,20 +1401,23 @@ fn safe_to_delete(
         }
         let mut ok = true;
         for (sha256, size) in need {
-            let at = catalog.find(&p.archive, &sha256, size).ok().flatten();
-            ok = ok
-                && match at {
-                    Some(at) => match same_as(&p.archive, &at, size, &sha256, cancel) {
-                        Ok(same) => same,
-                        Err(_) => {
-                            return Err(Fail::new(
-                                "secret.move_stopped",
-                                "Stopped. Nothing was deleted.",
-                            ));
-                        }
-                    },
-                    None => false,
-                };
+            let mut here = false;
+            for at in catalog.find(&p.archive, &sha256, size).unwrap_or_default() {
+                match same_as(&p.archive, &at, size, &sha256, cancel) {
+                    Ok(true) => {
+                        here = true;
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        return Err(Fail::new(
+                            "secret.move_stopped",
+                            "Stopped. Nothing was deleted.",
+                        ));
+                    }
+                }
+            }
+            ok = ok && here;
         }
         if ok {
             ids.push(b.id.clone());

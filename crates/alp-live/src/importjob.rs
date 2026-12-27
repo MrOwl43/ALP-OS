@@ -3,6 +3,7 @@
 //! with [`crate::import`] doing the work. This file knows the mounts, the
 //! metadata program, the free room and the gallery.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -816,6 +817,9 @@ fn read_in_parts(
 
 impl import::Meta for Exif {
     fn read(&mut self, files: &[PathBuf]) -> Option<Vec<Facts>> {
+        // The last answer: a slow card is read to its end as long as some of
+        // it can be read.
+        let since = Cell::new(Instant::now());
         let ask = |files: &[PathBuf]| {
             let list = asked(files);
             if list.is_empty() {
@@ -825,6 +829,7 @@ impl import::Meta for Exif {
             // answer for the others all the same: only no answer is a break.
             let o = self.run(&ASK, list).ok()?;
             serde_json::from_slice::<Value>(&o.stdout).ok()?;
+            since.set(Instant::now());
             Some(answers(&o.stdout))
         };
         let works = || match self.run(&["-ver"], String::new()) {
@@ -836,10 +841,9 @@ impl import::Meta for Exif {
                 false
             }
         };
-        let since = Instant::now();
         let over = || {
             CANCEL.load(Ordering::Relaxed)
-                || since.elapsed() > Duration::from_secs(3 * u64::from(META_SECS))
+                || since.get().elapsed() > Duration::from_secs(3 * u64::from(META_SECS))
         };
         // Stopped: the caller sees that itself and copies none of them.
         let mut by = read_in_parts(files, &ask, &works, &over)?;

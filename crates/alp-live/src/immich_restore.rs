@@ -209,10 +209,27 @@ fn copy_backup(from: &Path, to: &Path, name: &str) -> bool {
 fn keep_copy(backups: &Path, name: &str) -> bool {
     let kept = backups.join(KEPT);
     let ok = real_dir(&kept) && real_file(&kept.join(name)) || copy_backup(backups, &kept, name);
+    // A second name for the same file needs neither room nor that it can be
+    // read. Not on every disk (exFAT).
+    let ok = ok || real_dir(&kept) && linked(backups, &kept, name);
     if !ok {
         eprintln!("ALP-OS Live: gallery: the backup could not be kept aside");
     }
     ok
+}
+
+fn linked(from: &Path, to: &Path, name: &str) -> bool {
+    backup_name_ok(name)
+        && real_file(&from.join(name))
+        && fs::hard_link(from.join(name), to.join(name)).is_ok()
+        && synced(to)
+}
+
+/// Can all of this file be read?
+fn readable(path: &Path) -> bool {
+    fs::File::open(path)
+        .and_then(|mut f| std::io::copy(&mut f, &mut std::io::sink()))
+        .is_ok_and(|n| n > 0)
 }
 
 /// The restore is over (or not wanted): not pending any more, also after a
@@ -369,7 +386,24 @@ pub fn mark_if_backup() -> Result<(), Fail> {
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Tries that failed since alpd started, and when the last one ended.
-static TRIES: Mutex<(u8, Option<Instant>)> = Mutex::new((0, None));
+static TRIES: Mutex<Tries> = Mutex::new(Tries {
+    failed: 0,
+    ended: None,
+    of: None,
+});
+
+struct Tries {
+    failed: u8,
+    ended: Option<Instant>,
+    /// The backup they were for: another one starts anew.
+    of: Option<String>,
+}
+
+fn tries() -> std::sync::MutexGuard<'static, Tries> {
+    TRIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 /// A restore that failed is tried again, this often at most.
 const MAX_TRIES: u8 = 3;
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(60);
@@ -384,11 +418,7 @@ pub fn tick() {
         || !crate::index::is_open()
         || !crate::archive::is_open()
         || RUNNING.load(Ordering::SeqCst)
-        || TRIES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .1
-            .is_some_and(|t| t.elapsed() < TRY_AGAIN_AFTER)
+        || tries().ended.is_some_and(|t| t.elapsed() < TRY_AGAIN_AFTER)
         || !immich::ping()
         || immich::database_works()
             .inspect_err(|e| eprintln!("alpd: gallery: the restore waits: {}", e.message))
@@ -398,6 +428,13 @@ pub fn tick() {
         return;
     }
     std::thread::spawn(|| {
+        let name = marker_now();
+        {
+            let mut t = tries();
+            if t.of != name {
+                (t.of, t.failed) = (name, 0);
+            }
+        }
         if given_up() {
             give_up();
             RUNNING.store(false, Ordering::SeqCst);
@@ -407,21 +444,20 @@ pub fn tick() {
         match run() {
             Ok(name) => {
                 eprintln!("alpd: gallery: back ({name})");
+                tries().failed = 0;
                 if let Err(e) = unmark() {
                     eprintln!("alpd: gallery: the end of the restore was not noted: {e}");
                 }
             }
             Err(e) => {
-                let mut tries = TRIES
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                tries.0 = tries.0.saturating_add(1);
-                tries.1 = Some(Instant::now());
+                let mut t = tries();
+                t.failed = t.failed.saturating_add(1);
+                t.ended = Some(Instant::now());
                 eprintln!(
                     "alpd: gallery: not brought back (try {} of {MAX_TRIES}): {}",
-                    tries.0, e.message
+                    t.failed, e.message
                 );
-                drop(tries);
+                drop(t);
                 if given_up() {
                     give_up();
                 }
@@ -431,37 +467,47 @@ pub fn tick() {
     });
 }
 
-fn given_up() -> bool {
-    TRIES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .0
-        >= MAX_TRIES
+fn marker_now() -> Option<String> {
+    marker_name(&fs::read_to_string(mark_path()).ok()?)
 }
 
-/// Not for ever: the gallery starts empty. Its backup stays on the disk,
-/// outside Immich's rotation; as long as it could not be put there, the
-/// empty gallery does not start, or its own backups would push out the only
-/// one of the real gallery (K034-04). Tried again every minute.
+fn given_up() -> bool {
+    tries().failed >= MAX_TRIES
+}
+
+/// Not for ever: an older backup when this one cannot be read, else the
+/// gallery starts empty. The backup stays on the disk, outside Immich's
+/// rotation, or the empty gallery's own backups would push out the only one
+/// of the real gallery (K034-04). What cannot even get a second or another
+/// name there is on a disk that takes no change: Immich cannot delete it
+/// either, and waiting for ever would only close the gallery and refuse a
+/// new disk.
 fn give_up() {
-    let name = fs::read_to_string(mark_path())
-        .ok()
-        .and_then(|m| marker_name(&m));
-    let kept = match name {
-        // Nowhere on this disk: there is nothing left to keep.
-        Some(n) => {
-            !real_file(&backups_dir().join(&n)) && !real_file(&kept_dir().join(&n))
-                || keep_copy(&backups_dir(), &n)
+    tries().ended = Some(Instant::now());
+    if let Some(n) = marker_now() {
+        let (all, kept) = (backups_dir(), kept_dir());
+        if !keep_copy(&all, &n) && real_file(&all.join(&n)) && real_dir(&kept) {
+            let _ = fs::rename(all.join(&n), kept.join(&n));
         }
-        None => true,
-    };
-    TRIES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .1 = Some(Instant::now());
-    if kept && let Err(e) = unmark() {
+        if !readable(&kept.join(&n))
+            && let Some(older) = older_backup(all_backups(&all), &n)
+        {
+            eprintln!("alpd: gallery: the backup cannot be read; an older one is tried ({older})");
+            keep_copy(&all, &older);
+            match immich::write_secret(&mark_path(), &format!("{older}\n")) {
+                Ok(()) => return,
+                Err(e) => eprintln!("alpd: gallery: it was not noted: {}", e.message),
+            }
+        }
+    }
+    if let Err(e) = unmark() {
         eprintln!("alpd: gallery: the end of the restore was not noted: {e}");
     }
+}
+
+/// The newest backup before `than` (their names carry their time).
+fn older_backup(all: Vec<String>, than: &str) -> Option<String> {
+    all.into_iter().filter(|n| n.as_str() < than).max()
 }
 
 /// Does the photo service say it has an owner? `None`: no clear answer.
@@ -1053,6 +1099,25 @@ pub fn backup_now(wait: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_is_kept_aside_without_room_or_reading_it() {
+        let d = std::env::temp_dir().join(format!("alp-keep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(KEPT)).unwrap();
+        let n = "immich-db-backup-20261115T020000-v3.3.3-pg14.19.sql.gz";
+        let old = "immich-db-backup-20261114T020000-v3.3.3-pg14.19.sql.gz";
+        fs::write(d.join(n), b"x").unwrap();
+        fs::write(d.join(old), b"y").unwrap();
+        assert!(linked(&d, &d.join(KEPT), n));
+        // The photo service's rotation takes only its own name.
+        fs::remove_file(d.join(n)).unwrap();
+        assert!(real_file(&d.join(KEPT).join(n)) && readable(&d.join(KEPT).join(n)));
+        assert!(!readable(&d.join("nothing")));
+        assert_eq!(older_backup(all_backups(&d), n).as_deref(), Some(old));
+        assert_eq!(older_backup(all_backups(&d), old), None);
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn backup_names_are_immichs_and_nothing_else() {

@@ -1189,15 +1189,15 @@ impl Catalog {
         self.len() == 0
     }
 
-    /// Where the archive has this file, if it still is there.
+    /// Everywhere the archive has this file, as far as it still is there.
     pub(crate) fn find(
         &mut self,
         archive: &Path,
         sha: &str,
         size: u64,
-    ) -> std::io::Result<Option<PathBuf>> {
+    ) -> std::io::Result<Vec<PathBuf>> {
         let Some(k) = half(sha.as_bytes().get(..16).unwrap_or_default()) else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         self.list.flush()?;
         let from = self.old.partition_point(|(x, _)| *x < k);
@@ -1207,6 +1207,7 @@ impl Catalog {
             .map(|(_, at)| *at)
             .chain(self.new.get(&k).copied())
             .collect();
+        let mut all = Vec::new();
         for at in places {
             let mut f = fs::File::open(&self.at)?;
             f.seek(SeekFrom::Start(at))?;
@@ -1225,10 +1226,10 @@ impl Catalog {
             if fs::symlink_metadata(archive.join(&path))
                 .is_ok_and(|m| m.is_file() && m.len() == size)
             {
-                return Ok(Some(path));
+                all.push(path);
             }
         }
-        Ok(None)
+        Ok(all)
     }
 
     fn add(&mut self, sha: &str, size: u64, day: Day, path: &Path) -> std::io::Result<()> {
@@ -1436,11 +1437,13 @@ pub(crate) fn take(
         sha1: sha1.clone(),
     };
     let mut again = None;
-    if let Some(at) = catalog
+    for at in catalog
         .find(&p.archive, &sha256, size)
         .map_err(Copy::written)?
-        && same_as(&p.archive, &at, size, &sha256, cancel)?
     {
+        if !same_as(&p.archive, &at, size, &sha256, cancel)? {
+            continue;
+        }
         if !nameless(&p.archive, &at) {
             return Ok(done(at));
         }
@@ -2064,23 +2067,23 @@ impl Work<'_> {
 
     /// Does the archive have these bytes? Then they are wanted there now.
     fn has(&mut self, sha: &str, size: u64) -> Result<bool, Copy> {
-        let at = self
+        let all = self
             .catalog
             .find(&self.p.archive, sha, size)
-            .map_err(Copy::written)?
-            .filter(|at| !nameless(&self.p.archive, at));
+            .map_err(Copy::written)?;
         // The list says what was put there once: the card may be emptied
-        // after this, so the archive's file is read (K035-02).
-        if let Some(at) = &at
-            && !same_as(&self.p.archive, at, size, sha, self.cancel)?
-        {
-            return Ok(false);
+        // after this, so the archive's file is read (K035-02). One that was
+        // changed since does not hide a good one behind it.
+        for at in &all {
+            if !nameless(&self.p.archive, at)
+                && same_as(&self.p.archive, at, size, sha, self.cancel)?
+            {
+                // Before the file counts as done.
+                seen_again(&self.p.archive, at).map_err(Copy::written)?;
+                return Ok(true);
+            }
         }
-        if let Some(at) = &at {
-            // Before the file counts as done.
-            seen_again(&self.p.archive, at).map_err(Copy::written)?;
-        }
-        Ok(at.is_some())
+        Ok(false)
     }
 
     /// The copies of a group become the archive's: all of them safe on the

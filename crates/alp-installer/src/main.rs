@@ -181,9 +181,10 @@ fn fail(code: &str, detail: &str) -> ExitCode {
     ExitCode::from(1)
 }
 
-/// One line for the caller. The daemon that reads it may restart in the
-/// middle of an install: a closed pipe must never stop the work half way,
-/// and `println!` panics on it (K022-01).
+/// One line for the caller. One that stopped reading must not stop the work
+/// half way, and `println!` panics on a closed pipe (K022-01). (A restart of
+/// the daemon itself ends the install with it, by its unit: such a half
+/// install is offered to be erased again.)
 fn say(line: &str) {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
