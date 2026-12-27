@@ -22,8 +22,9 @@
 #    screen does not crash (CI run 50203019872: SIGSEGV when VTE's "eof"
 #    closed the window inside its own callback). Each time the main screen keeps the same
 #    process, never restarts, alpd answers, the unit's memory stays under
-#    its ceiling (MemoryMax set, no out-of-memory kill). After Home: no web
-#    window left. A pop-up opened before a lock is gone after it (audit
+#    its ceiling (MemoryMax set, no out-of-memory kill). After Home: no
+#    Terminal left, and the gallery's one window kept out of sight until
+#    the lock ends it. A pop-up opened before a lock is gone after it (audit
 #    finding 12). The user fills its home: the write fails with "No space
 #    left on device" while the pool still has room and the photos'
 #    subvolume still takes a file (owner decision 2026-12-18). Then the
@@ -140,7 +141,7 @@ for i in 1 2 3; do
     press photos 30
     say "PHOTOS $i windows=$(webs gallery) gallery-conns=$(conns 8412) $(facts)"
     press home 8
-    say "PHOTOS-HOME $i windows=$(webs '') $(facts)"
+    say "PHOTOS-HOME $i windows=$(webs gallery) $(grep -o 'gallery-window=[a-z]*' "$f.status" 2>/dev/null || echo gallery-window=unknown) $(facts)"
 done
 # The lock closes pop-ups (audit finding 12): one is opened, the console is
 # locked from alpd's side (as the idle lock does), then signed in again.
@@ -150,6 +151,7 @@ say "LOCK $(curl --unix-socket /run/alp/api/console.sock -s -o /dev/null -w '%{h
 sleep 10
 press status 3
 say "DIALOG-LOCKED $(cat "$f.status" 2>/dev/null)"
+say "LOCKED-WEB windows=$(webs '')"
 press "signin $pw" 15
 # The Terminal's shell: its unit, the user of its bash, whether the other
 # end of its pty is held by the screen alone (the unit's own check,
@@ -175,7 +177,7 @@ for i in 1 2 3; do
     stop_ushell
     sleep 5
     press home 8
-    say "TERM-HOME $i windows=$(webs '') shells=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | wc -l) $(grep -o 'terminal-window=[a-z]*' "$f.status" 2>/dev/null || echo terminal-window=unknown) $(facts)"
+    say "TERM-HOME $i windows=$(webs terminal) shells=$(systemctl list-units --no-legend --plain --state=active 'alp-user-shell@*.service' | wc -l) $(grep -o 'terminal-window=[a-z]*' "$f.status" 2>/dev/null || echo terminal-window=unknown) $(facts)"
 done
 journalctl -b -u 'alp-user-shell@*' -o cat --no-pager | tail -n 10 | sed 's/^/SCR2 USHELL /'
 # The home's size limit (ADR 0047, owner decision 2026-12-18): 10 % of the
@@ -374,7 +376,8 @@ for i in 1 2 3; do
     expect "Photos $i: one gallery window, talking to the gallery" "^SCR2 PHOTOS $i windows=1 gallery-conns=[1-9]"
     expect "Photos $i: the main screen is the same process (pid $pid), never restarted, alpd answers" \
         "^SCR2 PHOTOS $i .*active=active pid=$pid restarts=$base api=200"
-    expect "Photos $i, then Home: no web window left" "^SCR2 PHOTOS-HOME $i windows=0 active=active pid=$pid restarts=$base"
+    # Kept loaded out of sight until the lock (gallery.rs, photos.rs).
+    expect "Photos $i, then Home: the one gallery window is kept, out of sight" "^SCR2 PHOTOS-HOME $i windows=1 gallery-window=false active=active pid=$pid restarts=$base"
     expect "Terminal $i: a window over the screen (no web process), the limited user's shell on the screen's pty, its home on the pool" \
         "^SCR2 TERM $i windows=0 shell=alp-user-shell@[0-9]+\\.service user=alp-user pty-screen=yes home=@apps/alp-user\\.img"
     expect "Terminal $i: the main screen is the same process, never restarted" \
@@ -384,6 +387,7 @@ for i in 1 2 3; do
 done
 expect "a pop-up is open on the signed-in screen" '^SCR2 DIALOG-OPEN .*open=true .*dialogs=1'
 expect "locking closes it" '^SCR2 DIALOG-LOCKED .*open=false .*dialogs=0'
+expect "locking ends the hidden gallery window" '^SCR2 LOCKED-WEB windows=0$'
 expect "the Terminal home's limit is about 10 % of the pool; writing past it fails while the pool has room, and the photos still write" \
     '^SCR2 CAP pool=[0-9]+ limit=[0-9]+ ratio=ok write=enospc pool-room=yes photos=ok '
 expect "podman's user units fail neither for the screen's user nor for the limited user" '^SCR2 PODMAN-UNITS kiosk=0 user=0 '
