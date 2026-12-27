@@ -184,8 +184,8 @@ pub fn catalog() -> PathBuf {
 }
 
 /// Every file of the archive.
-pub fn each(say: &mut dyn FnMut(filelist::File)) {
-    filelist::each(&catalog(), &gallery(), &notes().load(), say);
+pub fn each(say: &mut dyn FnMut(filelist::File)) -> std::io::Result<()> {
+    filelist::each(&catalog(), &gallery(), &notes().load(), say)
 }
 
 /// Bring the gallery's list up to date, beside. `again`: however new the
@@ -404,10 +404,10 @@ impl Wanted {
         }
     }
 
-    fn each(&self, say: &mut dyn FnMut(filelist::File)) {
+    fn each(&self, say: &mut dyn FnMut(filelist::File)) -> std::io::Result<()> {
         match self {
             Self::Found(a) => filelist::found(a, &mut |s| each(s), say),
-            Self::Picked(p) if p.is_empty() => {}
+            Self::Picked(p) if p.is_empty() => Ok(()),
             Self::Picked(p) => each(&mut |f| {
                 if p.has(f.id(), |g| g.finds(&f)) {
                     say(f);
@@ -418,14 +418,14 @@ impl Wanted {
 
     /// How many files that is, and how much. A live photo is two files;
     /// `shown`: as the page counts them.
-    fn sum(&self) -> (u64, u64, u64) {
+    fn sum(&self) -> std::io::Result<(u64, u64, u64)> {
         let (mut n, mut bytes, mut shown) = (0, 0, 0);
         self.each(&mut |f| {
             n += 1 + u64::from(f.live.is_some());
             shown += 1;
             bytes += f.size;
-        });
-        (n, bytes, shown)
+        })?;
+        Ok((n, bytes, shown))
     }
 }
 
@@ -524,7 +524,7 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
     let a = ask(b)?;
     let groups = groups(&b["groups"], &filter)?;
     refresh(false);
-    let p = filelist::page(&a, &mut |say| each(say));
+    let p = filelist::page(&a, &mut |say| each(say)).map_err(filelist::unread)?;
     // The picker shows a small picture of each: which of the archive's own
     // files does the gallery have one of?
     let ids = if a.flat {
@@ -580,8 +580,9 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
 }
 
 /// One page of the files `each` gives; those with a place are below `root`.
-pub fn page(a: &Ask, root: &Path, each: filelist::Each) -> Value {
-    shown(a, root, &filelist::page(a, each), &|_, _| {})
+pub fn page(a: &Ask, root: &Path, each: filelist::Each) -> Result<Value, Fail> {
+    let p = filelist::page(a, each).map_err(filelist::unread)?;
+    Ok(shown(a, root, &p, &|_, _| {}))
 }
 
 /// A page as the screen reads it; `more` adds to a file what else it asks.
@@ -622,14 +623,14 @@ fn shown(
 }
 
 /// How many files these find, and how much that is.
-pub fn sum(a: &Ask, each: filelist::Each) -> (u64, u64) {
+pub fn sum(a: &Ask, each: filelist::Each) -> std::io::Result<(u64, u64)> {
     let (mut n, mut bytes) = (0u64, 0u64);
     filelist::found(a, each, &mut |f| {
         // A live photo is two files.
         n += 1 + u64::from(f.live.is_some());
         bytes += f.size;
-    });
-    (n, bytes)
+    })?;
+    Ok((n, bytes))
 }
 
 /// Are phone photos among what may be wanted? Not from these folders and
@@ -659,7 +660,7 @@ pub fn export_find(b: &Value) -> Result<Response, Fail> {
     let w = Wanted::read(b)?;
     refresh(false);
     let reading = needs_gallery(&w) && !gallery().complete();
-    let (files, bytes, chosen) = w.sum();
+    let (files, bytes, chosen) = w.sum().map_err(filelist::unread)?;
     if matches!(w, Wanted::Picked(_)) {
         return Ok(Response::json(
             200,
@@ -671,7 +672,8 @@ pub fn export_find(b: &Value) -> Result<Response, Fail> {
         if devices.len() < 200 && !devices.contains(&f.device) {
             devices.insert(f.device);
         }
-    });
+    })
+    .map_err(filelist::unread)?;
     Ok(Response::json(
         200,
         &json!({"files": files, "bytes": bytes, "devices": devices, "reading": reading}),
@@ -690,11 +692,11 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
         let w = w.clone();
         export::All::Later(Box::new(move |stop| {
             whole_list(stop)?;
-            let (files, bytes, _) = w.sum();
+            let (files, bytes, _) = w.sum().map_err(|e| e.to_string())?;
             Ok((files, bytes))
         }))
     } else {
-        let (files, bytes, _) = w.sum();
+        let (files, bytes, _) = w.sum().map_err(filelist::unread)?;
         export::All::Known(files, bytes)
     };
     export::start(
@@ -704,7 +706,7 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
             let mut go_on = true;
             w.each(&mut |f| {
                 go_on = go_on && copy(f);
-            });
+            })
         }),
         None,
     )?;
@@ -715,11 +717,13 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
 /// the place it has on the disk.
 fn chosen(b: &Value) -> Result<Vec<String>, Fail> {
     let mut ids = Vec::new();
-    Wanted::read(b)?.each(&mut |f| {
-        if let Key::Gallery(id) = f.key {
-            ids.push(id);
-        }
-    });
+    Wanted::read(b)?
+        .each(&mut |f| {
+            if let Key::Gallery(id) = f.key {
+                ids.push(id);
+            }
+        })
+        .map_err(filelist::unread)?;
     if ids.is_empty() {
         return Err(Fail::new("files.none", "No photo was selected."));
     }

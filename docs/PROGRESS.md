@@ -2,6 +2,12 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+**Audit of 0.3.6 (2026-12-27, `M/0.3.6-audited`):** a list of files that could not be read to its end now says so instead of
+looking complete; a revoked phone is cut off at once by a restart of the web server, other settings let a running upload finish;
+unused code is out (Health screen, sample pages, `spikes/`). New T-UPD-10 (CI group `installed-h`): an installed computer updates;
+T-REMOTE-02 runs on CI. Open for the owner: the update file is 2.7 GB and a GitHub release file stops at 2 GiB, so a release now
+fails with a clear message until the file is smaller or kept elsewhere; the unused storage interfaces the spec names stay.
+
 **Second outside review (2026-12-27, for the build after 0.3.6, not merged):** all 1,099 findings are fixed, answered with a reason, or wait
 for the demo (texts and looks). ADR 0095. Only unit tests, the screen tests and stand-ins ran; T-REMOTE and `cargo deny` did not. Real
 computers have to show: two archive disks with one pulled out, a power cut, a full stick, a card pulled out during an import.
@@ -532,7 +538,7 @@ parity list all pass. Next, in this order of value:
   do: restart button after an update, T-UPD-04 (power cut; T-UPD-03 rollback and T-UPD-05 bad signature
   pass in t-upd-02.sh, with the restart of an unhealthy counted start), bump
   `image/extra/usr/lib/alp/release` to 0.2.7 at release (the release job checks it).
-- (3) trial step 1 done: `docs/plans/remote-access.md`, `spikes/iroh-tunnel` (iroh 1.4.1 + own iroh-relay on
+- (3) trial step 1 done: `docs/plans/remote-access.md`, `spikes/iroh-tunnel` (in git history up to 0.3.6; iroh 1.4.1 + own iroh-relay on
   one machine: direct, relay-only, refusal of an unapproved phone). Product design there (own unprivileged
   `alp-tunnel`, never inside alpd). Step 2 needs the owner's phone and a relay server on the internet
   (owner decision), and the app repository.

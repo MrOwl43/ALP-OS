@@ -507,8 +507,10 @@ pub fn apply(version: &str, say: &mut dyn FnMut(u8)) -> Result<(), Fail> {
 /// After a healthy start of a version with a boot counter: remove the
 /// counter (systemd-bless-boot good), so this version keeps starting.
 pub fn bless() -> Result<(), String> {
-    let _boot = Boot::open_within(std::time::Duration::from_secs(240)).map_err(|f| f.message)?;
-    run(BLESS, &["good"]).map(|_| ())
+    let boot = Boot::open_within(std::time::Duration::from_secs(240)).map_err(|f| f.message)?;
+    run(BLESS, &["good"])?;
+    // Not written: the counter would count this good version down.
+    boot.finish().map_err(|f| f.message)
 }
 
 /// Whether alpd answers on its API (`GET live/state` gives 200), asked for

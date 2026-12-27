@@ -505,7 +505,7 @@ fn look(working: bool) {
                 && w.started.is_none_or(|t| t.elapsed() >= START_AGAIN),
             busy: working || w.busy >= BUSY_LOOKS,
         },
-        asked || repairing,
+        at_once(asked, repairing, held),
         working,
         w.started.map(|t| t.elapsed()),
     ));
@@ -603,6 +603,12 @@ fn look(working: bool) {
     if w.notes.open {
         copy_place(&here, Path::new(PLACE));
     }
+}
+
+/// A repair begins without a quiet moment, as a check that was asked for,
+/// but not after the person stopped it: only a press goes on then.
+fn at_once(asked: bool, repairing: bool, held: bool) -> bool {
+    asked || (repairing && !held)
 }
 
 /// What counts when the person asked for the check: only our own work on the
@@ -893,6 +899,9 @@ mod tests {
             scrub::next(facts(owed(false), false, false, None)),
             Step::Wait
         );
+        // So is a repair that was stopped: it does not begin by itself.
+        assert!(at_once(false, true, false) && !at_once(false, true, true));
+        assert!(at_once(true, true, true) && !at_once(false, false, false));
         // "Check now" does not wait.
         assert_eq!(
             scrub::next(facts(owed(false), true, false, None)),

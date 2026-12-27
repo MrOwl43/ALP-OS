@@ -15,8 +15,8 @@ pub const ACT_KEYS: [&str; 4] = ["act.hello", "act.decide", "act.make", "act.con
 pub fn act_of(page: &str) -> Option<u8> {
     Some(match page {
         "start-welcome" | "start-network" | "start-zone" => 1,
-        "where" | "install" | "install-confirm" | "disk-cards" | "delete-wizard"
-        | "setup-password" | "setup-protect" | "setup-name" | "setup-words" => 2,
+        "where" | "install" | "install-confirm" | "setup-password" | "setup-protect"
+        | "setup-name" | "setup-words" => 2,
         "install-progress" | "setup-pool" | "setup-recovery" | "setup-confirm"
         | "setup-summary" | "setup-restored" | "setup-restorefail" | "setup-rpw" => 3,
         "setup-phone" | "setup-installed" | "setup-home" | "pair-choose" | "pair-qr"

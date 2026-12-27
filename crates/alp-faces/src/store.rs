@@ -229,7 +229,7 @@ mod tests {
         let mut k = Knowledge::default();
         let a = k.new_person("σβΓα Rina");
         let b = k.new_person("Dad");
-        k.set_hidden(b, true).unwrap();
+        k.people.get_mut(&b).unwrap().hidden = true;
         k.confirm(10, a).unwrap();
         k.confirm(11, b).unwrap();
         k.reject(12, a);

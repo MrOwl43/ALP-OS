@@ -235,10 +235,10 @@ struct Known {
 }
 
 impl Known {
-    fn read(at: &Path) -> Self {
+    fn read(at: &Path) -> std::io::Result<Self> {
         let mut k = Self::default();
         for l in lines(at) {
-            match done_key(&l) {
+            match done_key(&l?) {
                 Some((key, Some(mark))) => {
                     k.keys.insert(key);
                     k.marks.insert((key, mark));
@@ -249,7 +249,7 @@ impl Known {
                 None => {}
             }
         }
-        k
+        Ok(k)
     }
 
     /// Is this file in the archive's notes as it is now? One that cannot be
@@ -330,13 +330,36 @@ pub(crate) fn forget_names(all: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Lines of a list; one cut off by a power cut is no line.
-fn lines(at: &Path) -> impl Iterator<Item = String> + use<> {
-    fs::File::open(at)
-        .ok()
-        .map(BufReader::new)
-        .into_iter()
-        .flat_map(|r| r.lines().map_while(Result::ok))
+/// Lines of a list; one that is not there has none. A disk error is the last
+/// thing said: whoever took the lines before it for all of them would leave
+/// files out without a word.
+fn lines(at: &Path) -> impl Iterator<Item = std::io::Result<String>> + use<> {
+    let mut f = match fs::File::open(at) {
+        Ok(f) => Some(Ok(BufReader::new(f))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(Err(e)),
+    };
+    std::iter::from_fn(move || {
+        let mut r = match f.take()? {
+            Ok(r) => r,
+            Err(e) => return Some(Err(e)),
+        };
+        let mut l = Vec::new();
+        match r.read_until(b'\n', &mut l) {
+            Ok(0) => None,
+            Ok(_) => {
+                f = Some(Ok(r));
+                let l = l.strip_suffix(b"\n").unwrap_or(&l);
+                Some(Ok(String::from_utf8_lossy(l).into_owned()))
+            }
+            Err(e) => Some(Err(e)),
+        }
+    })
+}
+
+/// The files on a list; a line cut off by a power cut is none.
+fn items(at: &Path) -> impl Iterator<Item = std::io::Result<Item>> + use<> {
+    lines(at).filter_map(|l| l.map(|l| Item::parse(&l)).transpose())
 }
 
 /// Adds lines to a list; they are safe after [`List::keep`].
@@ -403,7 +426,7 @@ impl Notes {
         self.dir.join("into")
     }
 
-    fn known(&self) -> Known {
+    fn known(&self) -> std::io::Result<Known> {
         Known::read(&self.done())
     }
 }
@@ -552,7 +575,9 @@ pub(crate) fn list_cut(
         let folders: HashSet<PathBuf> = if note == every {
             all_folders(archive)?
         } else {
-            lines(&note).filter_map(|l| unword(&l)).collect()
+            lines(&note)
+                .filter_map(|l| l.map(|l| unword(&l)).transpose())
+                .collect::<Result<_, _>>()?
         };
         // What is on the list of those folders, by number: one can hold very
         // many.
@@ -561,8 +586,9 @@ pub(crate) fn list_cut(
             if p.parent().is_some_and(|d| folders.contains(d)) {
                 there.insert(short(&word(&p)));
             }
-        });
+        })?;
         let mut list = Catalog::open(catalog)?;
+        let mut unread = false;
         for f in &folders {
             let names = match open_dir(archive, f).and_then(fs::read_dir) {
                 Ok(d) => d,
@@ -583,13 +609,20 @@ pub(crate) fn list_cut(
                 match pass(&mut file, None, stop, &mut |_| {}) {
                     Ok((sha, size)) => list.add(&sha, size, day, &at)?,
                     Err(Copy::Stop(_)) => return Ok(n),
-                    Err(Copy::Unread) => continue,
+                    Err(Copy::Unread) => {
+                        unread = true;
+                        continue;
+                    }
                 }
                 n += 1;
             }
         }
         list.keep()?;
-        fs::remove_file(&note)?;
+        // A file that did not read is still on no list: the note stays, so
+        // the next start looks for it again.
+        if !unread {
+            fs::remove_file(&note)?;
+        }
     }
     Ok(n)
 }
@@ -611,7 +644,7 @@ pub fn scan(
             .and_then(|()| (p.settle)())
             .map_err(io)?;
     }
-    let known = notes.known();
+    let known = notes.known().map_err(io)?;
     let new = notes.dir.join("list.new");
     let mut out = BufWriter::new(fs::File::create(&new).map_err(io)?);
     let mut found = Found::default();
@@ -758,13 +791,14 @@ pub struct Folders {
 }
 
 impl Folders {
-    pub fn read(p: &Places) -> Self {
+    pub fn read(p: &Places) -> std::io::Result<Self> {
         let mut depth = 2;
         let mut by: BTreeMap<PathBuf, Folder> = BTreeMap::new();
         let notes = Notes {
             dir: p.notes.clone(),
         };
-        for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+        for i in items(&notes.list()) {
+            let i = i?;
             let mut at = top(&i.path, depth);
             if depth == 2 && by.len() >= MOST_FOLDERS - 1 && !by.contains_key(&at) {
                 depth = 1;
@@ -799,7 +833,7 @@ impl Folders {
             })
             .collect();
         list.sort_by_key(|f| f.others);
-        Self { depth, list }
+        Ok(Self { depth, list })
     }
 
     /// Which of them a file is in.
@@ -827,13 +861,20 @@ impl Folders {
 
     /// One page of the photos and videos on the list, in the disk's order.
     /// Files beside photos are not shown: they go with their photo.
-    pub fn page(&self, p: &Places, w: &Wish, groups: &[Wish], offset: u64) -> Page {
+    pub fn page(
+        &self,
+        p: &Places,
+        w: &Wish,
+        groups: &[Wish],
+        offset: u64,
+    ) -> std::io::Result<Page> {
         let notes = Notes {
             dir: p.notes.clone(),
         };
         let mut page = Page::default();
         let mut formats = std::collections::BTreeSet::new();
-        for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+        for i in items(&notes.list()) {
+            let i = i?;
             if !matches!(
                 Kind::of(&i.path.to_string_lossy()),
                 Kind::Photo | Kind::Video
@@ -861,7 +902,7 @@ impl Folders {
             page.bytes += i.size;
         }
         page.formats = formats.into_iter().collect();
-        page
+        Ok(page)
     }
 
     /// The list without what was not chosen, folder by folder: a file
@@ -883,9 +924,9 @@ impl Folders {
         let mut dir: Option<PathBuf> = None;
         let mut beside: Vec<Item> = Vec::new();
         let mut names: HashSet<String> = HashSet::new();
-        let mut all = lines(&notes.list()).filter_map(|l| Item::parse(&l));
+        let mut all = items(&notes.list());
         loop {
-            let next = all.next();
+            let next = all.next().transpose()?;
             let at = next
                 .as_ref()
                 .and_then(|i| i.path.parent())
@@ -913,9 +954,9 @@ impl Folders {
     }
 
     /// How many files that is, and how much.
-    pub fn sum(&self, p: &Places, picked: &Picked<Wish>) -> (u64, u64) {
+    pub fn sum(&self, p: &Places, picked: &Picked<Wish>) -> std::io::Result<(u64, u64)> {
         let (mut n, mut bytes) = (0, 0);
-        let _ = self.chosen(p, picked, &mut |i| {
+        self.chosen(p, picked, &mut |i| {
             // As the page counts: photos and videos.
             if matches!(
                 Kind::of(&i.path.to_string_lossy()),
@@ -925,8 +966,8 @@ impl Folders {
                 bytes += i.size;
             }
             Ok(())
-        });
-        (n, bytes)
+        })?;
+        Ok((n, bytes))
     }
 
     /// Keep only the folders `picked` on the list; the new sums.
@@ -935,7 +976,8 @@ impl Folders {
             let notes = Notes {
                 dir: p.notes.clone(),
             };
-            for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+            for i in items(&notes.list()) {
+                let i = i?;
                 if self.of(&i.path).is_some_and(|n| picked.contains(&n)) {
                     say(&i)?;
                 }
@@ -1177,8 +1219,9 @@ impl Catalog {
 
     /// Every file on the list, one after the other: size, day, path. For
     /// the Files page; the list may be written meanwhile.
-    pub fn each(at: &Path, say: &mut dyn FnMut(u64, Option<Day>, PathBuf)) {
+    pub fn each(at: &Path, say: &mut dyn FnMut(u64, Option<Day>, PathBuf)) -> std::io::Result<()> {
         for l in lines(at) {
+            let l = l?;
             let w: Vec<&str> = l.split(' ').collect();
             if let [_, size, day, path] = w[..]
                 && let (Ok(size), Some(path)) = (size.parse(), unword(path))
@@ -1186,6 +1229,7 @@ impl Catalog {
                 say(size, Day::parse(day), path);
             }
         }
+        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -1787,11 +1831,13 @@ fn run_by(
         dir: p.notes.clone(),
     };
     let mut at = At::default();
-    let known = notes.known();
-    for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+    let first = |e: std::io::Error| (Stop::Archive(e.to_string()), At::default());
+    let known = notes.known().map_err(first)?;
+    for i in items(&notes.list()) {
         if cancel.load(Ordering::Relaxed) {
             return Err((Stop::Asked, at));
         }
+        let i = i.map_err(first)?;
         if !known.has(&p.source, &i) {
             at.all_files += 1;
             at.all_bytes += i.size;
@@ -1844,7 +1890,8 @@ impl Work<'_> {
     ) -> Result<(), Stop> {
         let mut batch: Vec<Item> = Vec::new();
         let open = notes.open();
-        for i in lines(&notes.list()).filter_map(|l| Item::parse(&l)) {
+        for i in items(&notes.list()) {
+            let i = i.map_err(|e| Stop::Archive(e.to_string()))?;
             if known.has(&self.p.source, &i) {
                 continue;
             }
@@ -2350,7 +2397,8 @@ impl Work<'_> {
                     has.entry(*l).or_default().push((n, at.clone()));
                 }
             }
-        });
+        })
+        .map_err(|e| Stop::Archive(e.to_string()))?;
         for (l, (item, photo, _, size)) in late.iter().enumerate() {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(Stop::Asked);
@@ -2579,6 +2627,29 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_does_not_read_is_not_an_empty_one() {
+        let t = Disk::new("unread");
+        let at = t.d.join("list");
+        assert_eq!(lines(&at).count(), 0, "not there: nothing on it");
+        fs::write(&at, b"one\n\xff\nthree").unwrap();
+        let all: Vec<String> = lines(&at).map(Result::unwrap).collect();
+        assert_eq!(all, ["one", "\u{fffd}", "three"]);
+        // A folder opens and then gives an error, as a bad disk does.
+        fs::remove_file(&at).unwrap();
+        fs::create_dir(&at).unwrap();
+        assert!(matches!(lines(&at).collect::<Vec<_>>()[..], [Err(_)]));
+        assert!(Catalog::each(&at, &mut |_, _, _| {}).is_err());
+        assert!(Known::read(&at).is_err());
+        // An import with such a list does not end as if it were done.
+        t.put("a.jpg", "one");
+        t.scan();
+        let list = t.p.notes.join("list");
+        fs::remove_file(&list).unwrap();
+        fs::create_dir(&list).unwrap();
+        assert!(matches!(t.run(ROOM), Err((Stop::Archive(_), _))));
+    }
+
+    #[test]
     fn files_on_no_list_after_a_power_cut_get_on_it() {
         let t = Disk::new("listing");
         t.put("IMG_1.jpg", "one");
@@ -2604,7 +2675,8 @@ mod tests {
         Catalog::each(&t.p.catalog, &mut |size, _, p| {
             assert_eq!(size, 3);
             names.push(p.display().to_string());
-        });
+        })
+        .unwrap();
         names.sort();
         assert_eq!(names, t.has());
         // The very same sums as before.
@@ -2737,7 +2809,7 @@ mod tests {
         t.put("DCIM/101CANON/c.mp4", "film");
         t.put("top.jpg", "top");
         t.scan();
-        let f = Folders::read(&t.p);
+        let f = Folders::read(&t.p).unwrap();
         let seen: Vec<_> = f
             .list
             .iter()
@@ -2772,7 +2844,7 @@ mod tests {
         }
         t.put("Old/x/b.jpg", "two");
         t.scan();
-        let f = Folders::read(&t.p);
+        let f = Folders::read(&t.p).unwrap();
         let seen: Vec<_> = f.list.iter().map(|f| (f.at.to_str(), f.photos)).collect();
         assert_eq!(
             seen,
@@ -2788,7 +2860,7 @@ mod tests {
             t.put(&format!("{n:03}/a.jpg"), "one");
         }
         t.scan();
-        let f = Folders::read(&t.p);
+        let f = Folders::read(&t.p).unwrap();
         assert_eq!(f.list.len(), MOST_FOLDERS);
         let last = f.list.last().unwrap();
         assert_eq!((last.others, last.photos), (true, 6));
@@ -2964,12 +3036,12 @@ mod tests {
             t.put(at, body);
         }
         t.scan();
-        let f = Folders::read(&t.p);
+        let f = Folders::read(&t.p).unwrap();
         let one = f
             .list
             .iter()
             .position(|x| x.at == Path::new("DCIM/100CANON"));
-        let page = |w: &Wish, g: &[Wish], from| f.page(&t.p, w, g, from);
+        let page = |w: &Wish, g: &[Wish], from| f.page(&t.p, w, g, from).unwrap();
         let names = |p: &Page| -> Vec<String> {
             let mut v: Vec<_> = p
                 .rows
@@ -3015,7 +3087,7 @@ mod tests {
             groups: vec![jpg],
             except: HashMap::from([(id("IMG_1.jpg", "101CANON"), 1)]),
         };
-        assert_eq!(f.sum(&t.p, &picked), (2, 3));
+        assert_eq!(f.sum(&t.p, &picked).unwrap(), (2, 3));
         let got = f.pick_files(&t.p, &picked).unwrap();
         assert_eq!((got.photos, got.videos, got.beside), (2, 0, 2));
         t.run(u64::MAX).unwrap();
@@ -3024,6 +3096,6 @@ mod tests {
         assert!(!has.iter().any(|h| h.ends_with(".mp4")), "{has:?}");
         // Nothing chosen is nothing.
         t.scan();
-        assert_eq!(f.sum(&t.p, &Picked::default()), (0, 0));
+        assert_eq!(f.sum(&t.p, &Picked::default()).unwrap(), (0, 0));
     }
 }

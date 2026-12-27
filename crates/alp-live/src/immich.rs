@@ -671,19 +671,8 @@ pub(crate) fn write_secret(path: &Path, value: &str) -> Result<(), Fail> {
     let dir = path.parent().unwrap_or(Path::new("/"));
     fs::create_dir_all(dir).map_err(io)?;
     fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(io)?;
-    let tmp = path.with_extension("tmp");
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(io)?;
-    f.write_all(value.as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(io)?;
-    fs::rename(&tmp, path).map_err(io)?;
-    crate::pool::sync_parent(path).map_err(|e| failed(format!("Could not store a secret: {e}")))
+    crate::pool::write_atomic(path, value.as_bytes(), 0o600)
+        .map_err(|e| failed(format!("Could not store a secret: {e}")))
 }
 
 /// A request's path for the log: words only, no id of a photo or a person.

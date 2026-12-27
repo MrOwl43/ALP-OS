@@ -16,6 +16,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::order::Order;
@@ -62,6 +63,8 @@ impl ApiError {
 pub struct Client {
     target: Target,
     session: Mutex<Option<zeroize::Zeroizing<String>>>,
+    /// How often the session was forgotten; read and changed under its lock.
+    forgotten: AtomicU64,
     order: Order,
 }
 
@@ -206,6 +209,7 @@ impl Client {
         Client {
             target,
             session: Mutex::new(None),
+            forgotten: AtomicU64::new(0),
             order: Order::default(),
         }
     }
@@ -465,6 +469,7 @@ impl Client {
     /// Forgets the session (after locking, or when alpd says it is locked).
     pub fn forget(&self) {
         if let Ok(mut s) = self.session.lock() {
+            self.forgotten.fetch_add(1, Ordering::Relaxed);
             *s = None;
         }
     }
@@ -480,11 +485,13 @@ impl Client {
         body: Option<&Value>,
         timeout: Duration,
     ) -> Result<Value, ApiError> {
-        let cookie = self
-            .session
-            .lock()
-            .ok()
-            .and_then(|s| s.as_ref().map(|c| c.to_string()));
+        let (cookie, forgotten) = match self.session.lock() {
+            Ok(s) => (
+                s.as_ref().map(|c| c.to_string()),
+                self.forgotten.load(Ordering::Relaxed),
+            ),
+            Err(_) => return Err(ApiError::unreachable()),
+        };
         let req = request(method, path, body, cookie.as_deref());
         let raw = self
             .connect()?
@@ -496,6 +503,8 @@ impl Client {
         let answer = parse(&raw).ok_or_else(ApiError::unreachable)?;
         if let Some(c) = answer.session
             && let Ok(mut s) = self.session.lock()
+            // Locked while the answer was on its way: it stays locked.
+            && self.forgotten.load(Ordering::Relaxed) == forgotten
         {
             *s = Some(zeroize::Zeroizing::new(c));
         }
@@ -677,6 +686,24 @@ mod tests {
         assert!(c.session.lock().unwrap().is_none());
         let seen = server.join().unwrap();
         assert!(seen[1].contains("Cookie: alp_console=s1"));
+    }
+
+    #[test]
+    fn an_answer_from_before_the_lock_does_not_sign_in_again() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = std::sync::Arc::new(Client::new(l.local_addr().unwrap().port()));
+        let asking = {
+            let c = c.clone();
+            std::thread::spawn(move || c.get("live/state"))
+        };
+        let (mut s, _) = l.accept().unwrap();
+        let _ = s.read(&mut [0u8; 4096]).unwrap();
+        c.forget();
+        s.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: alp_console=old; Path=/api/\r\nContent-Length: 2\r\n\r\n{}")
+            .unwrap();
+        drop(s);
+        asking.join().unwrap().unwrap();
+        assert!(c.session().is_none());
     }
 
     /// Asked for before a POST and answered after it: not shown.

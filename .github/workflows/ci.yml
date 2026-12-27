@@ -158,6 +158,12 @@ jobs:
       - run: cargo install iroh-relay --version =1.4.1 --features server --locked --root "$RUNNER_TEMP/relay"
       - run: cargo build --locked --features alp-tunnel/test-switches
       - run: TUNNEL_BIN="$PWD/target/debug" IROH_RELAY="$RUNNER_TEMP/relay/bin/iroh-relay" ../tests/ci/t-remote-01.sh
+      # T-REMOTE-02: a large upload while the direct path drops big packets,
+      # or dies midway. Root: it sets iptables rules on the loopback.
+      - run: |
+          for s in big midway; do
+            sudo env "PATH=$PATH" SCENARIO=$s TUNNEL_BIN="$PWD/target/debug" IROH_RELAY="$RUNNER_TEMP/relay/bin/iroh-relay" ../tests/ci/t-remote-02.sh
+          done
 
   shell:
     if: ${{ !inputs.only }}
@@ -274,13 +280,14 @@ jobs:
     # Same Ubuntu release as the dev VM, so build tools (mkosi, systemd-repart,
     # ukify) match and image hashes are comparable.
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # installed-h builds the larger image twice.
+    timeout-minutes: ${{ matrix.group == 'installed-h' && 100 || 60 }}
     # The VM scenarios in three groups, each on its own runner with its own
     # build of the image (7 min), so each fits the hour (owner, 2026-10-30).
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "storage", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f", "installed-g"]') }}
+        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "storage", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f", "installed-g", "installed-h"]') }}
     name: image (${{ matrix.group }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -447,6 +454,10 @@ jobs:
           mkdir -p out/handover
           cp "out/ALP-OS-Live-alpha-${VERSION}.img.xz" "out/ALP-OS-Live-alpha-${VERSION}.img.sha256" out/handover/
           cp out/update/* out/handover/
+          # GitHub takes no release file of 2 GiB or more. Said here, before
+          # the owner is asked to approve and anything is published.
+          big=$(find out/handover -type f -size +2147483647c -printf '%f %s bytes\n')
+          [ -z "$big" ] || { echo "::error::too large for a GitHub release (2 GiB): $big"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files

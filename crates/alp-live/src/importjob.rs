@@ -325,7 +325,7 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
         });
         let p = places(&m.root, &same, secret.is_some());
         // A photo binned just now must not count as "imported before".
-        let res = read_disk(
+        let read = read_disk(
             &p.notes.join("done"),
             || {
                 let _ = crate::bin_files::look();
@@ -335,16 +335,19 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
                 import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f))
             },
         );
-        let folders = res.as_ref().map(|_| Folders::read(&p)).unwrap_or_default();
-        update(|j| match &res {
-            Ok(f) => {
-                j.found = *f;
+        let res = read.and_then(|f| {
+            let folders = Folders::read(&p).map_err(|e| Stop::Archive(e.to_string()))?;
+            Ok((f, folders))
+        });
+        update(|j| match res {
+            Ok((f, folders)) => {
+                j.found = f;
                 j.folders = folders;
                 j.phase = Phase::Found;
             }
             Err(s) => {
                 j.phase = Phase::Stopped;
-                j.why = Some(why(s));
+                j.why = Some(why(&s));
             }
         });
         drop(secret);
@@ -433,7 +436,8 @@ pub fn list(
     let (p, f) = waiting(of, secret)?;
     known_folders(&f, std::slice::from_ref(w))?;
     known_folders(&f, groups)?;
-    Ok(f.page(&p, w, groups, offset))
+    f.page(&p, w, groups, offset)
+        .map_err(crate::filelist::unread)
 }
 
 /// How many photos and videos a choice is, and how much.
@@ -444,7 +448,7 @@ pub fn sum(
 ) -> Result<(u64, u64), Fail> {
     let (p, f) = waiting(of, secret)?;
     known_folders(&f, &picked.groups)?;
-    Ok(f.sum(&p, picked))
+    f.sum(&p, picked).map_err(crate::filelist::unread)
 }
 
 /// The calendar day of files' dates here: with the offset the time zone had

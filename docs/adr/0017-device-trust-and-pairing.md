@@ -59,8 +59,8 @@ Findings that decide it (research §3):
    **Strict mode** (only paired devices on `/api/`, else 403) is an advanced
    switch now and the default in beta 0.3.
 4. **Revocation** from Settings' device list (T33): remove from the
-   allowlist, reload nginx with a short `worker_shutdown_timeout` so open
-   connections and WebSockets close within seconds, delete the device's
+   allowlist, restart nginx (not reload, since 0.3.65) so open connections
+   and WebSockets close at once, delete the device's
    Immich sessions, record it in the register. Allowlist, not blocklist: a
    lost list lets nobody in.
 5. **Tests without an app:** `alpctl pair-sim` is a simulated phone in Rust

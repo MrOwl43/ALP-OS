@@ -603,6 +603,9 @@ pub fn disk_name(by_id: &str, size_bytes: u64) -> String {
     }
 }
 
+/// Write a file so that a power cut leaves the old or the new one: temporary
+/// name, fsync, rename, fsync of the folder. `mode` holds from the start: a
+/// temporary file left behind is not used again.
 pub(crate) fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
     // One at a time: two for one file share the name of the new one.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -610,10 +613,10 @@ pub(crate) fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), St
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let tmp = path.with_extension("tmp");
+    let _ = fs::remove_file(&tmp);
     let mut f = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(mode)
         .open(&tmp)
         .map_err(|e| e.to_string())?;
@@ -621,12 +624,7 @@ pub(crate) fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), St
         .and_then(|()| f.sync_all())
         .map_err(|e| e.to_string())?;
     fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    sync_parent(path)
 }
 
 /// The pool key from the unlocked index. Only the first start (`make`,
@@ -683,18 +681,7 @@ pub(crate) fn by_partuuid(uuid: &str) -> Option<String> {
 }
 
 pub(crate) fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
-    let out = std::process::Command::new(cmd)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{cmd}: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{cmd}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
+    output(cmd, args).map(drop)
 }
 
 /// Not known counts as mounted: then closing says that it could not, and
@@ -2527,11 +2514,11 @@ pub fn reset_plan(
         .map(|(i, m)| (m, rec.name(i)))
         .collect();
     // A disk that is leaving is no member any more, but it still holds the
-    // photos until that is done.
+    // photos until that is done. So does one that is out for good.
     let leaves = rec
         .adding
         .as_ref()
-        .filter(|a| a.step == AddStep::Leave)
+        .filter(|a| matches!(a.step, AddStep::Leave | AddStep::Alone))
         .filter(|a| !members.iter().any(|(m, _)| m.eq_ignore_ascii_case(&a.part)));
     if let Some(a) = leaves {
         members.push((&a.part, a.name.clone()));
@@ -3100,15 +3087,20 @@ mod tests {
             }),
             ..mirror()
         };
-        let both = reset_plan(&going, &parts, &key, &none).unwrap();
-        assert!(matches!(&both[1], MemberAt::Erase { disk, .. } if disk == "sdc"));
-        let one = reset_plan(&going, &parts[..2], &key, &none).unwrap();
-        assert_eq!(
-            one[1],
-            MemberAt::Missing {
-                name: "SanDisk (31 GB)".into()
-            }
-        );
+        // So does the one the person went on without.
+        let mut without = going.clone();
+        without.adding.as_mut().unwrap().step = AddStep::Alone;
+        for rec in [going, without] {
+            let both = reset_plan(&rec, &parts, &key, &none).unwrap();
+            assert!(matches!(&both[1], MemberAt::Erase { disk, .. } if disk == "sdc"));
+            let one = reset_plan(&rec, &parts[..2], &key, &none).unwrap();
+            assert_eq!(
+                one[1],
+                MemberAt::Missing {
+                    name: "SanDisk (31 GB)".into()
+                }
+            );
+        }
         // Refused before anything is erased: a copied disk, a partition
         // ALP-OS did not make, another partition on the disk, the system's
         // disk.

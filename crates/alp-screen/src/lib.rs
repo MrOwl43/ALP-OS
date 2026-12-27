@@ -14,7 +14,6 @@ pub mod card_view;
 pub mod colours;
 pub mod delete_wizard;
 pub mod disk_cards;
-pub mod diskadvice;
 pub mod diskfacts;
 pub mod displaymodes;
 pub mod export_view;

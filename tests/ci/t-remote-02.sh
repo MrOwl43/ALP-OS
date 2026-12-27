@@ -18,6 +18,10 @@ pids=()
 cleanup() {
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
     [[ -s $w/run/nginx.pid ]] && kill "$(cat "$w/run/nginx.pid")" 2>/dev/null || true
+    # Both scenarios' rules, so the next run and the runner's own DNS (over
+    # the loopback) are not cut.
+    iptables -D OUTPUT -o lo -p udp -m length --length "${BLACKHOLE_LEN:-1300}:65535" -j DROP 2>/dev/null || true
+    iptables -D OUTPUT -o lo -p udp -m length --length 100:65535 -j DROP 2>/dev/null || true
     rm -rf "$w"
 }
 trap cleanup EXIT

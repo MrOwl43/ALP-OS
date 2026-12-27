@@ -134,7 +134,6 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .alp .title-big { font-size: 26.4pt; font-weight: 700; }
 .lead { font-size: 12pt; color: @a_sub; }
 .caption-up { font-size: 10pt; font-weight: 600; color: @a_mut; }
-.big-number { font-size: 46pt; font-weight: 700; letter-spacing: -1px; }
 .error { color: @a_crt; }
 .warning { color: @a_cat; }
 .success { color: @a_cgt; }

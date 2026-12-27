@@ -430,11 +430,21 @@ pub struct Page {
     pub device_files: Vec<u64>,
 }
 
-/// Gives every file to what it is called with.
-pub type Each<'a> = &'a mut dyn FnMut(&mut dyn FnMut(File));
+/// Gives every file to what it is called with. An error: the list was not
+/// read to its end, so there are more files than it gave.
+pub type Each<'a> = &'a mut dyn FnMut(&mut dyn FnMut(File)) -> std::io::Result<()>;
+
+/// What the person is told when that happens.
+pub fn unread(e: std::io::Error) -> crate::fail::Fail {
+    eprintln!("alpd: files: the list of the archive's files was not read to its end: {e}");
+    crate::fail::Fail::new(
+        "internal",
+        "The list of your files could not be read. Please try again.",
+    )
+}
 
 /// Every file on a catalog, one after the other.
-pub fn cataloged(catalog: &Path, say: &mut dyn FnMut(File)) {
+pub fn cataloged(catalog: &Path, say: &mut dyn FnMut(File)) -> std::io::Result<()> {
     Catalog::each(catalog, &mut |size, day, at| {
         let Some(name) = at.file_name().map(|n| n.to_string_lossy().into_owned()) else {
             return;
@@ -456,13 +466,18 @@ pub fn cataloged(catalog: &Path, say: &mut dyn FnMut(File)) {
             store: None,
             live: None,
         });
-    });
+    })
 }
 
 /// Every file of the archive, one after the other.
-pub fn each(catalog: &Path, gallery: &List, whose: &Whose, say: &mut dyn FnMut(File)) {
-    cataloged(catalog, say);
-    let read = gallery.each(&mut |a| {
+pub fn each(
+    catalog: &Path,
+    gallery: &List,
+    whose: &Whose,
+    say: &mut dyn FnMut(File),
+) -> std::io::Result<()> {
+    cataloged(catalog, say)?;
+    gallery.each(&mut |a| {
         // Imported files are in the catalog already.
         if a.at.is_none() {
             let place = whose.place(&a);
@@ -479,14 +494,11 @@ pub fn each(catalog: &Path, gallery: &List, whose: &Whose, say: &mut dyn FnMut(F
                 live: a.live,
             });
         }
-    });
-    if let Err(e) = read {
-        eprintln!("alpd: files: the list of phone photos was not read to its end: {e}");
-    }
+    })
 }
 
 /// Answers `ask` from the files `each` gives.
-pub fn page(ask: &Ask, each: Each) -> Page {
+pub fn page(ask: &Ask, each: Each) -> std::io::Result<Page> {
     let words = ask.words();
     let flat = ask.flat();
     let offset = ask.offset.min(DEEPEST);
@@ -561,7 +573,7 @@ pub fn page(ask: &Ask, each: Each) -> Page {
             best.sort_by(|a, b| ask.sort.order(a, b));
             best.truncate(keep);
         }
-    });
+    })?;
     best.sort_by(|a, b| ask.sort.order(a, b));
     p.files = best
         .into_iter()
@@ -580,23 +592,28 @@ pub fn page(ask: &Ask, each: Each) -> Page {
         .map(|d| counts.get(d).copied().unwrap_or(0))
         .collect();
     p.dirs = dirs.list.into_iter().collect();
-    p
+    Ok(p)
 }
 
 /// Every file that `ask` finds in its folder and below, one after the other
 /// and in no order (Export).
-pub fn found(ask: &Ask, each: Each, say: &mut dyn FnMut(File)) {
+pub fn found(ask: &Ask, each: Each, say: &mut dyn FnMut(File)) -> std::io::Result<()> {
     let words = ask.words();
     each(&mut |f| {
         if ask.wants(&f, &words) && f.below(&ask.path).is_some() {
             say(f);
         }
-    });
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn all_of(files: Vec<File>, say: &mut dyn FnMut(File)) -> std::io::Result<()> {
+        files.into_iter().for_each(say);
+        Ok(())
+    }
 
     fn f(name: &str, imported: bool, size: u64, day: &str, device: &str) -> File {
         File {
@@ -640,7 +657,7 @@ mod tests {
     }
 
     fn get(a: &Ask) -> (Vec<String>, Vec<String>) {
-        let p = page(a, &mut |say| files().into_iter().for_each(say));
+        let p = page(a, &mut |say| all_of(files(), say)).unwrap();
         (
             p.folders.iter().map(|(n, c)| format!("{n} {c}")).collect(),
             p.files.into_iter().map(|f| f.name).collect(),
@@ -690,7 +707,7 @@ mod tests {
         let mut all = files();
         all.push(f("GOPR0231.mp4", true, 9, "2026-08-02", "GoPro HERO12"));
         all.push(f("DSCF0042.jpg", true, 9, "2026-03-09", OTHER_CAMERAS));
-        let p = page(&ask(""), &mut |say| all.clone().into_iter().for_each(say));
+        let p = page(&ask(""), &mut |say| all_of(all.clone(), say)).unwrap();
         let kinds: Vec<&str> = p.device_kinds.iter().map(|k| k.word()).collect();
         assert_eq!(
             p.devices,
@@ -778,9 +795,7 @@ mod tests {
     fn an_export_takes_a_folder_with_all_below() {
         let got = |a: &Ask| {
             let mut n = Vec::new();
-            found(a, &mut |say| files().into_iter().for_each(say), &mut |f| {
-                n.push(f.name)
-            });
+            found(a, &mut |say| all_of(files(), say), &mut |f| n.push(f.name)).unwrap();
             n.len()
         };
         assert_eq!(got(&ask("")), 6);
@@ -796,16 +811,17 @@ mod tests {
             for n in (0..5000).rev() {
                 say(f(&format!("{n:04}.jpg"), false, 1, "2026-12-01", "P"));
             }
+            Ok(())
         };
         let mut a = ask("Photos/P/2026/12/2026-12-01");
-        let p = page(&a, &mut |s| many(s));
+        let p = page(&a, &mut |s| many(s)).unwrap();
         assert_eq!(
             (p.all, p.bytes, p.files.len(), p.more),
             (5000, 5000, PAGE, true)
         );
         assert_eq!(p.files[0].name, "0000.jpg");
         a.offset = 4900;
-        let p = page(&a, &mut |s| many(s));
+        let p = page(&a, &mut |s| many(s)).unwrap();
         assert_eq!((p.files.len(), p.more), (100, false));
         assert_eq!(p.files[0].name, "4900.jpg");
     }
@@ -829,7 +845,7 @@ mod tests {
             let mut a = ask("");
             a.flat = true;
             f(&mut a);
-            page(&a, &mut |say| files().into_iter().for_each(say))
+            page(&a, &mut |say| all_of(files(), say)).unwrap()
         };
         let all = p(&|a| a.dirs = true);
         assert_eq!((all.all, all.files.len(), all.folders.len()), (6, 6, 0));

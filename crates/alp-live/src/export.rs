@@ -63,6 +63,8 @@ pub enum Stop {
     Archive,
     /// The list of phone photos could not be read: nothing was copied.
     List(String),
+    /// A list of files ended early: there are more than were copied.
+    Cut(String),
     /// The list is read and nothing in it is wanted.
     Nothing,
 }
@@ -267,7 +269,7 @@ struct Work<'a> {
 }
 
 /// Gives every item to what it is called with, until that says `false`.
-type Each<'a> = &'a mut dyn FnMut(&mut dyn FnMut(Item) -> bool);
+type Each<'a> = &'a mut dyn FnMut(&mut dyn FnMut(Item) -> bool) -> std::io::Result<()>;
 
 /// Copy every file `each` gives. `all`: how many and how much that is.
 pub fn run(
@@ -307,7 +309,7 @@ pub fn run(
     }
     clear_parts(&t.root.join(FOLDER).join(PARTS));
     let mut stop = None;
-    each(&mut |i: Item| match w.one(&i, say) {
+    let read = each(&mut |i: Item| match w.one(&i, say) {
         Ok(c) => {
             w.at.files += 1;
             match c {
@@ -324,6 +326,9 @@ pub fn run(
             false
         }
     });
+    if let (None, Err(e)) = (&stop, read) {
+        stop = Some(Stop::Cut(e.to_string()));
+    }
     let kept = w.keep();
     clear_parts(&t.root.join(FOLDER).join(PARTS));
     // That the last copies did not get safely onto the disk is told first:
@@ -753,13 +758,20 @@ fn why(s: &Stop) -> (&'static str, String) {
                 "The list of your phone photos could not be read, so nothing was copied. Wait until the gallery is running and export again. The Imported, Documents and Other folders can be exported without it.".into(),
             )
         }
+        Stop::Cut(e) => {
+            eprintln!("alpd: export: the list was not read to its end: {e}");
+            (
+                "export.cut",
+                "The list of your files could not be read to its end, so some files may be missing on the disk. Export once more; nothing is copied twice.".into(),
+            )
+        }
         Stop::Nothing => ("export.nothing", "No files were found to export.".into()),
     }
 }
 
 /// Gives every file wanted to what it is called with, which says `false`
 /// when no more are needed.
-pub type Files = Box<dyn FnMut(&mut dyn FnMut(File) -> bool) + Send>;
+pub type Files = Box<dyn FnMut(&mut dyn FnMut(File) -> bool) -> std::io::Result<()> + Send>;
 
 /// How many files and how much that is, for who only knows it after a wait
 /// (the list of phone photos). `true` to the call: the person said stop.
@@ -1036,6 +1048,7 @@ mod tests {
                 (items.len() as u64, bytes),
                 &mut |copy| {
                     let _ = items.iter().cloned().all(copy);
+                    Ok(())
                 },
                 &AtomicBool::new(false),
                 &mut |_| {},

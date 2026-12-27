@@ -574,7 +574,8 @@ impl KeptSettings {
             if let Err(e) = pairing::write_map() {
                 eprintln!("alpd: device allowlist: {}", e.message);
             }
-            systemctl(&["try-reload-or-restart", "nginx.service"]);
+            // The list from the backup may lack phones that are connected.
+            systemctl(&["try-restart", "nginx.service"]);
         });
     }
 

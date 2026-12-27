@@ -61,7 +61,7 @@ fn shown(k: Option<Kept>, moving: bool) -> Value {
 
 /// Up to `most` photos of a folder in an order that looks random but stays
 /// the same, whatever the folder's size.
-fn some_of(folder: &[String], most: usize, each: filelist::Each) -> Vec<Key> {
+fn some_of(folder: &[String], most: usize, each: filelist::Each) -> Result<Vec<Key>, Fail> {
     let ask = Ask {
         path: folder.to_vec(),
         kind: Some(Kind::Photo),
@@ -73,8 +73,9 @@ fn some_of(folder: &[String], most: usize, each: filelist::Each) -> Vec<Key> {
         if best.len() > most {
             best.pop();
         }
-    });
-    best.into_sorted_vec().into_iter().map(|(_, k)| k).collect()
+    })
+    .map_err(filelist::unread)?;
+    Ok(best.into_sorted_vec().into_iter().map(|(_, k)| k).collect())
 }
 
 /// The photos of the folder shown now, as they were looked up.
@@ -98,9 +99,10 @@ fn seen() -> std::sync::MutexGuard<'static, Seen> {
 /// One look through a folder at a time.
 static LOOKING: Mutex<()> = Mutex::new(());
 
-/// Looks the folder up; kept only when it is still the one chosen.
-fn look(folder: &[String], change: u64) -> Vec<Key> {
-    let keys = some_of(folder, MOST, &mut |say| live_files::each(say));
+/// Looks the folder up; kept only when it was read to its end and is still
+/// the one chosen.
+fn look(folder: &[String], change: u64) -> Result<Vec<Key>, Fail> {
+    let keys = some_of(folder, MOST, &mut |say| live_files::each(say))?;
     let still = homephotos::here().kept().is_some_and(|k| {
         k.change == change && matches!(&k.choice, Choice::Folder(f) if f == folder)
     });
@@ -112,7 +114,7 @@ fn look(folder: &[String], change: u64) -> Vec<Key> {
             keys: keys.clone(),
         });
     }
-    keys
+    Ok(keys)
 }
 
 /// The `n`th photo of what is known of the folder, and is that old?
@@ -127,26 +129,27 @@ fn nth(keys: &[Key], n: usize) -> Option<Key> {
     keys.get(n % keys.len().max(1)).cloned()
 }
 
-fn of_folder(folder: Vec<String>, change: u64, n: usize) -> Option<Key> {
+fn of_folder(folder: Vec<String>, change: u64, n: usize) -> Result<Option<Key>, Fail> {
     let known_now = |folder: &[String]| known(folder, change, n);
     if let Some((key, old)) = known_now(&folder) {
         if old {
             // The next photo does not wait for a long look.
             std::thread::spawn(move || {
                 if let Ok(_one) = LOOKING.try_lock() {
-                    look(&folder, change);
+                    // Not read: the photos known so far stay.
+                    let _ = look(&folder, change);
                 }
             });
         }
-        return key;
+        return Ok(key);
     }
     let _one = LOOKING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Somebody else may have looked while this waited.
     match known_now(&folder) {
-        Some((key, _)) => key,
-        None => nth(&look(&folder, change), n),
+        Some((key, _)) => Ok(key),
+        None => Ok(nth(&look(&folder, change)?, n)),
     }
 }
 
@@ -174,7 +177,7 @@ pub fn set(b: &Value) -> Result<Response, Fail> {
         Choice::Gallery(id) => Some(Key::Gallery(id.clone())),
     };
     let keys = match &c {
-        Choice::Folder(f) => some_of(f, MOST, &mut |say| live_files::each(say)),
+        Choice::Folder(f) => some_of(f, MOST, &mut |say| live_files::each(say))?,
         _ => Vec::new(),
     };
     // From here on no move into the Secret folder deletes an original
@@ -233,7 +236,7 @@ pub fn photo(req: &Request) -> Result<Response, Fail> {
         Choice::At(at) => Key::Archive(at),
         Choice::Gallery(id) => Key::Gallery(id),
         Choice::Folder(_) if secret_move::working() => return Err(none_there()),
-        Choice::Folder(f) => of_folder(f, k.change, n).ok_or_else(none_there)?,
+        Choice::Folder(f) => of_folder(f, k.change, n)?.ok_or_else(none_there)?,
     };
     live_files::picture(&key)
 }
@@ -310,16 +313,21 @@ mod tests {
             for n in 0..20_000 {
                 say(file(n, if n % 2 == 0 { Kind::Photo } else { Kind::Video }));
             }
+            Ok(())
         };
-        let a = some_of(&["Photos".into()], 50, &mut all);
+        let a = some_of(&["Photos".into()], 50, &mut all).unwrap();
         assert_eq!(a.len(), 50);
-        assert_eq!(a, some_of(&["Photos".into()], 50, &mut all));
+        assert_eq!(a, some_of(&["Photos".into()], 50, &mut all).unwrap());
         let n = |k: &Key| match k {
             Key::Gallery(id) => id[3..].parse::<u32>().unwrap(),
             Key::Archive(_) => 0,
         };
         assert!(a.iter().all(|k| n(k) % 2 == 0), "photos only");
         assert!(a.iter().any(|k| n(k) < 5000) && a.iter().any(|k| n(k) > 15_000));
-        assert!(some_of(&["Documents".into()], 50, &mut all).is_empty());
+        assert!(
+            some_of(&["Documents".into()], 50, &mut all)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
