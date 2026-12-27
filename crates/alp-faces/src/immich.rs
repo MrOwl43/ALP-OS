@@ -831,7 +831,9 @@ fn at(m: &RemoteFace, [x, y, w, h]: &[i64; 4]) -> bool {
 /// it also re-reads every person's photos). While a large archive is still
 /// being worked through, runs only analyse, so deciding who is who does not
 /// repeat over every face on every run. `organise_now` decides and writes
-/// back as well (the family answered on the screen since the last run).
+/// back as well (the family answered on the screen since the last run);
+/// `unsettled` only once no photo is waiting (the run before did not get to
+/// its end).
 #[allow(clippy::too_many_arguments)]
 pub fn sync_once(
     api: &mut dyn Api,
@@ -843,6 +845,7 @@ pub fn sync_once(
     limits: Limits,
     full: bool,
     organise_now: bool,
+    unsettled: bool,
     keep: &mut dyn Keep,
 ) -> Result<Report, ApiError> {
     let mut r = Report::default();
@@ -856,7 +859,11 @@ pub fn sync_once(
     // Photos that went take their faces with them.
     let news = r.analysed > 0 || photos.len() != before;
     r.settled = r.photos_waiting == 0;
-    if (r.photos_waiting == 0 && news) || r.family_changes > 0 || full || organise_now {
+    if (r.photos_waiting == 0 && (news || unsettled))
+        || r.family_changes > 0
+        || full
+        || organise_now
+    {
         let faces = photos.faces();
         let out = family::organise(&faces, k, settings);
         drop(faces);
@@ -1518,6 +1525,7 @@ mod tests {
             },
             false,
             organise_now,
+            false,
             keep,
         )
     }
@@ -1830,6 +1838,7 @@ mod tests {
             },
             false,
             false,
+            true,
             &mut saves,
         )
         .unwrap();
@@ -1846,6 +1855,7 @@ mod tests {
                 photos: 100,
                 until: None,
             },
+            false,
             false,
             false,
             &mut saves,
@@ -1868,6 +1878,7 @@ mod tests {
                 photos: 100,
                 until: None,
             },
+            false,
             false,
             false,
             &mut saves,

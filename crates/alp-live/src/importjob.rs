@@ -23,8 +23,14 @@ use crate::{archive, immich, index, media, secret_move};
 
 /// Where the metadata program sees the disk.
 const SEEN: &str = "/run/alp-source";
-/// The longest it may take for one batch of files.
-const META_SECS: u32 = 300;
+/// The longest it may take for one batch of files: a card reader that is slow
+/// to wake, and a second for each file.
+fn meta_secs(files: usize) -> u32 {
+    60 + u32::try_from(files).unwrap_or(u32::MAX).min(240)
+}
+/// No answer at all for so long: the disk does not answer any more. Longer
+/// than it takes to close in on a single file that hangs the program.
+const SILENT_SECS: u64 = 2700;
 
 /// Where an import is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -820,7 +826,7 @@ const UNIT: [&str; 22] = [
 impl Exif {
     /// The program with `args` and `list` on its input; its output.
     /// The person's stop ends it.
-    fn run(&self, args: &[&str], list: String) -> std::io::Result<std::process::Output> {
+    fn run(&self, args: &[&str], list: String, secs: u32) -> std::io::Result<std::process::Output> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let unit = format!(
             "alp-photo-dates-{}-{}.service",
@@ -832,7 +838,7 @@ impl Exif {
         for p in UNIT {
             c.args(["-p", p]);
         }
-        c.args(["-p", &format!("RuntimeMaxSec={META_SECS}")]);
+        c.args(["-p", &format!("RuntimeMaxSec={secs}")]);
         c.args([
             "-p",
             &format!("BindReadOnlyPaths={}:{SEEN}", self.root.display()),
@@ -939,12 +945,12 @@ impl import::Meta for Exif {
             }
             // A file it cannot read makes it end with an error, with an
             // answer for the others all the same: only no answer is a break.
-            let o = self.run(&ASK, list).ok()?;
+            let o = self.run(&ASK, list, meta_secs(files.len())).ok()?;
             let all = answers(&o.stdout)?;
             since.set(Instant::now());
             Some(all)
         };
-        let works = || match self.run(&["-ver"], String::new()) {
+        let works = || match self.run(&["-ver"], String::new(), meta_secs(0)) {
             Ok(o) if o.status.success() && !o.stdout.is_empty() => true,
             r => {
                 // Only the status: no file names reach the log.
@@ -955,8 +961,7 @@ impl import::Meta for Exif {
         };
         let silent = Cell::new(false);
         let over = || {
-            let long = Duration::from_secs(3 * u64::from(META_SECS));
-            if since.get().elapsed() > long {
+            if since.get().elapsed() > Duration::from_secs(SILENT_SECS) {
                 silent.set(true);
             }
             CANCEL.load(Ordering::Relaxed) || silent.get()
@@ -1107,6 +1112,31 @@ mod tests {
         let never = |_: &[PathBuf]| panic!("asked after the end");
         let none = read_in_parts(&files, &never, &|| true, &|| true).unwrap();
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_file_that_hangs_the_program_does_not_end_the_import() {
+        let files: Vec<PathBuf> = (0..1000).map(|n| format!("{n}.jpg").into()).collect();
+        for bad in [0, 1, 240, 999] {
+            // Seconds since the last answer; a hang costs the whole limit.
+            let silent = Cell::new(0u64);
+            let name = format!("{bad}.jpg");
+            let ask = |f: &[PathBuf]| {
+                if f.contains(&PathBuf::from(&name)) {
+                    silent.set(silent.get() + u64::from(meta_secs(f.len())));
+                    return None;
+                }
+                silent.set(0);
+                Some(
+                    f.iter()
+                        .map(|f| (f.to_string_lossy().into_owned(), Facts::default()))
+                        .collect::<HashMap<_, _>>(),
+                )
+            };
+            let over = || silent.get() > SILENT_SECS;
+            let all = read_in_parts(&files, &ask, &|| true, &over).unwrap();
+            assert_eq!(all.len(), files.len() - 1, "{bad}");
+        }
     }
 
     #[test]

@@ -2488,7 +2488,8 @@ impl Help {
             let clock = Rc::new(RefCell::new(None::<glib::SourceId>));
             let c = clock.clone();
             pop.connect_closed(move |_| {
-                if let Some(id) = c.borrow_mut().take() {
+                let open = c.borrow_mut().take();
+                if let Some(id) = open {
                     id.remove();
                 }
             });
@@ -2503,7 +2504,8 @@ impl Help {
                     c.borrow_mut().take();
                     p.popdown();
                 });
-                if let Some(old) = clock.borrow_mut().replace(id) {
+                let old = clock.borrow_mut().replace(id);
+                if let Some(old) = old {
                     old.remove();
                 }
             });

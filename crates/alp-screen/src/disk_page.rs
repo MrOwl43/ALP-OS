@@ -370,13 +370,14 @@ impl DiskPage {
         self.show_cards(cards(disks, page), page);
     }
 
-    /// Whether a card still offers `action` for `disk`.
-    fn offers(&self, disk: &str, action: &Value) -> bool {
+    /// Whether the card `was` still stands for the very same disk, and still
+    /// offers `action`.
+    fn offers(&self, was: &Card, action: &Value) -> bool {
         self.drawn.borrow().as_ref().is_some_and(|(c, _, _)| {
-            [&c.old_archives, &c.disks]
-                .into_iter()
-                .flatten()
-                .any(|c| c.disk == disk && c.buttons.iter().any(|b| b.action == *action))
+            [&c.old_archives, &c.disks].into_iter().flatten().any(|c| {
+                (&c.disk, &c.which, &c.title) == (&was.disk, &was.which, &was.title)
+                    && c.buttons.iter().any(|b| b.action == *action)
+            })
         })
     }
 
@@ -729,13 +730,13 @@ impl DiskPage {
         btn.set_tooltip_text(Some(b.help));
         let me = self.clone();
         let disk = c.disk.clone();
-        let title = c.title.clone();
+        let card = c.clone();
         let action = b.action.clone();
         let deletes = b.deletes();
         let drive = drive_name(c);
         btn.connect_clicked(move |_| {
             if deletes {
-                me.confirm_delete(&disk, &title, drive, &action);
+                me.confirm_delete(&card, drive, &action);
             } else {
                 (me.on_pick)(&disk, &action);
             }
@@ -834,14 +835,8 @@ impl DiskPage {
     /// Runs the delete wizard over the cards; reports the pick only once
     /// it is confirmed. A list alpd sent without LAST CHANCE! is refused
     /// by the wizard, and nothing is reported.
-    fn confirm_delete(
-        self: &Rc<Self>,
-        disk: &str,
-        title: &str,
-        icon: &'static str,
-        action: &Value,
-    ) {
-        let Some(mut w) = alp_screen::delete_wizard::Wizard::from_offer(action, title) else {
+    fn confirm_delete(self: &Rc<Self>, card: &Card, icon: &'static str, action: &Value) {
+        let Some(mut w) = alp_screen::delete_wizard::Wizard::from_offer(action, &card.title) else {
             return;
         };
         w.icon = icon;
@@ -849,7 +844,7 @@ impl DiskPage {
         w.whole_disk = self.page.get() != Page::FullSystem;
         let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
         let me = self.clone();
-        let disk = disk.to_string();
+        let card = card.clone();
         let action = action.clone();
         let shade2 = shade.clone();
         let host = self
@@ -870,8 +865,8 @@ impl DiskPage {
                 w.set_focus(before.as_ref().filter(|b| b.is_mapped()));
             }
             // Not for a disk that went, or changed, behind the wizard.
-            if ok && me.offers(&disk, &action) {
-                (me.on_pick)(&disk, &action);
+            if ok && me.offers(&card, &action) {
+                (me.on_pick)(&card.disk, &action);
             }
         });
         page.root.set_hexpand(true);

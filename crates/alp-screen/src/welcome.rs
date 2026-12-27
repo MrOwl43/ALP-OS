@@ -1322,9 +1322,10 @@ impl StartUi {
     /// The time-zone page (nothing changes before Confirm).
     pub fn open_zone(&self, from_settings: bool) {
         self.from_settings.set(from_settings);
+        let clock = start::clock(&self.last.borrow());
         if self.zone_rows.borrow().is_empty() {
             self.fill_zones();
-        } else if let Some(c) = start::clock(&self.last.borrow()) {
+        } else if let Some(c) = clock {
             // Summer time, or a clock that was wrong: as it is now.
             for (z, _, hint) in self.zone_rows.borrow().iter() {
                 let zone = (z != "UTC").then_some(z.as_str());

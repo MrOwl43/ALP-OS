@@ -804,7 +804,7 @@ pub fn create(without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), HwErr
         ));
     }
     if seed.reopen {
-        return match seed_members(&text, &seed) {
+        return match seed_members(&text, &seed, true) {
             // An unencrypted archive opens without words: mounted as it is.
             SeedMembers::Plain => reopen_plain(&seed, without_lost, say).map_err(fail),
             // These disks hold an archive: they are opened with the
@@ -905,7 +905,9 @@ pub const CODE_REOPEN: &str = "ALP-STO-126";
 /// members hold our Btrfs directly) is opened by [`create`] like a new pool.
 /// While a member is not there yet the answer is no: the pool state stays
 /// `waiting` and [`create`] asks to try again.
-pub fn seed_reopen() -> bool {
+/// `wait`: for a slow disk that somebody else is asking (not at a state
+/// poll).
+pub fn seed_reopen(wait: bool) -> bool {
     if !seed_waiting() {
         return false;
     }
@@ -915,7 +917,7 @@ pub fn seed_reopen() -> bool {
     let Some(seed) = FirstbootSeed::from_toml(&text).ok().filter(|s| s.reopen) else {
         return false;
     };
-    seed_members(&text, &seed) == SeedMembers::Encrypted
+    seed_members(&text, &seed, wait) == SeedMembers::Encrypted
 }
 
 /// The seed opens an unencrypted archive again (every member found and
@@ -926,7 +928,7 @@ pub fn seed_plain_reopen() -> bool {
             FirstbootSeed::from_toml(&text)
                 .ok()
                 .filter(|s| s.reopen)
-                .is_some_and(|seed| seed_members(&text, &seed) == SeedMembers::Plain)
+                .is_some_and(|seed| seed_members(&text, &seed, true) == SeedMembers::Plain)
         })
 }
 
@@ -990,7 +992,8 @@ fn member_tags(dev: &str) -> Option<(String, String)> {
 
 /// What the seed's members hold. Asked on every state poll: the answer is
 /// kept per seed text and disks as plugged in, once every member answered.
-fn seed_members(text: &str, seed: &FirstbootSeed) -> SeedMembers {
+/// `wait`: also while somebody else is asking a slow disk.
+fn seed_members(text: &str, seed: &FirstbootSeed, wait: bool) -> SeedMembers {
     type Seen = Option<(String, Vec<String>, SeedMembers)>;
     static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
     // One asks the disks; the others do not wait for a slow one.
@@ -1019,6 +1022,9 @@ fn seed_members(text: &str, seed: &FirstbootSeed) -> SeedMembers {
     }
     let _one = match ASKING.try_lock() {
         Ok(g) => g,
+        Err(std::sync::TryLockError::WouldBlock) if wait => {
+            ASKING.lock().unwrap_or_else(|e| e.into_inner())
+        }
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return SeedMembers::Waiting,
     };

@@ -317,8 +317,9 @@ Rate:             55555555/s\nError summary:    csum=5\n  Corrected:      3\n\
 [/dev/mapper/alp-pool-1].corruption_errs  4\n[/dev/mapper/alp-pool-1].generation_errs  1\n";
         assert_eq!(missed_writes(text), Some(16));
         assert_eq!(missed_writes(""), None);
-        let odd = text.replacen("16", "?", 1);
-        assert!(odd == text || missed_writes(&odd).is_none());
+        let odd = text.replacen("    12", "    ?", 1);
+        assert_ne!(odd, text);
+        assert_eq!(missed_writes(&odd), None);
     }
 
     #[test]

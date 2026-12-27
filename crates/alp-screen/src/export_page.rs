@@ -304,7 +304,8 @@ impl ExportUi {
                 .map(|e| e.position())
         };
         self.draw_now();
-        if let (Some(at), Some(e)) = (at, self.typing.borrow().clone()) {
+        let typing = self.typing.borrow().clone();
+        if let (Some(at), Some(e)) = (at, typing) {
             e.grab_focus_without_selecting();
             e.set_position(at);
         }

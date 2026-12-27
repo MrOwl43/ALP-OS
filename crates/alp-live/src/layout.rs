@@ -435,12 +435,38 @@ fn pair_key(path: &Path) -> (PathBuf, Vec<u8>) {
 pub(crate) fn lead(name: &str) -> &str {
     let mut n = name;
     while let Some(at) = n.rfind('.').filter(|at| *at > 0) {
-        if n.len() < name.len() && Kind::of(n) == Kind::Other {
+        if n.len() < name.len() && Kind::of(n) == Kind::Other && !of_a_camera(&n[at + 1..]) {
             break;
         }
         n = &n[..at];
     }
     n
+}
+
+/// What phones put between the name and the extension: "PXL_1.RAW-01.COVER.jpg"
+/// and "PXL_1.RAW-02.ORIGINAL.dng" are one photo, like "PXL_1.MP.jpg" and
+/// "PXL_1.MP".
+fn of_a_camera(part: &str) -> bool {
+    let word = match part.rsplit_once('-') {
+        Some((w, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => w,
+        _ => part,
+    };
+    [
+        "RAW",
+        "COVER",
+        "ORIGINAL",
+        "MP",
+        "MOTION",
+        "PORTRAIT",
+        "NIGHT",
+        "MAIN",
+        "TS",
+        "LS",
+        "LONG_EXPOSURE",
+        "PANO",
+        "VB",
+    ]
+    .contains(&word)
 }
 
 /// Company words cameras put after the brand (`NIKON CORPORATION`).
@@ -611,6 +637,11 @@ mod tests {
             ("IMG_1.HEIC", "IMG_1"),
             ("2024.05.01 party.jpg", "2024.05.01 party"),
             ("trip.day1.CR2.xmp", "trip.day1"),
+            ("PXL_1.RAW-01.COVER.jpg", "PXL_1"),
+            ("PXL_1.RAW-02.ORIGINAL.dng", "PXL_1"),
+            ("PXL_1.MP.jpg", "PXL_1"),
+            ("PXL_1.MP", "PXL_1"),
+            ("sea.cover.jpg", "sea.cover"),
             (".hidden.jpg", ".hidden"),
             (".jpg", ".jpg"),
             ("no dot", "no dot"),

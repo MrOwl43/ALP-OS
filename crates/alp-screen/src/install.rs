@@ -2606,7 +2606,7 @@ impl InstallUi {
             let same = |name: &String| {
                 let of = |l: &[Disk]| l.iter().find(|d| d.name == *name).cloned();
                 matches!((of(&old), of(disks)), (Some(a), Some(b))
-                    if a.model == b.model && a.size_bytes == b.size_bytes && a.contents == b.contents)
+                    if a.plugged == b.plugged && a.model == b.model && a.size_bytes == b.size_bytes && a.contents == b.contents)
             };
             self.agreed.borrow_mut().retain(same);
         }

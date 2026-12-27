@@ -160,14 +160,15 @@ impl PhonesUi {
         self.add.set_subtitle(&glib::markup_escape_text(&sub));
         let p = Phones::from_state(w);
         let zone = dialogs::zone_of(w);
-        let (all, rows) = match self.last.borrow().as_ref() {
+        let last = self.last.borrow().clone();
+        let (all, rows) = match last {
             Some((l, z)) => (
-                *l == p && *z == zone,
+                l == p && z == zone,
                 // All that the rows below are made from.
                 l.devices == p.devices
                     && l.paired == p.paired
                     && l.remote.is_some() == p.remote.is_some()
-                    && *z == zone,
+                    && z == zone,
             ),
             None => (false, false),
         };

@@ -106,6 +106,8 @@ impl Button {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub disk: String,
+    /// The very disk behind that name: its number of this plug-in and size.
+    pub which: (String, u64),
     pub title: String,
     /// `SSD`, `HDD`, `USB`, `Card` or empty.
     pub kind: String,
@@ -250,6 +252,7 @@ fn plain_cards(disks: &[Disk], page: Page) -> Cards {
         }
         let card = Card {
             disk: d.name.clone(),
+            which: (d.plugged.clone(), d.size_bytes),
             title: if d.model.is_empty() {
                 d.name.clone()
             } else {

@@ -2,6 +2,10 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+**Second outside review (2026-12-27, for the build after 0.3.6, not merged):** all 1,099 findings are fixed, answered with a reason, or wait
+for the demo (texts and looks). ADR 0095. Only unit tests, the screen tests and stand-ins ran; T-REMOTE and `cargo deny` did not. Real
+computers have to show: two archive disks with one pulled out, a power cut, a full stick, a card pulled out during an import.
+
 **Next test build (after 0.3.5; nothing built yet, 2026-12-25):** the owner's findings on 0.3.5. ADR 0081 (the archive opens
 sooner), 0082 (no check by itself), 0083 (no message moves the tiles), 0084 (a search has an end), 0085 (a full file manager,
 T-FILEMAN-01), 0086 (keys in Files, system log), and additions to 0057 and 0076. The code review is done and its findings

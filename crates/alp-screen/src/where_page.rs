@@ -195,6 +195,9 @@ pub struct WhereUi {
     /// The answer picked before the password is being applied
     /// ([`Self::create_picked`], [`Self::skip_picked`]).
     applying: Cell<bool>,
+    /// The place that was picked went (its disk was unplugged): nothing is
+    /// picked until the person does it, or opens the page anew.
+    went: Cell<bool>,
     /// Told whether that worked (wired in main.rs to setup.rs, which
     /// shows "please wait" until then).
     pub on_applied: RefCell<Option<AppliedHook>>,
@@ -401,6 +404,7 @@ impl WhereUi {
             portable: Cell::new(false),
             on_pick: RefCell::new(None),
             applying: Cell::new(false),
+            went: Cell::new(false),
             on_applied: RefCell::new(None),
             on_done: RefCell::new(None),
         });
@@ -697,6 +701,7 @@ impl WhereUi {
         self.later.set_visible(!self.standalone.get());
         self.later.set_sensitive(!self.busy.get());
         // Nothing of the last visit can be chosen: its disks may be gone.
+        self.went.set(false);
         self.rows.borrow_mut().clear();
         self.create.set_sensitive(false);
         self.confirm.set("");
@@ -1176,6 +1181,7 @@ impl WhereUi {
                 let u = self.clone();
                 c.connect_toggled(move |c| {
                     if c.is_active() {
+                        u.went.set(false);
                         u.explain();
                     }
                 });
@@ -1208,7 +1214,15 @@ impl WhereUi {
         };
         // The disk that was picked is gone: another one is the person's to
         // pick, never by itself under a button that goes on.
-        if let Some((_, c)) = if had { keep } else { first() } {
+        if had && keep.is_none() {
+            self.went.set(true);
+        }
+        let pick = if had || self.went.get() {
+            keep
+        } else {
+            first()
+        };
+        if let Some((_, c)) = pick {
             c.set_active(true);
         }
         self.list.set_visible(!none);

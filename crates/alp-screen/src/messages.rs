@@ -447,8 +447,9 @@ impl MessagesUi {
             let b = style::button("document-save-symbolic", &ctx.t("errs.save"), &[]);
             b.set_halign(gtk4::Align::Start);
             b.set_sensitive(!self.saving.get());
-            if let Some(said) = self.report.borrow().as_deref() {
-                res.set_label(said);
+            let said = self.report.borrow().clone();
+            if let Some(said) = said {
+                res.set_label(&said);
                 res.set_visible(true);
             }
             let me = Rc::downgrade(self);
@@ -468,7 +469,8 @@ impl MessagesUi {
                             }
                         };
                         // The details may be drawn anew by now.
-                        if let Some((res, b)) = me.saved.borrow().as_ref() {
+                        let drawn = me.saved.borrow().clone();
+                        if let Some((res, b)) = drawn {
                             res.set_label(&said);
                             res.set_visible(true);
                             b.set_sensitive(true);

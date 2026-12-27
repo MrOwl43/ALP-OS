@@ -312,7 +312,17 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if cmd == "disks" {
-        println!("{}", alp_installer::view::disks(&disks, &ctx));
+        let mut v = alp_installer::view::disks(&disks, &ctx);
+        for d in v["disks"].as_array_mut().into_iter().flatten() {
+            // New for every plug-in: tells a disk swapped under the same
+            // name apart, also one of the same model.
+            let at = format!("/sys/block/{}/diskseq", d["name"].as_str().unwrap_or(""));
+            d["plugged"] = std::fs::read_to_string(at)
+                .unwrap_or_default()
+                .trim()
+                .into();
+        }
+        println!("{v}");
         return ExitCode::SUCCESS;
     }
     let mut system = None;

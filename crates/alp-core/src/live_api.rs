@@ -5575,7 +5575,7 @@ impl Live {
             "archive": self.archive_state(),
             // Installed system (ADR 0028): "waiting" until the first start
             // made the pool from the installer's choices, then "made".
-            "pool": if pool::record().is_some() { "made" } else if pool::seed_choose() { "choose" } else if pool::seed_reopen() { "reopen" } else if pool::seed_waiting() { "waiting" } else { "none" },
+            "pool": if pool::record().is_some() { "made" } else if pool::seed_choose() { "choose" } else if pool::seed_reopen(false) { "reopen" } else if pool::seed_waiting() { "waiting" } else { "none" },
             "immich": with_room(immich_state, *lock(&self.room)),
             "phone": phone,
             "chain": match self.chain.get() {
@@ -6078,7 +6078,7 @@ impl Live {
                 "Choose the disks for your photos first.",
             ));
         }
-        if pool::seed_reopen() {
+        if pool::seed_reopen(true) {
             return Err(Fail::new(
                 "archive.reopen_needed",
                 "These disks hold an archive: type its recovery words to open it (12 words, or 15 on papers from versions before 0.3).",
@@ -6160,7 +6160,7 @@ impl Live {
                     .ok_or_else(|| Fail::new("request.json", "\"password\" must be text."))?
                     .to_string(),
             );
-            if !pool::seed_reopen() {
+            if !pool::seed_reopen(true) {
                 return Err(Fail::new(
                     "archive.no_pool_plan",
                     "There is no old archive from the installation to open.",
@@ -6195,7 +6195,7 @@ impl Live {
             Some(Value::String(p)) => Some(zeroize::Zeroizing::new(p.clone())),
             Some(_) => return Err(Fail::new("request.json", "\"password\" must be text.")),
         };
-        if !pool::seed_reopen() {
+        if !pool::seed_reopen(true) {
             return Err(Fail::new(
                 "archive.no_pool_plan",
                 "There is no old archive from the installation to open.",

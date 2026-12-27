@@ -155,8 +155,7 @@ fn show_inner(top: &str) -> Result<(), String> {
         }
         fs::create_dir_all(HOME).map_err(|e| e.to_string())?;
         run("mount", &["-t", "ext4", "-o", MOUNT_OPTS, &img, HOME])?;
-        let owned = std::os::unix::fs::chown(HOME, Some(UID), Some(UID))
-            .and_then(|()| fs::set_permissions(HOME, fs::Permissions::from_mode(0o700)));
+        let owned = theirs().and_then(|()| crate::index::mode_is(Path::new(HOME), 0o700));
         if let Err(e) = owned {
             // Mounted means ready, also for the next try.
             let _ = run("umount", &[HOME]);
@@ -164,6 +163,17 @@ fn show_inner(top: &str) -> Result<(), String> {
         }
     }
     run("systemctl", &["start", "--no-block", MANAGER])
+}
+
+/// The home belongs to the Terminal user. Only changed when it does not: a
+/// full disk refuses even a change to the same owner.
+fn theirs() -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::metadata(HOME)?;
+    if (m.uid(), m.gid()) == (UID, UID) {
+        return Ok(());
+    }
+    std::os::unix::fs::chown(HOME, Some(UID), Some(UID))
 }
 
 /// A test build's home folder (`@apps/alp-user`, before the size limit) is

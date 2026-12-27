@@ -595,7 +595,8 @@ fn sync(a: &Args) -> Result<(), String> {
         &Settings::default(),
         limits,
         full,
-        answered || !settled,
+        answered,
+        !settled,
         &mut progress,
     );
     if let Ok(r) = &result

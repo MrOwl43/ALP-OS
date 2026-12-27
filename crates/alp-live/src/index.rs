@@ -1113,6 +1113,16 @@ fn limit_unwritten(sys: &Path, dev: &str) -> Result<(), String> {
     set("max_bytes", MAX_UNWRITTEN.to_string())
 }
 
+/// Gives `at` this mode, only when it has another: a full or read-only disk
+/// refuses even a change to the same one.
+pub(crate) fn mode_is(at: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if fs::metadata(at)?.permissions().mode() & 0o7777 == mode {
+        return Ok(());
+    }
+    fs::set_permissions(at, fs::Permissions::from_mode(mode))
+}
+
 /// Mount the index filesystem on `dev` (the opened LUKS volume, or the plain
 /// partition of an unprotected stick) and make its folders.
 fn mount_dev(dev: &str) -> Result<(), String> {
@@ -1134,12 +1144,7 @@ fn mount_dev(dev: &str) -> Result<(), String> {
     let ready = ["keys", "immich", "alp"]
         .iter()
         .try_for_each(|d| fs::create_dir_all(path(d)))
-        .and_then(|()| {
-            fs::set_permissions(
-                path("keys"),
-                std::os::unix::fs::PermissionsExt::from_mode(0o700),
-            )
-        });
+        .and_then(|()| mode_is(Path::new(&path("keys")), 0o700));
     ready.map_err(|e| {
         // Mounted means ready for everybody else: so not left half ready.
         match run("umount", &[MNT]) {

@@ -222,6 +222,8 @@ pub mod install {
         /// Exact size (0: not given): with the model, tells a disk swapped
         /// under the same kernel name apart ([`plan_starts_unasked`]).
         pub size_bytes: u64,
+        /// The kernel's number of this plug-in (empty: not given).
+        pub plugged: String,
         pub usb: bool,
         /// False: greyed out, with [`Disk::reason`].
         pub usable: bool,
@@ -360,6 +362,7 @@ pub mod install {
                             model: s(&d["model"]),
                             size: s(&d["size"]),
                             size_bytes: d["size_bytes"].as_u64().unwrap_or(0),
+                            plugged: s(&d["plugged"]),
                             usb: d["transport"] == "usb",
                             usable,
                             can_be_system: usable && (has("system") || has("system_and_data")),
