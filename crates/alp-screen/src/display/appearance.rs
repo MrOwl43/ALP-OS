@@ -161,7 +161,12 @@ pub fn size_row(ctx: &Ctx, screen: &Rc<ScreenRows>) -> adw::ActionRow {
         buttons.push(b);
     }
     let show = move |now: f64, sizes: [f64; 3]| {
+        let mut before = 0.0;
         for (b, size) in buttons.iter().zip(sizes) {
+            // A small screen has no room for a larger one: no second button
+            // for the same size.
+            b.set_visible(size > before + 0.001);
+            before = size;
             if (size - now).abs() < 0.001 {
                 b.add_css_class("suggested-action");
             } else {

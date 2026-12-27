@@ -24,7 +24,7 @@ one's own.
    step of 25%.
 5. The list runs from 25% to 300% and ends with "Custom…", which takes any whole percent. The
    automatic one is marked "(recommended)"; choosing it means automatic again.
-6. A scale that leaves fewer than 680 pixels for a page is not offered: the buttons would stand
+6. A scale that leaves a page fewer than 680 x 384 pixels is not offered: the buttons would stand
    outside the screen. 1280 pixels allow 188%, 1366 pixels 200%, and a 4K screen 300%.
 7. Automatic never goes above 200%.
 

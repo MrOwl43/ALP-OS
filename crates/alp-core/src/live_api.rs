@@ -748,6 +748,9 @@ pub struct Live {
     clock_set: fn(Option<&str>) -> Result<(), String>,
     /// An unconfirmed screen mode change (T56).
     display_pending: Mutex<Option<DisplayPending>>,
+    /// The resolution alpd set last, and on which screen (its EDID identity),
+    /// until the console starts again.
+    mode_now: Mutex<Option<(prefs::Mode, Option<String>)>>,
     /// Runs `wlr-randr` (`display::randr`; replaced in unit tests).
     randr: fn(&[String]) -> Result<String, String>,
     /// How long a new screen mode waits for "keep" (15 s).
@@ -1510,6 +1513,7 @@ impl Live {
             prefs_file: prefs::PATH.into(),
             clock_set: clock::set_by_person,
             display_pending: Mutex::new(None),
+            mode_now: Mutex::new(None),
             randr: display::randr,
             revert_after: Duration::from_secs(15),
             net: network::Net::new(),
@@ -5134,8 +5138,8 @@ impl Live {
         } else if let Err(e) = next.save_to(&self.prefs_file) {
             eprintln!("alpd: prefs not saved: {e}");
         }
-        let prefs = next.json();
         *lock(&self.prefs) = next;
+        let prefs = self.prefs_here(&self.front()).json();
         Ok(Response::json(
             200,
             &json!({"clock": clock_json(), "prefs": prefs}),
@@ -5144,10 +5148,9 @@ impl Live {
 
     /// The screen in front, at the resolution that was chosen for it.
     fn front(&self) -> display::Front {
-        let waiting = lock(&self.display_pending).as_ref().map(|d| d.new);
-        let kept = lock(&self.prefs).mode.clone();
-        let kept = kept.as_ref().map(|(m, s)| (*m, Some(s.as_str())));
-        display::Front::now(waiting.map(|m| (m, None)).or(kept))
+        let set = lock(&self.mode_now).clone();
+        let kept = || lock(&self.prefs).mode.clone().map(|(m, s)| (m, Some(s)));
+        display::Front::now(set.or_else(kept))
     }
 
     /// The settings with the scale of the screen in front.
@@ -5210,12 +5213,13 @@ impl Live {
     }
 
     fn display_set(&self, output: &str, m: prefs::Mode) -> Result<(), Fail> {
-        (self.randr)(&display::set_args(output, m))
-            .map(|_| ())
-            .map_err(|e| {
-                eprintln!("alpd: screen mode not set: {e}");
-                Fail::new("display.failed", "The screen did not take this setting.")
-            })
+        (self.randr)(&display::set_args(output, m)).map_err(|e| {
+            eprintln!("alpd: screen mode not set: {e}");
+            Fail::new("display.failed", "The screen did not take this setting.")
+        })?;
+        let screen = display::screen().and_then(|s| s.edid).map(|e| e.identity);
+        *lock(&self.mode_now) = Some((m, screen));
+        Ok(())
     }
 
     /// `GET display/modes`.
@@ -5385,6 +5389,8 @@ impl Live {
                     continue;
                 }
                 seen = Some(stamp);
+                // A console that just started has the screen's own resolution.
+                *lock(&me.mode_now) = None;
                 let kept = lock(&me.prefs).mode.clone();
                 let Some((mode, screen)) = kept else { continue };
                 let same = display::screen()
@@ -13331,6 +13337,7 @@ mod tests {
             .collect();
         assert_eq!(calls, ["1280x720@60.000Hz", "1920x1080@60.000Hz"]);
         assert!(lock(&l.display_pending).is_none());
+        assert!(l.front().key().ends_with("@1920"));
         // Revert at once: back now, and the timer does nothing more.
         assert_eq!(call(&l, "POST", "display/mode", r#"{"id": 1}"#).0, 200);
         assert_eq!(call(&l, "POST", "display/mode/revert", "{}").0, 200);
@@ -13349,6 +13356,9 @@ mod tests {
         // Kept: no going back.
         assert_eq!(call(&l, "POST", "display/mode", r#"{"id": 1}"#).0, 200);
         assert_eq!(call(&l, "POST", "display/mode/keep", "{}").0, 200);
+        // The scale is now that of the new resolution, also for a screen that
+        // does not say who it is.
+        assert!(l.front().key().ends_with("@1280"));
         std::thread::sleep(Duration::from_millis(700));
         let sets = lock(&RANDR_CALLS)
             .iter()

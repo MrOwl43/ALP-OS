@@ -1363,7 +1363,7 @@ fn load_css() {
 /// not change.
 pub fn set_scale(s: f64) -> bool {
     // Never so large that a page is wider than this screen (QA U05).
-    let most = alp_screen::set::most_scale(screen_size().0);
+    let most = alp_screen::set::most_scale(screen_size());
     let s = s.clamp(alp_screen::set::SCALE_STEPS[0], most);
     if (scale() - s).abs() < 0.001 {
         return false;

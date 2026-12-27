@@ -357,22 +357,25 @@ pub const SCALE_STEPS: [f64; 12] = [
 /// The narrowest screen the pages are made for, in pixels at 100%: the text
 /// can be made larger until the screen has only this much room.
 pub const LEAST_WIDTH: f64 = 680.0;
+/// The same for its height: 1366 x 768 at 200%.
+pub const LEAST_HEIGHT: f64 = 384.0;
 
-/// The largest scale at which a screen `width` pixels wide still holds every
+/// The largest scale at which a screen of `size` pixels still holds every
 /// page, in whole percent; 100% always is.
-pub fn most_scale(width: i32) -> f64 {
+pub fn most_scale((width, height): (i32, i32)) -> f64 {
     let last = SCALE_STEPS[SCALE_STEPS.len() - 1];
-    ((f64::from(width) / LEAST_WIDTH * 100.0).floor() / 100.0).clamp(1.0, last)
+    let room = (f64::from(width) / LEAST_WIDTH).min(f64::from(height) / LEAST_HEIGHT);
+    ((room * 100.0).floor() / 100.0).clamp(1.0, last)
 }
 
 fn same(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.001
 }
 
-/// The list for a screen `width` pixels wide: the steps that fit, and the
+/// The list for a screen of `size` pixels: the steps that fit, and the
 /// scale `now` in its place when it is none of them.
-pub fn scale_list(width: i32, now: f64) -> Vec<f64> {
-    let most = most_scale(width);
+pub fn scale_list(size: (i32, i32), now: f64) -> Vec<f64> {
+    let most = most_scale(size);
     let mut v: Vec<f64> = SCALE_STEPS.iter().copied().filter(|s| *s <= most).collect();
     if !v.iter().any(|s| same(*s, now)) {
         v.push(now);
@@ -1663,9 +1666,12 @@ pub fn idle_over(idle_seconds: u64, since_last_touch: u64, in_gallery: bool) -> 
 mod tests {
     #[test]
     fn larger_text_stays_on_the_screen() {
-        let most = |w| *scale_list(w, 1.0).last().unwrap();
-        assert_eq!((most(640), most(1024), most(1280)), (1.0, 1.5, 1.75));
-        assert_eq!((most(1366), most(1920), most(3840)), (2.0, 2.75, 3.0));
+        let most = |w, h| *scale_list((w, h), 1.0).last().unwrap();
+        assert_eq!((most(640, 480), most(1024, 600)), (1.0, 1.5));
+        assert_eq!((most(1280, 800), most(1366, 768)), (1.75, 2.0));
+        assert_eq!((most(1920, 1080), most(3840, 2160)), (2.75, 3.0));
+        // Very wide: the height has the last word.
+        assert_eq!(most_scale((2560, 1080)), 2.81);
     }
 
     #[test]
@@ -2051,14 +2057,14 @@ mod tests {
 
     #[test]
     fn scale_steps_map_both_ways() {
-        let l = scale_list(3840, 1.0);
+        let l = scale_list((3840, 2160), 1.0);
         assert_eq!(l, SCALE_STEPS);
         assert_eq!((l[0], l[l.len() - 1]), (0.25, 3.0));
         for s in SCALE_STEPS {
             assert_eq!(l[scale_index(&l, s)], s);
         }
         // A size of one's own stands in its place.
-        let l = scale_list(1366, 1.1);
+        let l = scale_list((1366, 768), 1.1);
         assert_eq!((l[scale_index(&l, 1.1)], l.len()), (1.1, 9));
         assert_eq!(scale_to_save(1.5, 1.5), Value::Null);
         assert_eq!(scale_to_save(1.1, 1.5), json!(1.1));

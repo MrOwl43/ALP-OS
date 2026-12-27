@@ -465,7 +465,7 @@ impl ScreenRows {
 
     /// The largest size this screen has room for.
     fn most(&self) -> f64 {
-        set::most_scale(style::screen_size().0)
+        set::most_scale(style::screen_size())
     }
 
     /// What suits this screen.
@@ -601,7 +601,7 @@ impl ScreenRows {
     /// "25%" … "300%" and "Custom…", with the scale now chosen in it.
     fn show_scale(&self) {
         let (now, auto) = (self.scale_now(), self.auto());
-        let scales = set::scale_list(style::screen_size().0, now);
+        let scales = set::scale_list(style::screen_size(), now);
         let at = set::scale_index(&scales, now) as u32;
         // The same list stays: a person may have it open.
         if self.listed.replace(Some((scales.clone(), auto))) == Some((scales.clone(), auto)) {

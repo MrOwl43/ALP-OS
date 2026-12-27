@@ -157,17 +157,17 @@ pub struct Front {
 
 impl Front {
     /// `mode`: the resolution a person chose, and for which screen.
-    pub fn now(mode: Option<(Mode, Option<&str>)>) -> Self {
+    pub fn now(mode: Option<(Mode, Option<String>)>) -> Self {
         Self::of(screen(), mode)
     }
 
-    fn of(screen: Option<Screen>, mode: Option<(Mode, Option<&str>)>) -> Self {
+    fn of(screen: Option<Screen>, mode: Option<(Mode, Option<String>)>) -> Self {
         let id = screen
             .as_ref()
             .and_then(|s| s.edid.as_ref())
-            .map(|e| e.identity.as_str());
+            .map(|e| &e.identity);
         let chosen = mode
-            .filter(|(_, on)| on.is_none() || *on == id)
+            .filter(|(_, on)| on.as_ref() == id)
             .map(|(m, _)| m.width);
         let width_px = chosen.or_else(|| screen.as_ref().and_then(|s| s.width_px));
         Self { screen, width_px }
@@ -530,15 +530,17 @@ mod tests {
         assert_ne!(big.key(), small.key());
         // Another resolution on the same screen: another key and size.
         let id = "a".repeat(64);
-        let lower = Front::of(Some(screen("a", 344, 3840)), Some((mode, Some(&id))));
+        let lower = Front::of(Some(screen("a", 344, 3840)), Some((mode, Some(id.clone()))));
         assert_eq!(
             (auto(&lower), lower.key()),
             (1.25, format!("{}@1920", "a".repeat(16)))
         );
         // A resolution kept for another screen says nothing about this one.
-        let other = Front::of(Some(screen("b", 286, 1280)), Some((mode, Some(&id))));
+        let other = Front::of(Some(screen("b", 286, 1280)), Some((mode, Some(id))));
         assert_eq!(other, small);
         assert_eq!(Front::of(None, None).key(), "@0");
+        // A screen that does not say who it is.
+        assert_eq!(Front::of(None, Some((mode, None))).key(), "@1920");
     }
 
     #[test]
