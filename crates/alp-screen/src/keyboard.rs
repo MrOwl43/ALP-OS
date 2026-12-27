@@ -36,10 +36,14 @@ fn list(v: &Value) -> Vec<Layout> {
         .into_iter()
         .flatten()
         .filter_map(|l| {
+            // Without its words the layout still counts: its place in the
+            // list says which one is on, and the list is sent back whole.
+            let id = l["id"].as_str()?;
+            let words = |k: &str| l[k].as_str().unwrap_or(id).to_string();
             Some(Layout {
-                id: l["id"].as_str()?.to_string(),
-                name: l["name"].as_str()?.to_string(),
-                short: l["short"].as_str()?.to_string(),
+                id: id.to_string(),
+                name: words("name"),
+                short: words("short"),
             })
         })
         .collect()

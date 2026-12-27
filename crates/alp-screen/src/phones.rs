@@ -160,7 +160,23 @@ impl PhonesUi {
         self.add.set_subtitle(&glib::markup_escape_text(&sub));
         let p = Phones::from_state(w);
         let zone = dialogs::zone_of(w);
-        if self.last.borrow().as_ref() == Some(&(p.clone(), zone.clone())) {
+        let (all, rows) = match self.last.borrow().as_ref() {
+            Some((l, z)) => (
+                *l == p && *z == zone,
+                // All that the rows below are made from.
+                l.devices == p.devices
+                    && l.paired == p.paired
+                    && l.remote.is_some() == p.remote.is_some()
+                    && *z == zone,
+            ),
+            None => (false, false),
+        };
+        if rows {
+            if !all {
+                self.away.update(&p);
+                self.setup_remote.update(&p);
+                *self.last.borrow_mut() = Some((p, zone));
+            }
             return;
         }
         for r in self.rows.borrow_mut().drain(..) {
@@ -423,6 +439,10 @@ impl RemoteUi {
     pub fn update(&self, p: &Phones) {
         let t = &self.ctx;
         self.repair.set(p.paired.iter().any(|d| !d.remote));
+        if p.remote.is_none() && self.entering.get() {
+            // Not offered any more: a turning on that was begun ends.
+            self.left();
+        }
         self.quiet.set(true);
         self.root.set_visible(p.remote.is_some());
         if let Some(r) = &p.remote {

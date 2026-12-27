@@ -16,6 +16,10 @@ fn walk_flow(start: Step, choices: Choices) -> Vec<Step> {
     let mut current = start;
     while current != Step::Done {
         let next_step = next(current, &choices);
+        assert!(
+            !seq.contains(&next_step),
+            "in a circle: {seq:?}, {next_step:?}"
+        );
         seq.push(next_step);
         current = next_step;
     }

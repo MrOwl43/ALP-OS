@@ -108,7 +108,7 @@ pub fn parse(v: &Value) -> Option<Card> {
     }
     let error = v["error"]["key"]
         .as_str()
-        .filter(|_| matches!(phase, "offer" | "refit"))
+        .filter(|_| matches!(phase, "offer" | "refit" | "failed"))
         .map(|k| {
             (
                 k.to_string(),
@@ -385,14 +385,17 @@ mod tests {
 
     #[test]
     fn a_failed_install_says_why() {
-        let c = card(
-            "offer",
-            json!({"error": {"key": "card.space", "message": "Too little room."}}),
-        );
-        assert_eq!(
-            c.error,
-            Some(("card.space".into(), "Too little room.".into()))
-        );
+        for phase in ["offer", "refit", "failed"] {
+            let c = card(
+                phase,
+                json!({"error": {"key": "card.space", "message": "Too little room."}}),
+            );
+            assert_eq!(
+                c.error,
+                Some(("card.space".into(), "Too little room.".into())),
+                "{phase}"
+            );
+        }
     }
 
     #[test]

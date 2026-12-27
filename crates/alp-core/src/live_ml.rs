@@ -1317,7 +1317,13 @@ pub fn run_on(
                 ensure_parent(ENABLED_PATH)?;
                 sys.write(ENABLED_PATH, "on\n", 0o600)?;
             }
-            Step::WriteEnv(text) => sys.write(ENV_PATH, &text, 0o644)?,
+            Step::WriteEnv(text) => {
+                // A running one read the old settings when it started.
+                if sys.read(ENV_PATH).is_some_and(|old| old != text) {
+                    sys.stop_server();
+                }
+                sys.write(ENV_PATH, &text, 0o644)?;
+            }
             Step::StartServer => {
                 if !sys.photos_running() {
                     // Ready for the photo service's next start: it reads

@@ -33,7 +33,13 @@ pub struct DiskPage {
     on_pick: OnPick,
     /// Warnings shown right under a disk's card, by disk name.
     warnings: std::cell::RefCell<Vec<(String, String)>>,
+    /// What is drawn now: the same again keeps the page as it is (an open
+    /// list, the keyboard).
+    drawn: std::cell::RefCell<Option<Drawn>>,
 }
+
+/// The cards, the page they are for, and the warnings under them.
+type Drawn = (Cards, Page, Vec<(String, String)>);
 
 fn chip(c: Chip) -> gtk4::Box {
     let (class, icon) = match c {
@@ -350,6 +356,7 @@ impl DiskPage {
             texts,
             on_pick,
             warnings: Default::default(),
+            drawn: Default::default(),
         })
     }
 
@@ -361,6 +368,31 @@ impl DiskPage {
     /// Draws the cards of `page` for `disks`.
     pub fn show(self: &Rc<Self>, disks: &[Disk], page: Page) {
         self.show_cards(cards(disks, page), page);
+    }
+
+    /// Whether a card still offers `action` for `disk`.
+    fn offers(&self, disk: &str, action: &Value) -> bool {
+        self.drawn.borrow().as_ref().is_some_and(|(c, _, _)| {
+            [&c.old_archives, &c.disks]
+                .into_iter()
+                .flatten()
+                .any(|c| c.disk == disk && c.buttons.iter().any(|b| b.action == *action))
+        })
+    }
+
+    /// For a page made anew each time: its buttons keep it, so they go once
+    /// it is off the screen.
+    pub fn for_one_use(self: &Rc<Self>) {
+        let me = Rc::downgrade(self);
+        self.root.connect_unrealize(move |_| {
+            let Some(me) = me.upgrade() else { return };
+            gtk4::glib::idle_add_local_once(move || {
+                me.drawn.take();
+                while let Some(c) = me.list.first_child() {
+                    me.list.remove(&c);
+                }
+            });
+        });
     }
 
     /// Draw the delete wizard over `o` (the whole install page).
@@ -398,6 +430,11 @@ impl DiskPage {
     /// Draws `cards` (from [`alp_screen::disk_cards::cards`] or
     /// [`alp_screen::disk_cards::cards_for`]) for `page`.
     pub fn show_cards(self: &Rc<Self>, cards: Cards, page: Page) {
+        let now = (cards.clone(), page, self.warnings.borrow().clone());
+        if self.drawn.borrow().as_ref() == Some(&now) {
+            return;
+        }
+        *self.drawn.borrow_mut() = Some(now);
         self.page.set(page);
         while let Some(c) = self.list.first_child() {
             self.list.remove(&c);
@@ -832,7 +869,8 @@ impl DiskPage {
             if let Some(w) = &window {
                 w.set_focus(before.as_ref().filter(|b| b.is_mapped()));
             }
-            if ok {
+            // Not for a disk that went, or changed, behind the wizard.
+            if ok && me.offers(&disk, &action) {
                 (me.on_pick)(&disk, &action);
             }
         });

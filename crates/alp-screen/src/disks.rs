@@ -59,6 +59,9 @@ pub struct DisksUi {
     state: RefCell<Value>,
     /// Where Back goes (the Advanced list).
     back: Box<dyn Fn()>,
+    /// The disk whose details are shown, and the one checked last (ids).
+    at: RefCell<String>,
+    checked: RefCell<String>,
 }
 
 fn esc(s: &str) -> String {
@@ -74,6 +77,15 @@ fn kind_icon(d: &DiskItem) -> &'static str {
     }
 }
 
+/// What the disk check says now; nothing once it ended without a word.
+fn say_check(l: &gtk4::Label, j: &set::JobView) {
+    if !j.message.is_empty() {
+        l.set_label(&j.message);
+    } else if j.state != "running" {
+        l.set_visible(false);
+    }
+}
+
 impl DisksUi {
     pub fn new(ctx: &Ctx, back: impl Fn() + 'static) -> Rc<Self> {
         Rc::new(DisksUi {
@@ -82,6 +94,8 @@ impl DisksUi {
             run: RefCell::new(None),
             state: RefCell::new(Value::Null),
             back: Box::new(back),
+            at: RefCell::default(),
+            checked: RefCell::default(),
         })
     }
 
@@ -100,9 +114,8 @@ impl DisksUi {
         if let Some(v) = self.view.borrow().as_ref()
             && let Some(l) = v.check.borrow().as_ref()
             && let Some(j) = set::job(w, "disk.check")
-            && !j.message.is_empty()
         {
-            l.set_label(&j.message);
+            say_check(l, &j);
         }
         let run = self.run.borrow().clone();
         if let Some(r) = run {
@@ -307,6 +320,7 @@ impl DisksUi {
     }
 
     fn draw_pane(self: &Rc<Self>, view: &Rc<View>, d: &DiskItem) {
+        *self.at.borrow_mut() = d.id.clone();
         let ctx = &self.ctx;
         let t = &ctx.texts;
         let pane = &view.pane;
@@ -412,6 +426,14 @@ impl DisksUi {
         style::wrap(&acts, 6);
         let res = style::text("", &["dim-label"], false);
         res.set_visible(false);
+        // Back on the disk that is being checked, or was.
+        if *self.checked.borrow() == d.id
+            && let Some(j) = set::job(&self.state.borrow(), "disk.check")
+        {
+            res.set_visible(true);
+            say_check(&res, &j);
+            *view.check.borrow_mut() = Some(res.clone());
+        }
         // A disk in use keeps its buttons, grey; the line above says why.
         let erase = style::button(
             "alp:trash",
@@ -436,15 +458,41 @@ impl DisksUi {
         if self.has("disk_check") {
             let b = style::button("alp:check", &ctx.t("disks.check"), &[]);
             b.set_sensitive(d.kind == "external" && d.lock.is_none());
-            let (me, d2, r, v) = (self.clone(), d.clone(), res.clone(), view.clone());
-            b.connect_clicked(move |_| me.check(&v, &d2, &r));
+            // Weak: the view keeps the pane this button is on.
+            let (me, d2, r, v, a) = (
+                self.clone(),
+                d.clone(),
+                res.clone(),
+                Rc::downgrade(view),
+                acts.downgrade(),
+            );
+            b.connect_clicked(move |_| {
+                if let (Some(v), Some(a)) = (v.upgrade(), a.upgrade()) {
+                    me.check(&v, &d2, &r, a.upcast_ref());
+                }
+            });
             acts.append(&b);
         }
         if self.has("disk_eject") {
             let b = style::button("alp:exp", &ctx.t("disks.eject"), &[]);
             b.set_sensitive(d.can_eject());
-            let (me, d2, r) = (self.clone(), d.clone(), res.clone());
-            b.connect_clicked(move |_| me.eject(&d2, &r));
+            let (me, d2, r, v, a) = (
+                self.clone(),
+                d.clone(),
+                res.clone(),
+                Rc::downgrade(view),
+                acts.downgrade(),
+            );
+            b.connect_clicked(move |_| {
+                // The line is the ejecting's now.
+                if let Some(v) = v.upgrade() {
+                    *v.check.borrow_mut() = None;
+                }
+                me.checked.borrow_mut().clear();
+                if let Some(a) = a.upgrade() {
+                    me.eject(&d2, &r, a.upcast_ref());
+                }
+            });
             acts.append(&b);
         }
         pane.append(&acts);
@@ -510,19 +558,26 @@ impl DisksUi {
         see(&entry);
         entry.connect_changed(see);
         {
-            let d = dialog.clone();
+            // Weak: a dialog's own buttons must not keep it.
+            let d = dialog.downgrade();
             cancel.connect_clicked(move |_| {
-                d.close();
+                if let Some(d) = d.upgrade() {
+                    d.close();
+                }
             });
         }
-        let (me, d1, r, from1, dialog1) = (
+        let (me, d1, r, from1, dialog1, entry) = (
             self.clone(),
             d.clone(),
             res.clone(),
             from.clone(),
-            dialog.clone(),
+            dialog.downgrade(),
+            entry.downgrade(),
         );
         go.connect_clicked(move |_| {
+            let (Some(dialog1), Some(entry)) = (dialog1.upgrade(), entry.upgrade()) else {
+                return;
+            };
             let name = entry.text().trim().to_string();
             dialog1.close();
             let (me, d2, r, part) = (me.clone(), d1.clone(), r.clone(), part.clone());
@@ -555,7 +610,11 @@ impl DisksUi {
         dialog.present(Some(from));
     }
 
-    fn eject(self: &Rc<Self>, d: &DiskItem, res: &gtk4::Label) {
+    /// `acts`: the disk's buttons (or the one pressed), out of reach meanwhile, and for good once
+    /// the disk may be unplugged.
+    fn eject(self: &Rc<Self>, d: &DiskItem, res: &gtk4::Label, acts: &gtk4::Widget) {
+        let acts = acts.clone();
+        acts.set_sensitive(false);
         res.set_visible(true);
         res.set_label(&self.ctx.t("disks.ejecting"));
         let (me, r, name) = (self.clone(), res.clone(), d.title());
@@ -565,6 +624,7 @@ impl DisksUi {
             move |out| match out {
                 Ok(_) => r.set_label(&me.ctx.fill("disks.ejected", &[("name", &name)])),
                 Err(e) => {
+                    acts.set_sensitive(true);
                     r.set_visible(false);
                     me.ctx.fail(&e);
                 }
@@ -572,29 +632,39 @@ impl DisksUi {
         );
     }
 
-    fn check(self: &Rc<Self>, view: &Rc<View>, d: &DiskItem, res: &gtk4::Label) {
+    fn check(
+        self: &Rc<Self>,
+        view: &Rc<View>,
+        d: &DiskItem,
+        res: &gtk4::Label,
+        acts: &gtk4::Widget,
+    ) {
+        let acts = acts.clone();
+        acts.set_sensitive(false);
+        *self.checked.borrow_mut() = d.id.clone();
         res.set_visible(true);
         res.set_label(&self.ctx.t("disks.checking"));
         *view.check.borrow_mut() = Some(res.clone());
         let (me, r) = (self.clone(), res.clone());
-        self.ctx.post(
-            "live/disks/check",
-            json!({"disk_id": d.id}),
-            move |out| match out {
-                Ok(v) => {
-                    let j = &v["job"];
-                    if j["state"].as_str() == Some("done")
-                        && let Some(m) = j["message"].as_str().filter(|m| !m.is_empty())
-                    {
-                        r.set_label(m);
+        self.ctx
+            .post("live/disks/check", json!({"disk_id": d.id}), move |out| {
+                acts.set_sensitive(true);
+                match out {
+                    Ok(v) => {
+                        let j = &v["job"];
+                        if j["state"].as_str() == Some("done")
+                            && let Some(m) = j["message"].as_str().filter(|m| !m.is_empty())
+                        {
+                            r.set_label(m);
+                        }
+                    }
+                    Err(e) => {
+                        me.checked.borrow_mut().clear();
+                        r.set_visible(false);
+                        me.ctx.fail(&e);
                     }
                 }
-                Err(e) => {
-                    r.set_visible(false);
-                    me.ctx.fail(&e);
-                }
-            },
-        );
+            });
     }
 
     // ------------------------------------------------------------ format
@@ -603,8 +673,15 @@ impl DisksUi {
     pub fn format_start(self: &Rc<Self>, d: &DiskItem) {
         let (me, d2) = (self.clone(), d.clone());
         let body = json!({"disk_id": d.id, "partuuids": d.part_ids()});
-        self.ctx
-            .post("live/disks/format/estimate", body, move |r| match r {
+        let here = |c: &Ctx| c.stack.visible_child_name();
+        let from = here(&self.ctx);
+        self.ctx.post("live/disks/format/estimate", body, move |r| {
+            // The person went back, or on to another disk: not pulled
+            // into this one's page.
+            if here(&me.ctx) != from || *me.at.borrow() != d2.id {
+                return;
+            }
+            match r {
                 Ok(v) => me.format_form(&d2, set::estimate(&v)),
                 Err(e) => {
                     me.ctx.fail(&e);
@@ -618,7 +695,8 @@ impl DisksUi {
                         move || m.open(Some(id.clone())),
                     );
                 }
-            });
+            }
+        });
     }
 
     fn format_form(self: &Rc<Self>, d: &DiskItem, est: Estimate) {
@@ -1036,7 +1114,7 @@ impl DisksUi {
         if ok && self.has("disk_eject") && r.disk.can_eject() {
             let b = style::button("media-eject-symbolic", &ctx.t("disks.eject"), &["pill"]);
             let (me, d, rs) = (self.clone(), r.disk.clone(), res.clone());
-            b.connect_clicked(move |_| me.eject(&d, &rs));
+            b.connect_clicked(move |b| me.eject(&d, &rs, b.upcast_ref()));
             acts.append(&b);
         }
         let done = style::button(

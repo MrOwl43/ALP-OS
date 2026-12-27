@@ -36,7 +36,8 @@ const O_NOCTTY: i32 = 0o400;
 
 struct Session {
     term: vte4::Terminal,
-    opened: Instant,
+    /// Since when it runs: alpd's answer, not the press.
+    opened: Cell<Instant>,
     /// alpd answered the start with success.
     answered: Cell<bool>,
     /// alpd's state said the session runs.
@@ -225,6 +226,15 @@ impl TermWin {
             self.root.set_size_request(size.0, size.1);
             self.move_to(termwindow::first_position(size, self.area()));
             self.placed.set(true);
+        } else {
+            // The screen may be smaller than when it was put there.
+            let area = self.area();
+            let size = termwindow::window_size(area);
+            self.root.set_size_request(size.0, size.1);
+            let p = termwindow::clamp_position(self.pos.get(), size, area);
+            self.root.set_margin_start(p.0);
+            self.root.set_margin_top(p.1);
+            self.pos.set(p);
         }
         self.root.set_visible(true);
         // Last among the overlay's children: drawn on top.
@@ -260,7 +270,7 @@ impl TermWin {
         self.body.append(&term);
         *self.session.borrow_mut() = Some(Rc::new(Session {
             term,
-            opened: Instant::now(),
+            opened: Cell::new(Instant::now()),
             answered: Cell::new(false),
             seen_on: Cell::new(false),
         }));
@@ -371,6 +381,7 @@ impl TermWin {
                 };
                 // The shell runs on the pty now (the unit is Type=exec); the
                 // hold ends after this answer.
+                s.opened.set(Instant::now());
                 s.answered.set(true);
                 let hook = self.on_started.borrow().clone();
                 if let Some(f) = hook {
@@ -443,7 +454,7 @@ impl TermWin {
             s.seen_on.set(true);
             return;
         }
-        let late = s.answered.get() && s.opened.elapsed() > Duration::from_secs(8);
+        let late = s.answered.get() && s.opened.get().elapsed() > Duration::from_secs(8);
         if termwindow::off(state, self.kind) && (s.seen_on.get() || late) {
             self.close_local();
         }
@@ -460,7 +471,7 @@ pub fn closing_ends_the_pty(ctx: &Ctx) {
     win.body.append(&term);
     *win.session.borrow_mut() = Some(Rc::new(Session {
         term,
-        opened: Instant::now(),
+        opened: Cell::new(Instant::now()),
         answered: Cell::new(true),
         seen_on: Cell::new(true),
     }));

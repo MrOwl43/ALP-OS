@@ -156,11 +156,14 @@ impl NetworkUi {
     /// Keep or Undo.
     fn answer(self: &Rc<Self>, path: &'static str, done_key: &'static str) {
         let u = self.clone();
+        // One answer: a second one would be told that nothing waits.
+        self.wait_group.set_sensitive(false);
         let about = self
             .change
             .get()
             .map_or_else(|| json!({}), |c| json!({"change": c}));
         self.ctx.post(path, about, move |r| {
+            u.wait_group.set_sensitive(true);
             match r {
                 Ok(_) => u.ctx.note.say("ok", &u.ctx.t(done_key)),
                 // network.no_pending: alpd already went back.
@@ -242,10 +245,18 @@ impl NetworkUi {
             let fixed = fixed.clone();
             // A fixed address needs a DNS server; the router is the usual one.
             let (dns, gateway) = (dns.clone(), gateway.clone());
+            let ours = RefCell::new(None::<String>);
             manual.connect_toggled(move |m| {
                 fixed.set_visible(m.is_active());
                 if m.is_active() && dns.text().trim().is_empty() {
-                    dns.set_text(gateway.text().trim());
+                    let router = gateway.text().trim().to_string();
+                    dns.set_text(&router);
+                    *ours.borrow_mut() = Some(router);
+                } else if !m.is_active()
+                    && ours.borrow_mut().take().is_some_and(|o| dns.text() == o)
+                {
+                    // Automatic again, and nobody typed it: automatic too.
+                    dns.set_text("");
                 }
             });
         }
@@ -292,14 +303,17 @@ impl NetworkUi {
             .default_widget(&go)
             .build();
         {
-            let d = dialog.clone();
+            let d = dialog.downgrade();
             cancel.connect_clicked(move |_| {
-                d.close();
+                if let Some(d) = d.upgrade() {
+                    d.close();
+                }
             });
         }
         let u = self.clone();
-        let d = dialog.clone();
+        let d = dialog.downgrade();
         go.connect_clicked(move |go| {
+            let Some(d) = d.upgrade() else { return };
             let go = go.clone();
             let form = Form {
                 manual: manual.is_active(),

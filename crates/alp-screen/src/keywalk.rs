@@ -333,7 +333,10 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
     page("time zone", &mut bad);
 
     inst.open_setup();
-    inst.handle(crate::install::InstallMsg::Disks(Ok(disks())));
+    inst.handle(crate::install::InstallMsg::Disks(
+        inst.asked_disks(),
+        Ok(disks()),
+    ));
     page("where ALP-OS lives", &mut bad);
 
     inst.handle(crate::install::InstallMsg::Plan(Ok(json!({
@@ -344,14 +347,18 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
     page("erase confirmation", &mut bad);
 
     where_.show_pre(false);
-    where_.handle(crate::where_page::WhereMsg::Disks(Ok(disks())));
-    where_.handle(crate::where_page::WhereMsg::Places(Ok(
-        json!({"candidates": [
+    where_.handle(crate::where_page::WhereMsg::Disks(
+        where_.look_now(),
+        Ok(disks()),
+    ));
+    where_.handle(crate::where_page::WhereMsg::Places(
+        where_.look_now(),
+        Ok(json!({"candidates": [
             {"partuuid": "p1", "disk": "sdb", "label": "Photos", "disk_model": "USB disk",
              "fs": "ext4", "size_bytes": 2_000_000_000_000_u64, "free_bytes": 1_000_000_000_000_u64,
              "usable": true},
-        ]}),
-    )));
+        ]})),
+    ));
     page("photo disk", &mut bad);
 
     for (label, p) in [

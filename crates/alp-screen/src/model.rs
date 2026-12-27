@@ -74,7 +74,7 @@ impl Screen {
             open: w["console"]["state"].as_str().unwrap_or("open") == "open",
             index_locked: w["lock"]["state"].as_str() == Some("locked"),
             wait: w["lock"]["retry_after_seconds"].as_u64().unwrap_or(0),
-            setup_finished: w["setup"]["finished"].as_bool().unwrap_or(false),
+            setup_finished: setup::finished(w),
             level: Level::from_wire(status["level"].as_str().unwrap_or("ok")),
             message: status["message"].as_str().map(str::to_string),
             alerts: w["alerts"].as_array().map_or(0, Vec::len),
@@ -540,6 +540,8 @@ pub mod install {
         /// `ok` or an `ALP-INST-*` code once finished.
         pub result: Option<String>,
         pub detail: String,
+        /// ALP-OS itself goes on a disk; no: only the archive's disks.
+        pub installs: Option<bool>,
     }
 
     /// `state.install`: whether this system can install, and the job.
@@ -554,6 +556,7 @@ pub mod install {
                 message: s(&j["message"]),
                 result: j["result"].as_str().map(str::to_string),
                 detail: s(&j["detail"]),
+                installs: j["installs"].as_bool(),
             }
         });
         (i["available"].as_bool().unwrap_or(false), job)
@@ -757,6 +760,11 @@ pub mod setup {
         )
     }
 
+    /// The setup is over (`complete` is alpd's older word for it).
+    pub fn finished(w: &Value) -> bool {
+        w["setup"]["finished"] == true || w["setup"]["complete"] == true
+    }
+
     /// The setup step for alpd's state.
     pub fn step(w: &Value) -> Option<Step> {
         step_with(w, false)
@@ -777,9 +785,7 @@ pub mod setup {
         if w["lock"]["state"].as_str() == Some("setup") {
             return Some(Step::Password);
         }
-        let finished = w["setup"]["finished"].as_bool().unwrap_or(false)
-            || w["setup"]["complete"].as_bool().unwrap_or(false);
-        if finished || w["console"]["state"].as_str() != Some("open") {
+        if finished(w) || w["console"]["state"].as_str() != Some("open") {
             return None;
         }
         let a = &w["archive"];
@@ -839,6 +845,13 @@ pub mod setup {
                 .unwrap_or_default(),
         };
         if job["id"].as_str() == Some("archive.create") || w["pool"].as_str() == Some("waiting") {
+            // Another job's end says nothing about the archive's disks.
+            let none = Value::Null;
+            let job = if job["id"] == "archive.create" {
+                job
+            } else {
+                &none
+            };
             let state = job["state"].as_str().unwrap_or("");
             let running = matches!(state, "running" | "cancelling");
             if folder && !running && a["state"].as_str() != Some("open") {
@@ -1127,11 +1140,10 @@ pub mod setup {
     /// The three word positions `recovery/create` asks to type back.
     pub fn asked(answer: &Value) -> Option<[usize; 3]> {
         let a = answer["check"].as_array()?;
-        let v: Vec<usize> = a
+        let v = a
             .iter()
-            .filter_map(|n| n.as_u64())
-            .map(|n| n as usize)
-            .collect();
+            .map(|n| usize::try_from(n.as_u64()?).ok())
+            .collect::<Option<Vec<usize>>>()?;
         match v.as_slice() {
             [x, y, z] if v.iter().all(|n| (1..=15).contains(n)) => Some([*x, *y, *z]),
             _ => None,
@@ -1520,17 +1532,20 @@ pub mod place {
         out
     }
 
+    /// The free room as fine as it is shown: not every byte written is a
+    /// change of the list.
+    fn as_shown(mut p: Place) -> Place {
+        p.free_bytes /= 100_000_000;
+        p
+    }
+
     /// What changed between two row lists (redraw only when this differs).
     pub fn rows_signature(rows: &[Row]) -> String {
         rows.iter()
             .map(|r| {
-                format!(
-                    "{:?}:{}:{}:{}",
-                    r.kind,
-                    r.disk,
-                    r.place.as_ref().map_or("", |p| p.partuuid.as_str()),
-                    r.place.as_ref().map_or(0, |p| p.free_bytes)
-                )
+                let mut r = r.clone();
+                r.place = r.place.map(as_shown);
+                format!("{r:?}")
             })
             .collect::<Vec<_>>()
             .join(",")
@@ -1657,7 +1672,7 @@ pub mod place {
     /// redraws only when this differs).
     pub fn signature(l: &[Place]) -> String {
         l.iter()
-            .map(|p| format!("{}:{}:{}", p.partuuid, p.usable, p.free_bytes))
+            .map(|p| format!("{:?}", as_shown(p.clone())))
             .collect::<Vec<_>>()
             .join(",")
     }

@@ -15,6 +15,21 @@ use super::ScreenRows;
 use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
+/// alpd's answer to a new look: one it could not keep goes back, unless
+/// another was chosen since, and it is told.
+pub(crate) fn kept(
+    ctx: &Ctx,
+    dark: bool,
+    answer: Result<serde_json::Value, alp_screen::api::ApiError>,
+) {
+    if let Err(e) = answer {
+        if style::dark() == dark {
+            style::set_dark(!dark);
+        }
+        ctx.fail(&e);
+    }
+}
+
 /// The Appearance row (Welcome) or Theme (Settings), by its `title` key. It
 /// always shows the look now, also after the top bar's switch changed it.
 pub fn look_row(ctx: &Ctx, title: &str) -> adw::ComboRow {
@@ -45,10 +60,9 @@ pub fn look_row(ctx: &Ctx, title: &str) -> adw::ComboRow {
         }
         // At once on the screen, then kept by alpd; if it cannot keep it,
         // the look goes back (as with the top bar's switch).
+        let c2 = c.clone();
         c.post("live/prefs", json!({ "ui_dark": dark }), move |res| {
-            if res.is_err() {
-                style::set_dark(!dark);
-            }
+            kept(&c2, dark, res);
         });
     });
     // libadwaita's own look changes with every switch of ours.
@@ -93,10 +107,9 @@ pub fn theme_row(ctx: &Ctx) -> adw::ActionRow {
             return;
         }
         // Back if alpd cannot keep it, as with the top bar's switch.
+        let c2 = c.clone();
         c.post("live/prefs", json!({ "ui_dark": dark }), move |res| {
-            if res.is_err() {
-                style::set_dark(!dark);
-            }
+            kept(&c2, dark, res);
         });
     });
     adw::StyleManager::default().connect_color_scheme_notify(move |_| show());

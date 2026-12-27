@@ -286,12 +286,17 @@ impl CardRows {
 
     fn switched(self: &Rc<Self>, on: bool) {
         let me = self.clone();
+        // One change at a time; a state read meanwhile leaves it alone.
+        self.processor.set_sensitive(false);
         self.ctx
-            .post("live/gpu/use", json!({"processor": on}), move |r| match r {
-                Ok(_) => me.ctx.refresh(),
-                Err(e) => {
-                    me.set_switch(!on);
-                    me.ctx.fail(&e);
+            .post("live/gpu/use", json!({"processor": on}), move |r| {
+                me.processor.set_sensitive(true);
+                match r {
+                    Ok(_) => me.ctx.refresh(),
+                    Err(e) => {
+                        me.set_switch(!on);
+                        me.ctx.fail(&e);
+                    }
                 }
             });
     }
@@ -310,7 +315,9 @@ impl CardRows {
             self.bar.pulse();
         }
         self.processor.set_visible(card.processor.is_some());
-        self.set_switch(card.processor.unwrap_or(false));
+        if self.processor.is_sensitive() {
+            self.set_switch(card.processor.unwrap_or(false));
+        }
         let same = self.shown.borrow().as_ref() == Some(card);
         if same {
             return;

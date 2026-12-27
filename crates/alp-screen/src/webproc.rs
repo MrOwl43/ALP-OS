@@ -173,6 +173,7 @@ pub fn start(
                     go(to);
                 }
             }),
+            String::new(),
         );
     }
     {
@@ -240,6 +241,8 @@ fn read_signs(
     touched: Rc<Cell<bool>>,
     silent: Rc<Cell<(u32, bool)>>,
     go: Rc<dyn Fn(Ended)>,
+    // The start of a word whose end is still to come.
+    begun: String,
 ) {
     let s2 = s.clone();
     s.read_bytes_async(
@@ -251,7 +254,14 @@ fn read_signs(
             if b.is_empty() {
                 return;
             }
-            let text = String::from_utf8_lossy(&b);
+            let mut text = begun;
+            text.push_str(&String::from_utf8_lossy(&b));
+            let whole = text.rfind('\n').map_or(0, |i| i + 1);
+            let mut rest = text.split_off(whole);
+            if rest.len() > 256 {
+                // No word of ours is that long.
+                rest.clear();
+            }
             if let Some(to) = webview::goes_to(&text) {
                 go(to);
             }
@@ -264,7 +274,7 @@ fn read_signs(
             if webview::used(&text) {
                 touched.set(true);
             }
-            read_signs(s2, touched, silent, go);
+            read_signs(s2, touched, silent, go, rest);
         },
     );
 }

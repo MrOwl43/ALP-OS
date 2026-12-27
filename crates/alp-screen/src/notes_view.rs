@@ -254,6 +254,9 @@ pub fn notes_view<'a>(list: &'a [Msg], q: &Query, now: u64, offset: i64) -> Note
 /// Messages of one log at most, as alpd takes them.
 const LOG_MOST: usize = 400;
 
+/// And their size: alpd takes 64 KiB with the disk's name around them.
+const LOG_BYTES: usize = 60 * 1024;
+
 /// The messages for "Save log to USB", newest first: only names ALP-OS
 /// knows (the text's key, the error, the code), never the words themselves.
 /// Free text can hold what somebody typed, so it does not leave the screen.
@@ -280,6 +283,10 @@ pub fn log_messages(list: &[Msg], key_of: &dyn Fn(&str) -> Option<String>) -> Ve
                 "key": m.key,
                 "code": m.code,
             })
+        })
+        .scan(0, |size, m: Value| {
+            *size += m.to_string().len() + 1;
+            (*size <= LOG_BYTES).then_some(m)
         })
         .collect()
 }

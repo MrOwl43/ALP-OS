@@ -349,32 +349,40 @@ impl AccountUi {
         // the words, or the current password.
         let me = self.clone();
         let from = from.clone();
+        from.set_sensitive(false);
         self.ctx.run(
             |c| c.get("live/password/change"),
-            move |r| match r {
-                Ok(v) => match v["mode"].as_str() {
-                    Some("words") => {
-                        let pos: Vec<usize> = v["positions"]
-                            .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_u64)
-                                    .filter_map(|p| usize::try_from(p).ok())
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        if pos.len() == 3 {
-                            me.words_page(&pos);
-                        } else {
-                            me.ctx.fail(&local_error("password.change_again"));
+            move |r| {
+                from.set_sensitive(true);
+                // The person went on to another page meanwhile.
+                if !from.is_mapped() {
+                    return;
+                }
+                match r {
+                    Ok(v) => match v["mode"].as_str() {
+                        Some("words") => {
+                            let pos: Vec<usize> = v["positions"]
+                                .as_array()
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(Value::as_u64)
+                                        .filter_map(|p| usize::try_from(p).ok())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if pos.len() == 3 {
+                                me.words_page(&pos);
+                            } else {
+                                me.ctx.fail(&local_error("password.change_again"));
+                            }
                         }
-                    }
-                    Some("words_all") => {
-                        me.all_words_page(&from, v["passphrase"].as_bool().unwrap_or(false))
-                    }
-                    _ => me.password_proof(&from),
-                },
-                Err(e) => me.ctx.fail(&e),
+                        Some("words_all") => {
+                            me.all_words_page(&from, v["passphrase"].as_bool().unwrap_or(false))
+                        }
+                        _ => me.password_proof(&from),
+                    },
+                    Err(e) => me.ctx.fail(&e),
+                }
             },
         );
     }
@@ -715,8 +723,8 @@ impl AccountUi {
             }
             pp2.set_text("");
         });
-        let (ctx2, go2) = (ctx.clone(), go.clone());
-        go.connect_clicked(move |_| {
+        let ctx2 = ctx.clone();
+        go.connect_clicked(move |go2| {
             // Only the shown entries (12, or 15 for a paper made before
             // 0.3): words left in hidden ones are never sent.
             let typed: Vec<Zeroizing<String>> = words

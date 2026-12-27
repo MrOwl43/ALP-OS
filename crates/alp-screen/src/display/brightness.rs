@@ -29,6 +29,8 @@ pub struct Brightness {
     quiet: Cell<bool>,
     /// When the person last moved it: the state read meanwhile is older.
     moved: Cell<Option<Instant>>,
+    /// Counts the moves: an older answer decides nothing.
+    latest: Cell<u32>,
     send: RefCell<Option<glib::SourceId>>,
     keys_on: Cell<bool>,
     here: Cell<bool>,
@@ -54,6 +56,7 @@ impl Brightness {
             scale,
             quiet: Cell::new(false),
             moved: Cell::new(None),
+            latest: Cell::new(0),
             send: RefCell::new(None),
             keys_on: Cell::new(false),
             here: Cell::new(false),
@@ -77,21 +80,31 @@ impl Brightness {
     /// does not write the setting many times a second.
     fn send_soon(self: &Rc<Self>) {
         self.moved.set(Some(Instant::now()));
+        self.latest.set(self.latest.get().wrapping_add(1));
+        let (this, percent) = (self.latest.get(), self.scale.value().round() as i64);
         if let Some(id) = self.send.borrow_mut().take() {
             id.remove();
         }
         let v = self.clone();
         let id = glib::timeout_add_local_once(Duration::from_millis(120), move || {
             v.send.borrow_mut().take();
-            let percent = v.scale.value().round() as i64;
             let v2 = v.clone();
             v.ctx.post(
                 "live/display/brightness",
                 json!({ "percent": percent }),
                 move |r| {
-                    if let Err(e) = r {
-                        v2.moved.set(None);
-                        v2.ctx.fail(&e);
+                    // Moved again since: that one decides.
+                    let last = v2.latest.get() == this;
+                    match r {
+                        // The state may hold the value before for a moment.
+                        Ok(_) if last => v2.moved.set(Some(Instant::now())),
+                        Ok(_) => {}
+                        Err(e) => {
+                            if last {
+                                v2.moved.set(None);
+                            }
+                            v2.ctx.fail(&e);
+                        }
                     }
                 },
             );
@@ -118,9 +131,10 @@ impl Brightness {
                 gtk4::gdk::Key::MonBrightnessDown => -STEP,
                 _ => return glib::Propagation::Proceed,
             };
-            if v.here.get() {
-                v.scale.set_value(v.scale.value() + f64::from(step));
+            if !v.here.get() {
+                return glib::Propagation::Proceed;
             }
+            v.scale.set_value(v.scale.value() + f64::from(step));
             glib::Propagation::Stop
         });
         win.add_controller(key);
@@ -130,7 +144,8 @@ impl Brightness {
         self.listen();
         let now = w["display"]["brightness"].as_f64();
         self.row.set_visible(set::has(w, "screen_brightness"));
-        self.here.set(now.is_some());
+        self.here
+            .set(now.is_some() && set::has(w, "screen_brightness"));
         self.scale.set_visible(now.is_some());
         let Some(p) = now else {
             self.row.set_subtitle(&self.ctx.t("disp.bright.own"));

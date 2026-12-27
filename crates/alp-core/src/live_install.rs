@@ -95,6 +95,8 @@ pub fn state_json() -> Value {
             "message": j.message,
             "result": j.result,
             "detail": j.detail,
+            // Whether ALP-OS itself goes on a disk (else only the archive).
+            "installs": j.system.is_some(),
         })),
         "target": crate::live_target::state_json(),
     })

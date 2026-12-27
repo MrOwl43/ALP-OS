@@ -55,7 +55,7 @@ use crate::style::motion::{self, On, Stage};
 use crate::style::{self, Tone};
 
 pub enum InstallMsg {
-    Disks(Result<Value, ApiError>),
+    Disks(u64, Result<Value, ApiError>),
     Plan(Result<Value, ApiError>),
     Started(Result<Value, ApiError>),
     /// `archive/test-old` said which disks an old archive is on.
@@ -272,6 +272,10 @@ pub struct InstallUi {
     pending_card: RefCell<Option<StickPick>>,
     /// The first disk of a stick setup that may get a second one.
     stick_first: RefCell<Option<StickPick>>,
+    /// Which question for the disks was the last one.
+    disks_seq: std::cell::Cell<u64>,
+    /// "Erase" was pressed; alpd has not answered yet.
+    starting: std::cell::Cell<bool>,
     /// "Use two hard disks" under More options; also what "Find the best
     /// option" sets. Off: a stick setup is never asked about a second disk
     /// (owner, 2026-12-22).
@@ -922,6 +926,8 @@ impl InstallUi {
             without_go,
             pending_card: RefCell::new(None),
             stick_first: RefCell::new(None),
+            disks_seq: std::cell::Cell::default(),
+            starting: std::cell::Cell::default(),
             two: two.clone(),
             stick_kind: std::cell::Cell::new(None),
             stick_enc: std::cell::Cell::new(None),
@@ -1304,7 +1310,8 @@ impl InstallUi {
 
     /// "Add a second hard disk?" answered while running from the stick.
     fn stick_two_picked(self: &Rc<Self>, way: StickWay, two: Option<String>) {
-        let first = self.stick_first.borrow_mut().take();
+        // Kept: a plan that failed is asked for again with the same pair.
+        let first = self.stick_first.borrow().clone();
         let pick = match (first, two) {
             (Some(p), Some(n)) => {
                 p.with_second(&self.disks.borrow(), way, &n, self.all_space.is_active())
@@ -1795,13 +1802,16 @@ impl InstallUi {
             // The slide only counts at the very end; letting go earlier
             // springs back.
             let u = ui.clone();
-            slide.connect_value_changed(move |s| u.go.set_sensitive(s.value() >= 100.0));
+            slide.connect_value_changed(move |_| u.sync_go());
         }
         {
             let u = ui.clone();
             go.connect_clicked(move |b| {
                 if matches!(u.mode.get(), Mode::FirstStart | Mode::SetupPhotos) && u.pre.get() {
                     u.first_picked(false);
+                    return;
+                }
+                if u.starting.replace(true) {
                     return;
                 }
                 b.set_sensitive(false);
@@ -2448,7 +2458,15 @@ impl InstallUi {
         self.choose_note.set_label("");
         self.next.set_sensitive(false);
         self.stack.set_visible_child_name("install");
-        self.call(|c| InstallMsg::Disks(c.get("live/install/disks")));
+        let my = self.disks_seq.get().wrapping_add(1);
+        self.disks_seq.set(my);
+        self.call(move |c| InstallMsg::Disks(my, c.get("live/install/disks")));
+    }
+
+    /// The number the next answer about the disks must have.
+    #[cfg(test)]
+    pub fn asked_disks(&self) -> u64 {
+        self.disks_seq.get()
     }
 
     /// Refresh: the list again, keeping what is still there and ticked.
@@ -2460,13 +2478,16 @@ impl InstallUi {
     pub fn handle(self: &Rc<Self>, m: InstallMsg) {
         let err = |e: ApiError| self.texts.err(&e.key, &e.message);
         match m {
-            InstallMsg::Disks(Ok(w)) => {
+            // An older list than the one asked for last.
+            InstallMsg::Disks(my, _) if my != self.disks_seq.get() => {}
+            InstallMsg::Disks(_, Ok(w)) => {
                 *self.best.borrow_mut() = w["best"].clone();
                 self.show_disks(&install::disks(&w));
             }
             // Still offer "Keep running from this USB stick" when the list
             // cannot be read (laptop report 0.2.81: an empty page).
-            InstallMsg::Disks(Err(e)) => {
+            InstallMsg::Disks(_, Err(e)) => {
+                *self.best.borrow_mut() = Value::Null;
                 self.show_disks(&[]);
                 self.choose_note.set_label(&err(e));
             }
@@ -2548,6 +2569,7 @@ impl InstallUi {
                 self.choose_note.set_label(&err(e));
             }
             InstallMsg::Started(Ok(_)) => {
+                self.starting.set(false);
                 if self.auto_start.replace(false)
                     && let Some(f) = self.on_erase_started.borrow().as_ref()
                 {
@@ -2563,10 +2585,18 @@ impl InstallUi {
                 self.erase_failed(err(e));
             }
             InstallMsg::Started(Err(e)) => {
-                self.go.set_sensitive(true);
+                self.starting.set(false);
+                self.sync_go();
                 self.confirm_note.set_label(&err(e));
             }
         }
+    }
+
+    /// Erase: not while a start is asked, and only with the slide at its
+    /// very end where there is one.
+    fn sync_go(&self) {
+        let slid = !self.slide.get_visible() || self.slide.value() >= 100.0;
+        self.go.set_sensitive(slid && !self.starting.get());
     }
 
     fn erase_failed(&self, why: String) {
@@ -3078,7 +3108,7 @@ impl InstallUi {
                 slide.grab_focus();
             });
         }
-        self.go.set_sensitive(!slide_here);
+        self.sync_go();
         self.confirm_note.set_label("");
         self.sync_next();
         // Everything the plan deletes was agreed to on the cards: on to the
@@ -3131,10 +3161,10 @@ impl InstallUi {
         let t = &self.texts;
         // Before the first percent the disk is being prepared.
         // Nothing chosen here: the screen restarted while alpd installs.
-        let installs = {
+        let installs = j.installs.unwrap_or_else(|| {
             let c = self.choice.borrow();
             c.system.is_some() || c.data.is_empty()
-        };
+        });
         self.ms.show_row(1, installs);
         self.ms
             .percent((j.percent > 0 && j.result.is_none()).then_some(j.percent));
@@ -3150,7 +3180,7 @@ impl InstallUi {
             }
             // Kept on the stick (the pool): the setup's pool page follows
             // by itself; nothing to restart.
-            Some("ok") if self.choice.borrow().system.is_none() => {
+            Some("ok") if !installs => {
                 self.done.set_visible(false);
             }
             Some("ok") => {

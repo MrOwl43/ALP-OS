@@ -167,6 +167,9 @@ impl GalleryUi {
     /// (the service is starting or slow, not refused) it tries again by
     /// itself after a few seconds, as long as nothing else happened.
     fn show_fail(f: &Fail, key: &str, again: bool) {
+        // The clock of the line before ends: it must not load again what
+        // stopped since.
+        f.opening.set(f.opening.get().wrapping_add(1));
         f.line.set_label(&f.texts.t(key));
         f.title.set_label(&f.texts.t(if again {
             "gallery.wait.title"

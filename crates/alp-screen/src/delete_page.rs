@@ -135,13 +135,23 @@ impl DeletePage {
         });
         {
             // Back leaves without deleting, like Cancel.
-            let me = p.clone();
-            back.connect_clicked(move |_| me.step(false));
+            let me = Rc::downgrade(&p);
+            back.connect_clicked(move |_| {
+                if let Some(me) = me.upgrade() {
+                    me.step(false);
+                }
+            });
         }
         let gone = Rc::downgrade(&p);
         p.root.connect_unrealize(move |_| {
-            let end = gone.upgrade().and_then(|p| p.on_end.take());
-            drop(end);
+            let Some(p) = gone.upgrade() else { return };
+            drop(p.on_end.take());
+            // Its buttons keep the page: gone from the screen, they go too.
+            gtk4::glib::idle_add_local_once(move || {
+                while let Some(c) = p.frame.first_child() {
+                    p.frame.remove(&c);
+                }
+            });
         });
         p.render();
         p

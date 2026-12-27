@@ -219,10 +219,10 @@ impl Chosen {
             .is_some_and(|g| g >= self.except.get(&i.id).copied().unwrap_or(0))
     }
 
-    fn room(&self) -> Result<(), Full> {
-        (self.files.len().max(self.except.len()) < MOST)
-            .then_some(())
-            .ok_or(Full)
+    /// Room for one more beside `n` of its kind (single files, or files
+    /// taken out of a group).
+    fn room(n: usize) -> Result<(), Full> {
+        (n < MOST).then_some(()).ok_or(Full)
     }
 
     pub fn put(&mut self, i: &Item) -> Result<(), Full> {
@@ -232,7 +232,7 @@ impl Chosen {
         if i.group.is_some() {
             self.except.remove(&i.id);
         } else {
-            self.room()?;
+            Self::room(self.files.len())?;
             self.ids.insert(i.id.clone());
             self.files.push(i.clone());
         }
@@ -241,7 +241,7 @@ impl Chosen {
 
     pub fn take(&mut self, i: &Item) -> Result<(), Full> {
         if self.grouped(i) {
-            self.room()?;
+            Self::room(self.except.len())?;
             self.except.insert(i.id.clone(), self.groups.len());
         }
         self.remove(&i.id);
@@ -258,8 +258,12 @@ impl Chosen {
     /// Only this one (a background is one photo).
     pub fn only(&mut self, i: &Item) {
         *self = Chosen::default();
-        // Never full: it is empty.
-        let _ = self.put(i);
+        // Never full: it is empty. And no group is left that holds it.
+        let one = Item {
+            group: None,
+            ..i.clone()
+        };
+        let _ = self.put(&one);
     }
 
     pub fn toggle(&mut self, i: &Item) -> Result<(), Full> {

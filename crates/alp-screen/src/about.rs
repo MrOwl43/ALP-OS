@@ -310,7 +310,9 @@ pub fn update_view(w: &Value, t: &Texts) -> Option<UpdateView> {
         _ => UpdateView {
             text: {
                 let now = text(&u["current"]).unwrap_or_default();
-                let key = match (u["checked"].as_bool() == Some(true), now.is_empty()) {
+                // A state this screen does not know is not "the latest".
+                let none = u["checked"].as_bool() == Some(true) && n["state"].is_null();
+                let key = match (none, now.is_empty()) {
                     (true, false) => "upd.latest",
                     (true, true) => "upd.none",
                     (false, false) => "upd.ask.short",

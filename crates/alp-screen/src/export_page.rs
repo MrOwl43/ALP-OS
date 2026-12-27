@@ -53,6 +53,10 @@ pub struct ExportUi {
     secret: Cell<bool>,
     /// The person wants to choose again after an export.
     again: Cell<bool>,
+    /// The search entry of the choice, while it is drawn.
+    typing: RefCell<Option<gtk4::Entry>>,
+    /// The last count failed: its line goes with the next good one.
+    failed: Cell<bool>,
     on_back: Rc<dyn Fn()>,
     /// Finder and Gallery: files chosen one by one.
     picker: Rc<Picker>,
@@ -148,6 +152,8 @@ impl ExportUi {
             seq: Cell::new(0),
             secret: Cell::new(false),
             again: Cell::new(false),
+            typing: RefCell::default(),
+            failed: Cell::new(false),
             on_back: Rc::new(on_back),
         })
     }
@@ -238,15 +244,17 @@ impl ExportUi {
         if old.as_ref() == Some(&s) && !disks_changed {
             return;
         }
+        if matches!(s, Stage::Copying { .. }) {
+            // How it ends is shown then, also when the page was opened anew
+            // meanwhile.
+            self.again.set(false);
+        }
         if let (Some(Stage::Copying { .. }), Stage::Copying { .. }) = (&old, &s) {
             let r = self.moving.borrow().clone();
             if let Some(r) = r {
                 r.set_subtitle(&self.how_far(&s));
             }
             return;
-        }
-        if matches!(s, Stage::Copying { .. }) {
-            self.again.set(false);
         }
         self.draw();
     }
@@ -288,7 +296,21 @@ impl ExportUi {
         b
     }
 
+    /// Draws the page again; someone typing goes on typing.
     fn draw(self: &Rc<Self>) {
+        let at = {
+            let e = self.typing.borrow_mut().take();
+            e.filter(|e| e.delegate().is_some_and(|d| d.has_focus()))
+                .map(|e| e.position())
+        };
+        self.draw_now();
+        if let (Some(at), Some(e)) = (at, self.typing.borrow().clone()) {
+            e.grab_focus_without_selecting();
+            e.set_position(at);
+        }
+    }
+
+    fn draw_now(self: &Rc<Self>) {
         let t = self.ctx.texts.clone();
         clear(&self.list);
         clear(&self.foot);
@@ -461,6 +483,7 @@ impl ExportUi {
             .subtitle(t.t("export3.search.sub"))
             .build();
         r.add_suffix(&e);
+        *self.typing.borrow_mut() = Some(e.clone());
         let me = self.clone();
         e.connect_changed(move |e| {
             me.choice.borrow_mut().search = e.text().to_string();
@@ -574,7 +597,12 @@ impl ExportUi {
             }
             match r {
                 Ok(v) => {
-                    me.found_now(&v);
+                    if me.failed.replace(false) {
+                        me.note.set("");
+                    }
+                    if !me.found_now(&v) {
+                        return;
+                    }
                     // Again, quietly, until the numbers are the whole ones.
                     if me.reading.get() {
                         glib::timeout_add_local_once(Duration::from_secs(3), move || {
@@ -582,12 +610,23 @@ impl ExportUi {
                         });
                     }
                 }
-                Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+                Err(e) => {
+                    me.failed.set(true);
+                    me.note.say("bad", &me.ctx.err_text(&e));
+                    // "Finding" stays true: once more while someone waits.
+                    glib::timeout_add_local_once(Duration::from_secs(5), move || {
+                        if me.ctx.stack.visible_child_name().as_deref() == Some(PAGE) {
+                            me.ask_found(my);
+                        }
+                    });
+                }
             }
         });
     }
 
-    fn found_now(self: &Rc<Self>, v: &Value) {
+    /// `false`: the chosen device is not there any more, and what is found
+    /// without it is asked for.
+    fn found_now(self: &Rc<Self>, v: &Value) -> bool {
         self.files.set(Some(v["files"].as_u64().unwrap_or(0)));
         self.reading.set(v["reading"] == true);
         let devices: Vec<String> = v["devices"]
@@ -598,8 +637,20 @@ impl ExportUi {
             .collect();
         // The menu of devices is known now (the first time).
         if *self.devices.borrow() != devices {
+            let gone = {
+                let mut c = self.choice.borrow_mut();
+                let gone = c.device.as_ref().is_some_and(|d| !devices.contains(d));
+                if gone {
+                    c.device = None;
+                }
+                gone
+            };
             *self.devices.borrow_mut() = devices;
             self.draw();
+            if gone {
+                self.find(Duration::ZERO);
+                return false;
+            }
         }
         self.say_found();
         let bytes = v["bytes"].as_u64().unwrap_or(0);
@@ -609,6 +660,7 @@ impl ExportUi {
         {
             r.set_subtitle(&import_view::size(bytes));
         }
+        true
     }
 
     fn ask(self: &Rc<Self>, path: &'static str, body: Value) {

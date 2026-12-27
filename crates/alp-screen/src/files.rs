@@ -72,10 +72,13 @@ impl FilesUi {
         if let Some(v) = self.view.borrow_mut().take() {
             v.seq.set(v.seq.get() + 1);
             clear(&v.right);
+            // Its rows keep the view.
+            clear(&v.left);
         }
     }
 
     pub fn open(self: &Rc<Self>, w: &Value) {
+        self.close();
         let ctx = &self.ctx;
         let left = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -380,7 +383,14 @@ impl FilesUi {
                         me.draw(&v2);
                     }
                     Err(e) => {
-                        clear(&v2.right);
+                        // What was read stays; else the way back up, which
+                        // also asks again.
+                        if reset {
+                            clear(&v2.right);
+                            v2.right.append(&me.crumbs(&v2));
+                        } else {
+                            me.draw(&v2);
+                        }
                         me.ctx.fail(&e);
                         v2.note.say("bad", &me.ctx.err_text(&e));
                     }
@@ -507,7 +517,10 @@ impl FilesUi {
             let b = style::button("view-more-symbolic", &ctx.t("files.more"), &[]);
             b.set_halign(gtk4::Align::Center);
             let (me, v2) = (self.clone(), v.clone());
-            b.connect_clicked(move |_| me.load(&v2, false));
+            b.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                me.load(&v2, false);
+            });
             v.right.append(&b);
         }
         if v.skipped.get() > 0 {
@@ -573,7 +586,19 @@ impl FilesUi {
             e.size_bytes.unwrap_or(0) as usize > TEXT_MAX,
         );
         ctx.run(
-            move |c| c.get_file(&media, &path, max),
+            move |c| {
+                // A picture is unpacked here too: a large one takes a while.
+                let (ctype, bytes) = c.get_file(&media, &path, max)?;
+                Ok::<_, ApiError>(if kind == Kind::Image {
+                    (
+                        ctype,
+                        Vec::new(),
+                        gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok(),
+                    )
+                } else {
+                    (ctype, bytes, None)
+                })
+            },
             move |r| {
                 if v2.seq.get() != my {
                     return;
@@ -583,12 +608,12 @@ impl FilesUi {
                     v2.right
                         .append(&style::text(&me.ctx.t("files.unreadable"), &[], false));
                 };
-                let Ok((ctype, bytes)) = r else {
+                let Ok((ctype, bytes, picture)) = r else {
                     return bad();
                 };
                 if kind == Kind::Image {
-                    match gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
-                        Ok(t) => {
+                    match picture {
+                        Some(t) => {
                             let pic = gtk4::Picture::for_paintable(&t);
                             pic.set_content_fit(gtk4::ContentFit::Contain);
                             pic.set_size_request(-1, style::px(360));
@@ -597,7 +622,7 @@ impl FilesUi {
                             )]);
                             v2.right.append(&pic);
                         }
-                        Err(_) => bad(),
+                        None => bad(),
                     }
                     return;
                 }
@@ -605,7 +630,7 @@ impl FilesUi {
                     return bad();
                 }
                 let t = gtk4::Label::builder()
-                    .label(String::from_utf8_lossy(&bytes).as_ref())
+                    .label(String::from_utf8_lossy(&bytes).replace('\0', "\u{fffd}"))
                     .selectable(true)
                     .wrap(true)
                     .wrap_mode(gtk4::pango::WrapMode::WordChar)
@@ -674,7 +699,8 @@ impl FilesUi {
                 }
                 Err(e) if v2.seq.get() != my => me.ctx.fail(&e),
                 Err(e) => {
-                    clear(&v2.right);
+                    // Still there: so are its files.
+                    me.draw(&v2);
                     me.ctx.fail(&e);
                     v2.note.say("bad", &me.ctx.err_text(&e));
                 }

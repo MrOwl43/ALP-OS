@@ -1029,15 +1029,13 @@ fn build(app: &adw::Application) {
                 return;
             }
             u.bar.show_theme(&u.texts);
-            let u2 = u.clone();
+            let (u2, c2) = (u.clone(), c.clone());
             c.post(
                 "live/prefs",
                 serde_json::json!({ "ui_dark": on }),
                 move |res| {
-                    if res.is_err() {
-                        style::set_dark(!on);
-                        u2.bar.show_theme(&u2.texts);
-                    }
+                    display::appearance::kept(&c2, on, res);
+                    u2.bar.show_theme(&u2.texts);
                 },
             );
         });
@@ -1134,13 +1132,7 @@ fn build(app: &adw::Application) {
             use alp_screen::home_view::Go;
             match g {
                 Go::Gallery => u.home.photos_btn.emit_clicked(),
-                Go::RestartGallery => {
-                    let (client, tx) = (u.client.clone(), u.tx.clone());
-                    std::thread::spawn(move || {
-                        let _ = client.post("live/gallery/restart", &json!({}));
-                        let _ = tx.send(Msg::Read(client.state()));
-                    });
-                }
+                Go::RestartGallery => restart_gallery(&c, &u),
                 Go::AskGallery => {
                     let t = u.texts.clone();
                     let d = adw::AlertDialog::new(
@@ -1253,13 +1245,11 @@ fn build(app: &adw::Application) {
     {
         // "Restart gallery" (UX strategy 0.2.89): alpd restarts the photo
         // service; the state then shows it starting again.
-        let (client, tx) = (client.clone(), tx.clone());
+        let (c, u) = (ctx.clone(), Rc::downgrade(&ui));
         ui.gallery.set_on_restart(move || {
-            let (client, tx) = (client.clone(), tx.clone());
-            std::thread::spawn(move || {
-                let _ = client.post("live/gallery/restart", &json!({}));
-                let _ = tx.send(Msg::Read(client.state()));
-            });
+            if let Some(u) = u.upgrade() {
+                restart_gallery(&c, &u);
+            }
         });
     }
     {
@@ -1280,6 +1270,10 @@ fn build(app: &adw::Application) {
         let (u, client, tx) = (ui.clone(), client.clone(), tx.clone());
         let send = move || {
             let ui = &u.lock;
+            // Enter while the last try is still asked: an empty password.
+            if !ui.sign_in.is_sensitive() {
+                return;
+            }
             let pw = zeroize::Zeroizing::new(ui.password.text().to_string());
             ui.password.set_text("");
             ui.sign_in.set_sensitive(false);
@@ -1334,13 +1328,22 @@ fn build(app: &adw::Application) {
     {
         let ui = ui.clone();
         glib::timeout_add_local(Duration::from_millis(100), move || {
-            while let Ok(m) = rx.try_recv() {
+            let mut next = rx.try_recv().ok();
+            while let Some(m) = next.take() {
+                next = rx.try_recv().ok();
+                // Two states in a row after a pause: only the newer one.
+                if let (Msg::Read(old), Some(Msg::Read(new))) = (&m, &next)
+                    && old.replaced_by(new)
+                {
+                    continue;
+                }
                 handle(&ui, m);
             }
             glib::ControlFlow::Continue
         });
     }
 
+    let in_use;
     // Any touch, key or movement: the screen is in use (the photo frame
     // ends, alpd is told now and then so its own idle lock waits).
     {
@@ -1374,10 +1377,7 @@ fn build(app: &adw::Application) {
             t();
             glib::Propagation::Proceed
         });
-        stack.add_controller(key);
-        stack.add_controller(motion);
-        stack.add_controller(click);
-        stack.add_controller(scroll);
+        in_use = (key, motion, click, scroll);
         // The photo frame starts when the screen was not used for the lock time.
         let u = ui.clone();
         glib::timeout_add_seconds_local(2, move || {
@@ -1402,6 +1402,11 @@ fn build(app: &adw::Application) {
         .build();
     shell.append(&ui.bar.root);
     shell.append(&stack);
+    // On the bar and the page: using only the bar counts too.
+    shell.add_controller(in_use.0);
+    shell.add_controller(in_use.1);
+    shell.add_controller(in_use.2);
+    shell.add_controller(in_use.3);
     // The terminal windows float over every page (ADR 0047).
     let over = gtk4::Overlay::new();
     over.set_child(Some(&shell));
@@ -1588,6 +1593,21 @@ fn build(app: &adw::Application) {
         });
     }
     win.present();
+}
+
+/// alpd restarts the photo service; a no is told, and the state shows the
+/// rest.
+fn restart_gallery(ctx: &dialogs::Ctx, ui: &Rc<Ui>) {
+    let (c, u) = (ctx.clone(), ui.clone());
+    ctx.post("live/gallery/restart", json!({}), move |r| {
+        u.gallery.restart_answered();
+        if let Err(e) = r {
+            let d = adw::AlertDialog::new(Some(&c.err_text(&e)), None);
+            d.add_responses(&[("ok", &u.texts.t("common.close"))]);
+            d.present(Some(&u.stack));
+        }
+        c.refresh();
+    });
 }
 
 /// The screen is in use.
@@ -1897,7 +1917,7 @@ fn handle(ui: &Ui, m: Msg) {
                 let had = ui.gallery_url.borrow().clone();
                 match (&url, on_photos) {
                     (None, true) => ui.gallery.show_waiting(&why, stuck),
-                    (Some(u), true) if had.is_none() => {
+                    (Some(u), true) if had.as_ref() != Some(u) => {
                         let c = ui.client.clone();
                         ui.gallery.open(u, &c);
                     }
@@ -1975,20 +1995,20 @@ fn handle(ui: &Ui, m: Msg) {
             redraw_bar(ui);
         }
         Msg::State(Err(e)) => {
-            // Not answering: never the green check, a waiting look.
-            if !ui.seen_state.get() {
-                // Nothing known yet: the neutral page stays; it says why.
-                ui.wait_label.set_label(&ui.texts.t("app.starting"));
-            }
-            ui.lock
-                .badge
-                .set_icon_name(Some("content-loading-symbolic"));
-            Tone::Warn.apply(&ui.lock.badge);
             let line = if e.key == "api.unreachable" {
                 ui.texts.t("app.starting")
             } else {
                 ui.texts.err(&e.key, &e.message)
             };
+            // Not answering: never the green check, a waiting look.
+            if !ui.seen_state.get() {
+                // Nothing known yet: the neutral page stays; it says why.
+                ui.wait_label.set_label(&line);
+            }
+            ui.lock
+                .badge
+                .set_icon_name(Some("content-loading-symbolic"));
+            Tone::Warn.apply(&ui.lock.badge);
             ui.lock.status.set_label(&line);
         }
         Msg::Install(m) => ui.inst.handle(m),

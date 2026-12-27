@@ -138,6 +138,8 @@ pub struct FilesUi {
     drawn_path: RefCell<Vec<String>>,
     /// The question the shown files answer, and whether that was inside the
     /// Secret folder.
+    /// The next question is the growing list's own.
+    growing: Cell<bool>,
     drawn_query: RefCell<(bool, Query)>,
     /// Their lists, and the column the keys are in.
     col_views: RefCell<Vec<gtk4::ListView>>,
@@ -243,9 +245,10 @@ fn tile_picture(
             ctx.run(
                 move |c| read_small(c, None, &k, px),
                 move |t| {
-                    if !SMALL_ON.get() {
+                    // Not read this time: asked again when it is next drawn.
+                    let Some(t) = t.filter(|_| SMALL_ON.get()) else {
                         return;
-                    }
+                    };
                     SMALL.with_borrow_mut(|m| {
                         let bytes = |t: &gdk::Texture| (t.width() * t.height() * 4) as usize;
                         let held: usize = m.values().flatten().map(bytes).sum();
@@ -1253,6 +1256,7 @@ impl FilesUi {
                 list,
                 cols_path: RefCell::default(),
                 drawn_path: RefCell::default(),
+                growing: Cell::new(false),
                 drawn_query: RefCell::default(),
                 pending: RefCell::new(None),
                 sort,
@@ -2103,6 +2107,7 @@ impl FilesUi {
 
     fn ask_list(self: &Rc<Self>, from_start: bool) {
         self.leave_bin();
+        let growing = self.growing.take();
         let my = self.seq.get() + 1;
         self.seq.set(my);
         let offset = if from_start {
@@ -2126,8 +2131,15 @@ impl FilesUi {
             match r {
                 Ok(v) => {
                     me.note.set("");
-                    let page = Shown::read(&v);
+                    let mut page = Shown::read(&v);
+                    if page.more && page.next <= offset {
+                        // Never the same rows again.
+                        page.more = false;
+                    }
                     let old = me.shown.borrow().clone();
+                    if growing {
+                        page.keep_more_of(&old);
+                    }
                     if from_start {
                         me.shown.replace(page);
                     } else {
@@ -2161,9 +2173,21 @@ impl FilesUi {
                 && me.seq.get() == my
                 && me.looking_at_files()
             {
-                me.load(true);
+                me.load_grown();
+            } else if let Some(me) = w.upgrade()
+                && me.seq.get() == my
+            {
+                // Another page is in front: later, once this one is back.
+                me.again(my);
             }
         });
+    }
+
+    /// [`Self::load`] while the list grows by itself: the rows "More"
+    /// brought stay where nothing before them changed.
+    fn load_grown(self: &Rc<Self>) {
+        self.growing.set(true);
+        self.load(true);
     }
 
     fn draw(self: &Rc<Self>, old: &Shown, from_start: bool) {

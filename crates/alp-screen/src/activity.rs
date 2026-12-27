@@ -27,7 +27,8 @@ const MAX_DISKS: usize = 4;
 /// A small graph: one or two lines with a soft fill, newest on the right.
 struct Graph {
     area: gtk4::DrawingArea,
-    /// (first line, second line), each 0.0-1.0 of the graph's height.
+    /// (first line, second line): shares of the height (0.0-1.0), or with
+    /// two lines bytes a second, drawn against the highest one shown.
     points: Rc<RefCell<VecDeque<(f64, f64)>>>,
 }
 
@@ -59,12 +60,18 @@ impl Graph {
             }
             let step = w / (HISTORY - 1) as f64;
             let x0 = w - step * (pts.len() - 1) as f64;
+            // One scale for all that is shown (at least 1 MB/s).
+            let top = if two {
+                pts.iter().map(|v| v.0.max(v.1)).fold(1_000_000.0, f64::max)
+            } else {
+                1.0
+            };
             let line = |pick: &dyn Fn(&(f64, f64)) -> f64, alpha_fill: f64, alpha_line: f64| {
                 cr.move_to(x0, h);
                 for (i, v) in pts.iter().enumerate() {
                     cr.line_to(
                         x0 + step * i as f64,
-                        h - pick(v).clamp(0.0, 1.0) * (h - 2.0),
+                        h - (pick(v) / top).clamp(0.0, 1.0) * (h - 2.0),
                     );
                 }
                 cr.line_to(w, h);
@@ -74,7 +81,7 @@ impl Graph {
                 for (i, v) in pts.iter().enumerate() {
                     let (x, y) = (
                         x0 + step * i as f64,
-                        h - pick(v).clamp(0.0, 1.0) * (h - 2.0),
+                        h - (pick(v) / top).clamp(0.0, 1.0) * (h - 2.0),
                     );
                     if i == 0 {
                         cr.move_to(x, y);
@@ -155,8 +162,6 @@ pub struct Activity {
     disks_box: gtk4::Box,
     disks: RefCell<Vec<(String, Line)>>,
     last: RefCell<Option<(Instant, Sample)>>,
-    /// The highest network speed in the history: the graph's top.
-    net_peak: RefCell<VecDeque<u64>>,
 }
 
 /// The disk's name for people: its model when the kernel knows it.
@@ -190,16 +195,13 @@ fn physical(port: &str) -> bool {
         .exists()
 }
 
-pub(crate) fn read() -> Sample {
-    let (rx, tx) = meter::net(
-        &std::fs::read_to_string("/proc/net/dev").unwrap_or_default(),
-        physical,
-    );
-    Sample {
-        rx,
-        tx,
-        disks: meter::disks(&std::fs::read_to_string("/proc/diskstats").unwrap_or_default()),
-    }
+/// The counters now; `None` when one of them cannot be read: that second is
+/// left out, and the next one counts from the last good reading.
+pub(crate) fn read() -> Option<Sample> {
+    Some(Sample {
+        net: meter::net(&std::fs::read_to_string("/proc/net/dev").ok()?, physical),
+        disks: meter::disks(&std::fs::read_to_string("/proc/diskstats").ok()?),
+    })
 }
 
 impl Activity {
@@ -235,11 +237,14 @@ impl Activity {
             disks_box,
             disks: RefCell::new(Vec::new()),
             last: RefCell::new(None),
-            net_peak: RefCell::new(VecDeque::new()),
         });
         a.tick();
-        let me = a.clone();
+        // Also while the panel is hidden: opened, it shows the last minute.
+        let me = Rc::downgrade(&a);
         gtk4::glib::timeout_add_seconds_local(1, move || {
+            let Some(me) = me.upgrade() else {
+                return gtk4::glib::ControlFlow::Break;
+            };
             me.tick();
             gtk4::glib::ControlFlow::Continue
         });
@@ -248,20 +253,14 @@ impl Activity {
 
     /// Reads the counters and moves the graphs on by one second.
     fn tick(&self) {
-        let now = (Instant::now(), read());
+        let Some(sample) = read() else { return };
+        let now = (Instant::now(), sample);
         let prev = self.last.replace(Some(now.clone()));
         let Some((t0, s0)) = prev else { return };
         let r = meter::rate(&s0, &now.1, now.0.duration_since(t0).as_secs_f64());
         let t = &self.texts;
 
-        // Network: download and upload, scaled to the minute's top speed.
-        let mut peaks = self.net_peak.borrow_mut();
-        if peaks.len() == HISTORY {
-            peaks.pop_front();
-        }
-        peaks.push_back(r.rx_bps.max(r.tx_bps));
-        let top = peaks.iter().copied().max().unwrap_or(0).max(1_000_000) as f64;
-        drop(peaks);
+        // Network: download and upload, on one scale.
         self.net.value.set_label(&t.fill(
             "act.net.line",
             &[
@@ -279,9 +278,7 @@ impl Activity {
                 ],
             ),
         );
-        self.net
-            .graph
-            .push(r.rx_bps as f64 / top, r.tx_bps as f64 / top);
+        self.net.graph.push(r.rx_bps as f64, r.tx_bps as f64);
 
         // Disks: busy share (the graph), writing and reading speeds.
         let mut lines = self.disks.borrow_mut();

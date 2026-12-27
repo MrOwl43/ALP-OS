@@ -87,12 +87,10 @@ impl BackupStatus {
             Some(ts) if ts > now => ("never", 0),
             Some(ts) => {
                 let diff = now.saturating_sub(ts);
-                if diff < SECONDS_IN_MINUTE {
-                    ("minutes", 0)
-                } else if diff <= SECONDS_IN_HOUR {
-                    ("hours", 0)
+                if diff < SECONDS_IN_HOUR {
+                    ("minutes", diff / SECONDS_IN_MINUTE)
                 } else if diff < SECONDS_IN_DAY {
-                    ("days", 0)
+                    ("hours", diff / SECONDS_IN_HOUR)
                 } else {
                     let days = diff / SECONDS_IN_DAY;
                     ("days", days)
@@ -200,7 +198,7 @@ mod tests {
         let now = 1_600_000_000;
         let backup = now - 3_600; // 1 hour ago
         let s = make_status("dev", Some(backup), 0, 0, None);
-        assert_eq!(s.last_backup_label_key(now), ("hours", 0));
+        assert_eq!(s.last_backup_label_key(now), ("hours", 1));
     }
 
     #[test]
@@ -208,7 +206,7 @@ mod tests {
         let now = 1_600_000_000;
         let backup = now - SECONDS_IN_HOUR; // exactly one hour ago
         let s = make_status("dev", Some(backup), 0, 0, None);
-        assert_eq!(s.last_backup_label_key(now), ("hours", 0));
+        assert_eq!(s.last_backup_label_key(now), ("hours", 1));
     }
 
     #[test]
@@ -216,7 +214,21 @@ mod tests {
         let now = 1_600_000_000;
         let backup = now - SECONDS_IN_MINUTE; // exactly 1 minute
         let s = make_status("dev", Some(backup), 0, 0, None);
-        assert_eq!(s.last_backup_label_key(now), ("hours", 0));
+        assert_eq!(s.last_backup_label_key(now), ("minutes", 1));
+    }
+
+    #[test]
+    fn last_backup_label_key_between() {
+        let now = 1_600_000_000;
+        for (ago, label) in [
+            (30 * SECONDS_IN_MINUTE, ("minutes", 30)),
+            (SECONDS_IN_HOUR - 1, ("minutes", 59)),
+            (12 * SECONDS_IN_HOUR, ("hours", 12)),
+            (SECONDS_IN_DAY - 1, ("hours", 23)),
+        ] {
+            let s = make_status("dev", Some(now - ago), 0, 0, None);
+            assert_eq!(s.last_backup_label_key(now), label);
+        }
     }
 
     #[test]

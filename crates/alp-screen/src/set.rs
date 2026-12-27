@@ -324,7 +324,11 @@ impl ArchiveDisk {
         ArchiveDisk {
             state: s(&a["state"]).unwrap_or_else(|| "none".into()),
             place: t.place,
-            size: a["size_bytes"].as_u64().unwrap_or(0),
+            // Without the free room nothing is known of how full it is.
+            size: a["size_bytes"]
+                .as_u64()
+                .filter(|_| a["free_bytes"].is_u64())
+                .unwrap_or(0),
             free: a["free_bytes"].as_u64().unwrap_or(0),
             health: t.health,
             // While a second disk is joining, its own lines say how many
@@ -1096,6 +1100,9 @@ pub struct ErrLog {
     dismissed: Vec<String>,
 }
 
+/// Messages kept at most.
+const MOST: usize = 200;
+
 impl ErrLog {
     /// Adds a message (or renews the one with the same id); returns whether
     /// anything changed.
@@ -1110,10 +1117,34 @@ impl ErrLog {
                 *old = m;
                 return true;
             }
+            // The same message with other details: they are shown as they
+            // are now, and the message is as old as it was.
+            m.time = old.time;
+            if *old != m {
+                *old = m;
+                return true;
+            }
             return false;
         }
+        if self.list.len() >= MOST {
+            // The oldest that is over goes; an event older than all of
+            // them does not come in (it would push out the next one, at
+            // every read).
+            let over = |e: &Msg| e.resolved || !e.id.starts_with("st:");
+            let old = (0..self.list.len())
+                .filter(|&i| over(&self.list[i]))
+                .min_by_key(|&i| self.list[i].time);
+            match old {
+                Some(i) if self.list[i].time <= m.time || !over(&m) => {
+                    self.list.remove(i);
+                }
+                Some(_) => return false,
+                None => {
+                    self.list.pop();
+                }
+            }
+        }
         self.list.insert(0, m);
-        self.list.truncate(200);
         true
     }
 
@@ -1580,7 +1611,16 @@ impl LocalPrefs {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        std::fs::write(path, self.to_text())
+        // Beside it first: a power cut must not leave half a file, which
+        // reads as "everything off".
+        let new = path.with_extension("new");
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&new)?;
+            f.write_all(self.to_text().as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&new, path)
     }
 }
 

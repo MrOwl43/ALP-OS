@@ -230,11 +230,11 @@ impl Live {
         if on_screen.is_empty() {
             return true;
         }
-        let now = (
-            Instant::now(),
-            super::read(),
-            meter::cpu(&std::fs::read_to_string("/proc/stat").unwrap_or_default()),
-        );
+        let (Some(sample), Ok(stat)) = (super::read(), std::fs::read_to_string("/proc/stat"))
+        else {
+            return true;
+        };
+        let now = (Instant::now(), sample, meter::cpu(&stat));
         let Some(old) = self.last.replace(Some(now.clone())) else {
             return true;
         };

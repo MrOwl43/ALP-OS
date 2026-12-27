@@ -31,9 +31,12 @@ impl Texts {
     /// The language's file from `dir`, falling back to English.
     pub fn load(dir: &Path, lang: &str) -> Self {
         let read = |l: &str| {
-            std::fs::read_to_string(dir.join(format!("{l}.json")))
+            let path = dir.join(format!("{l}.json"));
+            std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|t| Self::from_json(&t))
+                .inspect_err(|e| eprintln!("alp-screen: the texts {}: {e}", path.display()))
                 .ok()
-                .and_then(|t| Self::from_json(&t).ok())
         };
         let mut texts = read("en").unwrap_or_default();
         if lang != "en"

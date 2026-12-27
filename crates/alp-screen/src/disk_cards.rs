@@ -396,7 +396,8 @@ pub fn still_there(before: &[Disk], now: &[Disk], name: Option<&String>) -> Opti
     (a.model == b.model
         && a.size_bytes == b.size_bytes
         && a.contents == b.contents
-        && a.offers == b.offers)
+        && a.offers == b.offers
+        && a.can_be_data == b.can_be_data)
         .then_some(b.name)
 }
 

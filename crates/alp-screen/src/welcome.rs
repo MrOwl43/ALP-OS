@@ -255,6 +255,8 @@ pub struct StartUi {
     driver_row: adw::ActionRow,
     driver_btn: gtk4::Button,
     driver_id: RefCell<String>,
+    /// The install was asked for; alpd has not answered.
+    driver_asked: Cell<bool>,
     driver_err: RefCell<Option<String>>,
     net_icon: gtk4::Image,
     small: style::Note,
@@ -623,6 +625,7 @@ impl StartUi {
             driver_row,
             driver_btn: driver_btn.clone(),
             driver_id: RefCell::new(String::new()),
+            driver_asked: Cell::new(false),
             driver_err: RefCell::new(None),
             net_icon,
             ready: ready.clone(),
@@ -910,7 +913,16 @@ impl StartUi {
         }
         match self.stack.visible_child_name().as_deref() {
             Some(WELCOME) => self.draw_welcome(),
+            // The check of the memory ended after "Continue": it stops
+            // here all the same, where the reason stands.
+            Some(NETWORK | ZONE)
+                if !self.from_settings.get() && start::too_small(&start::checks(w).0) =>
+            {
+                self.stack.set_visible_child_name(WELCOME);
+                self.draw_welcome();
+            }
             Some(NETWORK) => self.draw_network(),
+            Some(ZONE) => self.draw_zone_preview(),
             _ => {}
         }
     }
@@ -1303,6 +1315,16 @@ impl StartUi {
         self.from_settings.set(from_settings);
         if self.zone_rows.borrow().is_empty() {
             self.fill_zones();
+        } else if let Some(c) = start::clock(&self.last.borrow()) {
+            // Summer time, or a clock that was wrong: as it is now.
+            for (z, _, hint) in self.zone_rows.borrow().iter() {
+                let zone = (z != "UTC").then_some(z.as_str());
+                hint.set_label(&offset_text(offset_min(zone, c.now as i64)));
+            }
+        }
+        // An answer that was not confirmed is not kept.
+        for b in [&self.base_local, &self.base_utc, &self.base_unsure] {
+            b.set_active(false);
         }
         let zone = start::clock(&self.last.borrow()).and_then(|c| c.zone);
         *self.zone_chosen.borrow_mut() = zone.clone();
@@ -1402,6 +1424,8 @@ impl StartUi {
         let t = &self.texts;
         let chosen = self.zone_chosen.borrow().clone();
         let Some((raw, synced, base)) = self.raw_now() else {
+            // No clock yet: there is nothing to confirm.
+            self.zone_go.set_sensitive(false);
             return;
         };
         self.zone_prev.set_label(&self.place(chosen.as_deref()));
@@ -1534,11 +1558,15 @@ impl StartUi {
         self.driver_row
             .set_subtitle(&glib::markup_escape_text(&sub));
         self.driver_btn.set_visible(true);
-        self.driver_btn.set_sensitive(state != "running");
+        self.driver_btn
+            .set_sensitive(state != "running" && !self.driver_asked.get());
         self.driver_row.set_visible(true);
     }
 
     fn install_driver(&self) {
+        if self.driver_asked.replace(true) {
+            return;
+        }
         *self.driver_err.borrow_mut() = None;
         self.driver_btn.set_sensitive(false);
         let id = self.driver_id.borrow().clone();
@@ -1563,6 +1591,8 @@ impl StartUi {
                 }
             }
             StartMsg::Driver(r) => {
+                self.driver_asked.set(false);
+                let _ = self.tx.send(Msg::Refresh);
                 let why = r.err().map(|e| err(&e));
                 *self.driver_err.borrow_mut() = why.clone();
                 let phone = self.phone_net.borrow().clone();
@@ -1601,6 +1631,8 @@ impl StartUi {
                     Err(e) => {
                         self.zone_go.set_sensitive(true);
                         self.zone_note.say("bad", &err(&e));
+                        // The zone may be saved already, only the clock not.
+                        let _ = self.tx.send(Msg::Refresh);
                     }
                 }
             }

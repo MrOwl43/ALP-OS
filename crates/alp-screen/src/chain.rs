@@ -36,6 +36,11 @@ pub struct ChainUi {
     entries: Vec<gtk4::Entry>,
     join_note: style::Note,
     join_go: gtk4::Button,
+    /// A join waits for its answer.
+    joining: Cell<bool>,
+    /// Counts the openings of the form: an answer to an earlier one writes
+    /// nothing into it.
+    visit: Cell<u32>,
 }
 
 fn flat(label: &str) -> gtk4::Button {
@@ -226,6 +231,8 @@ impl ChainUi {
             entries,
             join_note,
             join_go: join_go.clone(),
+            joining: Cell::new(false),
+            visit: Cell::new(0),
         });
         let choose_note = Rc::new(choose_note);
         {
@@ -313,6 +320,11 @@ impl ChainUi {
         if !self.ctx.open.get() {
             return;
         }
+        // Never a sheet with empty places.
+        let there = (0..WORDS).all(|i| v["words"][i].as_str().is_some_and(|w| !w.is_empty()));
+        if !there {
+            return self.ctx.fail(&ApiError::unreachable());
+        }
         for (i, l) in self.seed_words.iter().enumerate() {
             l.set_label(
                 v["words"]
@@ -385,8 +397,9 @@ impl ChainUi {
             e.set_text("");
             e.remove_css_class("error");
         }
+        self.visit.set(self.visit.get().wrapping_add(1));
         self.join_note.set("");
-        self.join_go.set_sensitive(true);
+        self.join_go.set_sensitive(!self.joining.get());
         self.ctx.stack.set_visible_child_name("chain-join");
         self.entries[0].grab_focus();
     }
@@ -404,6 +417,8 @@ impl ChainUi {
                 let parts: Vec<Zeroizing<String>> = text
                     .split(|c: char| c.is_whitespace() || c == ',')
                     .filter(|p| !p.is_empty())
+                    // One more than the longest code: more is no code.
+                    .take(25)
                     .map(|p| Zeroizing::new(p.to_lowercase()))
                     .collect();
                 if parts.len() < 2 {
@@ -423,6 +438,8 @@ impl ChainUi {
                     return;
                 }
                 let n = parts.len();
+                // A whole code starts at the first box, wherever it was put.
+                let i = if n == WORDS { 0 } else { i };
                 let (all, e) = (u.entries.clone(), e.clone());
                 gtk4::glib::idle_add_local_once(move || {
                     for (k, w) in parts.iter().enumerate().take(WORDS - i) {
@@ -456,6 +473,10 @@ impl ChainUi {
 
     /// Joins with the typed words (or a pasted old code).
     fn join(self: &Rc<Self>, legacy: Option<Vec<Zeroizing<String>>>) {
+        // Enter and a pasted code come here too: one at a time.
+        if self.joining.replace(true) {
+            return;
+        }
         let words: Vec<Zeroizing<String>> = legacy.unwrap_or_else(|| {
             self.entries
                 .iter()
@@ -466,13 +487,19 @@ impl ChainUi {
         self.join_note.wait(&self.ctx.t("chain.join.waiting"));
         let list: Vec<Zeroizing<String>> = words;
         let me = self.clone();
+        let visit = self.visit.get();
         self.ctx.run(
             move |c| {
                 let w: Vec<&str> = list.iter().map(|s| s.as_str()).collect();
                 c.post_slow("live/chain/join", &json!({ "words": w }))
             },
             move |r| {
+                me.joining.set(false);
                 me.join_go.set_sensitive(true);
+                // Asked from an earlier visit: this form is a new one.
+                if me.visit.get() != visit {
+                    return me.ctx.refresh();
+                }
                 match r {
                     Ok(_) => {
                         for e in &me.entries {
@@ -480,10 +507,17 @@ impl ChainUi {
                         }
                         me.join_note.say("ok", &me.ctx.t("chain.joined"));
                         me.ctx.refresh();
-                        let c = me.ctx.clone();
+                        let m = me.clone();
                         gtk4::glib::timeout_add_local_once(
                             std::time::Duration::from_millis(1200),
-                            move || c.back_to("chain"),
+                            move || {
+                                // Not away from where the person went.
+                                if m.visit.get() == visit
+                                    && m.here().as_deref() == Some("chain-join")
+                                {
+                                    m.ctx.back_to("chain");
+                                }
+                            },
                         );
                     }
                     Err(e) => {

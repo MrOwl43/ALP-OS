@@ -401,6 +401,21 @@ impl Shown {
         self.reading = page.reading;
     }
 
+    /// This is `old`'s first page, read again while the list grows: the
+    /// rows read after it stay when nothing before them changed.
+    pub fn keep_more_of(&mut self, old: &Shown) {
+        let n = self.files.len();
+        if old.files.len() > n
+            && n > 0
+            && old.folders == self.folders
+            && old.files[..n] == self.files[..]
+        {
+            self.files.extend(old.files[n..].iter().cloned());
+            self.next = old.next;
+            self.more = old.more || self.all > self.files.len() as u64;
+        }
+    }
+
     pub fn empty(&self) -> bool {
         self.folders.is_empty() && self.files.is_empty()
     }
@@ -1140,6 +1155,23 @@ mod tests {
 
     fn names(p: &[&str]) -> Vec<String> {
         p.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn a_growing_list_keeps_the_rows_more_brought() {
+        let page = |ids: &[&str], all: u64, next: u64, more: bool| {
+            let files: Vec<Value> = ids.iter().map(|i| json!({"id": i, "name": i})).collect();
+            Shown::read(&json!({"files": files, "all": all, "next": next, "more": more}))
+        };
+        let old = page(&["a", "b", "c", "d"], 4, 4, false);
+        let mut same = page(&["a", "b"], 9, 2, true);
+        same.keep_more_of(&old);
+        assert_eq!(same.files.len(), 4);
+        assert_eq!((same.all, same.next, same.more), (9, 4, true));
+        // Something new came in between: read anew.
+        let mut new = page(&["a", "x"], 9, 2, true);
+        new.keep_more_of(&old);
+        assert_eq!((new.files.len(), new.next), (2, 2));
     }
 
     #[test]

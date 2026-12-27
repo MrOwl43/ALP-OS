@@ -137,6 +137,11 @@ impl PhotosUi {
         *self.on_restart.borrow_mut() = Some(Box::new(f));
     }
 
+    /// alpd answered the restart: a no can be asked again.
+    pub fn restart_answered(&self) {
+        self.restart.set_sensitive(true);
+    }
+
     pub fn set_on_bar(&self, f: impl Fn(alp_screen::webview::BarPress) + 'static) {
         *self.on_bar.borrow_mut() = Some(Rc::new(f));
     }

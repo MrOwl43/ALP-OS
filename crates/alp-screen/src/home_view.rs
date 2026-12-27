@@ -210,8 +210,8 @@ pub const PHONE_BANNER: &str = "phone_banner";
 
 /// The gallery's state from alpd's answer.
 pub fn gallery_state(w: &Value) -> GalleryState {
-    let archive = w["archive"]["state"].as_str().unwrap_or("none");
-    if archive == "none" && w["setup"]["finished"].as_bool() == Some(true) {
+    // Only when alpd says so: an answer without it is no news of the disk.
+    if w["archive"]["state"] == "none" && w["setup"]["finished"].as_bool() == Some(true) {
         return GalleryState::NoDisk;
     }
     let i = &w["immich"];

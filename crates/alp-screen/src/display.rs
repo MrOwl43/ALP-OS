@@ -207,8 +207,7 @@ impl DisplayUi {
                 saver: r.is_active(),
                 ..u.ctx.local.get()
             };
-            u.ctx.local.set(p);
-            let _ = p.save(&set::prefs_path());
+            u.keep_local(p);
         });
         let u = self.clone();
         self.activity.connect_active_notify(move |r| {
@@ -219,8 +218,7 @@ impl DisplayUi {
                 activity: r.is_active(),
                 ..u.ctx.local.get()
             };
-            u.ctx.local.set(p);
-            let _ = p.save(&set::prefs_path());
+            u.keep_local(p);
         });
         let u = self.clone();
         self.idle.connect_selected_notify(move |r| {
@@ -254,6 +252,22 @@ impl DisplayUi {
                 },
             );
         });
+    }
+
+    /// Keeps what this screen remembers by itself (a few bytes). Not
+    /// written: the switches go back, and it is told.
+    fn keep_local(&self, p: LocalPrefs) {
+        if let Err(e) = p.save(&set::prefs_path()) {
+            eprintln!("alp-screen: the screen's settings: {e}");
+            let now = self.ctx.local.get();
+            self.set_quiet(|| {
+                self.saver.set_active(now.saver);
+                self.activity.set_active(now.activity);
+            });
+            self.ctx.fail(&crate::account::local_error("internal"));
+            return;
+        }
+        self.ctx.local.set(p);
     }
 
     /// What the lock screen hides, with the changes still on their way.
@@ -388,6 +402,7 @@ pub struct ScreenRows {
     note: style::Note,
     modes: RefCell<Vec<Mode>>,
     modes_asked: Cell<bool>,
+    modes_failed: Cell<Option<std::time::Instant>>,
     last: RefCell<Option<DisplayPrefs>>,
     quiet: Cell<bool>,
     compact: bool,
@@ -455,6 +470,7 @@ impl ScreenRows {
             note,
             modes: RefCell::new(Vec::new()),
             modes_asked: Cell::new(false),
+            modes_failed: Cell::new(None),
             last: RefCell::new(None),
             quiet: Cell::new(false),
             compact,
@@ -473,13 +489,8 @@ impl ScreenRows {
                 }
                 let want =
                     set::SCALE_STEPS[(r.selected() as usize).min(set::SCALE_STEPS.len() - 1)];
-                // None chosen yet reads as 100%: picking 100% then sends
-                // nothing.
-                if v.last
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|l| (l.scale.unwrap_or(1.0) - want).abs() < 0.001)
-                {
+                // None chosen yet: the list shows the screen's own size.
+                if v.last.borrow().is_some() && (v.scale_now() - want).abs() < 0.001 {
                     return;
                 }
                 let v2 = v.clone();
@@ -611,6 +622,19 @@ impl ScreenRows {
             b.update(w);
         }
         let p = DisplayPrefs::from_state(w);
+        // Before the look at what changed: a list that could not be read is
+        // asked for again, and one of a screen that went is not kept.
+        if !p.modes {
+            self.modes_asked.set(false);
+        } else if !self.modes_asked.get()
+            && self
+                .modes_failed
+                .get()
+                .is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(30))
+        {
+            self.modes_asked.set(true);
+            self.load_modes();
+        }
         if self.last.borrow().as_ref() == Some(&p) {
             return;
         }
@@ -623,10 +647,6 @@ impl ScreenRows {
         let hook = self.on_scale.borrow().clone();
         if let Some(f) = hook {
             f(self.scale_now());
-        }
-        if p.modes && !self.modes_asked.get() {
-            self.modes_asked.set(true);
-            self.load_modes();
         }
         self.res.set_visible(p.modes);
     }
@@ -641,11 +661,15 @@ impl ScreenRows {
         let u = self.clone();
         self.ctx.run(
             |c| c.get("live/display/modes"),
-            move |r| match r {
-                Ok(v) => u.show_modes(set::distinct(set::modes(&v))),
-                Err(e) => {
-                    u.res.set_subtitle(&u.ctx.err_text(&e));
-                    u.modes_asked.set(false);
+            move |r| {
+                u.res.set_sensitive(true);
+                match r {
+                    Ok(v) => u.show_modes(set::distinct(set::modes(&v))),
+                    Err(e) => {
+                        u.res.set_subtitle(&u.ctx.err_text(&e));
+                        u.modes_failed.set(Some(std::time::Instant::now()));
+                        u.modes_asked.set(false);
+                    }
                 }
             },
         );
@@ -682,6 +706,8 @@ impl ScreenRows {
     /// kept.
     fn change_mode(self: &Rc<Self>, m: &Mode) {
         let u = self.clone();
+        // One at a time, until it is kept or gone back and read again.
+        self.res.set_sensitive(false);
         self.ctx.post(
             "live/display/mode",
             json!({"id": m.id, "width": m.width, "height": m.height}),

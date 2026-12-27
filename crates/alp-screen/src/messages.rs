@@ -14,7 +14,7 @@
 #[path = "card_page.rs"]
 pub mod card_page;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alp_screen::msgkind::{ALL, kind_of};
@@ -46,7 +46,10 @@ pub struct MessagesUi {
     title: adw::WindowTitle,
     detail: RefCell<Option<Msg>>,
     /// The line under "Save report".
-    saved: RefCell<Option<gtk4::Label>>,
+    saved: RefCell<Option<(gtk4::Label, gtk4::Button)>>,
+    /// The report is being saved, and what came of the last one.
+    saving: Cell<bool>,
+    report: RefCell<Option<String>>,
     /// What the open window shows.
     drawn: RefCell<Option<Content>>,
 }
@@ -84,6 +87,8 @@ impl MessagesUi {
             title,
             detail: RefCell::new(None),
             saved: RefCell::new(None),
+            saving: Cell::new(false),
+            report: RefCell::new(None),
             drawn: RefCell::new(None),
         });
         // Once, not at each opening: every one more drew the list again.
@@ -138,6 +143,7 @@ impl MessagesUi {
         self.ctx.errs.borrow_mut().mark_seen(dialogs::now());
         let _ = self.ctx.tx.send(crate::Msg::ErrorsChanged);
         *self.detail.borrow_mut() = None;
+        self.let_go();
         let header = adw::HeaderBar::builder().title_widget(&self.title).build();
         header.pack_start(&self.back);
         let tv = adw::ToolbarView::new();
@@ -153,13 +159,30 @@ impl MessagesUi {
             .child(&tv)
             .build();
         let me = self.clone();
-        d.connect_closed(move |_| {
-            *me.dialog.borrow_mut() = None;
-            *me.detail.borrow_mut() = None;
+        d.connect_closed(move |d| {
+            // Opened again while this one was closing: not this one's.
+            if me.dialog.borrow().as_ref().is_none_or(|now| now == d) {
+                *me.dialog.borrow_mut() = None;
+                *me.detail.borrow_mut() = None;
+            }
         });
         *self.dialog.borrow_mut() = Some(d.clone());
         self.draw();
         d.present(Some(parent));
+    }
+
+    /// Takes the parts that stay out of a window still closing, so the new
+    /// one can hold them.
+    fn let_go(&self) {
+        let port = self.body.parent().and_downcast::<gtk4::Viewport>();
+        if let Some(p) = port {
+            p.set_child(None::<&gtk4::Widget>);
+        }
+        let head = self.title.ancestor(adw::HeaderBar::static_type());
+        if let Some(h) = head.and_downcast::<adw::HeaderBar>() {
+            h.set_title_widget(None::<&gtk4::Widget>);
+            h.remove(&self.back);
+        }
     }
 
     /// All that the window is drawn from.
@@ -376,6 +399,7 @@ impl MessagesUi {
         lb.connect_row_activated(move |_, row| {
             if let Some(m) = list2.get(row.index() as usize) {
                 *me.detail.borrow_mut() = Some(m.clone());
+                *me.report.borrow_mut() = None;
                 me.draw();
             }
         });
@@ -422,26 +446,40 @@ impl MessagesUi {
         if set::has(&self.state.borrow(), "events") {
             let b = style::button("document-save-symbolic", &ctx.t("errs.save"), &[]);
             b.set_halign(gtk4::Align::Start);
-            let (me, res2) = (self.clone(), res.clone());
-            b.connect_clicked(move |_| {
-                let (me, res) = (me.clone(), res2.clone());
+            b.set_sensitive(!self.saving.get());
+            if let Some(said) = self.report.borrow().as_deref() {
+                res.set_label(said);
+                res.set_visible(true);
+            }
+            let me = Rc::downgrade(self);
+            b.connect_clicked(move |b| {
+                let Some(me) = me.upgrade() else { return };
+                b.set_sensitive(false);
+                me.saving.set(true);
                 me.ctx
                     .clone()
                     .post("live/report/save", json!({}), move |r| {
-                        res.set_visible(true);
-                        match r {
-                            Ok(_) => res.set_label(&me.ctx.t("errs.saved")),
+                        me.saving.set(false);
+                        let said = match r {
+                            Ok(_) => me.ctx.t("errs.saved"),
                             Err(e) => {
-                                res.set_label(&me.ctx.err_text(&e));
                                 me.ctx.fail(&e);
+                                me.ctx.err_text(&e)
                             }
+                        };
+                        // The details may be drawn anew by now.
+                        if let Some((res, b)) = me.saved.borrow().as_ref() {
+                            res.set_label(&said);
+                            res.set_visible(true);
+                            b.set_sensitive(true);
                         }
+                        *me.report.borrow_mut() = Some(said);
                     });
             });
+            *self.saved.borrow_mut() = Some((res.clone(), b.clone()));
             self.body.append(&b);
         }
         self.body.append(&res);
-        *self.saved.borrow_mut() = Some(res);
     }
 }
 
@@ -569,8 +607,12 @@ impl Reminders {
             if info {
                 let x = ask_button(&ctx.t("common.hide"), false);
                 style::name(&x, &format!("{}: {}", ctx.t("common.hide"), ctx.t(key)));
-                let (u, row) = (self.clone(), r.clone());
-                x.connect_clicked(move |_| u.hide(step, &row));
+                let (u, row) = (Rc::downgrade(self), r.downgrade());
+                x.connect_clicked(move |_| {
+                    if let (Some(u), Some(row)) = (u.upgrade(), row.upgrade()) {
+                        u.hide(step, &row);
+                    }
+                });
                 r.append(&x);
             }
             self.list.append(&r);
@@ -581,14 +623,17 @@ impl Reminders {
     fn hide(self: &Rc<Self>, step: &'static str, row: &gtk4::Box) {
         let cur = self.hidden.borrow().clone();
         let next = set::home_hide_after(&cur, step);
+        // The next one hidden adds to this, before the state says it.
+        *self.hidden.borrow_mut() = next.clone();
         row.set_visible(false);
-        let (c, row) = (self.ctx.clone(), row.clone());
+        let (c, row, u) = (self.ctx.clone(), row.clone(), self.clone());
         self.ctx.post(
             "live/prefs",
             json!({"home_hide": next}),
             move |res| match res {
                 Ok(_) => c.refresh(),
                 Err(e) => {
+                    u.hidden.borrow_mut().retain(|s| s != step);
                     row.set_visible(true);
                     c.fail(&e);
                 }

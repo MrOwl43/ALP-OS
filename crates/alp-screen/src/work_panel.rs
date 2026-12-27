@@ -45,6 +45,9 @@ pub struct Switch {
     pub row: adw::SwitchRow,
     /// The row is being set from the state, not by the person.
     quiet: Cell<bool>,
+    /// The last press, and how many are not answered.
+    asked: Cell<u32>,
+    waits: Cell<u32>,
 }
 
 impl Switch {
@@ -57,6 +60,8 @@ impl Switch {
         let me = Rc::new(Switch {
             row,
             quiet: Cell::new(false),
+            asked: Cell::new(0),
+            waits: Cell::new(0),
         });
         let (s, ctx) = (Rc::downgrade(&me), ctx.clone());
         me.row.connect_active_notify(move |r| {
@@ -64,20 +69,23 @@ impl Switch {
                 return;
             };
             let (on, c) = (r.is_active(), ctx.clone());
-            ctx.post(
-                "live/prefs",
-                json!({ "work_panel": on }),
-                move |res| match res {
-                    Ok(_) => {
-                        c.note.set("");
-                        c.refresh();
-                    }
+            let my = s.asked.get() + 1;
+            s.asked.set(my);
+            s.waits.set(s.waits.get() + 1);
+            ctx.post("live/prefs", json!({ "work_panel": on }), move |res| {
+                s.waits.set(s.waits.get() - 1);
+                match res {
+                    Ok(_) => c.note.set(""),
                     Err(e) => {
-                        s.set(!on);
+                        // Pressed again since: that press counts.
+                        if s.asked.get() == my {
+                            s.set(!on);
+                        }
                         c.fail(&e);
                     }
-                },
-            );
+                }
+                c.refresh();
+            });
         });
         me
     }
@@ -91,7 +99,7 @@ impl Switch {
     /// As alpd keeps it.
     pub fn show(&self, w: &Value) {
         let on = work_view::on(w);
-        if self.row.is_active() != on {
+        if self.waits.get() == 0 && self.row.is_active() != on {
             self.set(on);
         }
     }

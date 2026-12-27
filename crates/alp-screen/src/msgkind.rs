@@ -414,6 +414,10 @@ pub fn log_rows(list: &[Msg], f: Filter) -> Vec<&Msg> {
 fn utc(t: u64) -> String {
     const SECS_PER_DAY: u64 = 86_400;
     let days = t / SECS_PER_DAY;
+    // No clock says this (the year 5000 and later): the bare number.
+    if days > 1_106_000 {
+        return t.to_string();
+    }
     let mut y: i32 = 1970;
     let mut d = days as i64;
     fn is_leap(y: i32) -> bool {

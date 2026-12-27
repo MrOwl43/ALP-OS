@@ -120,8 +120,13 @@ pub fn parse(v: &Value) -> Result<State, &'static str> {
         Some(true) => {}
         None => return Err("not a faces review"),
     }
-    let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
-    let people = list("people")
+    // Not a list at all: an unreadable answer, never "nobody".
+    let list = |k: &str| match &v[k] {
+        Value::Null => Ok(&[][..]),
+        Value::Array(a) => Ok(&a[..]),
+        _ => Err("not a faces review"),
+    };
+    let people = list("people")?
         .iter()
         .filter_map(|p| {
             Some(Person {
@@ -133,7 +138,7 @@ pub fn parse(v: &Value) -> Result<State, &'static str> {
             })
         })
         .collect();
-    let groups = list("groups")
+    let groups = list("groups")?
         .iter()
         .filter_map(|g| {
             let id = g["id"].as_str().filter(|s| is_uuid(s))?;
@@ -144,7 +149,7 @@ pub fn parse(v: &Value) -> Result<State, &'static str> {
             })
         })
         .collect();
-    let questions = list("questions")
+    let questions = list("questions")?
         .iter()
         .filter_map(|q| {
             Some(Question {

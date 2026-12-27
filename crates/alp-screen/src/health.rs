@@ -77,6 +77,7 @@ pub struct HealthUi {
     disks: RefCell<Vec<(String, adw::ActionRow)>>,
     events: adw::PreferencesGroup,
     event_rows: RefCell<Vec<adw::ActionRow>>,
+    events_drawn: RefCell<Vec<(u64, bool, String)>>,
     none: adw::ActionRow,
     last: RefCell<Option<(Instant, Sample)>>,
     /// alpd's last state (the page opens with it).
@@ -172,6 +173,7 @@ impl HealthUi {
             disks: RefCell::new(Vec::new()),
             events,
             event_rows: RefCell::new(Vec::new()),
+            events_drawn: RefCell::default(),
             none,
             last: RefCell::new(None),
             seen: RefCell::new(Value::Null),
@@ -270,14 +272,24 @@ impl HealthUi {
 
     fn show_events(&self) {
         let t = &self.ctx.texts;
-        for r in self.event_rows.borrow_mut().drain(..) {
-            self.events.remove(&r);
-        }
         let log = self.ctx.errs.borrow();
         let mut list: Vec<_> = log.list.iter().collect();
         list.sort_by_key(|m| std::cmp::Reverse(m.time));
+        list.truncate(EVENTS);
+        // The same ones: the rows stay.
+        let now: Vec<_> = list
+            .iter()
+            .map(|m| (m.time, m.resolved, m.text.clone()))
+            .collect();
+        if *self.events_drawn.borrow() == now && !now.is_empty() {
+            return;
+        }
+        *self.events_drawn.borrow_mut() = now;
+        for r in self.event_rows.borrow_mut().drain(..) {
+            self.events.remove(&r);
+        }
         let mut rows = self.event_rows.borrow_mut();
-        for m in list.into_iter().take(EVENTS) {
+        for m in list {
             let (icon, tone) = match (m.resolved, m.level) {
                 (true, _) => ("object-select-symbolic", Tone::Grey),
                 (_, Lv::Bad) => ("dialog-error-symbolic", Tone::Bad),
@@ -306,7 +318,10 @@ impl HealthUi {
     /// Network and disk speeds since the last second.
     fn tick(&self) {
         let t = &self.ctx.texts;
-        let now = (Instant::now(), crate::activity::read());
+        let Some(sample) = crate::activity::read() else {
+            return;
+        };
+        let now = (Instant::now(), sample);
         let prev = self.last.replace(Some(now.clone()));
         let Some((t0, s0)) = prev else {
             self.net

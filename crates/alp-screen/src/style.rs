@@ -1719,12 +1719,13 @@ pub fn hold_keys(
     set: impl Fn(f64) + 'static,
 ) {
     use alp_screen::holdkey;
-    let since: Rc<Cell<Option<std::time::Instant>>> = Rc::default();
+    // Since when, and with which key.
+    let since: Rc<Cell<Option<(std::time::Instant, u32)>>> = Rc::default();
     let set = Rc::new(set);
     let key = gtk4::EventControllerKey::new();
     {
         let (since, set, weak) = (since.clone(), set.clone(), w.as_ref().downgrade());
-        key.connect_key_pressed(move |_, k, _, _| {
+        key.connect_key_pressed(move |_, k, code, _| {
             use gtk4::gdk::Key;
             if !matches!(k, Key::Return | Key::KP_Enter | Key::space) {
                 return glib::Propagation::Proceed;
@@ -1733,7 +1734,7 @@ pub fn hold_keys(
             if done() || since.get().is_some() || !held::fresh() {
                 return glib::Propagation::Stop;
             }
-            since.set(Some(std::time::Instant::now()));
+            since.set(Some((std::time::Instant::now(), code)));
             // Never out of sight while it fills.
             if let Some(w) = weak.upgrade() {
                 reveal(&w);
@@ -1741,7 +1742,7 @@ pub fn hold_keys(
             let (since, set, weak) = (since.clone(), set.clone(), weak.clone());
             glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
                 let shown = weak.upgrade().is_some_and(|w| w.is_mapped());
-                let Some(t) = since.get().filter(|_| shown) else {
+                let Some((t, _)) = since.get().filter(|_| shown) else {
                     since.set(None);
                     return glib::ControlFlow::Break;
                 };
@@ -1757,15 +1758,24 @@ pub fn hold_keys(
             glib::Propagation::Stop
         });
     }
-    let let_go = Rc::new(move || {
+    {
+        let (since, set) = (since.clone(), set.clone());
+        key.connect_key_released(move |_, _, code, _| {
+            // Another key (Shift, say) is not the one held.
+            let Some((t, _)) = since.get().filter(|s| s.1 == code) else {
+                return;
+            };
+            since.set(None);
+            // Held long enough, between two looks of the clock above.
+            let ms = t.elapsed().as_millis() as u64;
+            set(if holdkey::confirmed(ms) { 100.0 } else { 0.0 });
+        });
+    }
+    let let_go = move || {
         if since.take().is_some() {
             set(0.0);
         }
-    });
-    {
-        let f = let_go.clone();
-        key.connect_key_released(move |_, _, _, _| f());
-    }
+    };
     let focus = gtk4::EventControllerFocus::new();
     focus.connect_leave(move |_| let_go());
     w.add_controller(key);
@@ -1994,7 +2004,22 @@ pub fn set_icon(i: &gtk4::Image, name: &str) {
             follow_tone(i);
             paint(i, id, size);
         }
-        _ => i.set_icon_name(Some(name)),
+        _ => {
+            // No drawing any more: a new look must not paint the old one.
+            DRAWN.with(|v| {
+                v.borrow_mut()
+                    .retain(|d| d.image.upgrade().is_some_and(|x| x != *i));
+            });
+            if let Some(size) = size {
+                i.set_pixel_size(px(size));
+                ICONS.with(|v| {
+                    push_live(&mut v.borrow_mut(), (i.downgrade(), size), |(w, _)| {
+                        w.upgrade().is_some()
+                    });
+                });
+            }
+            i.set_icon_name(Some(name));
+        }
     }
 }
 
@@ -2393,6 +2418,9 @@ fn fade_in(p: &gtk4::Popover) {
     p.popup();
     let p = p.clone();
     gtk4::glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+        if !p.is_visible() {
+            return gtk4::glib::ControlFlow::Break;
+        }
         let o = (p.opacity() + 0.11).min(1.0);
         p.set_opacity(o);
         if o >= 1.0 {
@@ -2456,14 +2484,28 @@ impl Help {
             // work without a mouse and be closable). It also closes by
             // itself after a while.
             let p = pop.clone();
+            // One clock: the one of an earlier opening ends with it.
+            let clock = Rc::new(RefCell::new(None::<glib::SourceId>));
+            let c = clock.clone();
+            pop.connect_closed(move |_| {
+                if let Some(id) = c.borrow_mut().take() {
+                    id.remove();
+                }
+            });
             button.connect_clicked(move |_| {
                 if p.is_visible() && p.opacity() >= 1.0 {
                     p.popdown();
                     return;
                 }
                 fade_in(&p);
-                let p = p.clone();
-                gtk4::glib::timeout_add_seconds_local_once(12, move || p.popdown());
+                let (p, c) = (p.clone(), clock.clone());
+                let id = glib::timeout_add_seconds_local_once(12, move || {
+                    c.borrow_mut().take();
+                    p.popdown();
+                });
+                if let Some(old) = clock.borrow_mut().replace(id) {
+                    old.remove();
+                }
             });
         }
         {
@@ -2532,6 +2574,17 @@ pub fn steps(now: usize, of: usize, words: &str) -> gtk4::Box {
 }
 
 fn fill_steps(b: &gtk4::Box, now: usize, of: usize, words: &str) {
+    // The same dots: only the words, so a dot keeps the keyboard.
+    let same = format!("steps-{now}-{of}-{}", STEPS_OPEN.get());
+    if b.widget_name() == same
+        && let Some(l) = b.last_child().and_downcast::<gtk4::Label>()
+    {
+        if l.label() != words {
+            l.set_label(words);
+        }
+        return;
+    }
+    b.set_widget_name(&same);
     while let Some(c) = b.first_child() {
         b.remove(&c);
     }

@@ -303,6 +303,8 @@ pub struct SmartSearchRow {
     /// Answers that did not come, one after the other.
     silent: Cell<u32>,
     polling: Cell<bool>,
+    /// The last question for the status.
+    asked: Cell<u32>,
 }
 
 impl SmartSearchRow {
@@ -352,6 +354,7 @@ impl SmartSearchRow {
             gpu: RefCell::new(None),
             silent: Cell::new(0),
             polling: Cell::new(false),
+            asked: Cell::new(0),
         });
         let m = Rc::downgrade(&me);
         let press = ScanButton::new(ctx, button, move || {
@@ -394,9 +397,15 @@ impl SmartSearchRow {
     /// Reads `ml/status` and draws it.
     pub fn reload(self: &Rc<Self>) {
         let me = self.clone();
+        let my = self.asked.get().wrapping_add(1);
+        self.asked.set(my);
         self.ctx.run(
             |c| c.get(search_view::STATUS),
             move |r| {
+                if me.asked.get() != my {
+                    // Asked again since: that answer counts.
+                    return;
+                }
                 match r {
                     Ok(v) => {
                         me.silent.set(0);
@@ -524,6 +533,8 @@ impl SmartSearchRow {
             search_view::OFF
         };
         self.switch.set_sensitive(false);
+        // An answer from before this must not turn the switch back.
+        self.asked.set(self.asked.get().wrapping_add(1));
         let me = self.clone();
         self.ctx.post(path, json!({}), move |r| {
             me.switch.set_sensitive(true);

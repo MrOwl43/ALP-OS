@@ -225,16 +225,31 @@ impl DiskUi {
             entry.connect_changed(move |e| go.set_sensitive(new(e).is_some()));
         }
         {
-            let go = go.clone();
-            entry.connect_activate(move |_| style::press_main(&go));
-            let d = dialog.clone();
+            // Weak: a dialog's own buttons must not keep it.
+            let go = go.downgrade();
+            entry.connect_activate(move |_| {
+                if let Some(go) = go.upgrade() {
+                    style::press_main(&go);
+                }
+            });
+            let d = dialog.downgrade();
             cancel.connect_clicked(move |_| {
-                d.close();
+                if let Some(d) = d.upgrade() {
+                    d.close();
+                }
             });
         }
         {
-            let (ctx, d, e, from) = (ctx.clone(), dialog.clone(), entry.clone(), from.clone());
+            let (ctx, d, e, from) = (
+                ctx.clone(),
+                dialog.downgrade(),
+                entry.downgrade(),
+                from.clone(),
+            );
             go.connect_clicked(move |_| {
+                let (Some(d), Some(e)) = (d.upgrade(), e.upgrade()) else {
+                    return;
+                };
                 let Some(name) = new(&e) else { return };
                 d.close();
                 let c = ctx.clone();

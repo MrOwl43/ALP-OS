@@ -222,11 +222,12 @@ impl SoundUi {
         self.test.set_visible(some);
         self.none.set_visible(!some);
         // Changed a moment ago: the state may still hold what was before.
-        if self
+        // What is plugged in is always shown as it is.
+        let moved = self
             .moved
             .get()
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
-        {
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(3));
+        if moved && s.outputs == self.now.borrow().outputs {
             return;
         }
         self.quiet.set(true);
@@ -240,6 +241,7 @@ impl SoundUi {
             self.output.set_selected(i as u32);
         }
         if let Some(v) = s.volume
+            && !moved
             && (self.scale.value() - f64::from(v)).abs() >= 1.0
         {
             self.scale.set_value(f64::from(v));

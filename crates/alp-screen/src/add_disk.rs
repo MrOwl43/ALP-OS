@@ -444,6 +444,7 @@ impl AddDisk {
             .iter()
             .filter_map(|c| Some((c.disk.clone(), look.smaller(&ctx.texts, &c.disk)?)))
             .collect();
+        list.for_one_use();
         list.set_warnings(warn);
         list.show_cards(cards, Page::SecondDisk);
         let refresh = style::button("view-refresh-symbolic", &ctx.t("add.refresh"), &["pill"]);
