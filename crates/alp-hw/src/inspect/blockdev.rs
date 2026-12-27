@@ -536,6 +536,8 @@ pub fn parse_lsblk(json: &str, sd_cards: &[String]) -> Result<Vec<Disk>> {
     Ok(list
         .iter()
         .filter(|d| text(d, "type") == "disk" && !not_a_disk(&text(d, "name")))
+        // Without a name it cannot be used, only confuse.
+        .filter(|d| !text(d, "name").is_empty())
         .map(|d| disk(d, sd_cards))
         .collect())
 }
@@ -1191,11 +1193,19 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
 /// delete the installer would then reject. Such a disk is always internal,
 /// so whether the start stick was found does not matter here.
 pub fn usable_if_os_deleted(d: &Disk, ctx: &Context) -> bool {
+    roles_if_os_deleted(d, ctx).is_some()
+}
+
+/// What [`usable_if_os_deleted`] could then be used for.
+pub fn roles_if_os_deleted(d: &Disk, ctx: &Context) -> Option<Vec<Role>> {
     let ctx = Context {
         delete_os: Some(d.name.as_str()),
         ..*ctx
     };
-    matches!(verdict(d, &ctx, true), Verdict::Usable { .. })
+    match verdict(d, &ctx, true) {
+        Verdict::Usable { roles, .. } => Some(roles),
+        Verdict::NotUsable(_) => None,
+    }
 }
 
 const LUKS: &str = "crypto_LUKS";
@@ -1285,7 +1295,12 @@ pub fn discover_looked(
                 .sys
                 .is_some_and(|sys| super::in_use::busy(sys, &d.name));
     }
-    for d in disks.iter_mut().filter(|d| d.looks_empty()) {
+    // One refused whatever is on it is not asked: a slow reader without a
+    // card would hold up the whole list.
+    let refused = |d: &Disk| {
+        d.mounted || d.read_only || d.size_bytes == 0 || ctx.boot_disk == Some(d.name.as_str())
+    };
+    for d in disks.iter_mut().filter(|d| d.looks_empty() && !refused(d)) {
         if !probe(&d.name).is_some_and(|j| d.fill_from_wipefs(&j)) {
             d.fstype = UNREAD.into();
         }

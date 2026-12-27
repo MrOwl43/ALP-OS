@@ -256,7 +256,8 @@ fn cpu(proc: &Path) -> Cpu {
         threads,
         is_64bit: has("lm"),
         x86_64_v2: [
-            "lm", "cx16", "lahf_lm", "popcnt", "sse4_1", "sse4_2", "ssse3",
+            // `pni` is SSE3.
+            "lm", "cx16", "lahf_lm", "pni", "popcnt", "sse4_1", "sse4_2", "ssse3",
         ]
         .iter()
         .all(|f| has(f)),
@@ -266,24 +267,24 @@ fn cpu(proc: &Path) -> Cpu {
 
 /// Installed memory from SMBIOS type 17 (memory device) records, which
 /// counts what is fitted rather than what the kernel can use. Needs root.
+/// `None` when one of them does not say: a part is not the whole.
 fn ram_from_dmi(sys: &Path) -> Option<u64> {
     let dir = sys.join("firmware/dmi/entries");
     let mut total = 0u64;
     for name in sorted_entries(&dir).iter().filter(|n| n.starts_with("17-")) {
-        let Ok(raw) = fs::read(dir.join(name).join("raw")) else {
-            continue;
-        };
-        total += dmi17_size_bytes(&raw).unwrap_or(0);
+        let raw = fs::read(dir.join(name).join("raw")).ok()?;
+        total += dmi17_size_bytes(&raw)?;
     }
     (total > 0).then_some(total)
 }
 
 /// Size of one SMBIOS type 17 record (SMBIOS spec 7.18: size word at
-/// offset 0x0C, extended size dword at 0x1C).
+/// offset 0x0C, extended size dword at 0x1C); 0 is an empty slot, `None`
+/// a size the firmware does not know.
 fn dmi17_size_bytes(raw: &[u8]) -> Option<u64> {
     let size = u16::from_le_bytes([*raw.get(0x0C)?, *raw.get(0x0D)?]);
     match size {
-        0 | 0xFFFF => None,
+        0xFFFF => None,
         0x7FFF => {
             let ext = u32::from_le_bytes(raw.get(0x1C..0x20)?.try_into().ok()?) & 0x7FFF_FFFF;
             Some(u64::from(ext) << 20)
@@ -304,7 +305,11 @@ fn ram_from_meminfo(proc: &Path) -> u64 {
 fn secure_boot(sys: &Path) -> Option<bool> {
     // efivarfs: 4 attribute bytes, then the value.
     let raw = fs::read(sys.join("firmware/efi/efivars").join(SECURE_BOOT_VAR)).ok()?;
-    raw.get(4).map(|v| *v == 1)
+    match raw.get(4) {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    }
 }
 
 /// GPT type of a root partition for x86-64 (Discoverable Partitions
@@ -526,7 +531,8 @@ fn nics(sys: &Path) -> Vec<Nic> {
         let Some(class) = read(&dir.join("class")).filter(|c| c.starts_with("0x02")) else {
             continue;
         };
-        if fs::canonicalize(&dir).is_ok_and(|p| backing.contains(&p)) {
+        // The interface can belong to a child of the chip (virtio does).
+        if fs::canonicalize(&dir).is_ok_and(|p| backing.iter().any(|b| b.starts_with(&p))) {
             continue;
         }
         let id = |f: &str| {
@@ -719,7 +725,15 @@ pub fn assess(r: &HwReport, min: Minimums) -> Vec<Check> {
         ),
     });
 
-    let internal: Vec<&DiskInfo> = r.disks.iter().filter(|d| is_internal(d)).collect();
+    // Installed: the disk ALP-OS runs from is one of the computer's own.
+    let installed_on = |d: &DiskInfo| {
+        d.is_system_disk && !is_start_stick(d) && !d.removable && d.transport != DiskTransport::Usb
+    };
+    let internal: Vec<&DiskInfo> = r
+        .disks
+        .iter()
+        .filter(|d| is_internal(d) || installed_on(d))
+        .collect();
     let largest = internal.iter().map(|d| d.size_bytes).max();
     // Running from the start stick (Live): the photos may be kept on a USB
     // disk, so no or a small internal disk is no reason to stop (owner,

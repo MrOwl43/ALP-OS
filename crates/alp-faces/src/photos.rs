@@ -21,7 +21,7 @@
 use crate::family::{Face, FaceId};
 use crate::model::EMBEDDING_DIM;
 use crate::store::StoreError;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -123,7 +123,7 @@ impl Photos {
     /// Adds or replaces a photo (written by the next [`flush`]).
     pub fn put(&mut self, asset: &str, photo: Photo) {
         for f in &photo.faces {
-            self.next_face = self.next_face.max(f.id + 1);
+            self.next_face = self.next_face.max(f.id.saturating_add(1));
         }
         let rec = record(&photo_payload(asset, &photo));
         self.sizes.insert(asset.to_owned(), rec.len());
@@ -194,25 +194,28 @@ impl Photos {
     /// Forgets the faces with these ids (their photos stay analysed, so the
     /// faces are not found again).
     pub fn forget_faces(&mut self, ids: &[FaceId]) -> usize {
+        let ids: BTreeSet<FaceId> = ids.iter().copied().collect();
         let mut changed = Vec::new();
         let mut n = 0;
         for (a, p) in &self.photos {
+            if !p.faces.iter().any(|f| ids.contains(&f.id)) {
+                continue;
+            }
             let keep: Vec<StoredFace> = p
                 .faces
                 .iter()
                 .filter(|f| !ids.contains(&f.id))
                 .cloned()
                 .collect();
-            if keep.len() != p.faces.len() {
-                n += p.faces.len() - keep.len();
-                changed.push((
-                    a.clone(),
-                    Photo {
-                        faces: keep,
-                        ..p.clone()
-                    },
-                ));
-            }
+            n += p.faces.len() - keep.len();
+            changed.push((
+                a.clone(),
+                Photo {
+                    checksum: p.checksum.clone(),
+                    faces: keep,
+                    ..*p
+                },
+            ));
         }
         for (a, p) in changed {
             self.put(&a, p);
@@ -327,7 +330,7 @@ fn apply(p: &mut Photos, payload: &[u8], rec_len: usize) -> Option<()> {
                     .iter()
                     .map(|v| i8::from_le_bytes([*v]))
                     .collect();
-                p.next_face = p.next_face.max(id + 1);
+                p.next_face = p.next_face.max(id.checked_add(1)?);
                 faces.push(StoredFace {
                     id,
                     x,

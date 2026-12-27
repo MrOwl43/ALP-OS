@@ -2,8 +2,9 @@
 //! Usable capacity of a planned pool, shown before the user confirms
 //! (spec block 4: "show the effective capacity"; plan (d)).
 //!
-//! An estimate from the disk sizes, before anything is written: Btrfs
-//! metadata and the LUKS2 header are subtracted as fixed amounts, and the
+//! An estimate from the disk sizes, before anything is written: the system
+//! partitions, the GPT and the LUKS2 header are subtracted. Btrfs' own
+//! metadata is not (it grows with the files, about 1 % or less). The
 //! real figure comes from `btrfs filesystem usage` after first boot
 //! (**VERIFY** the numbers against trixie's btrfs-progs in the VM test).
 //! When stream B's `BtrfsBackend::plan_pool` arrives it must give the same

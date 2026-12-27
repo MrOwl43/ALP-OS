@@ -361,7 +361,8 @@ impl Exec<'_> {
                 CODE_NO_IDENTITY,
                 format!("disk {name} was not identified at confirmation"),
             )),
-            (Some(t), Some(n)) if t == n => Ok(()),
+            // Two sizes that could not be read are not the same size.
+            (Some(t), Some(n)) if t == n && t.size_bytes > 0 => Ok(()),
             (Some(t), n) => Err(self.fail(
                 CODE_CHANGED,
                 format!(
@@ -844,49 +845,59 @@ pub fn pick_uki(
     dir: &std::path::Path,
     roothash: Option<&str>,
 ) -> Result<std::path::PathBuf, String> {
+    let unread = |e: std::io::Error| format!("{}: {e}", dir.display());
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .filter_map(Result::ok)
+        .map_err(unread)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(unread)?
+        .into_iter()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("efi")) && p.is_file())
         .collect();
     files.sort();
+    // Told when none matches: the one looked for may be the one that cannot
+    // be read.
+    let mut bad = Vec::new();
     let found: Vec<std::path::PathBuf> = match roothash {
         None => files,
         Some(h) => {
             let needle = format!("roothash={h}");
             files
                 .into_iter()
-                .filter(|f| file_contains(f, needle.as_bytes()))
+                .filter(|f| {
+                    file_contains(f, needle.as_bytes()).unwrap_or_else(|e| {
+                        bad.push(format!("; {}: {e}", f.display()));
+                        false
+                    })
+                })
                 .collect()
         }
     };
     match found.as_slice() {
         [one] => Ok(one.clone()),
         [] => Err(format!(
-            "no start file for this system in {}",
-            dir.display()
+            "no start file for this system in {}{}",
+            dir.display(),
+            bad.concat()
         )),
         _ => Err(format!("several start files match in {}", dir.display())),
     }
 }
 
 /// `needle` occurs in the file (read in pieces; start files are large).
-fn file_contains(path: &std::path::Path, needle: &[u8]) -> bool {
+fn file_contains(path: &std::path::Path, needle: &[u8]) -> std::io::Result<bool> {
     use std::io::Read;
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return false;
-    };
+    let mut f = std::fs::File::open(path)?;
     let mut buf = vec![0u8; 1 << 20];
     let mut keep = 0usize;
     loop {
-        let n = match f.read(&mut buf[keep..]) {
-            Ok(0) | Err(_) => return false,
-            Ok(n) => n,
-        };
+        let n = f.read(&mut buf[keep..])?;
+        if n == 0 {
+            return Ok(false);
+        }
         let have = keep + n;
         if buf[..have].windows(needle.len()).any(|w| w == needle) {
-            return true;
+            return Ok(true);
         }
         keep = needle.len().saturating_sub(1).min(have);
         buf.copy_within(have - keep..have, 0);
@@ -969,7 +980,7 @@ fn on_stick<T>(
     )?;
     let r = f(x);
     let unmounted = x.run(CODE_COPY, "umount", &owned(&[&src]), None);
-    r.and_then(|v| unmounted.map(|_| v))
+    both(r, unmounted)
 }
 
 /// The new system partition is what the running system is, to the last block.
@@ -1142,7 +1153,22 @@ fn install_start_files(x: &mut Exec<'_>, esp: &str, start: &StartFiles) -> Resul
         x.run(CODE_COPY, "sync", &owned(&["-f", &target]), None)
     })();
     let unmounted = x.run(CODE_COPY, "umount", &owned(&[&dir]), None);
-    r.and(unmounted).map(|_| ())
+    both(r, unmounted).map(|_| ())
+}
+
+/// The first failure counts; one to unmount after it is told as well.
+fn both<T>(
+    done: Result<T, ExecError>,
+    unmounted: Result<String, ExecError>,
+) -> Result<T, ExecError> {
+    match (done, unmounted) {
+        (Ok(v), Ok(_)) => Ok(v),
+        (Ok(_), Err(e)) | (Err(e), Ok(_)) => Err(e),
+        (Err(e), Err(u)) => Err(ExecError {
+            detail: format!("{}; and {}", e.detail, u.detail),
+            ..e
+        }),
+    }
 }
 
 /// Mount the new `alp-state` (by its partition UUID, read back after
@@ -1170,7 +1196,7 @@ fn write_seed_new_state(x: &mut Exec<'_>, uuid: &str, text: &str) -> Result<(), 
         .and_then(|_| x.run(CODE_SEED, "sync", &owned(&["-f", &file]), None));
     // Unmount even when writing failed; report the first failure.
     let unmounted = x.run(CODE_SEED, "umount", &owned(&[&dir]), None);
-    written.and(unmounted).map(|_| ())
+    both(written, unmounted).map(|_| ())
 }
 
 #[cfg(test)]
@@ -2397,7 +2423,7 @@ mod tests {
         let mut data = vec![b'x'; (1 << 20) - 4];
         data.extend_from_slice(b"roothash=edge");
         std::fs::write(&big, &data).unwrap();
-        assert!(file_contains(&big, b"roothash=edge"));
-        assert!(!file_contains(&big, b"roothash=none"));
+        assert!(file_contains(&big, b"roothash=edge").unwrap());
+        assert!(!file_contains(&big, b"roothash=none").unwrap());
     }
 }

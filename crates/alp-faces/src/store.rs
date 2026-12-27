@@ -134,7 +134,8 @@ pub fn decode(text: &str) -> Result<Knowledge, StoreError> {
     if k.confirmed.values().any(|p| !k.people.contains_key(p)) {
         return Err(bad(0, "confirmation of a person not in the file"));
     }
-    k.next_person = k.next_person.max(max_id + 1);
+    let next = max_id.checked_add(1).ok_or(bad(0, "bad number"))?;
+    k.next_person = k.next_person.max(next);
     Ok(k)
 }
 
