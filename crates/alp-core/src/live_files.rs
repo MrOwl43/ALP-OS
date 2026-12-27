@@ -435,7 +435,13 @@ fn wish(b: &Value) -> Result<import::Wish, Fail> {
 /// page of the photos and videos the last look found, for the picker.
 pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
     let offset = b["offset"].as_u64().unwrap_or(0);
-    let p = importjob::list(&wish(b)?, &groups(&b["groups"], &wish)?, offset, way)?;
+    let p = importjob::list(
+        b["look"].as_u64(),
+        &wish(b)?,
+        &groups(&b["groups"], &wish)?,
+        offset,
+        way,
+    )?;
     let zone = importjob::zone_seconds();
     let files: Vec<Value> = p
         .rows
@@ -462,7 +468,7 @@ pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
 
 /// `POST media/import/sum {picked}`: how many photos and videos that is.
 pub fn import_sum(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
-    let (files, bytes) = importjob::sum(&import_picked(&b["picked"])?, way)?;
+    let (files, bytes) = importjob::sum(b["look"].as_u64(), &import_picked(&b["picked"])?, way)?;
     Ok(Response::json(
         200,
         &json!({"files": files, "bytes": bytes}),

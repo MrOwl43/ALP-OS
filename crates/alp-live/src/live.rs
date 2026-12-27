@@ -687,7 +687,7 @@ pub const NO_REPORT_DRIVE: &str = "report drive not found";
 
 /// `dir` is a mount point (`/proc/self/mountinfo`, field 5).
 fn is_mountpoint(dir: &str) -> bool {
-    fs::read_to_string("/proc/self/mountinfo")
+    crate::mountinfo()
         .unwrap_or_default()
         .lines()
         .any(|l| l.split(' ').nth(4) == Some(dir))
@@ -866,6 +866,11 @@ fn boot_log_names() -> Vec<&'static str> {
 /// A new start: every boot log moves one place older; the oldest goes.
 fn rotate_boot_logs(dir: &Path) -> Result<(), String> {
     let names = boot_log_names();
+    // The newest moves last. Without it there is nothing to move: an earlier
+    // try did, and stopped before it noted this start (K040-02).
+    if !dir.join(BOOT_LOG).exists() {
+        return Ok(());
+    }
     for w in names.windows(2).rev() {
         let from = dir.join(w[0]);
         if from.exists() {

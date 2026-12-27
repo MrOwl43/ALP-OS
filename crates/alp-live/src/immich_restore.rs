@@ -31,6 +31,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -159,17 +160,36 @@ fn synced(path: &Path) -> bool {
     fs::File::open(path).and_then(|f| f.sync_all()).is_ok()
 }
 
+/// `open(2)` flags (x86-64).
+const O_NOFOLLOW: i32 = 0o400_000;
+const O_NONBLOCK: i32 = 0o4_000;
+
 /// Copy `name` from one folder to the other, through a temporary name.
 fn copy_backup(from: &Path, to: &Path, name: &str) -> bool {
-    if !backup_name_ok(name) || !real_file(&from.join(name)) || !real_dir(to) {
+    // Neither folder may be a link someone put on the disk, and the file is
+    // read through what was checked, not by its name again (K034-07).
+    let real = fs::symlink_metadata(from).is_ok_and(|m| m.is_dir());
+    if !real || !backup_name_ok(name) || !real_dir(to) {
+        return false;
+    }
+    let src = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(from.join(name));
+    let Ok(mut src) = src else { return false };
+    if !src.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
         return false;
     }
     let tmp = to.join(format!(".{name}.alp-tmp"));
     let _ = fs::remove_file(&tmp);
     // On the disk before it gets its name: a power cut must not leave half
     // a backup that counts as kept.
-    let ok = fs::copy(from.join(name), &tmp).is_ok()
-        && synced(&tmp)
+    let ok = fs::File::create_new(&tmp)
+        .and_then(|mut f| {
+            std::io::copy(&mut src, &mut f)?;
+            f.sync_all()
+        })
+        .is_ok()
         && fs::rename(&tmp, to.join(name)).is_ok()
         && synced(to);
     if ok {
@@ -184,12 +204,15 @@ fn copy_backup(from: &Path, to: &Path, name: &str) -> bool {
 
 /// Keep `name` outside Immich's rotation. Older kept copies stay: after a
 /// restore that failed, one of them may be the only backup of the real
-/// gallery (one file per new stick, so they do not pile up).
-fn keep_copy(backups: &Path, name: &str) {
+/// gallery (one file per new stick, so they do not pile up). `false`: it is
+/// not kept (a full disk); tried again before the restore is given up.
+fn keep_copy(backups: &Path, name: &str) -> bool {
     let kept = backups.join(KEPT);
-    if !real_file(&kept.join(name)) && !copy_backup(backups, &kept, name) {
+    let ok = real_dir(&kept) && real_file(&kept.join(name)) || copy_backup(backups, &kept, name);
+    if !ok {
         eprintln!("ALP-OS Live: gallery: the backup could not be kept aside");
     }
+    ok
 }
 
 /// The restore is over (or not wanted): not pending any more, also after a
@@ -208,7 +231,12 @@ fn marker_name(marker: &str) -> Option<String> {
 /// The backup the pending restore is for (noted in the marker), in
 /// `backups/` again if Immich rotated it away since.
 fn marked_backup() -> Option<String> {
-    let name = marker_name(&fs::read_to_string(mark_path()).ok()?)?;
+    let marker = fs::read_to_string(mark_path()).ok()?;
+    // This read decides, not the one of the look before it.
+    if marker_asks(&marker) {
+        return None;
+    }
+    let name = marker_name(&marker)?;
     if !real_file(&backups_dir().join(&name)) && !copy_backup(&kept_dir(), &backups_dir(), &name) {
         return None;
     }
@@ -242,7 +270,16 @@ pub fn pending() -> bool {
 /// backup is read as the database's administrator: the person is asked
 /// first (owner's decision, 2026-11-16).
 pub fn asking() -> bool {
-    fs::read_to_string(mark_path()).is_ok_and(|m| marker_asks(&m))
+    asks(fs::read_to_string(mark_path()))
+}
+
+/// A marker that is there but cannot be read now may hold the question: no
+/// restore starts on it (K034-05).
+fn asks(marker: std::io::Result<String>) -> bool {
+    match marker {
+        Ok(m) => marker_asks(&m),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// The marker: the backup's name, and a second line `ask` while the
@@ -361,6 +398,11 @@ pub fn tick() {
         return;
     }
     std::thread::spawn(|| {
+        if given_up() {
+            give_up();
+            RUNNING.store(false, Ordering::SeqCst);
+            return;
+        }
         eprintln!("alpd: gallery: bringing it back from the backup disk");
         match run() {
             Ok(name) => {
@@ -379,10 +421,9 @@ pub fn tick() {
                     "alpd: gallery: not brought back (try {} of {MAX_TRIES}): {}",
                     tries.0, e.message
                 );
-                if tries.0 >= MAX_TRIES {
-                    // Not for ever: the gallery starts empty. The backup
-                    // stays on the disk, outside Immich's rotation.
-                    let _ = unmark();
+                drop(tries);
+                if given_up() {
+                    give_up();
                 }
             }
         }
@@ -390,8 +431,41 @@ pub fn tick() {
     });
 }
 
+fn given_up() -> bool {
+    TRIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .0
+        >= MAX_TRIES
+}
+
+/// Not for ever: the gallery starts empty. Its backup stays on the disk,
+/// outside Immich's rotation; as long as it could not be put there, the
+/// empty gallery does not start, or its own backups would push out the only
+/// one of the real gallery (K034-04). Tried again every minute.
+fn give_up() {
+    let name = fs::read_to_string(mark_path())
+        .ok()
+        .and_then(|m| marker_name(&m));
+    let kept = match name {
+        // Nowhere on this disk: there is nothing left to keep.
+        Some(n) => {
+            !real_file(&backups_dir().join(&n)) && !real_file(&kept_dir().join(&n))
+                || keep_copy(&backups_dir(), &n)
+        }
+        None => true,
+    };
+    TRIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .1 = Some(Instant::now());
+    if kept && let Err(e) = unmark() {
+        eprintln!("alpd: gallery: the end of the restore was not noted: {e}");
+    }
+}
+
 /// Does the photo service say it has an owner? `None`: no clear answer.
-fn has_owner() -> Option<bool> {
+pub(crate) fn has_owner() -> Option<bool> {
     immich::call("GET", "/server/config", "", None)
         .ok()
         .filter(|r| r.status == 200)?
@@ -539,6 +613,7 @@ fn run() -> Result<String, Fail> {
     if !wait_for(MODE_WAIT, || {
         status(auth).is_some_and(|s| s["active"] == json!(true))
     }) {
+        end(auth);
         return Err(immich::failed(
             "the photo service did not get ready for the restore",
         ));
@@ -548,8 +623,11 @@ fn run() -> Result<String, Fail> {
         "/admin/maintenance",
         auth,
         Some(&json!({"action": "restore_database", "restoreBackupFilename": name})),
-    )?;
-    if !(200..300).contains(&r.status) {
+    );
+    // No answer to this: it may have begun, which the watch below sees.
+    if let Ok(r) = r
+        && !(200..300).contains(&r.status)
+    {
         end(auth);
         return Err(immich::failed(format!(
             "the photo service refused the restore (answer {})",
@@ -585,7 +663,9 @@ fn run() -> Result<String, Fail> {
     Ok(name)
 }
 
-/// Leave Immich's maintenance mode after a restore that did not work.
+/// Leave Immich's maintenance mode after a restore that did not work. One
+/// that does not leave it is started again: the restore still waits, so it
+/// gets a new database (`immich::prepare`).
 fn end(auth: &str) {
     let _ = immich::call(
         "POST",
@@ -593,9 +673,12 @@ fn end(auth: &str) {
         auth,
         Some(&json!({"action": "end"})),
     );
-    wait_for(MODE_WAIT, || {
+    if !wait_for(MODE_WAIT, || {
         status("").is_some_and(|s| s["active"] == json!(false))
-    });
+    }) {
+        eprintln!("alpd: gallery: still in its maintenance mode; starting the photo service again");
+        let _ = crate::pool::run("systemctl", &["restart", immich::UNIT]);
+    }
 }
 
 /// The restored gallery's owner gets a new random password, alpd its key;
@@ -920,33 +1003,51 @@ pub fn backup_tick() {
 
 /// Before the photo service is stopped for turning off: if the gallery
 /// changed since the last backup, ask for one and wait up to `wait` for
-/// its file. `true`: nothing to do, or the new backup is there. A backup
+/// its file. `true`: nothing to do, or the new backup is there; never when
+/// it could not be found out. A backup
 /// that needs longer is cut off and asked for again after the next start.
 pub fn backup_now(wait: Duration) -> bool {
     if pending() || !crate::index::is_open() || !crate::archive::is_open() {
         return true;
     }
-    let Some(key) = kept_key() else { return true };
+    let Some(key) = kept_key() else {
+        // Not set up yet: no key was ever made.
+        return !Path::new(SECRETS).join("admin-api-key").exists();
+    };
     let auth = immich::api_key_header(&key);
-    let Some(n) = count(&auth) else { return true };
+    let Some(n) = count(&auth) else { return false };
     // Turning off waits only for what is new, not for the daily one.
     if !backup_due(n, kept_count(), Some(Duration::ZERO)) {
         return true;
     }
-    // One that is already running for this same gallery is waited for.
-    let running = asked().waiting.clone().filter(|w| w.n == n);
-    let Some(ask) = running.or_else(|| ask_backup(&auth, n)) else {
-        return false;
-    };
     let t = Instant::now();
-    while t.elapsed() < wait {
-        if ask.arrived(&backups_dir()) {
-            ask.note_done();
+    let arrives = |ask: &Ask| {
+        while t.elapsed() < wait {
+            if ask.arrived(&backups_dir()) {
+                ask.note_done();
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        false
+    };
+    // One that is on its way is waited for first: asked for a second one,
+    // its file would be taken for the new one's (K034-01).
+    let running = asked().waiting.clone();
+    if let Some(w) = running {
+        if !arrives(&w) {
+            return false;
+        }
+        asked().waiting = None;
+        if w.n == n {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(500));
     }
-    false
+    let Some(ask) = ask_backup(&auth, n) else {
+        return false;
+    };
+    asked().waiting = Some(ask.clone());
+    arrives(&ask)
 }
 
 #[cfg(test)]
@@ -978,6 +1079,38 @@ mod tests {
             "1".repeat(120)
         );
         assert!(!backup_name_ok(&long));
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_read_never_starts_a_restore() {
+        use std::io::{Error, ErrorKind};
+        assert!(asks(Ok("x\nask\n".into())));
+        assert!(!asks(Ok("x\n".into())));
+        assert!(!asks(Err(Error::from(ErrorKind::NotFound))));
+        assert!(asks(Err(Error::other("input/output error"))));
+    }
+
+    #[test]
+    fn a_kept_folder_that_is_a_link_gives_no_backup() {
+        let d = std::env::temp_dir().join(format!("alp-kept-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for x in ["away", "backups"] {
+            fs::create_dir_all(d.join(x)).unwrap();
+        }
+        let name = "immich-db-backup-20261115T020000-v3.3.3-pg14.19.sql.gz";
+        fs::write(d.join("away").join(name), "x").unwrap();
+        let (kept, backups) = (d.join("backups").join(KEPT), d.join("backups"));
+        std::os::unix::fs::symlink(d.join("away"), &kept).unwrap();
+        assert!(!copy_backup(&kept, &backups, name));
+        assert!(!keep_copy(&backups, name));
+        fs::remove_file(&kept).unwrap();
+        std::os::unix::fs::symlink(d.join("away").join(name), backups.join(name)).unwrap();
+        assert!(!keep_copy(&backups, name), "a file that is a link");
+        fs::remove_file(backups.join(name)).unwrap();
+        fs::write(backups.join(name), "real").unwrap();
+        assert!(keep_copy(&backups, name));
+        assert_eq!(fs::read_to_string(kept.join(name)).unwrap(), "real");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

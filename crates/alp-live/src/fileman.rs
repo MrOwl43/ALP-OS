@@ -382,7 +382,7 @@ const TRIES: u32 = 5;
 /// so often, a second apart, one that is still in use is asked again. False:
 /// something was still in use, or gone; nobody uses it any more all the same.
 fn unmount(at: &Path, again: u32) -> bool {
-    let info = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let info = crate::mountinfo().unwrap_or_default();
     let mut clean = true;
     for m in below(&info, &at.to_string_lossy()) {
         let mut res = run("umount", &[&m]);
@@ -463,7 +463,7 @@ fn archive_in(mountinfo: &str) -> Vec<PathBuf> {
 }
 
 fn archive_places() -> Vec<PathBuf> {
-    archive_in(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
+    archive_in(&crate::mountinfo().unwrap_or_default())
 }
 
 /// The lines at the left of the window (GTK bookmarks). `look_only`: the
@@ -545,7 +545,7 @@ fn mount_words(mountinfo: &str) -> String {
 
 fn save_mount_words() -> Result<(), String> {
     folder(Path::new(MOUNT_WORDS), 0o755)?;
-    let info = fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+    let info = crate::mountinfo().map_err(|e| e.to_string())?;
     fs::write(format!("{MOUNT_WORDS}/utab"), mount_words(&info)).map_err(|e| e.to_string())
 }
 
@@ -729,7 +729,7 @@ fn fixed(id: &str) -> bool {
 }
 
 fn is_mounted(at: &Path) -> bool {
-    let info = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let info = crate::mountinfo().unwrap_or_default();
     !below(&info, &at.to_string_lossy()).is_empty()
 }
 

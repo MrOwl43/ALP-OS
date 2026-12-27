@@ -2,6 +2,13 @@
 //! ALP-OS Live (ADR 0006, 0007, 0009, 0010): the logic behind `alpctl live …`
 //! and the console API of `alpd` (`docs/plans/live-alpha-api.md`).
 
+/// The mount table. A path in it need not be UTF-8 (a disk's folder with an
+/// old name): that must never make the whole table unreadable, which looked
+/// like "nothing is mounted" (K033-03).
+pub(crate) fn mountinfo() -> std::io::Result<String> {
+    std::fs::read("/proc/self/mountinfo").map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 pub mod admin;
 pub mod archive;
 pub mod backlight;

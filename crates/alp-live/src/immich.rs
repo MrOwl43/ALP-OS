@@ -746,6 +746,11 @@ pub fn admin_key() -> Result<Zeroizing<String>, Fail> {
         if r.status == 200 {
             return Ok(k);
         }
+        // Only "this key is not known" is a reason for a new one: an error
+        // of the service says nothing about the key (K033-06).
+        if !matches!(r.status, 401 | 403) {
+            return Err(failed("The photo service gave an unexpected answer."));
+        }
     }
     // Before anyone can own the gallery, so before the first photo.
     database_works()?;
@@ -756,7 +761,7 @@ pub fn admin_key() -> Result<Zeroizing<String>, Fail> {
         "",
         Some(&json!({"email": ADMIN_EMAIL, "name": "ALPArchive", "password": password.as_str()})),
     )?;
-    if r.status == 400 {
+    if r.status == 400 && crate::immich_restore::has_owner() == Some(true) {
         // The owner exists but its password is gone: alpd's own sign-up
         // whose answer was lost (a slow first start passed the 30 s
         // timeout, trial 2026-12-09). The database is on this stick's
@@ -1871,8 +1876,7 @@ pub(crate) fn unescape_mount(s: &str) -> String {
 }
 
 fn is_mount_point(path: &str) -> bool {
-    fs::read_to_string("/proc/self/mountinfo")
-        .is_ok_and(|m| mount_points(&m).iter().any(|p| p == path))
+    crate::mountinfo().is_ok_and(|m| mount_points(&m).iter().any(|p| p == path))
 }
 
 /// The database password file the Quadlet units read (`EnvironmentFile=`):
@@ -1931,7 +1935,8 @@ fn is_link(path: &Path) -> bool {
 }
 
 fn bind(src: &str, dst: &str) -> Result<(), String> {
-    if is_mount_point(dst) {
+    // Another archive's folder that stayed there is taken away first.
+    if crate::pool::shown_already(src, dst)? {
         return Ok(());
     }
     let out = Command::new("mount")
@@ -1949,7 +1954,8 @@ fn bind(src: &str, dst: &str) -> Result<(), String> {
 }
 
 fn unbind(dst: &str) -> Result<(), String> {
-    if !is_mount_point(dst) {
+    let table = crate::mountinfo().map_err(|e| format!("the mount table: {e}"))?;
+    if !mount_points(&table).iter().any(|p| p == dst) {
         return Ok(());
     }
     let ok = |args: &[&str]| {
@@ -2274,6 +2280,11 @@ fn checksums_again(
         data.join("postgres.old"),
     );
     let said = |e: std::io::Error| format!("{}: {e}", pg.display());
+    // An empty folder made in its place (by a start that could not put the
+    // old one back) is no database: `old` would be thrown away for it.
+    if old.exists() && fs::read_dir(&pg).is_ok_and(|mut d| d.next().is_none()) {
+        fs::remove_dir(&pg).map_err(said)?;
+    }
     let gone = |d: &Path| match fs::remove_dir_all(d) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(said(e)),
         _ => Ok(()),
@@ -2340,6 +2351,11 @@ pub fn prepare() -> Result<(), String> {
     if !running
         && let Err(e) = checksums_again(data, &|p| two_disks && no_checksums(p), &copy_folder)
     {
+        // Its database is under the other name and could not be put back:
+        // a start now would make an empty one (K033-01).
+        if !pg.exists() && data.join("postgres.old").exists() {
+            return Err(e);
+        }
         // The database stays as it was and works.
         eprintln!("alp: the gallery's database keeps no checksums yet: {e}");
     }
@@ -4069,6 +4085,11 @@ mod tests {
         is("a");
         fs::rename(&pg, &old).unwrap();
         fill(&new, "a");
+        checksums_again(&d, &|_| false, &full).unwrap();
+        is("a");
+        // An empty folder in its place is not the database.
+        fs::rename(&pg, &old).unwrap();
+        fs::create_dir(&pg).unwrap();
         checksums_again(&d, &|_| false, &full).unwrap();
         is("a");
         let _ = fs::remove_dir_all(&d);

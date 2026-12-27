@@ -376,8 +376,7 @@ fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
 }
 
 fn mounted(at: &str) -> bool {
-    fs::read_to_string("/proc/self/mountinfo")
-        .is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
+    crate::mountinfo().is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
 }
 
 /// This process has its own mount namespace (never the machine's): binding

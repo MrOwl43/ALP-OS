@@ -3854,7 +3854,8 @@ impl Live {
 
     /// `POST media/import/start {folders?}` or `{picked}`: copy what the last
     /// look found, all of it, or only those of `state.import.folders` (by
-    /// number), or the files chosen one by one.
+    /// number), or the files chosen one by one. `look`: `state.import.look` of
+    /// the page the choice was made on; another one is refused.
     fn import_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let picked = match b.get("folders") {
@@ -3877,7 +3878,7 @@ impl Live {
         if way.is_some() {
             secret::may_change()?;
         }
-        importjob::start(picked, way)?;
+        importjob::start(b["look"].as_u64(), picked, way)?;
         Ok(Response::json(202, &json!({})))
     }
 

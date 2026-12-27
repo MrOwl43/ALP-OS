@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -54,6 +54,9 @@ impl Phase {
 #[derive(Debug, Default)]
 struct Job {
     phase: Phase,
+    /// Which look this is: numbers of folders and files are of one look
+    /// only, so a choice made on another one's page is refused.
+    look: u64,
     media: String,
     label: String,
     /// The disk's notes are kept by this ([`media::known_as`]).
@@ -75,6 +78,7 @@ struct Job {
 
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 static CANCEL: AtomicBool = AtomicBool::new(false);
+static LOOKS: AtomicU64 = AtomicU64::new(0);
 
 fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
     JOB.lock()
@@ -278,6 +282,7 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
         }
         *j = Some(Job {
             phase: Phase::Looking,
+            look: LOOKS.fetch_add(1, Ordering::Relaxed) + 1,
             media: media.into(),
             label,
             same: same.clone(),
@@ -365,11 +370,19 @@ pub enum Choice {
 }
 
 /// The list of the last look, while it waits for the person's choice.
-/// `secret`: as at [`look`].
-fn waiting(secret: Option<&Hold>) -> Result<(Places, Folders), Fail> {
+/// `secret`: as at [`look`]. `of`: the look the page shows, when it says so.
+fn waiting(of: Option<u64>, secret: Option<&Hold>) -> Result<(Places, Folders), Fail> {
     ready()?;
-    found(job().as_ref(), secret.is_some())
-        .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))
+    let g = job();
+    found(g.as_ref().filter(|j| is_look(j, of)), secret.is_some()).ok_or_else(nothing)
+}
+
+fn is_look(j: &Job, of: Option<u64>) -> bool {
+    of.is_none_or(|n| n == j.look)
+}
+
+fn nothing() -> Fail {
+    Fail::new("import.nothing", "Choose a disk to import from first.")
 }
 
 /// What was looked up for the Secret folder is told only to who is in it.
@@ -394,16 +407,26 @@ fn known_folders(f: &Folders, w: &[Wish]) -> Result<(), Fail> {
 }
 
 /// One page of what the last look found, for the picker.
-pub fn list(w: &Wish, groups: &[Wish], offset: u64, secret: Option<&Hold>) -> Result<Page, Fail> {
-    let (p, f) = waiting(secret)?;
+pub fn list(
+    of: Option<u64>,
+    w: &Wish,
+    groups: &[Wish],
+    offset: u64,
+    secret: Option<&Hold>,
+) -> Result<Page, Fail> {
+    let (p, f) = waiting(of, secret)?;
     known_folders(&f, std::slice::from_ref(w))?;
     known_folders(&f, groups)?;
     Ok(f.page(&p, w, groups, offset))
 }
 
 /// How many photos and videos a choice is, and how much.
-pub fn sum(picked: &Picked<Wish>, secret: Option<&Hold>) -> Result<(u64, u64), Fail> {
-    let (p, f) = waiting(secret)?;
+pub fn sum(
+    of: Option<u64>,
+    picked: &Picked<Wish>,
+    secret: Option<&Hold>,
+) -> Result<(u64, u64), Fail> {
+    let (p, f) = waiting(of, secret)?;
     known_folders(&f, &picked.groups)?;
     Ok(f.sum(&p, picked))
 }
@@ -414,15 +437,15 @@ pub fn day_here(secs: i64, zone: i64) -> Day {
 }
 
 /// Import what [`look`] found: all of it, or only what was chosen.
-/// `secret`: as at [`look`].
-pub fn start(picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
+/// `of`: the look the choice was made on. `secret`: as at [`look`].
+pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
     ready()?;
     let (media, same, label, folders) = {
         let mut g = job();
         let j = g
             .as_mut()
-            .filter(|j| j.phase == Phase::Found && j.secret == secret.is_some())
-            .ok_or_else(|| Fail::new("import.nothing", "Choose a disk to import from first."))?;
+            .filter(|j| j.phase == Phase::Found && j.secret == secret.is_some() && is_look(j, of))
+            .ok_or_else(nothing)?;
         match &picked {
             Choice::All => {}
             Choice::Folders(p) => {
@@ -703,9 +726,16 @@ const UNIT: [&str; 22] = [
 
 impl Exif {
     /// The program with `args` and `list` on its input; its output.
+    /// The person's stop ends it.
     fn run(&self, args: &[&str], list: String) -> std::io::Result<std::process::Output> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let unit = format!(
+            "alp-photo-dates-{}-{}.service",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
         let mut c = Command::new("systemd-run");
-        c.args(["--quiet", "--pipe", "--wait", "--collect"]);
+        c.args(["--quiet", "--pipe", "--wait", "--collect", "--unit", &unit]);
         for p in UNIT {
             c.args(["-p", p]);
         }
@@ -727,9 +757,24 @@ impl Exif {
                         let _ = p.write_all(list.as_bytes());
                     }
                 });
-                let o = child.wait_with_output();
-                let _ = w.join();
-                o
+                let ended = AtomicBool::new(false);
+                std::thread::scope(|s| {
+                    s.spawn(|| {
+                        while !ended.load(Ordering::Relaxed) {
+                            if CANCEL.load(Ordering::Relaxed) {
+                                let _ = Command::new("systemctl")
+                                    .args(["kill", "--signal=SIGKILL", &unit])
+                                    .stderr(Stdio::null())
+                                    .status();
+                            }
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                    });
+                    let o = child.wait_with_output();
+                    ended.store(true, Ordering::Relaxed);
+                    let _ = w.join();
+                    o
+                })
             })
     }
 }
@@ -738,14 +783,24 @@ type Answers = HashMap<String, Facts>;
 
 /// Asks for `files`; where the program breaks on them, for each half, so
 /// one bad file costs only its own date. `ask`: the answers, or `None` when
-/// it broke. `works`: does it work at all?
+/// it broke. `works`: does it work at all? `over`: asked before each run;
+/// `true`: no more of them (the person's stop, or the time for all of them is
+/// up), and the photos without an answer go by their files' own dates.
 fn read_in_parts(
     files: &[PathBuf],
     ask: &dyn Fn(&[PathBuf]) -> Option<Answers>,
     works: &dyn Fn() -> bool,
+    over: &dyn Fn() -> bool,
 ) -> Option<Answers> {
+    if over() {
+        return Some(HashMap::new());
+    }
     if let Some(a) = ask(files) {
         return Some(a);
+    }
+    // A run that was ended says nothing about the files or the program.
+    if over() {
+        return Some(HashMap::new());
     }
     if !works() {
         return None;
@@ -754,8 +809,8 @@ fn read_in_parts(
         return Some(HashMap::new());
     }
     let (a, b) = files.split_at(files.len() / 2);
-    let mut all = read_in_parts(a, ask, works)?;
-    all.extend(read_in_parts(b, ask, works)?);
+    let mut all = read_in_parts(a, ask, works, over)?;
+    all.extend(read_in_parts(b, ask, works, over)?);
     Some(all)
 }
 
@@ -781,7 +836,13 @@ impl import::Meta for Exif {
                 false
             }
         };
-        let mut by = read_in_parts(files, &ask, &works)?;
+        let since = Instant::now();
+        let over = || {
+            CANCEL.load(Ordering::Relaxed)
+                || since.elapsed() > Duration::from_secs(3 * u64::from(META_SECS))
+        };
+        // Stopped: the caller sees that itself and copies none of them.
+        let mut by = read_in_parts(files, &ask, &works, &over)?;
         Some(
             files
                 .iter()
@@ -806,6 +867,7 @@ pub fn json() -> Value {
         .map(|s| j.at.all_bytes.saturating_sub(j.at.bytes) / s);
     json!({
         "phase": j.phase.name(),
+        "look": j.look,
         "secret": j.secret,
         "media": j.media,
         "label": j.label,
@@ -912,10 +974,14 @@ mod tests {
                     .collect::<HashMap<_, _>>()
             })
         };
-        let all = read_in_parts(&files, &ask, &|| true).unwrap();
+        let all = read_in_parts(&files, &ask, &|| true, &|| false).unwrap();
         assert_eq!(all.len(), 8);
         assert!(!all.contains_key("5.jpg"));
-        assert_eq!(read_in_parts(&files, &ask, &|| false), None);
+        assert_eq!(read_in_parts(&files, &ask, &|| false, &|| false), None);
+        // Stopped, or out of time: nothing more is asked.
+        let never = |_: &[PathBuf]| panic!("asked after the end");
+        let none = read_in_parts(&files, &never, &|| true, &|| true).unwrap();
+        assert!(none.is_empty());
     }
 
     #[test]

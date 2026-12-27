@@ -541,7 +541,7 @@ pub fn look_only() -> bool {
 /// is missing from it.
 pub fn is_degraded() -> bool {
     record().is_some_and(|r| {
-        fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
+        crate::mountinfo().is_ok_and(|m| {
             let m = match r.adding {
                 Some(a) if matches!(a.step, AddStep::Leave | AddStep::Replace | AddStep::Alone) => {
                     m.replace(",degraded", "")
@@ -556,7 +556,7 @@ pub fn is_degraded() -> bool {
 /// Was the pool opened with every disk there (and is still mounted)? Then
 /// writes go on when a mirror's disk drops out.
 pub fn opened_full() -> bool {
-    fs::read_to_string("/proc/self/mountinfo")
+    crate::mountinfo()
         .is_ok_and(|m| mount_words(&m, TOP_MNT).is_some_and(|w| !w.contains(&"degraded")))
 }
 
@@ -741,7 +741,7 @@ fn show_immich() -> Result<(), String> {
 /// Is the pool's folder `src` what is mounted `at` already? Something else
 /// there (the same folder of a disk that was unplugged since) is taken away
 /// first: new files would go to a disk that is gone.
-fn shown_already(src: &str, at: &str) -> Result<bool, String> {
+pub(crate) fn shown_already(src: &str, at: &str) -> Result<bool, String> {
     if !is_mounted(at) {
         return Ok(false);
     }

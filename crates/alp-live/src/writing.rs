@@ -34,7 +34,7 @@ fn allowed_in(dir: &Path, disk: &str, disk_id: &str) -> Option<String> {
 
 /// What is left of an earlier run of alpd goes.
 pub fn clear_stale() {
-    crate::media::let_go_of_old();
+    let _ = crate::media::let_go_of_old();
     for e in fs::read_dir(DIR).into_iter().flatten().flatten() {
         let _ = fs::remove_file(e.path());
     }

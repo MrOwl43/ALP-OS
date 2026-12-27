@@ -21,8 +21,12 @@ fn status_is(status: &str, whose: &dyn Fn(u32) -> bool) -> bool {
 /// Kills (SIGKILL) every process with a uid of `whose`; returns how many
 /// there were.
 pub fn kill(whose: &dyn Fn(u32) -> bool) -> usize {
-    let Ok(dir) = fs::read_dir("/proc") else {
-        return 0;
+    let dir = match fs::read_dir("/proc") {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("alp-live: leftover processes: /proc: {e}");
+            return 0;
+        }
     };
     let pids: Vec<String> = dir
         .flatten()
@@ -33,10 +37,20 @@ pub fn kill(whose: &dyn Fn(u32) -> bool) -> usize {
         })
         .collect();
     if !pids.is_empty() {
-        let _ = std::process::Command::new("kill")
+        let o = std::process::Command::new("kill")
             .args(["-KILL", "--"])
             .args(&pids)
             .output();
+        // One that ended by itself meanwhile is an error of `kill` too: the
+        // callers look again, and the unmount after them decides.
+        match o {
+            Ok(o) if !o.status.success() => eprintln!(
+                "alp-live: leftover processes: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+            Err(e) => eprintln!("alp-live: leftover processes: kill: {e}"),
+            Ok(_) => {}
+        }
     }
     pids.len()
 }

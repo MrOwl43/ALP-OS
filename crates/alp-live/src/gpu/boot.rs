@@ -602,7 +602,7 @@ mod tests {
         let k = d.join("state.json");
         let text = fs::read(&k).unwrap();
         fs::remove_dir_all(&d).unwrap();
-        fs::create_dir_all(d.join("state.json.part")).unwrap();
+        fs::create_dir_all(d.join(format!("state.json.{}.part", std::process::id()))).unwrap();
         fs::write(&k, text).unwrap();
         let m = pretend(&d);
         let did = run(&[card(Needs::NvidiaDriver)], V, false, &d, &m);

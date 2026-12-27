@@ -566,7 +566,7 @@ pub fn list_json() -> Value {
     let archive_parts = archive::archive_partuuids();
     let (archive_open, index_open) = (archive::is_open(), crate::index::is_open());
     let encrypted = !crate::index::plain();
-    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let mounts = crate::mountinfo().unwrap_or_default();
     let archive_free = match archive::status() {
         archive::Status::Open { free_bytes, .. } => Some(free_bytes),
         _ => None,

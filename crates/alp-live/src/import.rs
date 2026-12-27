@@ -2069,6 +2069,13 @@ impl Work<'_> {
             .find(&self.p.archive, sha, size)
             .map_err(Copy::written)?
             .filter(|at| !nameless(&self.p.archive, at));
+        // The list says what was put there once: the card may be emptied
+        // after this, so the archive's file is read (K035-02).
+        if let Some(at) = &at
+            && !same_as(&self.p.archive, at, size, sha, self.cancel)?
+        {
+            return Ok(false);
+        }
         if let Some(at) = &at {
             // Before the file counts as done.
             seen_again(&self.p.archive, at).map_err(Copy::written)?;

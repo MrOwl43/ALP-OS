@@ -93,7 +93,10 @@ pub fn start(pts: u32, signed_in: impl Fn() -> bool + Send + 'static) -> Result<
     // S4; a lock shared with alpctl, which closes it): the closing waits
     // for the start, then ends the session with everything else of the
     // user.
-    let _home = userhome::gate();
+    let _home = userhome::gate().map_err(|e| {
+        eprintln!("alpd: terminal: {e}");
+        Fail::new("user_shell.failed", "The Terminal could not start.")
+    })?;
     if !userhome::is_open() {
         return Err(Fail::new(
             "user_shell.no_archive",

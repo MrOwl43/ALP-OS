@@ -141,7 +141,8 @@ impl Kept {
     /// loads a driver that could stop the computer.
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         let to = Self::file(dir);
-        let part = dir.join("state.json.part");
+        // `alp-gpu stop` and alpd may both save while the computer turns off.
+        let part = dir.join(format!("state.json.{}.part", std::process::id()));
         let write = || -> std::io::Result<()> {
             fs::create_dir_all(dir)?;
             let mut f = fs::File::create(&part)?;
@@ -332,7 +333,10 @@ pub fn went_well(kept: &mut Kept, loaded: Option<bool>, seen: bool) -> bool {
     let Some(picture) = loaded else { return false };
     let before = kept.clone();
     if seen {
-        kept.proven = kept.installed.clone();
+        // Another card's picture says nothing about this driver's.
+        if picture {
+            kept.proven = kept.installed.clone();
+        }
     } else if !picture || (kept.proven.is_some() && kept.proven == kept.installed) {
         kept.starts = 0;
     }
@@ -536,6 +540,8 @@ pub(crate) mod tests {
         // Another card shows the picture: a proper end is enough.
         let mut k = installed();
         k.starts = 1;
+        assert!(!went_well(&mut k, Some(false), true));
+        assert_eq!(k.proven, None);
         assert!(went_well(&mut k, Some(false), false));
         assert_eq!((k.starts, k.proven.as_deref()), (0, None));
     }

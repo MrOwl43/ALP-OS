@@ -2958,13 +2958,10 @@ fn unmount(at: &str) -> Result<(), String> {
 
 /// Options of the mount at `at` (field 6 of /proc/self/mountinfo).
 fn mount_opts(at: &str) -> Option<String> {
-    fs::read_to_string("/proc/self/mountinfo")
-        .ok()?
-        .lines()
-        .find_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            (f.get(4) == Some(&at)).then(|| f.get(5).unwrap_or(&"").to_string())
-        })
+    crate::mountinfo().ok()?.lines().find_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        (f.get(4) == Some(&at)).then(|| f.get(5).unwrap_or(&"").to_string())
+    })
 }
 
 fn open_on(p: &Part, rec: &Record) -> Result<(), String> {
@@ -3071,7 +3068,7 @@ fn top_fstype(mountinfo: &str, at: &str) -> Option<String> {
 /// `FILES_MNT` shows the encrypted archive (gocryptfs), not a bind of the
 /// open one.
 fn encrypted_on_top() -> Result<(), String> {
-    let mi = fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+    let mi = crate::mountinfo().map_err(|e| e.to_string())?;
     match top_fstype(&mi, FILES_MNT).as_deref() {
         Some("fuse.gocryptfs") => Ok(()),
         other => Err(format!(
@@ -3091,7 +3088,7 @@ fn no_layer_on_top(mountinfo: &str) -> bool {
 /// one it is done already; a whole disk that the gallery is busy with takes
 /// minutes to settle (owner report 0.3.5).
 pub fn settle_synced() -> Result<(), String> {
-    if fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| no_layer_on_top(&m)) {
+    if crate::mountinfo().is_ok_and(|m| no_layer_on_top(&m)) {
         return Ok(());
     }
     settle()
@@ -3121,8 +3118,7 @@ fn forget_read() -> Result<(), String> {
 }
 
 pub(crate) fn is_mounted(at: &str) -> bool {
-    fs::read_to_string("/proc/self/mountinfo")
-        .is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
+    crate::mountinfo().is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
 }
 
 /// Repairs what is safe to repair on ALP-OS's own settings partition, before
@@ -3968,7 +3964,7 @@ pub fn disk_held(disk: &str) -> bool {
 /// Something of this disk is mounted (never erase it then).
 pub fn disk_in_use(disk: &str) -> bool {
     in_use::in_btrfs(Path::new("/sys"), disk)
-        || fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| mounted_in(&m, disk))
+        || crate::mountinfo().is_ok_and(|m| mounted_in(&m, disk))
 }
 
 /// Does this mount list name the disk or one of its partitions?
