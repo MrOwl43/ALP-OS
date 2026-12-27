@@ -8,6 +8,10 @@ unused code is out (Health screen, sample pages, `spikes/`). An installed comput
 T-REMOTE-02 runs on CI. Open for the owner: the update file is 2.7 GB and a GitHub release file stops at 2 GiB, so a release now
 fails with a clear message until the file is smaller or kept elsewhere; the unused storage interfaces the spec names stay.
 
+**0.3.65 (2026-12-27, `M/0.3.65`):** the second outside review plus the audit fixes, built as a test image. Checklist: `docs/qa/test-0.3.65-checklist.md`.
+Tests brought up to date: a restart is now seen by the VM ending (`ALP_RESTART_WAIT` in `run-vm.sh`; it was
+stopped too early before), T-LIVE-04 asks for the archive to be erased (Start over keeps it otherwise), T-LIVE-05, T-PHONEPW-01, T-MIRROR-02.
+
 **Second outside review (2026-12-27, for the build after 0.3.6, not merged):** all 1,099 findings are fixed, answered with a reason, or wait
 for the demo (texts and looks). ADR 0095. Only unit tests, the screen tests and stand-ins ran; T-REMOTE and `cargo deny` did not. Real
 computers have to show: two archive disks with one pulled out, a power cut, a full stick, a card pulled out during an import.

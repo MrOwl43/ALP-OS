@@ -39,9 +39,8 @@
 #        ALP_SETTLE_SKIP=1     do not wait
 #        ALP_SERIAL_COPY=<file> copy the whole serial console there at the end
 #        ALP_RESTART_WAIT=<s>  the probe asks for a restart: once it is done, wait up
-#                              to <s> for the VM to end by itself (exit status 3).
-#                              Not read from the console: loglevel=1 (ADR 0075)
-#                              hides the kernel's "Restarting system"
+#                              to <s> for the VM to end by itself (exit status 3);
+#                              a kernel panic or a power-off fails
 #        ALP_FAIL_GRACE=<s>    with ALP_EXPECT_FAIL: seconds to keep watching after
 #                              the expected message before passing (default 30)
 # Prints one "TIMING:" line at the end: settle wait, boot time, peak host
@@ -249,10 +248,9 @@ console_tail() {
     grep -av -e 'unit=alp-live-bootlog' -e 'alp-live-bootlog.service' "$serial_log" | tail -n 40 >&2 || true
 }
 # The VM ended by itself after the probe began (ALP_RESTART_WAIT).
-# shortcut: a power-off looks the same; read QEMU's QMP events if that matters.
 restarted() {
-    if grep -qF 'Kernel panic' "$serial_log"; then
-        echo "FAIL: the VM ended in a kernel panic." >&2
+    if grep -qE 'Kernel panic|reboot: Power down' "$serial_log"; then
+        echo "FAIL: the VM ended in a kernel panic or a power-off, not a restart." >&2
         console_tail
         exit 1
     fi

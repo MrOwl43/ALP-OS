@@ -77,7 +77,7 @@ box. For any ✗: take a photo of the screen, note the time, and save a report (
 
 ## Send back
 
-The numbers of the ✗ lines, the photos, the three times from steps 1 and 3, and the report file.
+The numbers of the ✗ lines, the photos, the two times from steps 1 and 3, and the report file.
 
 Not to test: new versions. An installed computer cannot take one yet (it waits for the rescue stick, your decision
 of 2026-12-23). A start stick can, but no release can be made: the update file (2.7 GB) is larger than GitHub takes (2 GB).
