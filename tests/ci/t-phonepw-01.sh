@@ -37,6 +37,10 @@ cat >"$w/bin/systemctl" <<'S'
 #!/bin/sh
 case "$*" in
     *reload*nginx*) exec nginx -s reload ;;
+    "try-restart nginx"*)
+        nginx -s stop
+        while [ -e /run/nginx.pid ]; do sleep 0.1; done
+        exec nginx -c /etc/nginx/nginx.conf ;;
     "is-active "*nginx*) exit 0 ;;
 esac
 exit 1

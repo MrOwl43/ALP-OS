@@ -12,10 +12,12 @@
 #
 # One boot (ok:/FAIL: lines):
 #   password setup (level 3) and archive on A;
-#   live/disks (T58, ADR 0022): the computer's disk is listed locked
-#     (internal_live), disk B external and free;
-#   the computer's disk is refused with 403 disk.locked by format, estimate,
-#     prepare and archive/create, also under a forged disk id;
+#   live/disks: the computer's disk is listed as internal and free (owner
+#     2026-12-12: formatted like a USB disk, after its warnings), disk B
+#     external and free;
+#   the computer's disk is never formatted without the estimate's
+#     confirmation (409), also under a forged disk id; prepare and
+#     archive/create refuse it while an archive is set up (409);
 #   format refused: the archive's disk A (422), a wrong password (403), a
 #     changed partition list (409), a bad mode (400), no confirmation and a
 #     used confirmation (409 format.confirm_stale, review R4);
@@ -138,17 +140,17 @@ apart=\$(lsblk -nrpo NAME,PARTUUID | awk -v u=$a_uuid 'tolower(\$2)==u{print \$1
 # The disk list (T58): checked on the host with jq.
 echo "DISKS \$vi \$db \$(c \$A/disks | tr -d '\n')"
 
-# The computer's own disk is locked in Live (403 disk.locked), whatever
-# the call and also under a forged id (another diskseq).
-locked() { [ "\$1" = 403 ] && grep -q 'disk.locked' /run/fmt-body; }
+# The computer's own disk: nothing without the estimate's confirmation, also
+# under a forged id (another diskseq). The estimate itself writes nothing.
+said() { [ "\$1" = "\$2" ] && grep -q "\$3" /run/fmt-body; }
 r=\$(code -X POST \$A/disks/format -d "\$(body \$vi quick $pw x)")
-locked "\$r" && ok "format of the computer's disk: 403 disk.locked" || bad "computer's disk format: \$r \$(cat /run/fmt-body)"
+said "\$r" 409 format.confirm_stale && ok "format of the computer's disk without a confirmation: 409" || bad "computer's disk format: \$r \$(cat /run/fmt-body)"
 r=\$(code -X POST \$A/disks/format -d "{\"disk_id\":\"\$vi-999999\",\"partuuids\":[],\"mode\":\"quick\",\"password\":\"$pw\",\"confirm\":\"\",\"fs\":\"exfat\"}")
-locked "\$r" && ok "format under a forged id: 403 disk.locked" || bad "forged id format: \$r \$(cat /run/fmt-body)"
+said "\$r" 409 format.confirm_stale && ok "format under a forged id: 409" || bad "forged id format: \$r \$(cat /run/fmt-body)"
 r=\$(code -X POST \$A/disks/format/estimate -d "{\"disk_id\":\"\$(did \$vi)\",\"partuuids\":[\$(parts \$vi)]}")
-locked "\$r" && ok "estimate of the computer's disk: 403 disk.locked" || bad "computer's disk estimate: \$r \$(cat /run/fmt-body)"
+said "\$r" 200 '"confirm"' && ok "estimate of the computer's disk: 200, with a confirmation" || bad "computer's disk estimate: \$r \$(cat /run/fmt-body)"
 r=\$(code -X POST \$A/disks/prepare -d "{\"disk_id\":\"\$(did \$vi)\",\"partuuids\":[\$(parts \$vi)],\"password\":\"$pw\"}")
-locked "\$r" && ok "prepare of the computer's disk: 403 disk.locked" || bad "computer's disk prepare: \$r \$(cat /run/fmt-body)"
+said "\$r" 409 archive.exists && ok "prepare of the computer's disk while an archive is set up: 409" || bad "computer's disk prepare: \$r \$(cat /run/fmt-body)"
 r=\$(code -X POST \$A/archive/create -d '{"partuuid":"$int_uuid","alp_password":"$pw"}')
 case "\$r" in 403|409) grep -qE 'disk.locked|archive.exists' /run/fmt-body && ok "archive on the computer's disk refused (\$r)" || bad "computer's disk archive: \$r \$(cat /run/fmt-body)" ;; *) bad "computer's disk archive: \$r \$(cat /run/fmt-body)" ;; esac
 # The stick is never formatted.
@@ -260,8 +262,8 @@ if jq -e '.secure.seconds >= 60 and .secure.about == true and (.quick.text | tes
 else echo "FAIL: estimate: $est" >&2; fail=1; fi
 disks=$(grep -m1 '^DISKS ' <<<"$res" || true)
 read -r _ vi_name db_name disks_json <<<"$disks"
-if jq -e --arg v "$vi_name" --arg b "$db_name" '(.disks[] | select(.name == $v) | .kind == "internal" and .locked and .lock == "internal_live") and (.disks[] | select(.name == $b) | .kind == "external" and (.locked | not))' >/dev/null 2>&1 <<<"$disks_json"; then
-    echo "ok:   live/disks: the computer's disk locked, disk B free"
+if jq -e --arg v "$vi_name" --arg b "$db_name" '(.disks[] | select(.name == $v) | .kind == "internal" and (.locked | not)) and (.disks[] | select(.name == $b) | .kind == "external" and (.locked | not))' >/dev/null 2>&1 <<<"$disks_json"; then
+    echo "ok:   live/disks: the computer's disk internal and free, disk B free"
 else echo "FAIL: live/disks: $disks" >&2; fail=1; fi
 evs=$(grep -m1 '^EVENTS ' <<<"$res" | cut -d' ' -f2- || true)
 if jq -e '([.events[] | select(.kind == "disk.format" and .result == "done")] | length >= 2) and any(.events[]; .fs == "ext4") and all(.events[]; (keys | sort) == ["at","code","disk","fs","kind","mode","result","size_bytes"])' >/dev/null 2>&1 <<<"$evs"; then

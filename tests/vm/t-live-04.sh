@@ -97,11 +97,6 @@ reset_all() { # password
   t=\$(c -X POST \$A/reset/confirm -d "{\\"password\\":\\"\$1\\"}" | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
   code -X POST \$A/reset -d "{\\"password\\":\\"\$1\\",\\"confirm\\":\\"\$t\\"}"
 }
-# Wait (up to 60 s) for alpd's own restart after a reset: its power job.
-restarts() {
-  for i in \$(seq 60); do c \$A/state | grep -q '"id": *"power.restart"' && return 0; sleep 1; done
-  return 1
-}
 # The wrapped master keys are the most sensitive files on the disk.
 nokeys() {
   left=
@@ -172,7 +167,8 @@ echo "\$rj" | grep -q '"step": *"restarting"' && ok "reset job deleted everythin
 lstate | grep -q '"setup"' && ok "lock.state is setup after reset" || bad "lock.state after reset: \$(lstate)"
 snap RESET
 grep -qE '/var/lib/alp-index|/var/lib/alp-pool' /proc/self/mountinfo && bad "index or archive still mounted" || ok "index and archive unmounted"
-restarts && ok "the computer restarts by itself after the reset" || bad "no restart after the reset"
+# Printed before the restart, which can be faster than any look at its job
+# (CI run 52131562861); the host checks that it came.
 echo RST-END
 # The restart ends this boot (the runner's QEMU has -no-reboot).
 sleep 600
@@ -284,9 +280,6 @@ case "\$how" in
   *"secure: "*"overwritten with zeros"*) ok "level 1: the whole partition was overwritten with zeros" ;;
   *) bad "level 1: not a full overwrite: \$how" ;;
 esac
-r=
-for i in \$(seq 60); do c \$A/state | grep -q '"id": *"power.restart"' && { r=1; break; }; sleep 1; done
-[ -n "\$r" ] && ok "level 1: the computer restarts by itself" || bad "level 1: no restart after the reset"
 echo WIPE-END
 # The restart ends this boot (the runner's QEMU has -no-reboot).
 sleep 600
@@ -334,7 +327,7 @@ echo "$res4"
 # 41622595568 showed only the first two lines and still passed).
 need=("the marker is gone from the raw partition" "no unfinished wipe left"
       "the whole partition was overwritten with zeros" "the result names the method"
-      "the computer restarts by itself" "the stick starts at setup after the restart")
+      "the stick starts at setup after the restart")
 missing=0
 for n in "${need[@]}"; do grep -qF "ok:   level 1: $n" <<<"$res3"$'\n'"$res4" || missing=1; done
 if (( status != 0 )) || (( missing )) || ! grep -q 'MARK-END' <<<"$out4"; then
