@@ -674,7 +674,17 @@ pub fn clean_name(s: &str) -> Option<String> {
     if s.chars().any(char::is_control) {
         return None;
     }
-    let name = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut name = String::new();
+    for word in s.split_whitespace() {
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        // Never more than a name's worth of a text that is far too long.
+        name.extend(word.chars().take(MAX_NAME + 1));
+        if name.chars().count() > MAX_NAME {
+            return None;
+        }
+    }
     let direction = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
     (!name.is_empty()
         && name.chars().count() <= MAX_NAME

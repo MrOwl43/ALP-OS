@@ -992,7 +992,20 @@ pub fn show(root: &Path, at: &Path, small: bool) -> Result<Response, Fail> {
         ));
     };
     let mut body = Vec::new();
-    f.take(most).read_to_end(&mut body).map_err(unreadable)?;
+    f.take(most + 1)
+        .read_to_end(&mut body)
+        .map_err(unreadable)?;
+    if body.len() as u64 > most {
+        // A text is shown up to there. Half a picture is not: it grew
+        // since its size was asked.
+        if !ct.starts_with("text/") {
+            return Err(Fail::new(
+                "media.too_large",
+                "This file is too large to show here.",
+            ));
+        }
+        body.truncate(most as usize);
+    }
     Ok(send(ct, body))
 }
 

@@ -207,7 +207,7 @@ impl Queues {
             let n = |k: &str| q["statistics"][k].as_u64().unwrap_or(0);
             let state = if n("active") > 0 {
                 State::Running
-            } else if n("waiting") + n("paused") == 0 {
+            } else if n("waiting") == 0 && n("paused") == 0 {
                 continue;
             } else if q["isPaused"] == true {
                 State::Paused
@@ -227,9 +227,14 @@ impl Queues {
                 idle: 0,
                 shown: false,
             });
+            q.busy = q.busy.saturating_add(1);
+            // One that is told as over begins like a new one: a short job
+            // meanwhile does not turn it back.
+            if q.idle >= LOOKS && q.busy < LOOKS {
+                continue;
+            }
             q.state = *state;
             q.idle = 0;
-            q.busy = q.busy.saturating_add(1);
             q.shown |= q.busy >= LOOKS;
         }
         self.kinds.retain(|kind, q| {
@@ -345,7 +350,11 @@ impl Live {
     /// `state.work`, for a signed-in screen only.
     pub(super) fn work_json(&self, immich: &Value) -> Value {
         let now = Instant::now();
-        *lock(&ASKED) = Some(now);
+        let before = lock(&ASKED).replace(now);
+        if before.is_none_or(|t| now.saturating_duration_since(t) > WATCHED) {
+            // Nobody looked: a service may have ended and begun since.
+            lock(&UNITS_SINCE).clear();
+        }
         let mut found = lock(&QUEUES).lines();
         for slot in [&self.archive_job, &self.driver_job] {
             found.extend(lock(slot).as_ref().and_then(of_job));

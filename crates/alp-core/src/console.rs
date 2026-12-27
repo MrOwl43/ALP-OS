@@ -455,11 +455,16 @@ fn read_request(s: &mut impl Read) -> Result<Request, Response> {
     // wiped, and none grows: a buffer that grows leaves a copy behind.
     let mut buf = Zeroizing::new(Vec::with_capacity(MAX_HEAD + 2 * CHUNK));
     let mut chunk = Zeroizing::new([0u8; CHUNK]);
+    let mut looked = 0;
     let head_end = loop {
-        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        // From where the last look ended, less a part of the mark.
+        let from = usize::saturating_sub(looked, 3);
+        let end = buf[from..].windows(4).position(|w| w == b"\r\n\r\n");
+        looked = buf.len();
+        if let Some(i) = end.map(|i| from + i).filter(|i| *i <= MAX_HEAD) {
             break i;
         }
-        if buf.len() > MAX_HEAD {
+        if end.is_some() || buf.len() > MAX_HEAD {
             return Err(Response::error(
                 431,
                 "request.too_large",

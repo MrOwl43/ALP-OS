@@ -95,12 +95,14 @@ impl Live {
                 if (me.panel.get)().is_some() {
                     // Changed on the screen meanwhile: that one stays.
                     let _write = lock(&PREFS_WRITE);
-                    if lock(&me.prefs).brightness == Some(want)
-                        && let Err(e) = (me.panel.set)(want)
-                    {
-                        eprintln!("alpd: brightness not restored: {e}");
+                    if lock(&me.prefs).brightness != Some(want) {
+                        return;
                     }
-                    return;
+                    match (me.panel.set)(want) {
+                        Ok(_) => return,
+                        // Tried again like a driver that is not there yet.
+                        Err(e) => eprintln!("alpd: brightness not restored: {e}"),
+                    }
                 }
                 std::thread::sleep(Duration::from_secs(2));
             }

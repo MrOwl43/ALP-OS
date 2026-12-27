@@ -207,11 +207,11 @@ pub fn log_save(
         .iter()
         .filter_map(|m| logsave::Message::read(m, known))
         .collect();
-    // The offset is asked once for every day there is.
+    // The offset is asked once for every hour there is: it changes on the
+    // hour, in the middle of a day.
     let days = std::cell::RefCell::new(std::collections::HashMap::new());
     let offset = |t: u64| {
-        let day = t / 86_400;
-        *days.borrow_mut().entry(day).or_insert_with(|| {
+        *days.borrow_mut().entry(t / 3600).or_insert_with(|| {
             zone.and_then(|z| alp_live::clock::zone_offset(z, t).ok())
                 .unwrap_or(0)
         })

@@ -190,8 +190,13 @@ fn helper(args: &[&str], stdin: &str, say: &mut dyn FnMut(&str)) -> Result<(), (
                 format!("the helper did not start: {e}"),
             )
         })?;
-    if let Some(mut i) = child.stdin.take() {
-        let _ = i.write_all(stdin.as_bytes());
+    let given = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut i| i.write_all(stdin.as_bytes()));
+    if let Err(e) = given {
+        // What it says itself follows; this tells why it may say nothing.
+        eprintln!("alpd: target: its input: {}", e.kind());
     }
     let stderr = child.stderr.take();
     let secrets = Zeroizing::new(stdin.to_string());
@@ -224,7 +229,10 @@ fn helper(args: &[&str], stdin: &str, say: &mut dyn FnMut(&str)) -> Result<(), (
     match result {
         Some(r) if ok && r == "ok" => Ok(()),
         r => {
-            let code = r.unwrap_or_else(|| "ALP-INST-409".into());
+            // "ok" and then a failed end is a failure of the helper.
+            let code = r
+                .filter(|r| r != "ok")
+                .unwrap_or_else(|| "ALP-INST-409".into());
             let detail = last
                 .strip_prefix(&format!("{code}: "))
                 .unwrap_or(&last)

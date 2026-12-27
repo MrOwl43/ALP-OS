@@ -131,8 +131,12 @@ fn names(v: &Value) -> Result<Vec<String>, Fail> {
 
 /// The installer's arguments for a choice (`plan` or `install`).
 fn choice_args(cmd: &str, b: &Value) -> Result<Vec<String>, Fail> {
-    let keep = b["keep_running"].as_bool().unwrap_or(false);
-    let first = b["first_start"].as_bool().unwrap_or(false);
+    let yes = |k: &str| match b.get(k) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(v)) => Ok(*v),
+        Some(_) => Err(bad(&format!("\"{k}\" is true or false."))),
+    };
+    let (keep, first) = (yes("keep_running")?, yes("first_start")?);
     let mut args = Vec::new();
     match (&b["system"], keep) {
         _ if first && (keep || !b["system"].is_null()) => {
@@ -213,7 +217,8 @@ fn choice_args(cmd: &str, b: &Value) -> Result<Vec<String>, Fail> {
     }
     // Two disks: a second copy of everything is the standard; "space":
     // "all" uses both disks' whole space instead (owner 2026-12-21).
-    match b.get("space").and_then(Value::as_str) {
+    let space = b.get("space").filter(|v| !v.is_null());
+    match space.map(|v| v.as_str().unwrap_or_default()) {
         None | Some("copy") => {}
         Some("all") => args.push("--all-space".into()),
         Some(_) => return Err(bad("\"space\" is \"copy\" or \"all\".")),
