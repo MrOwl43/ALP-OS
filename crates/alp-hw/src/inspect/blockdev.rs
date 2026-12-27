@@ -324,6 +324,29 @@ impl Disk {
 }
 
 impl Partition {
+    /// The signatures `wipefs --no-act --json` found on this partition;
+    /// `false`: the answer is not a list.
+    fn fill_from_wipefs(&mut self, json: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(json) else {
+            return false;
+        };
+        let Some(list) = v["signatures"].as_array() else {
+            return false;
+        };
+        let kind = |s: &Value| s["type"].as_str().unwrap_or("").trim().to_string();
+        // Encryption, or a part of a group, is never hidden by another one.
+        let sig = list
+            .iter()
+            .find(|s| kind(s) == LUKS || is_group_fstype(&kind(s)))
+            .or_else(|| list.first());
+        if let Some(sig) = sig {
+            let t = kind(sig);
+            self.fstype = if t.is_empty() { UNREAD.into() } else { t };
+            self.fs_label = sig["label"].as_str().unwrap_or("").to_string();
+        }
+        true
+    }
+
     fn is_uuid(&self, uuid: &str) -> bool {
         !self.partuuid.is_empty() && self.partuuid.eq_ignore_ascii_case(uuid)
     }
@@ -1267,6 +1290,20 @@ pub fn discover_looked(
             d.fstype = UNREAD.into();
         }
     }
+    // An archive disk is only "unfinished" (free to take again) when its
+    // partitions really carry nothing: lsblk's empty answer may be a read
+    // error or an entry udev did not fill yet, never proof (K018-04).
+    for d in disks
+        .iter_mut()
+        .filter(|d| unfinished_archive(d) || unfinished_install(d))
+    {
+        let empty = |p: &&mut Partition| p.label == "alp-data" && p.fstype.is_empty();
+        for p in d.partitions.iter_mut().filter(empty) {
+            if !probe(&p.name).is_some_and(|j| p.fill_from_wipefs(&j)) {
+                p.fstype = UNREAD.into();
+            }
+        }
+    }
     for d in disks
         .iter_mut()
         .filter(|d| !d.mounted && ctx.boot_disk != Some(d.name.as_str()))
@@ -1953,6 +1990,20 @@ mod tests {
         assert!(unfinished_archive(&sdb.disk));
         let (_, contents) = usable(&l, "sdb");
         assert!(contents.will_erase_files(), "strong confirmation");
+        // lsblk's empty answer is not proof: a signature on the partition,
+        // or one that cannot be read, keeps it an archive (K018-04).
+        for answer in [
+            None,
+            Some(
+                r#"{"signatures": [{"type": "btrfs", "label": "alp-pool"}, {"type": "crypto_LUKS"}]}"#,
+            ),
+        ] {
+            let mut probe = |_: &str| answer.map(str::to_string);
+            let l = discover_probed(&empty, &ctx(Some("sdc")), &mut probe).unwrap();
+            let sdb = l.iter().find(|a| a.disk.name == "sdb").unwrap();
+            assert!(!unfinished_archive(&sdb.disk));
+            assert_eq!(sdb.verdict, Verdict::NotUsable(Reason::AlpArchive));
+        }
         // With anything on it, it stays an archive.
         let l = run("alp", Some("sdc"));
         assert_eq!(reason_of(&l, "sdb"), Reason::AlpArchive);

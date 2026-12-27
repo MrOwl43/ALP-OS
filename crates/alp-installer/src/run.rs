@@ -35,6 +35,9 @@ pub trait Runner {
     /// says no while a file system, an open encryption or a group uses it or
     /// one of its partitions. Nothing is written, and it is let go again.
     fn free(&mut self, dev: &str) -> std::io::Result<()>;
+
+    /// Is the folder `path` on the file system of the block device `dev`?
+    fn is_on(&mut self, path: &str, dev: &str) -> std::io::Result<bool>;
 }
 
 /// `open(2)`: on a block device, refused (`EBUSY`) while the kernel uses it.
@@ -82,6 +85,11 @@ impl Runner for SystemRunner {
             .open(dev)
             .map(drop)
     }
+
+    fn is_on(&mut self, path: &str, dev: &str) -> std::io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(std::fs::metadata(path)?.dev() == std::fs::metadata(dev)?.rdev())
+    }
 }
 
 /// Lists the signatures on one whole disk (`wipefs --no-act --json`), for
@@ -110,6 +118,10 @@ mod tests {
 
         fn free(&mut self, _: &str) -> std::io::Result<()> {
             Ok(())
+        }
+
+        fn is_on(&mut self, _: &str, _: &str) -> std::io::Result<bool> {
+            Ok(true)
         }
     }
 

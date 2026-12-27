@@ -373,6 +373,18 @@ impl Exec<'_> {
         }
     }
 
+    /// The seed is written below [`ExecConfig::running_state_root`], and
+    /// that must be the file system of the partition the plan names: the
+    /// stick of a second ALP-OS has an `alp-state` too (K021-03).
+    fn running_state_on(&mut self, partition: &str) -> Result<(), ExecError> {
+        let root = &self.cfg.running_state_root;
+        match self.runner.is_on(root, &format!("/dev/{partition}")) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(self.fail(CODE_SEED, format!("{root} is not on {partition}"))),
+            Err(e) => Err(self.fail(CODE_SEED, format!("{root} on {partition}: {e}"))),
+        }
+    }
+
     /// Nothing uses the disk at the moment it is erased (a mirror's second
     /// disk shows no mount point). `sure` is the name it is written by.
     fn not_in_use(&mut self, name: &str, sure: &str) -> Result<(), ExecError> {
@@ -571,6 +583,7 @@ pub fn execute(
                         format!("{partition} on {disk} is not the mounted alp-state"),
                     ));
                 }
+                x.running_state_on(partition)?;
             }
             Step::FindArchive { disk } => {
                 // Nothing is written: the old archive's alp-data partition
@@ -1288,9 +1301,15 @@ mod tests {
         renamed: Option<(String, String)>,
         /// The kernel says this device is in use.
         busy: Option<&'static str>,
+        /// The running state is not on the partition the plan names.
+        state_elsewhere: bool,
     }
 
     impl Runner for Mock {
+        fn is_on(&mut self, _: &str, _: &str) -> std::io::Result<bool> {
+            Ok(!self.state_elsewhere)
+        }
+
         fn free(&mut self, dev: &str) -> std::io::Result<()> {
             match self.busy {
                 Some(b) if dev.contains(b) => Err(std::io::ErrorKind::ResourceBusy.into()),
@@ -1703,6 +1722,12 @@ mod tests {
             ]
         );
         assert!(device_args(&m).iter().all(|a| !a.contains("sdc")));
+        // The running state is on another stick's partition: no seed there.
+        let mut m = mock();
+        m.state_elsewhere = true;
+        let e = run_it(&p, &mut m, &TestDigest(true)).0.unwrap_err();
+        assert_eq!(e.code, CODE_SEED);
+        assert!(!programs(&m).contains(&"systemd-repart".to_string()));
     }
 
     /// The seed text a run wrote (the stdin of its `install` call).

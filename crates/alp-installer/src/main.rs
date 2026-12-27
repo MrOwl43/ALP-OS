@@ -78,8 +78,8 @@ fn lsblk(r: &mut SystemRunner, args: &[&str]) -> Result<String, String> {
 /// another plan was confirmed.
 fn archive_still_to_choose() -> Result<(), String> {
     let paths = alp_core::state::paths();
-    if paths.root.join("pool.toml").exists() {
-        return Err("this system already has its archive".into());
+    if let Some(e) = pool_there(&paths.root.join("pool.toml")) {
+        return Err(e);
     }
     let file = paths.firstboot_seed;
     let text = std::fs::read_to_string(&file).map_err(|e| {
@@ -105,16 +105,35 @@ fn state_settled() -> Option<String> {
 }
 
 fn settled_in(pool: &std::path::Path, seed: &std::path::Path) -> Option<String> {
-    if pool.exists() {
-        return Some("this system already has its archive".into());
+    if let Some(e) = pool_there(pool) {
+        return Some(e);
     }
-    if seed.exists() {
-        return Some(format!(
+    match there(seed) {
+        Ok(false) => None,
+        Ok(true) => Some(format!(
             "{} exists: the photos disks are chosen with first-start or were chosen already",
             seed.display()
-        ));
+        )),
+        Err(e) => Some(format!("{}: {e}", seed.display())),
     }
-    None
+}
+
+/// The name exists, whatever it is (a link to nothing too). Only "not
+/// found" is "no": a state that cannot be read is never an empty one.
+fn there(file: &std::path::Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(file) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn pool_there(pool: &std::path::Path) -> Option<String> {
+    match there(pool) {
+        Ok(false) => None,
+        Ok(true) => Some("this system already has its archive".into()),
+        Err(e) => Some(format!("{}: {e}", pool.display())),
+    }
 }
 
 /// The choice for a command line. Setup v3 (ADR 0034): every answer is
@@ -158,8 +177,31 @@ fn destroy_fits(disks: &[Assessed], data: &[String], disk: &str) -> bool {
 
 fn fail(code: &str, detail: &str) -> ExitCode {
     eprintln!("{code}: {detail}");
-    println!("RESULT {code}");
+    say(&format!("RESULT {code}"));
     ExitCode::from(1)
+}
+
+/// One line for the caller. The daemon that reads it may restart in the
+/// middle of an install: a closed pipe must never stop the work half way,
+/// and `println!` panics on it (K022-01).
+fn say(line: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+}
+
+/// Held by a run that may write, from before it looks at the state until
+/// it ends: two of them passed the same checks and wrote over each other
+/// (K022-05). `None`: another one is at work, or the lock cannot be taken.
+fn only_writer() -> Option<std::fs::File> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open("/run/alp-installer-writes.lock")
+        .ok()?;
+    f.try_lock().ok()?;
+    Some(f)
 }
 
 fn main() -> ExitCode {
@@ -197,6 +239,16 @@ fn main() -> ExitCode {
             sys: Some(std::path::Path::new("/sys")),
             archive_parts: &archive_parts,
         },
+    };
+    // To the end of the run, before the state and the disks are looked at.
+    let writes = matches!(
+        args.first().map(String::as_str),
+        Some("install" | "keep-running" | "first-start")
+    );
+    let _only_writer = match writes.then(only_writer) {
+        None => None,
+        Some(Some(f)) => Some(f),
+        Some(None) => return fail("ALP-INST-402", "another setup of the disks is running"),
     };
     let mut runner = SystemRunner;
     // Held until the list is made: one run never unmounts another's look, nor
@@ -450,15 +502,15 @@ fn main() -> ExitCode {
         &mut runner,
         &ContractDigest,
         &mut |e| {
-            println!(
+            say(&format!(
                 "PROGRESS {} {}/{} {} {}",
                 e.percent, e.step, e.steps, e.key, e.message
-            );
+            ));
         },
     );
     match r {
         Ok(()) => {
-            println!("RESULT ok");
+            say("RESULT ok");
             ExitCode::SUCCESS
         }
         Err(e) => fail(e.code, &format!("step {}: {}", e.step, e.detail)),

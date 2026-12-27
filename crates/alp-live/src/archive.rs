@@ -2907,8 +2907,15 @@ pub fn open() -> Result<(), String> {
 fn check_read_only(p: &Part, rec: &Record) -> Result<(), String> {
     let at = format!("{PROBE_MNT}/{}", p.name);
     mount(p, &at, false)?;
-    let dir = Path::new(&at).join(DIR);
-    let res = match rec.format {
+    let res = archive_id_at(&Path::new(&at).join(DIR), rec.format);
+    unmount(&at)?;
+    is_ours(res, rec)
+}
+
+/// The id of the archive in the folder `dir`: the LUKS UUID, or the
+/// folder's own id.
+fn archive_id_at(dir: &Path, format: Format) -> Result<String, String> {
+    match format {
         Format::Luks => {
             let file = dir.join(FILE);
             // cryptsetup reads the header from the file itself. No loop
@@ -2927,9 +2934,11 @@ fn check_read_only(p: &Part, rec: &Record) -> Result<(), String> {
         Format::Plain => fs::read_to_string(dir.join(PLAIN_ID))
             .map(|s| s.trim().to_string())
             .map_err(|e| e.to_string()),
-    };
-    unmount(&at)?;
-    match res {
+    }
+}
+
+fn is_ours(id: Result<String, String>, rec: &Record) -> Result<(), String> {
+    match id {
         Ok(u) if u == rec.id => Ok(()),
         Ok(_) => Err("this is not the archive made with this stick".into()),
         Err(_) => Err("the archive was not found or cannot be read".into()),
@@ -3231,12 +3240,32 @@ pub fn record() -> Option<Record> {
         .and_then(|s| Record::from_toml(&s))
 }
 
+/// [`record`], told apart: no file is "no archive" (`Ok(None)`); one that
+/// cannot be read is an error, never "there is no archive" (K024-02).
+fn record_checked() -> Result<Option<Record>, String> {
+    record_from(fs::read_to_string(RECORD))
+}
+
+fn record_from(text: std::io::Result<String>) -> Result<Option<Record>, String> {
+    match text {
+        Ok(t) => Record::from_toml(&t)
+            .map(Some)
+            .ok_or_else(|| "the record of your archive cannot be read".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("the record of your archive cannot be read ({e})")),
+    }
+}
+
 pub fn status() -> Status {
     if crate::pool::record().is_some() {
         return pool_status();
     }
-    let Some(rec) = record() else {
-        return Status::None;
+    let rec = match record_checked() {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return Status::None,
+        Err(why) => {
+            return Status::Missing(format!("The archive could not be opened: {why}."));
+        }
     };
     if is_open() {
         // gocryptfs answers with the backing disk's numbers (ADR 0014).
@@ -3376,7 +3405,9 @@ pub fn forget(now: &str) -> Result<(), String> {
     if is_open() {
         return Err("the archive is open".into());
     }
-    if record().is_none() {
+    // A record that cannot be read may be put aside too: it is the only
+    // way on from it, and it is kept under another name.
+    if matches!(record_checked(), Ok(None)) {
         return Err("no archive is set up".into());
     }
     // The forgotten archive's words must not prove a password change any
@@ -3474,7 +3505,7 @@ pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
 /// either way (its photos are the user's normal files).
 pub fn reset(erase: bool) -> Result<String, String> {
     state_ready()?;
-    let Some(rec) = record() else {
+    let Some(rec) = record_checked()? else {
         return Ok("no archive was set up".into());
     };
     // Kept (review S1): the disk is left alone, an unprotected folder's
@@ -3515,6 +3546,16 @@ fn delete_archive(rec: &Record) -> Result<String, String> {
         }
         allow_write(&p)?;
         mount(&p, HOST_MNT, true)?;
+    }
+    // Whoever mounted it, and whenever: what is there now must be the
+    // recorded archive before anything of it is deleted (K024-01).
+    if is_ours(
+        archive_id_at(&Path::new(HOST_MNT).join(DIR), rec.format),
+        rec,
+    )
+    .is_err()
+    {
+        return Ok("the archive on the backup disk is not the one made with this stick; nothing was deleted on it".into());
     }
     if rec.format == Format::Plain {
         // Unprotected: the photos are normal files of the user now; they
