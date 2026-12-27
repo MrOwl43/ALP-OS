@@ -382,7 +382,12 @@ pub fn take(r: &mut dyn Run, dev: &str, mapper: &str, ticket: &Path, clock: &Clo
     if let Err(e) = write_ticket(ticket, &spent) {
         // Then the whole file goes (with the key), and slot 31 too, so the
         // key in old blocks is worthless (review 2026-12-22).
-        let killed = kill_once(r, dev).err().map(|k| k.detail);
+        // Only when it is this index's: a ticket of another one says nothing
+        // about slot 31 here (K093-01).
+        let ours = luks_uuid(r, dev).is_ok_and(|u| u == t.uuid);
+        let killed = ours
+            .then(|| kill_once(r, dev).err().map(|k| k.detail))
+            .flatten();
         let cleanup = remove_ticket(ticket)
             .err()
             .map(|r| format!("{e}; {r}"))
