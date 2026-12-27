@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use alp_screen::secret_view::{Form, Phase, SecretView, secret_view, traces_key};
+use alp_screen::secret_view::{Form, Phase, SecretView, Taking, secret_view, traces_key};
 use gtk4::glib;
 use gtk4::prelude::*;
 use serde_json::{Value, json};
@@ -29,6 +29,9 @@ enum Show {
     Change,
 }
 
+/// Which page, and all of the state that changes it.
+type Drawn = (Show, Phase, bool, bool, Taking);
+
 pub struct SecretUi {
     ctx: Ctx,
     list: gtk4::Box,
@@ -39,13 +42,15 @@ pub struct SecretUi {
     /// The loading screen while the folder is made: it stands in for the
     /// whole form and its buttons (owner 2026-12-25).
     wait: gtk4::Box,
+    /// Why it takes long.
+    wait_words: gtk4::Label,
     view: RefCell<SecretView>,
     show: Cell<Show>,
     /// What to show when the page comes up; else what fits the state.
     coming: Cell<Option<Show>>,
     /// What was drawn last: a page with typed words is not drawn again for
     /// nothing.
-    drawn: Cell<Option<(Show, Phase, bool, bool)>>,
+    drawn: Cell<Option<Drawn>>,
     /// A question of ours is not answered yet: the page waits for that, not
     /// for the state.
     busy: Cell<bool>,
@@ -123,6 +128,9 @@ impl SecretUi {
                 .height_request(style::px(48))
                 .build(),
         );
+        let wait_words = style::text("", &["dim-label"], true);
+        wait_words.set_visible(false);
+        wait.append(&wait_words);
         let page = col(0);
         page.append(&style::panel_pinned(
             &[
@@ -146,6 +154,7 @@ impl SecretUi {
             lead,
             note,
             wait,
+            wait_words,
             view: RefCell::default(),
             show: Cell::new(Show::State),
             coming: Cell::new(None),
@@ -210,6 +219,12 @@ impl SecretUi {
     /// The loading screen instead of the form, or the form again.
     fn waiting(&self, on: bool) {
         self.wait.set_visible(on);
+        self.wait_words.set_visible(false);
+        let mut b = self.foot.first_child();
+        while let Some(w) = b {
+            w.set_visible(true);
+            b = w.next_sibling();
+        }
         for w in [
             self.title.upcast_ref::<gtk4::Widget>(),
             self.lead.upcast_ref(),
@@ -228,14 +243,37 @@ impl SecretUi {
     /// alpd's state changed (every few seconds).
     pub fn update(self: &Rc<Self>, state: &Value) {
         self.view.replace(secret_view(state));
-        if self.visible() && !self.busy.get() {
-            self.draw(false);
+        if !self.visible() {
+            return;
+        }
+        if !self.busy.get() {
+            return self.draw(false);
+        }
+        // Our question is not answered yet: say why.
+        let v = self.view.borrow();
+        if v.phase == Phase::Working && v.taking != Taking::Seconds {
+            let words = self.ctx.t(v.taking.words(v.making));
+            if self.wait.get_visible() {
+                self.wait_words.set_label(&words);
+                self.wait_words.set_visible(true);
+                // Leaving is possible, starting another one is not.
+                let mut b = self.foot.first_child();
+                let mut first = true;
+                while let Some(w) = b {
+                    w.set_visible(first);
+                    first = false;
+                    b = w.next_sibling();
+                }
+                self.foot.set_visible(true);
+            } else {
+                self.note.wait(&words);
+            }
         }
     }
 
     fn draw(self: &Rc<Self>, again: bool) {
         let v = self.view.borrow().clone();
-        let now = (self.show.get(), v.phase, v.ready, v.damaged);
+        let now = (self.show.get(), v.phase, v.ready, v.damaged, v.taking);
         if !again && self.drawn.get() == Some(now) {
             return;
         }
@@ -265,6 +303,9 @@ impl SecretUi {
                 Phase::None => {
                     say("secret.title", "secret.lead");
                     self.draw_make(&v);
+                    if let Some(key) = &v.failed {
+                        self.note.say("bad", &self.ctx.texts.err(key, ""));
+                    }
                 }
                 // Nothing to type, and no hint to delete it: it can stay.
                 Phase::Locked if v.damaged => say("secret.damaged", "secret.damaged.sub"),
@@ -286,13 +327,20 @@ impl SecretUi {
                 }
                 Phase::StillOpen => say("secret.stillopen", "secret.stillopen.sub"),
                 Phase::Working | Phase::Open => {
-                    say("secret.title", "secret.opening");
-                    self.list.append(
-                        &gtk4::Spinner::builder()
-                            .spinning(true)
-                            .height_request(style::px(40))
-                            .build(),
-                    );
+                    let title = if v.making {
+                        "secret.making"
+                    } else {
+                        "secret.title"
+                    };
+                    say(title, v.taking.words(v.making));
+                    if v.taking != Taking::Stuck {
+                        self.list.append(
+                            &gtk4::Spinner::builder()
+                                .spinning(true)
+                                .height_request(style::px(40))
+                                .build(),
+                        );
+                    }
                     if v.phase == Phase::Open {
                         (self.on_open)();
                     }
@@ -418,6 +466,20 @@ impl SecretUi {
                 move |r| {
                     me2.waiting(false);
                     go.set_sensitive(true);
+                    // It goes on without us: the page of a folder that is
+                    // being made, not the form.
+                    if r.as_ref().is_err_and(|k| k == "secret.slow") {
+                        {
+                            let mut v = me2.view.borrow_mut();
+                            v.phase = Phase::Working;
+                            v.making = true;
+                            v.taking = Taking::Long;
+                        }
+                        if me2.visible() {
+                            me2.draw(true);
+                        }
+                        return;
+                    }
                     // Whoever went to another page meanwhile stays there.
                     if r.is_ok() && me2.visible() {
                         (me2.on_open)();

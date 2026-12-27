@@ -849,6 +849,10 @@ fn no_maintenance() -> Result<(), Fail> {
     Ok(())
 }
 
+/// The longest a request waits for a new Secret folder; then it goes on
+/// without one (the screen itself waits three minutes).
+const SECRET_WAIT: Duration = Duration::from_secs(60);
+
 /// "Too many tries": wait `wait` seconds (every password check).
 fn wait_fail(wait: u64) -> Fail {
     let mut f = Fail::new(
@@ -947,6 +951,7 @@ fn status_for(key: &str) -> u16 {
         "secret.exists" | "secret.damaged" | "secret.look_only" | "secret.maintenance"
         | "secret.busy" | "secret.nothing" | "secret.move_busy" | "secret.move_waits" => 409,
         "secret.password_short" | "secret.password_letters" | "secret.password_same" => 422,
+        "secret.slow" => 503,
         "secret.failed" | "secret.not_made" | "secret.not_deleted" | "secret.not_removed" => 500,
         "archive.forget" | "format.confirm_stale" | "archive.critical" => 409,
         "immich.starting" | "state.slow" => 503,
@@ -3539,8 +3544,9 @@ impl Live {
         }
         let by = self.secret_session()?;
         self.secret_new_password(&pw)?;
-        secret::create(&pw, by.clone())?;
-        self.secret_right();
+        // The count of wrong tries belonged to an earlier folder.
+        let me = Arc::clone(self);
+        secret::create_within(SECRET_WAIT, &pw, by.clone(), move || me.secret_right())?;
         self.secret_still(&by)?;
         eprintln!("alpd: a Secret folder was made");
         Ok(Response::json(200, &json!({})))

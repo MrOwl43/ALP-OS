@@ -261,8 +261,10 @@ setup recommends a second disk, Backup Disk and the damage alert say what one di
 
 Secret folder (2026-12-22, ADR 0057, branch claude/0.3-secret-folder): an encrypted folder of its own in every archive, on the Files page,
 in Settings and from the gallery's window. Unit tests run the real gocryptfs; T-SECRET-01 (CI, `only=fileman`)
-makes, locks and opens it through the real alpd in its unit on btrfs, ext4, exFAT and NTFS. On a real computer (0.3.6) it could not be made:
-cause not known; a refusal is in the saved report from 0.3.7 on.
+makes, locks and opens it through the real alpd in its unit on btrfs, ext4, exFAT and NTFS. On a real computer (0.3.6) the page
+turned round for ever. Reproduced: a disk busy with writing keeps `create` waiting for minutes, the screen gives up after three and
+then only sees "creating". Now the request ends after 60 s, the work goes on, the page says why and ends (15 s, 10 min), and what is
+new is synced together. Whether this was the cause on that computer is not proven.
 
 ## Setup flow fixes 2026-12-05 (branch claude/setup-flow-fixes, laptop report 0.2.88)
 

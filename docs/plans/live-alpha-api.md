@@ -1072,7 +1072,9 @@ the archive's disk; allowed file systems only).
     `secret/out`; everything that changes it is `409 secret.look_only`.
   - `409 secret.maintenance`: not while the maintenance terminal runs.
   - `POST secret/create {password}`: the folder's own new password, the only way in (`422 secret.password_short`,
-    `secret.password_letters`, `secret.password_same`: it is the ALP-OS Password). `409 secret.exists`.
+    `secret.password_letters`, `secret.password_same`: it is the ALP-OS Password). `409 secret.exists`. After 60 s
+    `503 secret.slow`: the disk is busy, it goes on by itself. `state.secret.seconds`: how long the step runs already;
+    `state.secret.failed` (while `none`): the key of why a creation that nobody waited for came to nothing.
   - `POST secret/unlock {password}`: `403 password.wrong` (counted by itself, also over a restart). `POST secret/password {password, new}`:
     another password. `POST secret/lock {stop}`: `stop: true` ends copies into and out of it too.
   - `POST secret/list`, `GET secret/view?at=…`, `POST secret/find`: as `files/list`, `files/view`, `files/export/find`. `POST secret/out {media, …}`

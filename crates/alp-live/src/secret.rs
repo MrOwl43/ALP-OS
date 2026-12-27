@@ -68,20 +68,55 @@ fn sync(at: &Path) -> std::io::Result<()> {
 /// What gocryptfs has just made in its folder `data` is on the disk: what is
 /// in it, and each new folder's own small file, which it never syncs.
 fn sync_fresh(data: &Path) -> std::io::Result<()> {
+    sync_all(&fresh(data)?)
+}
+
+/// What [`sync_fresh`] waits for.
+fn fresh(data: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut v = vec![data.to_path_buf()];
     for f in fs::read_dir(data)? {
         let at = f?.path();
-        match sync(&at.join("gocryptfs.diriv")) {
+        let own = at.join("gocryptfs.diriv");
+        match fs::symlink_metadata(&own) {
+            Ok(_) => v.push(own),
             // A file, or a folder of ours.
             Err(e)
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                 ) => {}
-            r => r?,
+            Err(e) => return Err(e),
         }
-        sync(&at)?;
+        v.push(at);
     }
-    sync(data)
+    Ok(v)
+}
+
+/// All of `at` is on the disk. Asked for together: one after the other, each
+/// waits anew behind all that a busy disk still has to write (measured: over
+/// four minutes for a new folder).
+fn sync_all(at: &[PathBuf]) -> std::io::Result<()> {
+    std::thread::scope(|s| {
+        let all: Vec<_> = at.iter().map(|p| s.spawn(move || sync(p))).collect();
+        all.into_iter().try_for_each(|t| {
+            t.join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("the sync ended badly")))
+        })
+    })
+}
+
+/// A new empty folder in memory, for root alone. The caller removes it.
+fn memory_dir(name: &str) -> std::io::Result<PathBuf> {
+    static ONE: AtomicU64 = AtomicU64::new(0);
+    let dir = Path::new("/run/alp").join(format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        ONE.fetch_add(1, Ordering::Relaxed)
+    ));
+    remove_all(&dir)?;
+    let _ = fs::create_dir_all("/run/alp");
+    private_dir(&dir)?;
+    Ok(dir)
 }
 
 /// The folder on the disk.
@@ -250,9 +285,21 @@ impl Folder {
             .map_err(io)?;
         private_dir(&new.at).map_err(io)?;
         private_dir(&new.data()).map_err(io)?;
-        vault::init_n(&new.data(), password, SCRYPTN)?;
-        // Not beside the files it opens, and not under gocryptfs' own name.
-        fs::rename(new.data().join("gocryptfs.conf"), new.conf()).map_err(io)?;
+        // In memory first: gocryptfs waits for the disk after each file, and
+        // the disk can be busy. The key file is wrapped already.
+        let tmp = memory_dir("secret-new").map_err(io)?;
+        let made = vault::init_n(&tmp, password, SCRYPTN).and_then(|()| {
+            // Not beside the files it opens, and not under gocryptfs' own
+            // name.
+            fs::copy(tmp.join("gocryptfs.conf"), new.conf()).map_err(io)?;
+            fs::copy(
+                tmp.join("gocryptfs.diriv"),
+                new.data().join("gocryptfs.diriv"),
+            )
+            .map_err(io)
+        });
+        let _ = fs::remove_dir_all(&tmp);
+        made?;
         // Before it can hold a file: a key file that we would not know again
         // is no folder.
         if !new.whole() || !new.ours() {
@@ -261,11 +308,14 @@ impl Folder {
             ));
         }
         fs::copy(new.conf(), new.spare()).map_err(io)?;
-        for f in fs::read_dir(&new.at).map_err(io)? {
-            sync(&f.map_err(io)?.path()).map_err(io)?;
-        }
-        sync_fresh(&new.data()).map_err(io)?;
-        sync(&new.at).map_err(io)?;
+        sync_all(&[
+            new.conf(),
+            new.spare(),
+            new.data().join("gocryptfs.diriv"),
+            new.data(),
+            new.at.clone(),
+        ])
+        .map_err(io)?;
         settle().map_err(io)?;
         fs::rename(&new.at, &real.at).map_err(io)?;
         vault::sync_dir(files).map_err(Error::Failed)?;
@@ -283,16 +333,8 @@ impl Folder {
     }
 
     fn opens_with(&self, conf: &Path, password: &str) -> Result<bool, Error> {
-        static ONE: AtomicU64 = AtomicU64::new(0);
-        let dir = Path::new("/run/alp").join(format!(
-            "secret-check-{}-{}",
-            std::process::id(),
-            ONE.fetch_add(1, Ordering::Relaxed)
-        ));
         let io = |e: std::io::Error| Error::Failed(format!("the Secret folder: {e}"));
-        remove_all(&dir).map_err(io)?;
-        let _ = fs::create_dir_all("/run/alp");
-        private_dir(&dir).map_err(io)?;
+        let dir = memory_dir("secret-check").map_err(io)?;
         // The new wrapper is thrown away, but it exists for a moment: with
         // the password it already had, it tells nobody anything new.
         let res = vault::copy_rewrapped(conf, &dir.join("conf"), &self.data(), password, password);
@@ -523,8 +565,11 @@ impl LookOnly {
 #[derive(Default)]
 struct Now {
     access: Option<Access>,
-    /// It is being opened, made or deleted.
+    /// It is being opened, made or deleted, and since when.
     step: Option<&'static str>,
+    since: Option<Instant>,
+    /// Why the last one that nobody waited for any more was not made.
+    failed: Option<&'static str>,
     /// Jobs and requests that are in it.
     holds: usize,
     /// It could not be unmounted at the last try.
@@ -541,6 +586,8 @@ struct Now {
 static NOW: Mutex<Now> = Mutex::new(Now {
     access: None,
     step: None,
+    since: None,
+    failed: None,
     holds: 0,
     stuck: false,
     shut: 0,
@@ -687,13 +734,19 @@ impl Step {
             ));
         }
         n.step = Some(name);
+        n.since = Some(Instant::now());
+        if name != "checking" {
+            n.failed = None;
+        }
         Ok(Self)
     }
 }
 
 impl Drop for Step {
     fn drop(&mut self) {
-        now().step = None;
+        let mut n = now();
+        n.step = None;
+        n.since = None;
     }
 }
 
@@ -852,6 +905,60 @@ pub fn check_new(password: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// [`create`], but nobody waits longer than `limit`: a busy disk can take
+/// minutes. After that the answer is `secret.slow`, the work goes on by
+/// itself, and the state says how it ends.
+/// `made` is called once there is a new folder, however late.
+pub fn create_within(
+    limit: Duration,
+    password: &str,
+    by: Option<String>,
+    made: impl FnOnce() + Send + 'static,
+) -> Result<(), Fail> {
+    let pw = zeroize::Zeroizing::new(password.to_string());
+    patient(limit, move || {
+        let r = create(&pw, by);
+        // Locked: it was made, and closed at once.
+        if r.as_ref()
+            .map_or_else(|f| f.key == "secret.locked", |()| true)
+        {
+            made();
+        }
+        r
+    })
+}
+
+fn patient(
+    limit: Duration,
+    work: impl FnOnce() -> Result<(), Fail> + Send + 'static,
+) -> Result<(), Fail> {
+    let (tell, told) = std::sync::mpsc::sync_channel(0);
+    std::thread::Builder::new()
+        .name("secret".into())
+        .spawn(move || {
+            let r = crate::job::caught(work).unwrap_or_else(|| {
+                Err(Fail::new(
+                    "secret.not_made",
+                    "The Secret folder could not be made.",
+                ))
+            });
+            if let Err(std::sync::mpsc::SendError(Err(f))) = tell.send(r) {
+                eprintln!("alpd: secret folder: making it ended late: {}", f.key);
+                now().failed = Some(f.key);
+            }
+        })
+        .map_err(|e| {
+            eprintln!("alpd: secret folder: {e}");
+            Fail::new("secret.not_made", "The Secret folder could not be made.")
+        })?;
+    told.recv_timeout(limit).unwrap_or_else(|_| {
+        Err(Fail::new(
+            "secret.slow",
+            "Your backup disk is busy, so this takes longer. It goes on by itself.",
+        ))
+    })
+}
+
 /// Make the folder with its new password and open it for `by`.
 pub fn create(password: &str, by: Option<String>) -> Result<(), Fail> {
     usable()?;
@@ -870,6 +977,13 @@ pub fn create(password: &str, by: Option<String>) -> Result<(), Fail> {
     };
     let root = Path::new(archive::FILES_MNT);
     let f = Folder::make(root, password, settle_synced).map_err(not_made)?;
+    // It took long, and meanwhile it had to stay closed: it is there, locked.
+    {
+        let n = now();
+        if n.shut > 0 || n.locks != locks {
+            return Err(locked());
+        }
+    }
     // Opened with the password as the person typed it, before anything can
     // go in: a folder that does not open is no folder.
     if let Err(e) = mount(password, false) {
@@ -1031,7 +1145,12 @@ fn shut_but(mine: Option<&str>) -> Result<(), String> {
         };
         if late || (!busy && holds == 0) {
             if !mounted() {
-                return Ok(());
+                // It could still be mounted behind the caller's back.
+                return if busy {
+                    Err("the Secret folder is still being made or opened".into())
+                } else {
+                    Ok(())
+                };
             }
             let r = vault::secret_unmount(Path::new(MNT));
             if r.is_ok() {
@@ -1135,14 +1254,21 @@ pub fn json(by: Option<&str>) -> Value {
     if !archive::is_open() {
         return json!({"phase": "none"});
     }
-    let (open, step, stuck, holds) = {
+    let (open, step, stuck, holds, since, failed) = {
         let n = now();
         let open = n
             .access
             .as_ref()
             .filter(|a| a.by.as_deref() == by)
             .map(|a| IDLE.saturating_sub(a.used.elapsed()).as_secs());
-        (open, n.step, n.stuck, n.holds)
+        (
+            open,
+            n.step,
+            n.stuck,
+            n.holds,
+            n.since.map(|t| t.elapsed().as_secs()),
+            n.failed,
+        )
     };
     let is = mounted();
     let f = folder();
@@ -1162,6 +1288,13 @@ pub fn json(by: Option<&str>) -> Value {
         "clearing": CLEARING.load(Ordering::Relaxed),
         "closes_in": open.filter(|_| phase == "open"),
     });
+    // The page says so when it takes long, or why it came to nothing.
+    if step == Some(phase) {
+        v["seconds"] = since.into();
+    }
+    if phase == "none" {
+        v["failed"] = failed.into();
+    }
     if phase == "open" {
         v["move"] = secret_move::json();
         v["look_only"] = now().look_only.map(LookOnly::name).into();
@@ -1202,6 +1335,29 @@ mod tests {
     }
 
     const PW: &str = "a long password";
+
+    #[test]
+    fn nobody_waits_for_ever() {
+        assert!(patient(Duration::from_secs(5), || Ok(())).is_ok());
+        let no = || Err(Fail::new("secret.exists", ""));
+        assert_eq!(
+            patient(Duration::from_secs(5), no).unwrap_err().key,
+            "secret.exists"
+        );
+        let t = Instant::now();
+        let slow = patient(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_millis(400));
+            Err(Fail::new("secret.not_made", ""))
+        });
+        assert_eq!(slow.unwrap_err().key, "secret.slow");
+        assert!(t.elapsed() < Duration::from_millis(350));
+        // How it ended is told by the state.
+        let end = Instant::now() + Duration::from_secs(5);
+        while now().failed.is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(now().failed.take(), Some("secret.not_made"));
+    }
 
     #[test]
     fn a_password_of_nine_characters_is_enough() {

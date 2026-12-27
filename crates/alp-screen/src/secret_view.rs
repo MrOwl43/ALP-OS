@@ -24,6 +24,38 @@ pub enum Phase {
     StillOpen,
 }
 
+/// How long it is being made, opened or deleted already: the page never only
+/// turns round (owner, 2026-12-27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Taking {
+    #[default]
+    Seconds,
+    /// Longer than it should: the disk is busy.
+    Long,
+    /// Nobody can expect an end any more.
+    Stuck,
+}
+
+impl Taking {
+    fn read(seconds: u64) -> Self {
+        match seconds {
+            0..15 => Taking::Seconds,
+            15..600 => Taking::Long,
+            _ => Taking::Stuck,
+        }
+    }
+
+    /// What the page says about it, as a text key.
+    pub fn words(self, making: bool) -> &'static str {
+        match self {
+            Taking::Seconds if making => "secret.seconds",
+            Taking::Seconds => "secret.opening",
+            Taking::Long => "secret.slow",
+            Taking::Stuck => "secret.stuck",
+        }
+    }
+}
+
 /// A move into the folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Moving {
@@ -47,6 +79,11 @@ pub enum Moving {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SecretView {
     pub phase: Phase,
+    /// It is being made, not opened.
+    pub making: bool,
+    pub taking: Taking,
+    /// Why making it came to nothing after nobody waited any more.
+    pub failed: Option<String>,
     pub min_password: usize,
     pub moving: Option<Moving>,
     /// Moved photos that a phone sent again.
@@ -85,6 +122,14 @@ pub fn secret_view(state: &Value) -> SecretView {
             Some("creating" | "opening" | "deleting") => Phase::Working,
             _ => Phase::None,
         },
+        making: s["phase"] == "creating",
+        // Of closing it the page says enough.
+        taking: if s["phase"] == "closing" {
+            Taking::Seconds
+        } else {
+            Taking::read(n(&s["seconds"]))
+        },
+        failed: s["failed"].as_str().map(str::to_string),
         min_password: usize::try_from(n(&s["min_password"])).unwrap_or(0).max(9),
         moving: match m["phase"].as_str() {
             Some("running") => Some(Moving::Running {
@@ -207,6 +252,9 @@ pub const KEYS: &[&str] = &[
     "secret.locked.sub",
     "secret.open",
     "secret.opening",
+    "secret.seconds",
+    "secret.slow",
+    "secret.stuck",
     "secret.forgot",
     "secret.forgot.sub",
     "secret.closing",
@@ -270,6 +318,19 @@ pub const KEYS: &[&str] = &[
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_long_wait_is_told() {
+        let v = |phase: &str, s: u64| {
+            secret_view(&serde_json::json!({"secret": {"phase": phase, "seconds": s}}))
+        };
+        assert_eq!(v("creating", 14).taking.words(true), "secret.seconds");
+        assert_eq!(v("opening", 0).taking.words(false), "secret.opening");
+        assert_eq!(v("creating", 15).taking.words(true), "secret.slow");
+        assert_eq!(v("creating", 600).taking, Taking::Stuck);
+        // A page with typed words is not drawn again for it.
+        assert_eq!(v("closing", 600).taking, Taking::Seconds);
+    }
 
     #[test]
     fn what_alpd_says() {
