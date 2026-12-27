@@ -104,7 +104,6 @@ writing the stick again, which empties the index.
   reach `alp-healthy.target`.
 - New in the image: `systemd-container` (Debian's package for
   systemd-sysupdate and systemd-pull) and `dosfstools`.
-- T-UPD-10 (CI group `installed-h`): the same update on an installed computer, with the archive intact after it.
 - Tests: T-UPD-01 (layout on a 32 GiB and an 8 GiB stick), T-UPD-02 (files
   signed by an unknown key are refused; a full update: found, written,
   started, marked good, index opens). T-UPD-03 (a damaged new version: three

@@ -257,12 +257,6 @@ test-vm-installed-f:
 test-vm-installed-g:
     tests/vm/t-mirror-02.sh {{image}}
 
-# installed-h: T-UPD-10, an installed computer updates to a second image of
-# this commit with a higher version; two image builds, so a runner of its own.
-test-vm-installed-h:
-    ALP_IMAGE_VERSION=9.9.90 just _build {{out}}/next
-    tests/vm/t-upd-10.sh {{image}} {{out}}/next/alp-os.raw 9.9.90
-
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
 # format) and T-LIVE-06 (read-only Files): external disks, CI group `storage`.
 test-vm-storage:

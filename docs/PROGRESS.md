@@ -4,7 +4,7 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
 **Audit of 0.3.6 (2026-12-27, `M/0.3.6-audited`):** a list of files that could not be read to its end now says so instead of
 looking complete; a revoked phone is cut off at once by a restart of the web server, other settings let a running upload finish;
-unused code is out (Health screen, sample pages, `spikes/`). New T-UPD-10 (CI group `installed-h`): an installed computer updates;
+unused code is out (Health screen, sample pages, `spikes/`). An installed computer still takes no new version (`docs/plans/installed-updates.md`);
 T-REMOTE-02 runs on CI. Open for the owner: the update file is 2.7 GB and a GitHub release file stops at 2 GiB, so a release now
 fails with a clear message until the file is smaller or kept elsewhere; the unused storage interfaces the spec names stay.
 
