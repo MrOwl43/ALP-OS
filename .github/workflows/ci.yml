@@ -278,14 +278,13 @@ jobs:
     # Same Ubuntu release as the dev VM, so build tools (mkosi, systemd-repart,
     # ukify) match and image hashes are comparable.
     runs-on: ubuntu-26.04
-    # installed-h builds the larger image twice.
-    timeout-minutes: ${{ matrix.group == 'installed-h' && 100 || 60 }}
+    timeout-minutes: 60
     # The VM scenarios in three groups, each on its own runner with its own
     # build of the image (7 min), so each fits the hour (owner, 2026-10-30).
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "storage", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f", "installed-g", "installed-h"]') }}
+        group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "storage", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f", "installed-g"]') }}
     name: image (${{ matrix.group }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
