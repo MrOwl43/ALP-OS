@@ -138,12 +138,8 @@ pub fn motion_row(ctx: &Ctx) -> adw::SwitchRow {
     row
 }
 
-/// The demo's three text sizes on the screen's scale steps.
-const SIZES: [(&str, f64); 3] = [
-    ("disp.size.normal", 1.0),
-    ("disp.size.large", 1.25),
-    ("disp.size.xl", 1.5),
-];
+/// The demo's three text sizes, in the order of [`ScreenRows::sizes`].
+const SIZES: [&str; 3] = ["disp.size.normal", "disp.size.large", "disp.size.xl"];
 
 /// The Text size row for Welcome: three buttons, and "Screen settings" for
 /// the resolution and the finer scale.
@@ -154,18 +150,18 @@ pub fn size_row(ctx: &Ctx, screen: &Rc<ScreenRows>) -> adw::ActionRow {
         .build();
     row.add_prefix(&style::chip("alp:textsize", Tone::Teal, 20));
     let mut buttons = Vec::new();
-    for (key, size) in SIZES {
+    for (n, key) in SIZES.into_iter().enumerate() {
         let b = gtk4::Button::builder()
             .label(ctx.t(key))
             .valign(gtk4::Align::Center)
             .build();
         let s = screen.clone();
-        b.connect_clicked(move |_| s.choose_scale(size));
+        b.connect_clicked(move |_| s.choose_scale(s.sizes()[n]));
         row.add_suffix(&b);
-        buttons.push((b, size));
+        buttons.push(b);
     }
-    let show = move |now: f64| {
-        for (b, size) in &buttons {
+    let show = move |now: f64, sizes: [f64; 3]| {
+        for (b, size) in buttons.iter().zip(sizes) {
             if (size - now).abs() < 0.001 {
                 b.add_css_class("suggested-action");
             } else {

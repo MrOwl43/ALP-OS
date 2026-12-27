@@ -349,38 +349,65 @@ impl ArchiveDisk {
     }
 }
 
-/// The scale choices, like the usual desktop Display settings (owner,
-/// 0.2.87), every step alpd accepts.
-/// No "Automatic" (owner, 2026-12-01): every screen starts at 100%.
-/// From 50% (owner, Phase 3 of setup v3).
-pub const SCALE_STEPS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
-/// The entry of 100% in [`SCALE_STEPS`].
-const SCALE_100: usize = 2;
+/// The scale choices, like the usual desktop Display settings: from 25% to
+/// 300% (owner, 2026-12-27), and anything between as a size of one's own.
+pub const SCALE_STEPS: [f64; 12] = [
+    0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0,
+];
 /// The narrowest screen the pages are made for, in pixels at 100%: the text
 /// can be made larger until the screen has only this much room.
 pub const LEAST_WIDTH: f64 = 680.0;
 
-/// The choices of [`SCALE_STEPS`] at which a screen `width` pixels wide still
-/// holds every page; 100% is always there.
-pub fn scales_for(width: i32) -> &'static [f64] {
-    let fits = |s: &&f64| **s <= 1.0 || f64::from(width) / **s >= LEAST_WIDTH;
-    &SCALE_STEPS[..SCALE_STEPS.iter().take_while(fits).count()]
+/// The largest scale at which a screen `width` pixels wide still holds every
+/// page, in whole percent; 100% always is.
+pub fn most_scale(width: i32) -> f64 {
+    let last = SCALE_STEPS[SCALE_STEPS.len() - 1];
+    ((f64::from(width) / LEAST_WIDTH * 100.0).floor() / 100.0).clamp(1.0, last)
+}
+
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.001
+}
+
+/// The list for a screen `width` pixels wide: the steps that fit, and the
+/// scale `now` in its place when it is none of them.
+pub fn scale_list(width: i32, now: f64) -> Vec<f64> {
+    let most = most_scale(width);
+    let mut v: Vec<f64> = SCALE_STEPS.iter().copied().filter(|s| *s <= most).collect();
+    if !v.iter().any(|s| same(*s, now)) {
+        v.push(now);
+        v.sort_by(f64::total_cmp);
+    }
+    v
+}
+
+/// Where `now` stands in the list.
+pub fn scale_index(list: &[f64], now: f64) -> usize {
+    list.iter().position(|s| same(*s, now)).unwrap_or(0)
+}
+
+/// What to save for the choice `want`: the automatic one is `null`, so that
+/// it stays automatic.
+pub fn scale_to_save(want: f64, auto: f64) -> Value {
+    if same(want, auto) {
+        Value::Null
+    } else {
+        ((want * 100.0).round() / 100.0).into()
+    }
+}
+
+/// The three text sizes: Normal is what suits this screen (owner,
+/// 2026-12-27: 100% on a 4K screen was far too small to be "Normal"), Large
+/// and Extra large are a quarter and a half more, on the nearest step.
+pub fn text_sizes(auto: f64, most: f64) -> [f64; 3] {
+    let step = |s: f64| ((s * 4.0 - 0.01).round() / 4.0).min(most);
+    [auto, step(auto * 1.25), step(auto * 1.5)]
 }
 
 /// The lock screen's items the person can hide.
 pub const LOCK_ITEMS: [&str; 4] = ["phones", "network", "space", "backup"];
 /// The idle lock choices, in seconds ("never" is not offered).
 pub const IDLE_CHOICES: [u64; 4] = [60, 300, 900, 1800];
-
-/// The choice shown for the saved scale (`null` = automatic).
-/// The list entry for a chosen scale; none chosen is 100%.
-pub fn scale_index(scale: Option<f64>) -> usize {
-    let want = scale.unwrap_or(1.0);
-    SCALE_STEPS
-        .iter()
-        .position(|s| (s - want).abs() < 0.001)
-        .unwrap_or(SCALE_100)
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayPrefs {
@@ -1636,10 +1663,9 @@ pub fn idle_over(idle_seconds: u64, since_last_touch: u64, in_gallery: bool) -> 
 mod tests {
     #[test]
     fn larger_text_stays_on_the_screen() {
-        let most = |w| *scales_for(w).last().unwrap();
+        let most = |w| *scale_list(w, 1.0).last().unwrap();
         assert_eq!((most(640), most(1024), most(1280)), (1.0, 1.5, 1.75));
-        assert_eq!((most(1366), most(1920)), (2.0, 2.0));
-        assert_eq!(scale_index(Some(0.5)), 0);
+        assert_eq!((most(1366), most(1920), most(3840)), (2.0, 2.75, 3.0));
     }
 
     #[test]
@@ -2025,20 +2051,29 @@ mod tests {
 
     #[test]
     fn scale_steps_map_both_ways() {
-        // Nothing chosen yet: 100% (owner, 2026-12-01).
-        assert_eq!(scale_index(None), 2);
-        assert_eq!(scale_index(Some(1.0)), 2);
-        assert_eq!(scale_index(Some(1.25)), 3);
-        assert_eq!(scale_index(Some(1.75)), 5);
-        // From 50% (owner, Phase 3 of setup v3).
-        assert_eq!(SCALE_STEPS[0], 0.5);
-        assert_eq!(scale_index(Some(0.75)), 1);
-        // Unknown: shown as 100%.
-        assert_eq!(scale_index(Some(1.1)), 2);
+        let l = scale_list(3840, 1.0);
+        assert_eq!(l, SCALE_STEPS);
+        assert_eq!((l[0], l[l.len() - 1]), (0.25, 3.0));
         for s in SCALE_STEPS {
-            assert_eq!(SCALE_STEPS[scale_index(Some(s))], s);
+            assert_eq!(l[scale_index(&l, s)], s);
         }
-        assert_eq!(SCALE_STEPS[scale_index(None)], 1.0);
+        // A size of one's own stands in its place.
+        let l = scale_list(1366, 1.1);
+        assert_eq!((l[scale_index(&l, 1.1)], l.len()), (1.1, 9));
+        assert_eq!(scale_to_save(1.5, 1.5), Value::Null);
+        assert_eq!(scale_to_save(1.1, 1.5), json!(1.1));
+    }
+
+    #[test]
+    fn normal_text_is_what_suits_the_screen() {
+        assert_eq!(text_sizes(2.0, 3.0), [2.0, 2.5, 3.0]);
+        assert_eq!(text_sizes(1.0, 1.88), [1.0, 1.25, 1.5]);
+        assert_eq!(text_sizes(1.25, 2.82), [1.25, 1.5, 1.75]);
+        assert_eq!(text_sizes(1.5, 2.82), [1.5, 1.75, 2.25]);
+        for auto in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let [a, b, c] = text_sizes(auto, 3.0);
+            assert!(a < b && b < c, "{auto}");
+        }
     }
 
     #[test]
@@ -2925,10 +2960,6 @@ mod tests {
         let wd2 = json!({"archive":{"state":"open","size_bytes":0,"free_bytes":0}});
         let disk2 = ArchiveDisk::from_state(&wd2);
         assert_eq!(disk2.percent(), 0, "size zero percent 0");
-
-        // scale_index
-        assert_eq!(scale_index(None), 2, "None -> 100%");
-        assert_eq!(scale_index(Some(0.6)), SCALE_100, "0.6 not present -> 100%");
 
         // DisplayPrefs::from_state missing fields
         let wp = json!({});

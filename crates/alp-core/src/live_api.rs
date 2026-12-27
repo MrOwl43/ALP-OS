@@ -5142,13 +5142,34 @@ impl Live {
         ))
     }
 
+    /// The screen in front, at the resolution that was chosen for it.
+    fn front(&self) -> display::Front {
+        let waiting = lock(&self.display_pending).as_ref().map(|d| d.new);
+        let kept = lock(&self.prefs).mode.clone();
+        let kept = kept.as_ref().map(|(m, s)| (*m, Some(s.as_str())));
+        display::Front::now(waiting.map(|m| (m, None)).or(kept))
+    }
+
+    /// The settings with the scale of the screen in front.
+    fn prefs_here(&self, front: &display::Front) -> prefs::Prefs {
+        let mut p = lock(&self.prefs).clone();
+        p.on_screen(&front.key());
+        p
+    }
+
     /// `POST prefs` (T56): any subset of the known settings; answers the
     /// whole set. Kept on the stick, so it needs the stick's own storage.
     fn prefs_set(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
+        // Before the write lock: `display_keep` takes the two the other way.
+        let screen = self.front().key();
         let write = lock(&PREFS_WRITE);
         let mut next = lock(&self.prefs).clone();
+        next.on_screen(&screen);
         next.apply(&b).map_err(|m| Fail::new("prefs.invalid", m))?;
+        if b.get("ui_scale").is_some() {
+            next.keep_scale(&screen);
+        }
         if self.require_index {
             archive::state_ready().map_err(|e| {
                 Fail::new(
@@ -5430,6 +5451,7 @@ impl Live {
         let wifi_job = lock(&self.wifi_job).as_ref().map(Job::json);
         let (immich_state, mut phone) = self.immich_info(phone_addresses(&ports).0.as_deref());
         let mut pairing_v = self.pairing_json();
+        let front = self.front();
         link_phones(&mut pairing_v, &mut phone);
         json!({
             "api": 1,
@@ -5482,14 +5504,14 @@ impl Live {
             // What this alpd can do, so the console (Live UI 0.2.4) shows
             // only the flows it has: two-step recovery code (T42).
             "features": features(),
-            "prefs": lock(&self.prefs).json(),
+            "prefs": self.prefs_here(&front).json(),
             "home_photos": if index::is_open() { live_wall::state() } else { Value::Null },
             "clock": clock_json(),
             // What alpd did (the screen warns about the important ones).
             "events": events::recent_json()["events"],
             "update": self.update_json(),
             "install": live_install::state_json(),
-            "display": display::state_json(),
+            "display": display::state_json(&front),
             "keyboard": self.keyboard_state(),
             "sound": self.sound_state(),
             "speed_test": alp_live::speedtest::state_json(),
@@ -13103,9 +13125,9 @@ mod tests {
         );
         let (s, r) = call(&l, "POST", "prefs", r#"{"ui_scale": 1.25}"#);
         assert_eq!((s, &r["prefs"]["ui_scale"]), (200, &json!(1.25)));
-        assert_eq!(prefs::Prefs::load_from(&l.prefs_file).ui_scale, Some(125));
+        assert_eq!(prefs::Prefs::load_from(&l.prefs_file).ui_scales[0].1, 125);
         assert_eq!(
-            key(&call(&l, "POST", "prefs", r#"{"ui_scale": 1.3}"#)),
+            key(&call(&l, "POST", "prefs", r#"{"ui_scale": 3.5}"#)),
             (422, Some("prefs.invalid"))
         );
         assert_eq!(

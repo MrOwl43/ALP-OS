@@ -14,9 +14,15 @@ use serde_json::{Value, json};
 /// Where the preferences are kept (the stick's plain state).
 pub const PATH: &str = "/var/lib/alp/live/prefs.json";
 
-/// The UI scales offered, in percent (`ui_scale` 0.5, 0.75 … 2; from 50%:
-/// owner, Phase 3 of setup v3).
+/// The steps the automatic UI scale is taken from, in percent. It never goes
+/// above the last one: larger is a person's choice.
 pub const SCALES: [u16; 7] = [50, 75, 100, 125, 150, 175, 200];
+
+/// What a person may choose, in whole percent (owner, 2026-12-27).
+pub const SCALE_CHOICE: std::ops::RangeInclusive<u16> = 25..=300;
+
+/// So many screens keep their own scale; the one chosen longest ago goes.
+const SCREENS: usize = 16;
 
 /// "Lock after" choices in seconds (no "never": Security, 2026-11-08).
 pub const IDLE_LOCKS: [u32; 4] = [60, 300, 900, 1800];
@@ -65,8 +71,13 @@ impl Mode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prefs {
     pub natural_scrolling: bool,
-    /// Percent from [`SCALES`]; None: automatic.
+    /// Percent chosen for the screen in front ([`Prefs::on_screen`]); None:
+    /// automatic.
     pub ui_scale: Option<u16>,
+    /// The same for every screen, by its key (`display::Front::key`): the
+    /// stick moves between computers, and a size that fits a 4K screen is
+    /// far too large on a small one (owner, 2026-12-27).
+    pub ui_scales: Vec<(String, u16)>,
     pub home_background: &'static str,
     /// Seconds without use before the console locks, from [`IDLE_LOCKS`].
     pub idle_lock_seconds: u32,
@@ -139,6 +150,7 @@ impl Default for Prefs {
         Self {
             natural_scrolling: true,
             ui_scale: None,
+            ui_scales: Vec::new(),
             home_background: BACKGROUNDS[0],
             idle_lock_seconds: IDLE_LOCK_DEFAULT,
             mode: None,
@@ -231,16 +243,26 @@ fn time_zone_of(v: &Value) -> Option<Option<String>> {
     crate::clock::zone_shape(s).then(|| Some(s.to_string()))
 }
 
-/// `ui_scale` from JSON: null is automatic, else one of [`SCALES`].
+/// `ui_scale` from JSON: null is automatic, else one of [`SCALE_CHOICE`].
 fn scale_of(v: &Value) -> Option<Option<u16>> {
     if v.is_null() {
         return Some(None);
     }
     let f = v.as_f64()? * 100.0;
-    SCALES
-        .iter()
-        .find(|s| (f - f64::from(**s)).abs() < 0.01)
-        .map(|s| Some(*s))
+    SCALE_CHOICE
+        .into_iter()
+        .find(|s| (f - f64::from(*s)).abs() < 0.01)
+        .map(Some)
+}
+
+/// The kept scales of the screens; a wrong one is left out.
+fn scales_of(v: &Value) -> Vec<(String, u16)> {
+    let one = |e: &Value| {
+        let key = e["screen"].as_str().filter(|s| s.len() <= 40)?;
+        Some((key.to_string(), scale_of(&e["scale"])??))
+    };
+    let list = v.as_array().map_or(&[][..], Vec::as_slice);
+    list.iter().filter_map(one).take(SCREENS).collect()
 }
 
 fn idle_lock_of(v: &Value) -> Option<u32> {
@@ -288,7 +310,10 @@ impl Prefs {
                 .get("natural_scrolling")
                 .and_then(Value::as_bool)
                 .unwrap_or(d.natural_scrolling),
-            ui_scale: v.get("ui_scale").and_then(scale_of).unwrap_or(d.ui_scale),
+            // The one scale for all screens of 0.3.6 and before is not taken
+            // over: nobody knows for which screen it was.
+            ui_scale: None,
+            ui_scales: scales_of(&v["ui_scales"]),
             home_background: v
                 .get("home_background")
                 .and_then(background_of)
@@ -363,6 +388,24 @@ impl Prefs {
         }
     }
 
+    /// The screen in front is now `key`: its own scale counts.
+    pub fn on_screen(&mut self, key: &str) {
+        self.ui_scale = self
+            .ui_scales
+            .iter()
+            .find_map(|(k, s)| (k == key).then_some(*s));
+    }
+
+    /// The scale that was just chosen is for the screen `key`.
+    pub fn keep_scale(&mut self, key: &str) {
+        self.ui_scales.retain(|(k, _)| k != key);
+        if let Some(s) = self.ui_scale {
+            self.ui_scales.push((key.to_string(), s));
+        }
+        let many = self.ui_scales.len().saturating_sub(SCREENS);
+        self.ui_scales.drain(..many);
+    }
+
     /// `state.prefs`.
     pub fn json(&self) -> Value {
         json!({
@@ -390,6 +433,14 @@ impl Prefs {
     /// The file's content (adds the kept mode).
     fn file_json(&self) -> Value {
         let mut v = self.json();
+        if let Some(m) = v.as_object_mut() {
+            m.remove("ui_scale");
+        }
+        v["ui_scales"] = self
+            .ui_scales
+            .iter()
+            .map(|(k, s)| json!({"screen": k, "scale": f64::from(*s) / 100.0}))
+            .collect();
         v["mode"] = match &self.mode {
             Some((m, screen)) => json!({"width": m.width, "height": m.height,
                 "refresh_mhz": m.refresh_mhz, "screen": screen}),
@@ -449,7 +500,7 @@ impl Prefs {
                 }
                 "ui_scale" => {
                     next.ui_scale = scale_of(v)
-                        .ok_or("\"ui_scale\" must be 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2 or null.")?;
+                        .ok_or("\"ui_scale\" must be from 0.25 to 3 in steps of 0.01, or null.")?;
                 }
                 "home_background" => {
                     next.home_background = background_of(v)
@@ -869,11 +920,17 @@ mod tests {
             (p.ui_scale, p.json()["ui_scale"].clone()),
             (Some(75), json!(0.75))
         );
-        assert!(p.apply(&json!({"ui_scale": 0.25})).is_err());
+        for ok in [0.25, 1.1, 3.0] {
+            p.apply(&json!({ "ui_scale": ok })).unwrap();
+            assert_eq!(p.json()["ui_scale"], ok);
+        }
+        for bad in [0.24, 3.01, 1.255, 0.0, -1.0] {
+            assert!(p.apply(&json!({ "ui_scale": bad })).is_err(), "{bad}");
+        }
         p.apply(&json!({"ui_scale": 1.5})).unwrap();
         // One wrong value changes nothing.
         assert!(
-            p.apply(&json!({"natural_scrolling": false, "ui_scale": 3}))
+            p.apply(&json!({"natural_scrolling": false, "ui_scale": 4}))
                 .is_err()
         );
         assert!(p.natural_scrolling);
@@ -894,13 +951,42 @@ mod tests {
     }
 
     #[test]
+    fn every_screen_keeps_its_own_scale() {
+        let mut p = Prefs::default();
+        // The field report: 200% on a 4K screen, then a small one.
+        p.apply(&json!({"ui_scale": 2})).unwrap();
+        p.keep_scale("big@3840");
+        p.on_screen("small@1280");
+        assert_eq!(p.ui_scale, None, "a new screen starts automatic");
+        p.apply(&json!({"ui_scale": 0.75})).unwrap();
+        p.keep_scale("small@1280");
+        let mut p = Prefs::parse(&p.file_json().to_string());
+        assert_eq!(p.ui_scale, None);
+        p.on_screen("big@3840");
+        assert_eq!(p.ui_scale, Some(200));
+        p.on_screen("small@1280");
+        assert_eq!(p.ui_scale, Some(75));
+        // Automatic again.
+        p.apply(&json!({"ui_scale": null})).unwrap();
+        p.keep_scale("small@1280");
+        assert_eq!(p.ui_scales.len(), 1);
+        for n in 0..40 {
+            p.apply(&json!({"ui_scale": 1.5})).unwrap();
+            p.keep_scale(&format!("{:016x}@16384", n));
+        }
+        assert_eq!(p.ui_scales.len(), SCREENS);
+        assert!(p.file_json().to_string().len() < 3000);
+    }
+
+    #[test]
     fn the_file_is_checked_again_when_read() {
         let p = Prefs::parse(
-            r#"{"natural_scrolling": "yes", "ui_scale": 1.75, "home_background": "../x",
+            r#"{"natural_scrolling": "yes", "ui_scale": 1.75,
+                "ui_scales": [{"screen": "a@1", "scale": 1.75}, {"screen": "b", "scale": 9}, 3], "home_background": "../x",
                 "mode": {"width": 1920, "height": 1080, "refresh_mhz": 60000, "screen": "zz"}}"#,
         );
         assert!(p.natural_scrolling);
-        assert_eq!(p.ui_scale, Some(175));
+        assert_eq!((p.ui_scale, p.ui_scales), (None, vec![("a@1".into(), 175)]));
         assert_eq!(p.home_background, "blue");
         assert_eq!(p.mode, None);
         assert_eq!(
@@ -913,7 +999,7 @@ mod tests {
         let _ = fs::create_dir_all(&dir);
         let f = dir.join("prefs.json");
         let mut p = Prefs {
-            ui_scale: Some(125),
+            ui_scales: vec![("a@1920".into(), 125)],
             ..Prefs::default()
         };
         let m = Mode {
@@ -1017,7 +1103,7 @@ mod tests {
         // prefs to round‑trip
         let round_prefs = Prefs {
             natural_scrolling: false,
-            ui_scale: Some(150),
+            ui_scales: vec![("a@1920".into(), 150)],
             idle_lock_seconds: 900,
             time_zone: Some("Etc/GMT-1".to_string()),
             clock_local: true,
@@ -1063,7 +1149,7 @@ mod tests {
         unchanged(&prefs, &Prefs::default());
 
         let mut prefs = Prefs::default();
-        let body = json!({"ui_scale": 3});
+        let body = json!({"ui_scale": 4});
         assert!(
             apply(&mut prefs, &body).is_err(),
             "apply: ui_scale wrong type (int)"

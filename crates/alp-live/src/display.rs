@@ -147,12 +147,46 @@ pub fn screen() -> Option<Screen> {
     screen_in(Path::new("/sys/class/drm"))
 }
 
+/// The screen in front as the UI scale sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Front {
+    screen: Option<Screen>,
+    /// The width of the resolution in use.
+    width_px: Option<u32>,
+}
+
+impl Front {
+    /// `mode`: the resolution a person chose, and for which screen.
+    pub fn now(mode: Option<(Mode, Option<&str>)>) -> Self {
+        Self::of(screen(), mode)
+    }
+
+    fn of(screen: Option<Screen>, mode: Option<(Mode, Option<&str>)>) -> Self {
+        let id = screen
+            .as_ref()
+            .and_then(|s| s.edid.as_ref())
+            .map(|e| e.identity.as_str());
+        let chosen = mode
+            .filter(|(_, on)| on.is_none() || *on == id)
+            .map(|(m, _)| m.width);
+        let width_px = chosen.or_else(|| screen.as_ref().and_then(|s| s.width_px));
+        Self { screen, width_px }
+    }
+
+    /// Names this screen at this resolution: a chosen scale is for both.
+    pub fn key(&self) -> String {
+        let id = self.screen.as_ref().and_then(|s| s.edid.as_ref());
+        let id = id.map_or("", |e| e.identity.get(..16).unwrap_or(&e.identity));
+        format!("{id}@{}", self.width_px.unwrap_or(0))
+    }
+}
+
 /// `state.display`: physical size and the suggested scale.
-pub fn state_json() -> Value {
-    let s = screen();
+pub fn state_json(front: &Front) -> Value {
+    let s = &front.screen;
     let e = s.as_ref().and_then(|s| s.edid.clone());
     let (w, h) = e.map_or((None, None), |e| (e.width_mm, e.height_mm));
-    let px = s.and_then(|s| s.width_px);
+    let px = front.width_px;
     json!({
         "width_mm": w,
         "height_mm": h,
@@ -470,6 +504,41 @@ mod tests {
         assert_eq!(s.width_px, Some(1920));
         assert_eq!(s.edid.unwrap().width_mm, Some(344));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_scale_belongs_to_one_screen_at_one_resolution() {
+        let screen = |id: &str, mm, px| Screen {
+            edid: Some(Edid {
+                width_mm: Some(mm),
+                height_mm: Some(200),
+                identity: id.repeat(64),
+            }),
+            width_px: Some(px),
+        };
+        let mode = Mode {
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60_000,
+        };
+        let auto = |f: &Front| state_json(f)["auto_scale"].as_f64().unwrap();
+        // The two computers of the field report on 0.3.6.
+        let big = Front::of(Some(screen("a", 344, 3840)), None);
+        let small = Front::of(Some(screen("b", 286, 1280)), None);
+        assert_eq!((auto(&big), auto(&small)), (2.0, 1.0));
+        assert_eq!(big.key(), format!("{}@3840", "a".repeat(16)));
+        assert_ne!(big.key(), small.key());
+        // Another resolution on the same screen: another key and size.
+        let id = "a".repeat(64);
+        let lower = Front::of(Some(screen("a", 344, 3840)), Some((mode, Some(&id))));
+        assert_eq!(
+            (auto(&lower), lower.key()),
+            (1.25, format!("{}@1920", "a".repeat(16)))
+        );
+        // A resolution kept for another screen says nothing about this one.
+        let other = Front::of(Some(screen("b", 286, 1280)), Some((mode, Some(&id))));
+        assert_eq!(other, small);
+        assert_eq!(Front::of(None, None).key(), "@0");
     }
 
     #[test]

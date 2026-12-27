@@ -30,7 +30,7 @@ use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
 /// Told the text size picked on this screen.
-type ScaleHook = Rc<dyn Fn(f64)>;
+type ScaleHook = Rc<dyn Fn(f64, [f64; 3])>;
 
 pub struct DisplayUi {
     ctx: Ctx,
@@ -54,12 +54,10 @@ pub struct DisplayUi {
     quiet: Cell<bool>,
 }
 
-/// Sets the text and control size of the whole screen: the chosen step,
-/// else 100% (owner, 2026-12-01: always start at 100%; the person makes it
-/// bigger or smaller on the first screen or in Settings > Display).
+/// Sets the text and control size of the whole screen: what was chosen for
+/// the screen in front, else what suits it (alpd knows both).
 pub fn apply_scale(w: &Value) {
     let p = DisplayPrefs::from_state(w);
-    // No saved choice: the size alpd suggests for this screen.
     style::set_scale(p.scale.or(p.auto_scale).unwrap_or(1.0));
     style::set_dark(p.dark);
     style::motion::set_less(w["prefs"]["less_motion"] == true);
@@ -337,6 +335,9 @@ pub struct ScreenRows {
     scale: adw::ComboRow,
     res: adw::ComboRow,
     note: style::Note,
+    /// The list now shown: the scale behind each entry (after them stands
+    /// "Custom") and the recommended one.
+    listed: RefCell<Option<(Vec<f64>, f64)>>,
     modes: RefCell<Vec<Mode>>,
     modes_asked: Cell<bool>,
     last: RefCell<Option<DisplayPrefs>>,
@@ -404,6 +405,7 @@ impl ScreenRows {
             scale,
             res,
             note,
+            listed: RefCell::default(),
             modes: RefCell::new(Vec::new()),
             modes_asked: Cell::new(false),
             last: RefCell::new(None),
@@ -415,41 +417,29 @@ impl ScreenRows {
         });
         // Compact: the group holds only the error line, shown with it.
         u.group.set_visible(!compact);
-        u.fill_scales();
+        u.show_scale();
         {
             let v = u.clone();
             u.scale.connect_selected_notify(move |r| {
                 if v.quiet.get() {
                     return;
                 }
-                let want =
-                    set::SCALE_STEPS[(r.selected() as usize).min(set::SCALE_STEPS.len() - 1)];
-                // None chosen yet reads as 100%: picking 100% then sends
-                // nothing.
-                if v.last
-                    .borrow()
+                let listed = v.listed.borrow();
+                let want = listed
                     .as_ref()
-                    .is_some_and(|l| (l.scale.unwrap_or(1.0) - want).abs() < 0.001)
-                {
-                    return;
-                }
-                let v2 = v.clone();
-                v.ctx.post(
-                    "live/prefs",
-                    json!({"ui_scale": want}),
-                    move |res| match res {
-                        Ok(_) => {
-                            v2.note.set("");
-                            v2.group.set_visible(!v2.compact);
-                            v2.ctx.refresh();
-                        }
-                        Err(e) => {
-                            // Back to the size that holds.
-                            v2.set_quiet(|| v2.choose_scale(v2.scale_now()));
-                            v2.fail(&e);
-                        }
-                    },
-                );
+                    .and_then(|(l, _)| l.get(r.selected() as usize));
+                let want = want.copied();
+                drop(listed);
+                // Not inside the click: the list may not be replaced while
+                // it is still closing (GTK crashes).
+                let (v, r) = (v.clone(), r.clone());
+                gtk4::glib::idle_add_local_once(move || match want {
+                    Some(want) => v.choose_scale(want),
+                    None => {
+                        v.show_scale();
+                        v.ask_own_scale(&r);
+                    }
+                });
             });
             let v = u.clone();
             u.res.connect_selected_notify(move |r| {
@@ -468,16 +458,26 @@ impl ScreenRows {
     }
 
     /// Calls `f` with the scale now and after every change.
-    fn on_scale(&self, f: impl Fn(f64) + 'static) {
-        f(self.scale_now());
+    fn on_scale(&self, f: impl Fn(f64, [f64; 3]) + 'static) {
+        f(self.scale_now(), self.sizes());
         *self.on_scale.borrow_mut() = Some(Rc::new(f));
     }
 
     /// The largest size this screen has room for.
     fn most(&self) -> f64 {
-        *set::scales_for(style::screen_size().0)
-            .last()
-            .unwrap_or(&1.0)
+        set::most_scale(style::screen_size().0)
+    }
+
+    /// What suits this screen.
+    fn auto(&self) -> f64 {
+        let last = self.last.borrow();
+        let auto = last.as_ref().and_then(|l| l.auto_scale);
+        auto.unwrap_or(1.0).min(self.most())
+    }
+
+    /// Normal, Large and Extra large on this screen.
+    fn sizes(&self) -> [f64; 3] {
+        set::text_sizes(self.auto(), self.most())
     }
 
     fn scale_now(&self) -> f64 {
@@ -489,9 +489,63 @@ impl ScreenRows {
             .min(self.most())
     }
 
-    /// Picks a scale as if chosen in the list.
-    fn choose_scale(&self, want: f64) {
-        self.scale.set_selected(set::scale_index(Some(want)) as u32);
+    /// The person picked a scale: alpd keeps it for this screen.
+    fn choose_scale(self: &Rc<Self>, want: f64) {
+        if (self.scale_now() - want).abs() < 0.001 {
+            return;
+        }
+        let v = self.clone();
+        let save = set::scale_to_save(want, self.auto());
+        self.ctx
+            .post("live/prefs", json!({ "ui_scale": save }), move |res| {
+                match res {
+                    Ok(_) => {
+                        v.note.set("");
+                        v.group.set_visible(!v.compact);
+                        v.ctx.refresh();
+                    }
+                    Err(e) => {
+                        // Back to the size that holds.
+                        v.show_scale();
+                        v.fail(&e);
+                    }
+                }
+            });
+    }
+
+    /// "Custom…": any whole percent this screen has room for.
+    fn ask_own_scale(self: &Rc<Self>, from: &impl IsA<gtk4::Widget>) {
+        let t = &self.ctx;
+        let percent = |s: f64| (s * 100.0).round();
+        let (least, most) = (percent(set::SCALE_STEPS[0]), percent(self.most()));
+        let spin = gtk4::SpinButton::with_range(least, most, 1.0);
+        spin.set_increments(5.0, 25.0);
+        spin.set_value(percent(self.scale_now()));
+        spin.set_halign(gtk4::Align::Center);
+        spin.set_activates_default(true);
+        style::name(&spin, &t.t("disp.scale"));
+        let range = [("a", least.to_string()), ("b", most.to_string())];
+        let range: Vec<(&str, &str)> = range.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let d = adw::AlertDialog::new(
+            Some(&t.t("disp.scale.own")),
+            Some(&t.fill("disp.scale.own.d", &range)),
+        );
+        d.set_extra_child(Some(&spin));
+        d.add_responses(&[
+            ("cancel", &t.t("common.cancel")),
+            ("ok", &t.t("disp.scale.own.ok")),
+        ]);
+        d.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("ok"));
+        d.set_close_response("cancel");
+        let v = self.clone();
+        d.connect_response(None, move |_, r| {
+            if r == "ok" {
+                spin.update(); // What was typed and not yet left.
+                v.choose_scale(spin.value().round() / 100.0);
+            }
+        });
+        d.present(Some(from));
     }
 
     /// Resolution and scale in a small window over Welcome (demo 0.28:
@@ -544,13 +598,30 @@ impl ScreenRows {
         self.note.say("bad", &self.ctx.err_text(e));
     }
 
-    /// "50%" … "200%".
-    fn fill_scales(&self) {
-        let list = gtk4::StringList::new(&[]);
-        for v in set::scales_for(style::screen_size().0) {
-            list.append(&format!("{}%", (v * 100.0).round() as u32));
+    /// "25%" … "300%" and "Custom…", with the scale now chosen in it.
+    fn show_scale(&self) {
+        let (now, auto) = (self.scale_now(), self.auto());
+        let scales = set::scale_list(style::screen_size().0, now);
+        let at = set::scale_index(&scales, now) as u32;
+        // The same list stays: a person may have it open.
+        if self.listed.replace(Some((scales.clone(), auto))) == Some((scales.clone(), auto)) {
+            self.set_quiet(|| self.scale.set_selected(at));
+            return;
         }
-        self.scale.set_model(Some(&list));
+        let list = gtk4::StringList::new(&[]);
+        for s in &scales {
+            let n = (s * 100.0).round().to_string();
+            list.append(&if (s - auto).abs() < 0.001 {
+                self.ctx.fill("disp.scale.rec", &[("n", &n)])
+            } else {
+                format!("{n}%")
+            });
+        }
+        list.append(&self.ctx.t("disp.scale.custom"));
+        self.set_quiet(|| {
+            self.scale.set_model(Some(&list));
+            self.scale.set_selected(at);
+        });
     }
 
     pub fn update(self: &Rc<Self>, w: &Value) {
@@ -566,14 +637,10 @@ impl ScreenRows {
             return;
         }
         *self.last.borrow_mut() = Some(p.clone());
-        self.quiet.set(true);
-        self.scale.set_selected(set::scale_index(
-            p.scale.or(p.auto_scale).map(|s| s.min(self.most())),
-        ) as u32);
-        self.quiet.set(false);
+        self.show_scale();
         let hook = self.on_scale.borrow().clone();
         if let Some(f) = hook {
-            f(self.scale_now());
+            f(self.scale_now(), self.sizes());
         }
         if p.modes && !self.modes_asked.get() {
             self.modes_asked.set(true);
@@ -615,9 +682,6 @@ impl ScreenRows {
             None => self.ctx.t("set.res.d"),
         };
         self.set_quiet(|| {
-            // Another resolution has room for other text sizes.
-            self.fill_scales();
-            self.choose_scale(self.scale_now());
             self.res.set_model(Some(&list));
             if let Some(i) = modes.iter().position(|m| m.current) {
                 self.res.set_selected(i as u32);
@@ -626,6 +690,8 @@ impl ScreenRows {
                 self.res.set_subtitle(&sub);
             }
         });
+        // Another resolution has room for other text sizes.
+        self.show_scale();
         *self.modes.borrow_mut() = modes;
     }
 
