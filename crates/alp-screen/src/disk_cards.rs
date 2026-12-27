@@ -830,8 +830,7 @@ pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Op
 }
 
 /// A sample (alp-installer's home fixture: Windows SSD inside, empty and
-/// full hard disks, the start stick, an old archive), for the tests and
-/// the preview page.
+/// full hard disks, the start stick, an old archive), for the tests.
 pub fn sample() -> Vec<Disk> {
     let wiz = serde_json::json!(["popup", "stop", "last_chance"]);
     let live = serde_json::json!(["live_stick_only", "popup", "stop", "last_chance"]);

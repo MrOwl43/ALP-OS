@@ -22,7 +22,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -89,7 +88,7 @@ pub fn path(rel: &str) -> PathBuf {
     Path::new(MNT).join(rel)
 }
 
-fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
     let o = Command::new(cmd)
         .args(args)
         .output()
@@ -2060,22 +2059,8 @@ pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let tmp = path.with_extension("tmp");
     // 0600: also the console hash and the phone password (review of T35).
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| e.to_string())?;
-    f.write_all(body.as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    fs::File::open(path.parent().unwrap_or(Path::new("/")))
-        .and_then(|d| d.sync_all())
-        .map_err(|e| e.to_string())
+    crate::pool::write_atomic(path, body.as_bytes(), 0o600)
 }
 
 /// The ESP that still carries the installer's "not finished" mark on a disk

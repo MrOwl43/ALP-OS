@@ -251,7 +251,7 @@ fn plan(l: &Lists, each: Each) -> std::io::Result<At> {
     let mut out = BufWriter::new(fs::File::create(&new)?);
     let mut at = At::default();
     let mut err = None;
-    each(&mut |f| {
+    let read = each(&mut |f| {
         if err.is_some() {
             return;
         }
@@ -268,6 +268,7 @@ fn plan(l: &Lists, each: Each) -> std::io::Result<At> {
     if let Some(e) = err {
         return Err(e);
     }
+    read?;
     out.flush()?;
     out.get_ref().sync_all()?;
     l.write(&l.at(), &(0usize, at))?;
@@ -825,7 +826,7 @@ pub(crate) fn pictures_of(root: &Path, id: &str) -> Vec<PathBuf> {
 // ------------------------------------------------------------------ alpd
 
 /// Gives every file to move to what it is called with.
-pub type Files = Box<dyn FnMut(&mut dyn FnMut(File)) + Send>;
+pub type Files = Box<dyn FnMut(&mut dyn FnMut(File)) -> std::io::Result<()> + Send>;
 
 /// Brings the gallery's list up to date (the Files page's own reading).
 pub type Fresh = Box<dyn FnMut() -> Result<(), String> + Send>;
@@ -1026,7 +1027,7 @@ pub fn start(hold: Hold, mut each: Files, fresh: Fresh) -> Result<(), Fail> {
                     let _ = homephotos::here().clear();
                 }
                 say(f);
-            });
+            })
         });
         match planned {
             Ok(at) if at.all_files > 0 => {
@@ -1277,7 +1278,11 @@ fn returned(sums: &Path, p: &Places, have: Have) -> Result<Vec<Back>, String> {
     let mut lines = read_sums(f);
     let mut found = Vec::new();
     loop {
-        let some: HashMap<String, (String, u64)> = lines.by_ref().take(500).collect();
+        let some: HashMap<String, (String, u64)> = lines
+            .by_ref()
+            .take(500)
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
         if some.is_empty() || CANCEL_LOOK.load(Ordering::Relaxed) {
             return Ok(found);
         }
@@ -1299,15 +1304,16 @@ fn returned(sums: &Path, p: &Places, have: Have) -> Result<Vec<Back>, String> {
 }
 
 /// The lines of [`Lists::sums`]: SHA-1, and SHA-256 with the size.
-fn read_sums(f: fs::File) -> impl Iterator<Item = (String, (String, u64))> {
-    BufReader::new(f.take(4 << 30))
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|l| {
-            let mut w = l.split(' ');
-            let (a, b, n) = (w.next()?, w.next()?, w.next()?.parse::<u64>().ok()?);
-            (a.len() == 40 && b.len() == 64).then(|| (a.to_string(), (b.to_string(), n)))
-        })
+fn read_sums(f: fs::File) -> impl Iterator<Item = std::io::Result<(String, (String, u64))>> {
+    BufReader::new(f.take(4 << 30)).lines().filter_map(|l| {
+        let l = match l {
+            Ok(l) => l,
+            Err(e) => return Some(Err(e)),
+        };
+        let mut w = l.split(' ');
+        let (a, b, n) = (w.next()?, w.next()?, w.next()?.parse::<u64>().ok()?);
+        (a.len() == 40 && b.len() == 64).then(|| Ok((a.to_string(), (b.to_string(), n))))
+    })
 }
 
 /// Delete the photos that came back from the gallery, for good, beside. When
@@ -1386,7 +1392,8 @@ fn safe_to_delete(
     let mut known: HashMap<String, (String, u64)> = HashMap::new();
     if !halves.is_empty() {
         let f = fs::File::open(sums).map_err(|_| bad())?;
-        for (sha1, what) in read_sums(f) {
+        for l in read_sums(f) {
+            let (sha1, what) = l.map_err(|_| bad())?;
             if halves.contains(sha1.as_str()) {
                 known.insert(sha1, what);
             }
@@ -1617,6 +1624,7 @@ mod tests {
                     Some("half"),
                 ));
                 say(f(at("GONE.JPG"), "GONE.JPG", 9, None, None));
+                Ok(())
             })
             .unwrap()
         }
@@ -1955,7 +1963,8 @@ mod tests {
         let mut n = 0;
         Catalog::each(&t.to.catalog, &mut |_, _, p| {
             n += usize::from(p.ends_with("A.JPG"));
-        });
+        })
+        .unwrap();
         assert_eq!(n, 1);
     }
 

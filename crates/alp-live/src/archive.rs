@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use alp_hw::inspect::{self, gb, in_use};
 
+use crate::index::run;
 use crate::job::{End, RunError, Update};
 
 /// Stick partition with Live's own state (image/repart.d/40-live-state.conf).
@@ -707,21 +708,6 @@ pub fn partitions() -> Vec<Part> {
         }
     }
     out
-}
-
-fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
-    let o = Command::new(cmd)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{cmd}: {e}"))?;
-    if o.status.success() {
-        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-    } else {
-        Err(format!(
-            "{cmd} failed: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
-    }
 }
 
 fn fs_driver(fs_type: &str) -> &str {
@@ -1427,22 +1413,9 @@ fn new_password() -> Result<zeroize::Zeroizing<String>, String> {
     ))
 }
 
-/// Write a secret file inside the index: mode 0600 from the start,
-/// temporary name, fsync, rename, fsync of the folder.
+/// Write a secret file inside the index: mode 0600 from the start.
 fn write_secret(path: &Path, body: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    let _ = fs::remove_file(&tmp);
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| format!("{}: {e}", tmp.display()))?;
-    f.write_all(body)
-        .and_then(|()| f.sync_all())
-        .map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    sync_dir(path.parent().unwrap_or(Path::new("/")))
+    crate::pool::write_atomic(path, body, 0o600)
 }
 
 /// The archive password from the index.
@@ -1597,16 +1570,8 @@ impl Record {
     }
 }
 
-/// Write a file atomically: temporary file, fsync, rename, fsync the
-/// directory (without the last step a power cut can lose the rename).
 fn write_atomic(path: &str, body: &str) -> Result<(), String> {
-    let tmp = format!("{path}.tmp");
-    let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    f.write_all(body.as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    sync_dir(Path::new(path).parent().unwrap_or(Path::new("/")))
+    crate::pool::write_atomic(Path::new(path), body.as_bytes(), 0o644)
 }
 
 fn sync_dir(dir: &Path) -> Result<(), String> {

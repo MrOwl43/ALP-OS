@@ -295,9 +295,24 @@ pub fn backup_name_ok(name: &str) -> bool {
 }
 
 /// The newest backup in `dir`: the name carries its time. Empty files and
-/// other names (unfinished `.tmp`, uploads) do not count.
+/// other names (unfinished `.tmp`, uploads) do not count. One made while the
+/// clock was far ahead counts only when there is no other: it would hide
+/// every later backup until that date.
 pub fn newest_backup(dir: &Path) -> Option<String> {
-    all_backups(dir).into_iter().max()
+    all_backups(dir)
+        .into_iter()
+        .max_by_key(|n| (age_of(&dir.join(n)).is_some(), n.clone()))
+}
+
+/// How old a backup file is, or `None`: its date is more than a day ahead.
+fn age_of(file: &Path) -> Option<Duration> {
+    let at = fs::metadata(file).and_then(|m| m.modified()).ok()?;
+    match at.elapsed() {
+        Ok(age) => Some(age),
+        Err(ahead) => {
+            (ahead.duration() <= Duration::from_secs(24 * 3600)).then_some(Duration::ZERO)
+        }
+    }
 }
 
 fn all_backups(dir: &Path) -> Vec<String> {
@@ -749,13 +764,10 @@ pub fn backup_due(now: u64, kept: Option<u64>, age: Option<Duration>) -> bool {
 /// Older than this the newest backup is made anew.
 const BACKUP_AGE: Duration = Duration::from_secs(25 * 3600);
 
-/// How old the newest backup in `dir` is; `None`: there is none. A date in
-/// the future (the clock was wrong) counts as new.
+/// How old the newest backup in `dir` is; `None`: there is none, or only
+/// ones from a clock that was wrong ([`newest_backup`]).
 fn backup_age(dir: &Path) -> Option<Duration> {
-    let at = fs::metadata(dir.join(newest_backup(dir)?))
-        .and_then(|m| m.modified())
-        .ok()?;
-    Some(at.elapsed().unwrap_or_default())
+    age_of(&dir.join(newest_backup(dir)?))
 }
 
 /// How long to wait after a backup that took `took`: at least
@@ -1004,6 +1016,21 @@ mod tests {
         fs::write(dir.join("zzz.sql.gz"), b"x").unwrap();
         fs::create_dir(dir.join("immich-db-backup-20261118T020000-v3.3.3-pg14.19.sql.gz")).unwrap();
         assert_eq!(newest_backup(&dir).as_deref(), Some(new));
+        // Made while the clock was years ahead: only when nothing else is there.
+        let ahead = "immich-db-backup-20391115T101500-v3.3.3-pg14.19.sql.gz";
+        fs::write(dir.join(ahead), b"x").unwrap();
+        let then = std::time::SystemTime::now() + Duration::from_secs(400 * 24 * 3600);
+        fs::File::options()
+            .write(true)
+            .open(dir.join(ahead))
+            .and_then(|f| f.set_modified(then))
+            .unwrap();
+        assert_eq!(newest_backup(&dir).as_deref(), Some(new));
+        assert!(backup_age(&dir).is_some());
+        fs::remove_file(dir.join(old)).unwrap();
+        fs::remove_file(dir.join(new)).unwrap();
+        assert_eq!(newest_backup(&dir).as_deref(), Some(ahead));
+        assert_eq!(backup_age(&dir), None);
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(newest_backup(&dir), None);
     }

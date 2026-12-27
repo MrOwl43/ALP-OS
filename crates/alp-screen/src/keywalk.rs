@@ -394,12 +394,19 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
 
     // The delete wizard over the real disk cards: every step, and the
     // cards behind it never take the keyboard.
-    let cards = crate::disk_page::DiskPage::new(texts.clone(), Rc::new(|_: &str, _: &Value| {}));
-    stack.add_named(&cards.root, Some("cards"));
+    let cards =
+        crate::disk_page::DiskPage::embedded(texts.clone(), Rc::new(|_: &str, _: &Value| {}));
+    // In a page that scrolls, as in `install.rs`.
+    let scroll = gtk4::ScrolledWindow::builder()
+        .child(&cards.root)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .build();
+    stack.add_named(&scroll, Some("cards"));
     cards.set_host(&over);
-    cards.show(
-        &alp_screen::disk_cards::sample(),
-        alp_screen::disk_cards::Page::FullArchive,
+    let of = alp_screen::disk_cards::Page::FullArchive;
+    cards.show_cards(
+        alp_screen::disk_cards::cards(&alp_screen::disk_cards::sample(), of),
+        of,
     );
     stack.set_visible_child_name("cards");
     page("disk cards", &mut bad);

@@ -7,9 +7,8 @@
 
 use std::rc::Rc;
 
-use alp_screen::disk_cards::{Card, Cards, Chip, Page, Tone, cards};
+use alp_screen::disk_cards::{Card, Cards, Chip, Page, Tone};
 use alp_screen::i18n::Texts;
-use alp_screen::model::install::Disk;
 use alp_screen::pictures::{Computer, Ink};
 use gtk4::prelude::*;
 use serde_json::Value;
@@ -23,8 +22,8 @@ pub type OnPick = Rc<dyn Fn(&str, &Value)>;
 
 pub struct DiskPage {
     pub root: gtk4::Overlay,
-    /// Where the delete wizard is drawn: the whole install page when
-    /// embedded ([`DiskPage::set_host`]), else this page.
+    /// Where the delete wizard is drawn: the whole install page
+    /// ([`DiskPage::set_host`]), else this page.
     host: std::cell::RefCell<Option<gtk4::Overlay>>,
     /// What the disks are shown for.
     page: std::cell::Cell<Page>,
@@ -313,35 +312,14 @@ pub fn chosen_map(t: &Texts, os: Option<&str>, archive: &str) -> gtk4::Box {
 }
 
 impl DiskPage {
-    pub fn new(texts: Rc<Texts>, on_pick: OnPick) -> Rc<Self> {
-        Self::build(texts, on_pick, false)
-    }
-
-    /// For the real setup's disk page (`install.rs`), which scrolls.
+    /// Part of a page that scrolls (`install.rs`, `add_disk.rs`).
     pub fn embedded(texts: Rc<Texts>, on_pick: OnPick) -> Rc<Self> {
-        Self::build(texts, on_pick, true)
-    }
-
-    fn build(texts: Rc<Texts>, on_pick: OnPick, embedded: bool) -> Rc<Self> {
-        let pad = if embedded { 0 } else { 48 };
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(10))
-            .margin_start(style::px(pad))
-            .margin_end(style::px(pad))
-            .margin_top(style::px(pad / 2))
             .css_classes(["disk-page"])
             .build();
-        let root = if embedded {
-            gtk4::Overlay::builder().child(&list).build()
-        } else {
-            let scroll = gtk4::ScrolledWindow::builder()
-                .child(&list)
-                .hscrollbar_policy(gtk4::PolicyType::Never)
-                .vexpand(true)
-                .build();
-            gtk4::Overlay::builder().child(&scroll).build()
-        };
+        let root = gtk4::Overlay::builder().child(&list).build();
         Rc::new(DiskPage {
             root,
             host: std::cell::RefCell::new(None),
@@ -356,11 +334,6 @@ impl DiskPage {
     /// Set before the cards are drawn.
     pub fn set_warnings(&self, w: Vec<(String, String)>) {
         *self.warnings.borrow_mut() = w;
-    }
-
-    /// Draws the cards of `page` for `disks`.
-    pub fn show(self: &Rc<Self>, disks: &[Disk], page: Page) {
-        self.show_cards(cards(disks, page), page);
     }
 
     /// Draw the delete wizard over `o` (the whole install page).

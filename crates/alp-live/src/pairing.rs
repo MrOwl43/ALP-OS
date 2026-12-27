@@ -1081,16 +1081,24 @@ pub fn set_strict(on: bool) -> Result<(), Fail> {
         .and_then(|d| d.sync_all())
         .map_err(|e| failed(e.to_string()))?;
     write_map()?;
+    // On: phones that are not paired lose their open connections too.
+    let how = if on {
+        "try-restart"
+    } else {
+        "try-reload-or-restart"
+    };
     let _ = Command::new("systemctl")
-        .args(["try-reload-or-restart", "nginx.service"])
+        .args([how, "nginx.service"])
         .status();
     Ok(())
 }
 
-/// nginx reads the new allowlist (nothing to do when it is not running).
+/// nginx starts again with the new allowlist, which ends every open
+/// connection; a reload would let them go on (nothing to do when it is not
+/// running).
 fn tell_nginx(systemctl: &str) -> Result<(), Fail> {
     let told = Command::new(systemctl)
-        .args(["try-reload-or-restart", "nginx.service"])
+        .args(["try-restart", "nginx.service"])
         .status()
         .is_ok_and(|s| s.success());
     told.then_some(()).ok_or_else(|| {
@@ -1102,7 +1110,7 @@ fn tell_nginx(systemctl: &str) -> Result<(), Fail> {
 }
 
 /// Revoke a paired device: a register line, a new allowlist, nginx
-/// reloaded so its open connections close within seconds (ADR 0017 §4).
+/// restarted so its open connections close at once (ADR 0017 §4).
 /// The outer error: nothing was removed. The inner one: it is removed, but
 /// nginx still serves the old list.
 pub fn revoke(serial: &str, now: &str) -> Result<Result<(), Fail>, Fail> {

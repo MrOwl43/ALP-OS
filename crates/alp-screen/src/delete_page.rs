@@ -380,8 +380,8 @@ impl DeletePage {
     }
 }
 
-/// A sample wizard (Windows on the computer's own disk) for the preview
-/// page.
+/// A sample wizard (Windows on the computer's own disk) for the tests.
+#[cfg(test)]
 pub fn preview_wizard() -> Wizard {
     let a = serde_json::json!({
         "do": "delete",

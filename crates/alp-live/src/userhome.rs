@@ -23,8 +23,9 @@
 use std::fs;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
+
+use crate::pool::run;
 
 /// The user's home: the mounted `@apps/alp-user.img` (owner 58415, 0700).
 pub const HOME: &str = "/var/home/alp-user";
@@ -112,21 +113,6 @@ pub fn space() -> Option<(u64, u64)> {
     }
     let (size, avail) = crate::index::usage(HOME)?;
     Some((size.saturating_sub(avail), size))
-}
-
-fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
-    let out = Command::new(cmd)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{cmd}: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{cmd}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
 }
 
 /// Is the home mounted (the archive open for the Terminal)?

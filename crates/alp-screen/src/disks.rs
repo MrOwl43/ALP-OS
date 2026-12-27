@@ -565,7 +565,8 @@ impl DisksUi {
             move |out| match out {
                 Ok(_) => r.set_label(&me.ctx.fill("disks.ejected", &[("name", &name)])),
                 Err(e) => {
-                    r.set_visible(false);
+                    // The page's own note is not on screen here.
+                    r.set_label(&me.ctx.err_text(&e));
                     me.ctx.fail(&e);
                 }
             },
@@ -590,7 +591,8 @@ impl DisksUi {
                     }
                 }
                 Err(e) => {
-                    r.set_visible(false);
+                    // The page's own note is not on screen here.
+                    r.set_label(&me.ctx.err_text(&e));
                     me.ctx.fail(&e);
                 }
             },
@@ -945,16 +947,20 @@ impl DisksUi {
         ));
         {
             let (me, parent) = (self.clone(), page.clone());
+            // `follow` takes it away at the end.
+            let note = Rc::new(style::Note::new("bad", ""));
+            end.append(&note.root);
             stop.connect_clicked(move |b| {
-                let (me, b) = (me.clone(), b.clone());
+                let (me, b, note) = (me.clone(), b.clone(), note.clone());
                 dialogs::ask_password(&me.ctx.clone(), &parent, "fmt.stop.confirm", move |_| {
                     b.set_sensitive(false);
-                    let (me, b) = (me.clone(), b.clone());
+                    let (me, b, note) = (me.clone(), b.clone(), note.clone());
                     me.ctx
                         .clone()
                         .post("live/archive/cancel", json!({}), move |r| {
                             if let Err(e) = r {
                                 b.set_sensitive(true);
+                                note.say("bad", &me.ctx.err_text(&e));
                                 me.ctx.fail(&e);
                             }
                         });
@@ -1006,6 +1012,9 @@ impl DisksUi {
             return;
         }
         r.fin.set(true);
+        while let Some(old) = r.end.first_child() {
+            r.end.remove(&old);
+        }
         r.line.set_visible(false);
         r.left.set_visible(false);
         r.stop.set_visible(false);

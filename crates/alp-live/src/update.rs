@@ -20,6 +20,7 @@ use std::process::{Command, Stdio};
 use alp_hw::inspect;
 
 use crate::fail::Fail;
+use crate::index::run;
 
 const SYSUPDATE: &str = "/usr/lib/systemd/systemd-sysupdate";
 const BLESS: &str = "/usr/lib/systemd/systemd-bless-boot";
@@ -147,21 +148,6 @@ fn unsupported_on(stick: Option<bool>) -> Fail {
             None => "ALP-OS cannot update itself here. Nothing was changed.",
         },
     )
-}
-
-fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
-    let o = Command::new(cmd)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{cmd}: {e}"))?;
-    if o.status.success() {
-        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-    } else {
-        Err(format!(
-            "{cmd} failed: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
-    }
 }
 
 /// The update lock at `path` ([`LOCK`]), waiting up to `wait` for another
@@ -489,8 +475,10 @@ pub fn apply(version: &str, say: &mut dyn FnMut(u8)) -> Result<(), Fail> {
 /// After a healthy start of a version with a boot counter: remove the
 /// counter (systemd-bless-boot good), so this version keeps starting.
 pub fn bless() -> Result<(), String> {
-    let _boot = Boot::open_within(std::time::Duration::from_secs(240)).map_err(|f| f.message)?;
-    run(BLESS, &["good"]).map(|_| ())
+    let boot = Boot::open_within(std::time::Duration::from_secs(240)).map_err(|f| f.message)?;
+    run(BLESS, &["good"])?;
+    // Not written: the counter would count this good version down.
+    boot.finish().map_err(|f| f.message)
 }
 
 /// Whether alpd answers on its API (`GET live/state` gives 200), asked for

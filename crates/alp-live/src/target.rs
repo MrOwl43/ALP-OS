@@ -30,6 +30,7 @@ use alp_hw::inspect;
 use zeroize::Zeroizing;
 
 use crate::archive::{FILES_MNT, STATE_DIR, STATE_LABEL};
+use crate::pool::run;
 
 /// Something in the preparing failed (catalog).
 pub const CODE_FAILED: &str = "ALP-INST-409";
@@ -358,21 +359,6 @@ pub(crate) fn carry_over(from: &Path, to: &Path) -> Result<(), String> {
         copy(&mark, &alp_hw::wifidrivers::marker(&out, k.plan))?;
     }
     Ok(())
-}
-
-fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
-    let o = Command::new(cmd)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{cmd}: {e}"))?;
-    if o.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{cmd} failed: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
-    }
 }
 
 fn mounted(at: &str) -> bool {

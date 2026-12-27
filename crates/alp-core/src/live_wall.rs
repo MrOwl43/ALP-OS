@@ -61,7 +61,7 @@ fn shown(k: Option<Kept>, moving: bool) -> Value {
 
 /// Up to `most` photos of a folder in an order that looks random but stays
 /// the same, whatever the folder's size.
-fn some_of(folder: &[String], most: usize, each: filelist::Each) -> Vec<Key> {
+fn some_of(folder: &[String], most: usize, each: filelist::Each) -> Result<Vec<Key>, Fail> {
     let ask = Ask {
         path: folder.to_vec(),
         kind: Some(Kind::Photo),
@@ -73,8 +73,9 @@ fn some_of(folder: &[String], most: usize, each: filelist::Each) -> Vec<Key> {
         if best.len() > most {
             best.pop();
         }
-    });
-    best.into_sorted_vec().into_iter().map(|(_, k)| k).collect()
+    })
+    .map_err(filelist::unread)?;
+    Ok(best.into_sorted_vec().into_iter().map(|(_, k)| k).collect())
 }
 
 type Seen = Option<(u64, Instant, Vec<Key>)>;
@@ -109,7 +110,7 @@ pub fn set(b: &Value) -> Result<Response, Fail> {
         Choice::Gallery(id) => Some(Key::Gallery(id.clone())),
     };
     let keys = match &c {
-        Choice::Folder(f) => some_of(f, MOST, &mut |say| live_files::each(say)),
+        Choice::Folder(f) => some_of(f, MOST, &mut |say| live_files::each(say))?,
         _ => Vec::new(),
     };
     // From here on no move into the Secret folder deletes an original
@@ -167,7 +168,7 @@ pub fn photo(req: &Request) -> Result<Response, Fail> {
             match there {
                 Some(k) => k,
                 None => {
-                    let keys = some_of(&f, MOST, &mut |say| live_files::each(say));
+                    let keys = some_of(&f, MOST, &mut |say| live_files::each(say))?;
                     let one = keys.get(n % keys.len().max(1)).cloned();
                     *seen() = Some((k.change, Instant::now(), keys));
                     one
@@ -251,16 +252,21 @@ mod tests {
             for n in 0..20_000 {
                 say(file(n, if n % 2 == 0 { Kind::Photo } else { Kind::Video }));
             }
+            Ok(())
         };
-        let a = some_of(&["Photos".into()], 50, &mut all);
+        let a = some_of(&["Photos".into()], 50, &mut all).unwrap();
         assert_eq!(a.len(), 50);
-        assert_eq!(a, some_of(&["Photos".into()], 50, &mut all));
+        assert_eq!(a, some_of(&["Photos".into()], 50, &mut all).unwrap());
         let n = |k: &Key| match k {
             Key::Gallery(id) => id[3..].parse::<u32>().unwrap(),
             Key::Archive(_) => 0,
         };
         assert!(a.iter().all(|k| n(k) % 2 == 0), "photos only");
         assert!(a.iter().any(|k| n(k) < 5000) && a.iter().any(|k| n(k) > 15_000));
-        assert!(some_of(&["Documents".into()], 50, &mut all).is_empty());
+        assert!(
+            some_of(&["Documents".into()], 50, &mut all)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

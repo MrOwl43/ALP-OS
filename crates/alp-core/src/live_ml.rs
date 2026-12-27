@@ -1404,7 +1404,11 @@ fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), String> {
         .map_err(io)?;
     f.write_all(text.as_bytes()).map_err(io)?;
     f.sync_all().map_err(io)?;
-    std::fs::rename(&tmp, path).map_err(io)
+    std::fs::rename(&tmp, path).map_err(io)?;
+    // Without this a power cut can lose the rename.
+    std::fs::File::open(path.parent().unwrap_or(Path::new("/")))
+        .and_then(|d| d.sync_all())
+        .map_err(io)
 }
 
 fn body_ok(req: &Request) -> Result<(), Fail> {

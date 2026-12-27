@@ -69,14 +69,12 @@ pub struct Knowledge {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KnowledgeError {
     NoSuchPerson(PersonId),
-    SamePerson,
 }
 
 impl fmt::Display for KnowledgeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoSuchPerson(p) => write!(f, "no person {p}"),
-            Self::SamePerson => write!(f, "cannot merge a person into itself"),
         }
     }
 }
@@ -108,15 +106,6 @@ impl Knowledge {
         Ok(())
     }
 
-    pub fn set_hidden(&mut self, person: PersonId, hidden: bool) -> Result<(), KnowledgeError> {
-        let p = self
-            .people
-            .get_mut(&person)
-            .ok_or(KnowledgeError::NoSuchPerson(person))?;
-        p.hidden = hidden;
-        Ok(())
-    }
-
     /// "This face is that person."
     pub fn confirm(&mut self, face: FaceId, person: PersonId) -> Result<(), KnowledgeError> {
         if !self.people.contains_key(&person) {
@@ -142,38 +131,6 @@ impl Knowledge {
         self.not_faces.insert(face);
     }
 
-    /// Moves everything about `from` to `into` and removes `from`.
-    pub fn merge(&mut self, from: PersonId, into: PersonId) -> Result<(), KnowledgeError> {
-        if from == into {
-            return Err(KnowledgeError::SamePerson);
-        }
-        for p in [from, into] {
-            if !self.people.contains_key(&p) {
-                return Err(KnowledgeError::NoSuchPerson(p));
-            }
-        }
-        for v in self.confirmed.values_mut() {
-            if *v == from {
-                *v = into;
-            }
-        }
-        let moved: Vec<FaceId> = self
-            .rejected
-            .iter()
-            .filter(|(_, p)| *p == from)
-            .map(|(f, _)| *f)
-            .collect();
-        for f in moved {
-            self.rejected.remove(&(f, from));
-            // A face confirmed as the merged person is no longer "not them".
-            if self.confirmed.get(&f) != Some(&into) {
-                self.rejected.insert((f, into));
-            }
-        }
-        self.people.remove(&from);
-        Ok(())
-    }
-
     /// Deletes a person and everything the family said about them. Their
     /// faces become unknown faces again; returns how many confirmations
     /// were removed.
@@ -185,14 +142,6 @@ impl Knowledge {
         self.confirmed.retain(|_, p| *p != person);
         self.rejected.retain(|(_, p)| *p != person);
         Ok(before - self.confirmed.len())
-    }
-
-    /// Forgets everything (face recognition turned off).
-    pub fn forget_everything(&mut self) {
-        *self = Self {
-            next_person: self.next_person,
-            ..Self::default()
-        };
     }
 }
 
@@ -823,21 +772,6 @@ mod tests {
     }
 
     #[test]
-    fn merging_moves_confirmations_and_rejections() {
-        let mut k = Knowledge::default();
-        let a = k.new_person("Grandma");
-        let b = k.new_person("Savta");
-        k.confirm(1, a).unwrap();
-        k.confirm(2, b).unwrap();
-        k.reject(3, b);
-        k.merge(b, a).unwrap();
-        assert_eq!(k.confirmed[&2], a);
-        assert!(k.rejected.contains(&(3, a)));
-        assert!(!k.people.contains_key(&b));
-        assert_eq!(k.merge(a, a), Err(KnowledgeError::SamePerson));
-    }
-
-    #[test]
     fn not_a_face_is_left_out() {
         let (mut r, dana, _, mut faces, mut k, _) = family();
         faces.push(face(10, 800, None, true, noisy(&mut r, &dana, 0.6)));
@@ -875,13 +809,5 @@ mod tests {
             let exact = dotf(&a, &b);
             assert!((dot(&quantise(&a), &quantise(&b)) - exact).abs() < 0.01);
         }
-    }
-
-    #[test]
-    fn turning_off_forgets_everything() {
-        let (_, _, _, _, mut k, d) = family();
-        k.forget_everything();
-        assert!(k.people.is_empty() && k.confirmed.is_empty());
-        assert_ne!(k.new_person("New"), d);
     }
 }
