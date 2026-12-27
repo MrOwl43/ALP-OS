@@ -473,14 +473,16 @@ check("the others can still be changed", r.returncode == 0, r.stderr)
 P("/sys/block/sds").symlink_to("/tmp/sys/devices/usb1/1-1/sds")
 
 # --- its window closes while it copies: it goes on until everything is there.
-go(DISKS / "linux")
-key("many", pause=2)
-key("-M", "ctrl", "c", "-m", "ctrl")
+numbers = lambda d: sum(n.isdigit() for n in os.listdir(d))
+go(DISKS / "linux/many")
+time.sleep(3)
+key("-M", "ctrl", "a", "-m", "ctrl", pause=2)
+key("-M", "ctrl", "c", "-m", "ctrl", pause=2)
 go(DISKS / "PART B")
+picture("before-many")
 key("-M", "ctrl", "v", "-m", "ctrl", pause=0.3)
 key("-M", "ctrl", "w", "-m", "ctrl", pause=1.5)
-to = DISKS / "PART B/many"
-there = len(os.listdir(to)) if to.exists() else 0
+there = numbers(DISKS / "PART B") if (DISKS / "PART B").exists() else 0
 print(f"copied when its window had closed: {there} of {MANY}")
 picture("closed-while-copying")
 wait(lambda: not active(), 90)
@@ -488,9 +490,9 @@ ended("after the copy")
 check("the screen can say that one was pulled out", api("state")[1]["file_manager"]["ended"] == "pulled", api("state")[1]["file_manager"])
 check("no note is left", not any(P("/run/alp/writing").glob("*")))
 run("mount", "-o", "ro", "/dev/sdv2", "/mnt")
-have = len(os.listdir("/mnt/many")) if P("/mnt/many").exists() else 0
+have = numbers("/mnt")
 run("umount", "/mnt")
-check("a copy that ran when the window closed is complete", have == MANY and there < MANY, (there, have))
+check("a copy that ran when the window closed is complete", have == MANY and 0 < there < MANY, (there, have))
 
 # --- pulled out while it may be changed.
 start({"change": [usb], "password": PW}, "before a pull")
