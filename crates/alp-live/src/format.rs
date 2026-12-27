@@ -90,9 +90,16 @@ impl Drop for Allowance {
     fn drop(&mut self) {
         // Not another disk that got the name meanwhile.
         if self.lock && archive::disk_key(&self.disk) == self.disk_id {
-            let _ = Command::new("blockdev")
+            let o = Command::new("blockdev")
                 .args(["--setro", &format!("/dev/{}", self.disk)])
                 .output();
+            if !o.is_ok_and(|o| o.status.success()) {
+                eprintln!(
+                    "{} disk.format: /dev/{} was not set read-only again",
+                    crate::job::LOG_PREFIX,
+                    self.disk
+                );
+            }
         }
         let _ = fs::remove_file(ALLOWED_FORMAT);
     }

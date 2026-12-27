@@ -112,8 +112,8 @@ pub struct Did {
     pub loaded: Load,
     /// Technical words when NVIDIA's driver was tried and did not start.
     pub trouble: Option<String>,
-    /// Not even `nouveau` could be loaded: the unit fails and tries it once
-    /// more.
+    /// Not even `nouveau` could be loaded, or the screen's card did not get
+    /// it: the unit fails and tries it once more.
     pub dark: bool,
 }
 
@@ -191,29 +191,42 @@ pub fn run(cards: &[Card], modules: Option<&str>, safe: bool, dir: &Path, m: &dy
                 };
             }
             Err((why, e)) => {
+                let mut all = vec![e];
                 for x in ["nvidia-drm", "nvidia-modeset", "nvidia"] {
-                    let _ = m.modprobe(&["-r", x]);
+                    if let Err(e) = m.modprobe(&["-r", x]) {
+                        all.push(e);
+                    }
                 }
                 kept.set_aside = Some(why.into());
                 kept.starts = 0;
-                let _ = kept.save(dir);
-                trouble = Some(e);
+                if let Err(e) = kept.save(dir) {
+                    all.push(e);
+                }
+                trouble = Some(all.join("; "));
             }
         }
     }
     let mut dark = false;
-    if load != Load::Nothing
-        && let Err(e) = m.modprobe(&["nouveau"])
-    {
-        dark = true;
-        trouble = Some(format!(
-            "{}nouveau: {e}",
-            trouble.map_or_else(String::new, |t| t + "; ")
-        ));
+    let mut said = |e: String| {
+        let before = trouble.take().map_or_else(String::new, |t| t + "; ");
+        trouble = Some(format!("{before}nouveau: {e}"));
+    };
+    if load != Load::Nothing {
+        if let Err(e) = m.modprobe(&["nouveau"]) {
+            dark = true;
+            said(e);
+        } else if let Some(card) = gpu::pick(cards)
+            && m.driver_of(&card.slot).as_deref() == Some("nvidia")
+        {
+            // Loading a module says nothing about the card: NVIDIA's driver
+            // could not be taken off it, so nouveau did not get it.
+            dark = card.first_screen;
+            said("NVIDIA's driver still has the card".into());
+        }
     }
     Did {
-        loaded: if load == Load::Nothing {
-            load
+        loaded: if load == Load::Nothing || dark {
+            Load::Nothing
         } else {
             Load::Nouveau
         },
@@ -410,7 +423,16 @@ mod tests {
             }
         }
         fn driver_of(&self, _: &str) -> Option<String> {
-            Some("nvidia".into())
+            let log = self.log.borrow();
+            let took = |l: &str| log.iter().any(|x| x == l) && !self.fails.contains(&l);
+            Some(
+                if took("nvidia") && !took("-r nvidia") {
+                    "nvidia"
+                } else {
+                    "nouveau"
+                }
+                .into(),
+            )
         }
         fn has_screen(&self, _: &str, _: Duration) -> bool {
             !self.no_screen
@@ -558,6 +580,19 @@ mod tests {
             assert_eq!(Kept::load(&d).set_aside.as_deref(), Some(why), "{tag}");
             fs::remove_dir_all(&d).unwrap();
         }
+    }
+
+    #[test]
+    fn a_card_that_nvidias_driver_keeps_is_not_told_as_nouveau() {
+        let d = at("stuck", &good());
+        let m = Pretend {
+            fails: vec!["nvidia-drm", "-r nvidia"],
+            ..pretend(&d)
+        };
+        let did = run(&[card(Needs::NvidiaDriver)], V, false, &d, &m);
+        assert_eq!((did.loaded, did.dark), (Load::Nothing, true));
+        assert!(did.trouble.unwrap().contains("-r nvidia failed"));
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

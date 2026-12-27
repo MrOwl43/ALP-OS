@@ -363,9 +363,19 @@ impl List {
             }
         }
         out.get_ref().sync_all().map_err(io)?;
-        let _ = fs::remove_file(&self.changes);
-        self.set_since(now)?;
-        fs::rename(&new, &self.all).map_err(io)
+        // The new list first; until it stands, the old one goes on with its
+        // changes and its time. The changes read before it say nothing it
+        // does not know, and an older time only asks for more again: so a
+        // stop at any point here leaves out nothing (K030-01).
+        fs::rename(&new, &self.all).map_err(io)?;
+        if let Some(d) = self.all.parent() {
+            fs::File::open(d).and_then(|d| d.sync_all()).map_err(io)?;
+        }
+        match fs::remove_file(&self.changes) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+            _ => {}
+        }
+        self.set_since(now)
     }
 
     /// Read what changed since the last time. `false`: too much, or never

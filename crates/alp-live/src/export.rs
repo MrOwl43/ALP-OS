@@ -302,6 +302,9 @@ pub fn run(
         },
     };
     say(w.at);
+    if let Err(e) = no_links(t.root, &Path::new(FOLDER).join(PARTS)) {
+        return Err((disk(e), w.at));
+    }
     clear_parts(&t.root.join(FOLDER).join(PARTS));
     let mut stop = None;
     each(&mut |i: Item| match w.one(&i, say) {
@@ -323,10 +326,33 @@ pub fn run(
     });
     let kept = w.keep();
     clear_parts(&t.root.join(FOLDER).join(PARTS));
-    match (stop, kept) {
-        (Some(s), _) | (None, Err(s)) => Err((s, w.at)),
-        (None, Ok(())) => Ok(w.at),
+    // That the last copies did not get safely onto the disk is told first:
+    // "Stopped. The files copied so far are on the disk" would be untrue.
+    match (kept, stop) {
+        (Err(s), _) | (Ok(()), Some(s)) => Err((s, w.at)),
+        (Ok(()), None) => Ok(w.at),
     }
+}
+
+/// No folder on the way to `rel` below `root` may be a link: on a disk that
+/// knows links it would lead the copies, and what is cleaned up, somewhere
+/// else (K028-03). Folders that are not there yet are fine.
+fn no_links(root: &Path, rel: &Path) -> std::io::Result<()> {
+    let mut at = root.to_path_buf();
+    for c in rel.components() {
+        at.push(c);
+        match fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => {
+                return Err(std::io::Error::other(
+                    "a folder of the export is a link or a file",
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Removes our unfinished copies, and their folder when nothing else is in
@@ -424,6 +450,7 @@ impl Work<'_> {
             return Err(Stop::Asked);
         }
         let folder = self.t.root.join(FOLDER).join(&i.folder);
+        no_links(self.t.root, &Path::new(FOLDER).join(&i.folder)).map_err(disk)?;
         let Ok(mut src) = open_file(&i.root, &i.at) else {
             if fs::read_dir(&i.root).is_err() {
                 return Err(Stop::Archive);
@@ -863,6 +890,9 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
         let ended = w.finish();
         let (at, stopped) = match res {
             Ok(at) => (at, ended.err().map(Stop::Disk)),
+            // A disk that did not end well is told before the person's own
+            // stop, which says that the copies are on it.
+            Err((Stop::Asked, at)) => (at, Some(ended.err().map_or(Stop::Asked, Stop::Disk))),
             Err((s, at)) => (at, Some(s)),
         };
         eprintln!(
@@ -1156,6 +1186,26 @@ mod tests {
         let done = t.run(&items, ROOM, &|| Ok(())).unwrap();
         assert_eq!(done.same, 0);
         assert_eq!(t.has()[0], ("a (2).jpg".into(), "one".into()));
+    }
+
+    #[test]
+    fn a_folder_that_is_a_link_is_never_followed() {
+        for link in [
+            FOLDER.to_string(),
+            format!("{FOLDER}/Pixel"),
+            format!("{FOLDER}/{PARTS}"),
+        ] {
+            let t = Two::new("linked");
+            let away = t.d.join("away");
+            fs::create_dir_all(&away).unwrap();
+            fs::write(away.join("1.alp-part"), "theirs").unwrap();
+            let at = t.d.join("disk").join(&link);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&away, &at).unwrap();
+            let r = t.run(&[t.item("a.jpg", Some("one"))], ROOM, &|| Ok(()));
+            assert!(matches!(r, Err((Stop::Disk(_), _))), "{link}");
+            assert_eq!(fs::read_dir(&away).unwrap().count(), 1, "{link}");
+        }
     }
 
     #[test]

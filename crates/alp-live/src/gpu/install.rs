@@ -381,6 +381,11 @@ fn take(from: &Path, to: &Path) -> Result<String, Fail> {
     sha256_of(to).map_err(io)
 }
 
+/// The names in this folder are on the disk, also after a power cut.
+fn sync_dir(at: &Path) -> Result<(), Fail> {
+    fs::File::open(at).and_then(|d| d.sync_all()).map_err(io)
+}
+
 /// The Vulkan loader's note about the driver. `libEGL_nvidia` is the entry
 /// for computers without X (NVIDIA's README, "Vulkan").
 fn icd(lib: &Path, unpacked: &Path) -> String {
@@ -431,7 +436,9 @@ fn place_driver(unpacked: &Path, p: &Places) -> Result<String, Fail> {
         .map_err(io)?;
     }
     let text = icd(&p.driver().join("lib"), unpacked);
-    fs::write(new.join("icd.json"), &text).map_err(io)?;
+    fs::write(new.join("icd.json"), &text)
+        .and_then(|()| fs::File::open(new.join("icd.json"))?.sync_all())
+        .map_err(io)?;
     sums.insert(
         "icd.json".into(),
         sha256::Hash::hash(text.as_bytes()).to_string(),
@@ -444,9 +451,14 @@ fn place_driver(unpacked: &Path, p: &Places) -> Result<String, Fail> {
     for f in ["gsp_ga10x.bin", "gsp_tu10x.bin"] {
         take(&unpacked.join("firmware").join(f), &fw.join(f))?;
     }
+    // The names too, before anything says that the driver is there.
+    for d in [Some(lib.as_path()), Some(&new), Some(&fw), fw.parent()] {
+        d.map_or(Ok(()), sync_dir)?;
+    }
     let list: String = sums.iter().map(|(f, s)| format!("{s}  {f}\n")).collect();
     let _ = fs::remove_dir_all(p.driver());
     fs::rename(&new, p.driver()).map_err(io)?;
+    sync_dir(&p.dir)?;
     if let Some(all) = p.cards_firmware().parent() {
         // Firmware of earlier versions.
         for e in fs::read_dir(all).into_iter().flatten().flatten() {
@@ -617,7 +629,12 @@ pub fn install(
         let got = work.join("model.onnx");
         download(&model.source, &got, &mut |n| say(Step::Model(n, all)))?;
         fs::set_permissions(&got, fs::Permissions::from_mode(0o644)).map_err(io)?;
+        fs::File::open(&got)
+            .and_then(|f| f.sync_all())
+            .map_err(io)?;
         fs::rename(&got, &to).map_err(io)?;
+        sync_dir(&p.models().join(&model.dir))?;
+        sync_dir(&p.models())?;
     }
     say(Step::Finish);
     let _ = fs::remove_dir_all(&work);
