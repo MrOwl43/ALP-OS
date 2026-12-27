@@ -451,7 +451,8 @@ fn lock_within<T>(m: &Mutex<T>, wait: Duration) -> Option<std::sync::MutexGuard<
     }
 }
 
-/// Held by a password change and by a sign-in's key work (ADR 0054).
+/// Held by a password change, by a sign-in's key work (ADR 0054) and by
+/// Start over while it erases the index and forgets the old setup.
 static PASSWORD_CHANGE: Mutex<()> = Mutex::new(());
 
 /// How long the three positions of a password change stay the same
@@ -8233,6 +8234,10 @@ fn reset_everything(bound: Option<&str>, erase: bool, say: job::Progress) -> Res
         None => what,
     };
     say(&job::Update::step("erasing", "Erasing the stick…", 10));
+    // A typed password's key work still runs for a moment and writes the
+    // maintenance login again: it ends first, and later work finds no index
+    // to check its password against (T-LIVE-04: admin.pwd came back).
+    let _change = lock(&PASSWORD_CHANGE);
     systemctl(&["stop", "alp-live-index.service"]);
     let how = index::reset(&mut |done, total, speed| {
         let pct = done.saturating_mul(100) / total.max(1);
