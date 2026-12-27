@@ -145,6 +145,12 @@ pub trait Sys: Send + Sync {
     }
 }
 
+/// The person turned smart search off while it is still being turned on: the
+/// waits of that end (audit K008-05).
+static GIVE_UP: AtomicBool = AtomicBool::new(false);
+/// How long "off" waits for that.
+const GIVE_UP_WITHIN: Duration = Duration::from_secs(12);
+
 /// The box: systemd, the photo service's API, the real files.
 pub struct Real;
 
@@ -164,7 +170,7 @@ impl Sys for Real {
     }
     fn wait_photos_ready(&self) -> bool {
         let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(600) {
+        while t.elapsed() < Duration::from_secs(600) && !GIVE_UP.load(Ordering::SeqCst) {
             if immich::answers_after_restart() {
                 return true;
             }
@@ -175,7 +181,7 @@ impl Sys for Real {
     fn wait_quiet(&self) {
         let start = Instant::now();
         let (mut last, mut same) = (self.photos_kept(), 0);
-        while same < 4 {
+        while same < 4 && !GIVE_UP.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_secs(5));
             let now = self.photos_kept();
             same = if now == last { same + 1 } else { 0 };
@@ -210,7 +216,7 @@ impl Sys for Real {
         // It reads all its models first, which takes a while from a hard disk.
         let t = Instant::now();
         let mut wait = Duration::from_secs(60);
-        while t.elapsed() < wait {
+        while t.elapsed() < wait && !GIVE_UP.load(Ordering::SeqCst) {
             match self.health() {
                 Some(r) => match r.files {
                     Files::Ok => return Ok(()),
@@ -607,7 +613,11 @@ impl Ml {
                     (true, Some(r), Some(m)) => Some((r, m)),
                     (true, ..) => return Err(unavailable()),
                 };
-                self.take()?;
+                if on.is_none() {
+                    self.take_to_turn_off()?;
+                } else {
+                    self.take()?;
+                }
                 // The person decided: the default never applies again. "Off"
                 // that is not kept would come back on by itself.
                 let mut kept = ensure_parent(CHOSEN_PATH)
@@ -658,6 +668,22 @@ impl Ml {
             ));
         }
         Ok(())
+    }
+
+    /// [`Ml::take`]; turning on that waits for the photo service or its
+    /// models gives up for it.
+    fn take_to_turn_off(&self) -> Result<(), Fail> {
+        if !self.turning_on.load(Ordering::SeqCst) {
+            return self.take();
+        }
+        GIVE_UP.store(true, Ordering::SeqCst);
+        let t = Instant::now();
+        while self.working.load(Ordering::SeqCst) && t.elapsed() < GIVE_UP_WITHIN {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let taken = self.take();
+        GIVE_UP.store(false, Ordering::SeqCst);
+        taken
     }
 
     /// The person stops the scan, or lets it go on ("Start the scan", "Scan
@@ -919,6 +945,10 @@ impl Ml {
         // Waits for the graphics card: nothing to do, and nothing to write
         // every time.
         if on && matches!(gate().check(), Gate::Wait { .. }) {
+            // Started just as the card went: not without it (audit K008-06).
+            if self.sys.server_active() {
+                self.sys.stop_server();
+            }
             return;
         }
         // Nothing to look at, or nobody to ask yet: the server stays off.
@@ -1427,6 +1457,9 @@ fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), String> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p).map_err(io)?;
     }
+    // Two writers would take each other's file away (audit K008-09).
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = lock(&ONE);
     let tmp = path.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new()
@@ -1437,7 +1470,13 @@ fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), String> {
         .map_err(io)?;
     f.write_all(text.as_bytes()).map_err(io)?;
     f.sync_all().map_err(io)?;
-    std::fs::rename(&tmp, path).map_err(io)
+    std::fs::rename(&tmp, path).map_err(io)?;
+    match path.parent() {
+        Some(d) => std::fs::File::open(d)
+            .and_then(|d| d.sync_all())
+            .map_err(io),
+        None => Ok(()),
+    }
 }
 
 fn body_ok(req: &Request) -> Result<(), Fail> {

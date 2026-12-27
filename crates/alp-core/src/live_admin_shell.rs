@@ -28,7 +28,7 @@
 //! terminal does not open.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Mutex;
@@ -40,7 +40,7 @@ use alp_live::events;
 use alp_live::fail::Fail;
 use serde_json::{Value, json};
 
-use crate::live_api::{bounded, unit_ended};
+use crate::live_api::{bounded, journal, unit_ended};
 
 /// Every session's unit (`systemctl` patterns).
 pub const UNITS: &str = "alp-admin-shell@*.service";
@@ -98,11 +98,27 @@ pub fn end_leftover() {
     } else if was_active {
         eprintln!("alpd: admin shell: ended a session left by an earlier alpd");
         record_end("left by an earlier alpd");
-    } else if fs::read_to_string(log_file()).is_ok_and(|t| ends_open(&t)) {
-        // The earlier alpd stopped with the session (PartOf=) before it
-        // could write the end.
-        record_end("ended with alpd");
+    } else {
+        match last_part(Path::new(&log_file())) {
+            // The earlier alpd stopped with the session (PartOf=) before it
+            // could write the end.
+            Ok(t) if ends_open(&t) => record_end("ended with alpd"),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => eprintln!("alpd: admin shell: lasting record not read: {e}"),
+        }
     }
+}
+
+/// The end of the lasting record: it only grows, and one line is short.
+fn last_part(path: &Path) -> std::io::Result<String> {
+    const TAIL: u64 = 4096;
+    let mut f = fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    f.seek(std::io::SeekFrom::Start(len.saturating_sub(TAIL)))?;
+    let mut b = Vec::new();
+    f.take(TAIL).read_to_end(&mut b)?;
+    Ok(String::from_utf8_lossy(&b).into_owned())
 }
 
 /// `admin_shell` in the state.
@@ -185,9 +201,10 @@ pub fn start(console: Console, pts: u32) -> Result<(), Fail> {
     *lock_why() = None;
     *lock_current() = Some(pts);
     RUNNING.store(true, Ordering::SeqCst);
-    record_event("started");
     let since = Instant::now();
     std::thread::spawn(move || watch(&console, &unit, pts, since));
+    // Watched first: writing it down can take seconds (audit K001-09).
+    record_event("started");
     Ok(())
 }
 
@@ -425,8 +442,7 @@ fn record_event(result: &'static str) {
         result,
         code: None,
     });
-    let msg = format!("maintenance terminal {result}");
-    let _ = bounded("logger", &["-t", TAG, "--", &msg], 5);
+    journal(TAG, format!("maintenance terminal {result}"));
 }
 
 #[cfg(test)]

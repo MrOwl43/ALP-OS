@@ -310,6 +310,18 @@ pub fn run_code(
     Ok((done.status.code(), done.stdout.trim().to_string()))
 }
 
+/// Like [`run`], for a program whose failure is an answer too: did it end
+/// well, its standard output, and what it said about errors.
+pub fn run_out(
+    cmd: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<(bool, String, String), RunError> {
+    let go_on = AtomicBool::new(false);
+    let done = run_full(cmd, args, None, &go_on, Some(timeout), &mut || ())?;
+    Ok((done.status.success(), done.stdout, done.stderr))
+}
+
 /// A program that ended by itself.
 struct Done {
     status: std::process::ExitStatus,

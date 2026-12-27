@@ -30,8 +30,11 @@ use crate::live_media::{
 
 /// The gallery is asked for changes at most this often.
 const FRESH: Duration = Duration::from_secs(30);
+/// And one that does not answer at most this often.
+const AWAY: Duration = Duration::from_secs(5);
 /// Read whole again at most this often when the numbers do not agree.
 const AGAIN: Duration = Duration::from_secs(3600);
+const AGAIN_FAILED: Duration = Duration::from_secs(300);
 /// Changes from a little before the last look come again, so none is lost.
 const OVERLAP: u64 = 300;
 /// A picture straight from the archive is read up to this size.
@@ -46,6 +49,8 @@ struct Reading {
     good: Option<Instant>,
     bad: Option<(Instant, String)>,
     whole: Option<Instant>,
+    /// The photo service did not answer then: not asked at once again.
+    away: Option<Instant>,
     /// Our number and the gallery's differed at the last look too.
     differs: bool,
 }
@@ -56,6 +61,7 @@ static READING: Mutex<Reading> = Mutex::new(Reading {
     good: None,
     bad: None,
     whole: None,
+    away: None,
     differs: false,
 });
 
@@ -190,10 +196,17 @@ fn refresh(again: bool) -> bool {
         if r.now.is_some() || (!again && r.looked.is_some_and(|t| t.elapsed() < FRESH)) {
             return true;
         }
-        if !immich::ping() {
+        if !again && r.away.is_some_and(|t| t.elapsed() < AWAY) {
             return false;
         }
         r.now = Some(0);
+    }
+    // Not under the lock: every page asks here (audit K007-02).
+    if !immich::ping() {
+        let mut r = reading();
+        r.now = None;
+        r.away = Some(Instant::now());
+        return false;
     }
     std::thread::spawn(|| {
         let began = Instant::now();
@@ -272,16 +285,22 @@ fn read_gallery() -> Result<(), String> {
     if changes {
         return done(whose);
     }
-    reading().whole = Some(Instant::now());
     let mut see = |a: &Asset, at: Option<u64>| whose.see(a, at);
-    l.read_all(&now, &mut ask, &mut see, &mut |n| {
+    let read = l.read_all(&now, &mut ask, &mut see, &mut |n| {
         // Only for a look of `refresh`: who else reads (`fresh`) never
         // ends a count, and a count left over stops every later look.
         if let Some(m) = reading().now.as_mut() {
             *m = n;
         }
         index::is_open() && archive::is_open()
-    })?;
+    });
+    // One that failed is made again much sooner than a good one (K007-07).
+    let now = Instant::now();
+    reading().whole = match &read {
+        Ok(_) => Some(now),
+        Err(_) => now.checked_sub(AGAIN - AGAIN_FAILED),
+    };
+    read?;
     done(whose)
 }
 
@@ -573,7 +592,9 @@ fn shown(
         .iter()
         // The person may have deleted it since.
         .filter(|f| match &f.key {
-            Key::Archive(at) => std::fs::symlink_metadata(root.join(at)).is_ok(),
+            // One that only cannot be looked at now is still there.
+            Key::Archive(at) => !std::fs::symlink_metadata(root.join(at))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             Key::Gallery(_) => true,
         })
         .map(|f| {

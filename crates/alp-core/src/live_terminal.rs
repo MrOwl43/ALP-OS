@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use serde_json::{Value, json};
 
-use crate::live_api::{bounded, unit_ended};
+use crate::live_api::{bounded, journal, unit_ended};
 
 pub const UNIT: &str = "alp-terminal.service";
 /// ttyd's port: an origin of its own, separate from the console (8411) and
@@ -112,6 +112,8 @@ pub fn start(signed_in: impl Fn() -> bool + Send + 'static) -> Result<String, Fa
     let failed = || Fail::new("terminal.failed", "The Terminal could not start.");
     write_env(&path).map_err(|e| {
         eprintln!("alpd: terminal: session file: {}", e.kind());
+        // One that was half written does not stay (audit K009-08).
+        let _ = fs::remove_file(ENV_FILE);
         failed()
     })?;
     let started = bounded("systemctl", &["start", UNIT], START_SECS);
@@ -161,10 +163,15 @@ fn watch(signed_in: impl Fn() -> bool) {
             std::thread::sleep(Duration::from_secs(2));
         }
     }
-    RUNNING.store(false, Ordering::SeqCst);
+    // Under TURN, and "off" last: a new session must not lose its files to
+    // the end of this one (audit K009-07).
+    let _turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _ = fs::remove_file(ENV_FILE);
     alp_live::live::term_logs_clear();
     note("Terminal session ended");
+    RUNNING.store(false, Ordering::SeqCst);
 }
 
 fn stop_unit() {
@@ -210,7 +217,7 @@ fn port_open(within: Duration) -> bool {
 
 /// A start or stop in the journal under the tag `alp-terminal` (T5).
 fn note(msg: &str) {
-    let _ = bounded("logger", &["-t", TAG, "--", msg], 5);
+    journal(TAG, msg.into());
 }
 
 #[cfg(test)]

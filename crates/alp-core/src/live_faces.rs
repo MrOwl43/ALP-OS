@@ -58,9 +58,6 @@ const OUT_MAX: usize = 1 << 20;
 const ERR_MAX: usize = 8 << 10;
 /// Largest face picture served (the screen reads at most 4 MiB).
 pub const PICTURE_MAX: usize = 4 << 20;
-/// Photos remembered from the last review (people, groups and questions
-/// each show one face; far below this).
-const REVIEW_MAX: usize = 2000;
 /// `alp-faces` runs started from the screen at the same time.
 const RUNS_MAX: usize = 2;
 
@@ -70,6 +67,8 @@ const REVIEW_SECS: u64 = 30;
 /// stopped at the limit loses only that answer.
 const ANSWER_SECS: u64 = 120;
 const ON_SECS: u64 = 30;
+/// How long systemd may take over a start or a stop of the timer.
+const SYSTEMD_SECS: u64 = 60;
 /// Turning off removes every face ALP-OS made in the photo service.
 const OFF_SECS: u64 = 2 * 3600;
 /// An `off` that could not finish is tried again this often.
@@ -99,6 +98,9 @@ pub struct Faces {
     off: Arc<AtomicBool>,
     runs: Arc<AtomicUsize>,
     last_off_try: Mutex<Option<Instant>>,
+    /// The switch is being used, or the tick decides by it: one at a time
+    /// (audit K006-06).
+    turn: Mutex<()>,
 }
 
 static LIVE: LazyLock<Faces> = LazyLock::new(|| Faces::new(BIN));
@@ -125,6 +127,7 @@ impl Faces {
             off: Arc::new(AtomicBool::new(false)),
             runs: Arc::new(AtomicUsize::new(0)),
             last_off_try: Mutex::new(None),
+            turn: Mutex::new(()),
         }
     }
 
@@ -247,6 +250,7 @@ impl Faces {
     }
 
     fn turn_on(&self) -> Result<Response, Fail> {
+        let _turn = lock(&self.turn);
         if self.off.load(Ordering::SeqCst) {
             return Err(busy());
         }
@@ -265,6 +269,7 @@ impl Faces {
     /// Stops the timer and any run, then `alp-faces off` in the background.
     fn turn_off(&self) -> Result<Response, Fail> {
         self.forget_review();
+        let _turn = lock(&self.turn);
         if !self.off.swap(true, Ordering::SeqCst) {
             // The mark goes before the answer: after a restart in between,
             // the tick finishes the turn-off and does not start the timer
@@ -340,6 +345,10 @@ impl Faces {
         if !self.available() || !index::is_open() || self.off.load(Ordering::SeqCst) {
             return;
         }
+        // Somebody uses the switch now: the next tick.
+        let Ok(_turn) = self.turn.try_lock() else {
+            return;
+        };
         // What cannot be looked up is not "off": nothing is erased for it, the
         // next tick looks again (audit K006-05).
         let (Ok(enabled), Ok(map)) = (Path::new(ENABLED).try_exists(), Path::new(MAP).try_exists())
@@ -694,9 +703,7 @@ pub fn review_photos(v: &Value) -> HashSet<String> {
     let mut set = HashSet::new();
     for list in ["people", "groups", "questions"] {
         for row in v[list].as_array().into_iter().flatten() {
-            if let Some(id) = row["face"]["asset"].as_str().filter(|s| is_uuid(s))
-                && set.len() < REVIEW_MAX
-            {
+            if let Some(id) = row["face"]["asset"].as_str().filter(|s| is_uuid(s)) {
                 set.insert(id.to_ascii_lowercase());
             }
         }
@@ -746,8 +753,10 @@ pub fn run_capped(
             .max(Duration::from_secs(1))
     };
     let late = |_| format!("its output did not end within {} s", limit.as_secs());
-    let (out, too_long) = out.recv_timeout(rest()).map_err(late)?;
-    let (err, _) = err.recv_timeout(rest()).map_err(late)?;
+    // Half an answer is none (audit K006-09).
+    let half = |e: std::io::Error| format!("its output could not be read ({})", e.kind());
+    let (out, too_long) = out.recv_timeout(rest()).map_err(late)?.map_err(half)?;
+    let (err, _) = err.recv_timeout(rest()).map_err(late)?.unwrap_or_default();
     if !status.success() {
         return Err(format!("{status} ({} bytes of errors)", err.len()));
     }
@@ -759,16 +768,22 @@ pub fn run_capped(
 
 /// Reads at most `max` bytes, then drains the rest (so the program never
 /// waits on a full pipe); true when there was more.
-fn capped(pipe: Option<impl Read + Send + 'static>, max: usize) -> Receiver<(Vec<u8>, bool)> {
+fn capped(
+    pipe: Option<impl Read + Send + 'static>,
+    max: usize,
+) -> Receiver<std::io::Result<(Vec<u8>, bool)>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let mut more = false;
-        if let Some(mut p) = pipe {
-            let _ = (&mut p).take(max as u64).read_to_end(&mut buf);
-            more = std::io::copy(&mut p, &mut std::io::sink()).unwrap_or(0) > 0;
-        }
-        let _ = tx.send((buf, more));
+        let read = || {
+            let mut buf = Vec::new();
+            let mut more = false;
+            if let Some(mut p) = pipe {
+                (&mut p).take(max as u64).read_to_end(&mut buf)?;
+                more = std::io::copy(&mut p, &mut std::io::sink())? > 0;
+            }
+            Ok((buf, more))
+        };
+        let _ = tx.send(read());
     });
     rx
 }
@@ -778,17 +793,16 @@ fn unit_active(unit: &str) -> bool {
     if cfg!(test) {
         return false;
     }
-    Command::new("systemctl")
-        .args(["is-active", "--quiet", unit])
-        .status()
-        .is_ok_and(|s| s.success())
+    crate::live_api::bounded("systemctl", &["is-active", "--quiet", unit], 5)
 }
 
 fn systemctl(args: &[&str]) {
     if cfg!(test) {
         return;
     }
-    let _ = Command::new("systemctl").args(args).status();
+    if !crate::live_api::bounded("systemctl", args, SYSTEMD_SECS) {
+        eprintln!("alpd: faces: {CODE_FAILED}: systemctl {}", args.join(" "));
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

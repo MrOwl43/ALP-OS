@@ -14,6 +14,7 @@
 //! `env` (the relay). The service writes only `/run/alp-tunnel/status.json`.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -29,6 +30,8 @@ pub const UNIT: &str = "alp-tunnel.service";
 const UNIT_FILE: &str = "/usr/lib/systemd/system/alp-tunnel.service";
 const BIN: &str = "/usr/bin/alp-tunnel";
 const STATUS: &str = "/run/alp-tunnel/status.json";
+/// A few words and a number.
+const STATUS_MOST: u64 = 4096;
 /// Our relay (owner DECISION 1, `docs/DECISIONS-NEEDED.md` item 11): none
 /// yet, so a family's own relay must be set before the switch turns on.
 pub const DEFAULT_RELAY: Option<&str> = None;
@@ -61,6 +64,11 @@ pub fn relay() -> Option<String> {
 /// Keep a new relay address (`""`: back to ours) and have `alp-live-tls`
 /// sign it into the identity (a new tunnel `seq`, ADR 0033 §13).
 pub fn set_relay(url: &str, addresses: &[String]) -> Result<(), Fail> {
+    // One at a time: the file, and the identity that names it (audit K009-11).
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = Path::new(TLS_DIR).join("tunnel.relay");
     let failed = |e: std::io::Error| {
         eprintln!("alpd: tunnel: relay not saved: {}", e.kind());
@@ -202,13 +210,11 @@ pub fn start() -> Result<(), Fail> {
     pairing::write_map().map_err(|e| Fail::new("tunnel.failed", e.message))?;
     pairing::write_tunnel_file("env", format!("ALP_TUNNEL_RELAY={relay}\n").as_bytes())
         .map_err(|e| failed("env", e))?;
-    if unit_active() {
-        // A new relay or key: a restart reads both again.
-        run_bounded("systemctl", &["restart", UNIT], 20);
-    } else {
-        run_bounded("systemctl", &["start", UNIT], 20);
-    }
-    if !unit_active() {
+    // A new relay or key: a restart reads both again. It also starts a
+    // service that is off, and one that still runs after a failed restart
+    // has the old ones (audit K009-09).
+    let took = run_bounded("systemctl", &["restart", UNIT], 20);
+    if !took || !unit_active() {
         stop_locked();
         return Err(Fail::new(
             "tunnel.failed",
@@ -228,7 +234,9 @@ pub fn stop() {
 }
 
 fn stop_locked() {
-    if unit_active() && !run_bounded("systemctl", &["stop", UNIT], 20) {
+    // Asked for in any case: a question that was not answered does not say
+    // that it is off.
+    if !run_bounded("systemctl", &["stop", UNIT], 20) {
         let _ = run_bounded("systemctl", &["kill", "--signal=SIGKILL", UNIT], 5);
     }
     let _ = fs::remove_file(Path::new(pairing::TUNNEL_RUN).join("home.key"));
@@ -240,15 +248,28 @@ pub fn reconcile(switch_on: bool, index_open: bool) {
     // After a failed start, wait before trying again (1, 2, 4 ... 30 minutes)
     // instead of restarting the unit every 10 s.
     static BACKOFF: Mutex<(Option<Instant>, u32)> = Mutex::new((None, 0));
+    // The relay the wait and the failure are about (audit K009-10).
+    static ABOUT: Mutex<Option<String>> = Mutex::new(None);
     if !available() {
         return;
     }
-    let want = switch_on && index_open && relay().is_some();
-    let active = unit_active();
-    if want && !active {
-        let mut b = BACKOFF
+    let to = relay().filter(|_| switch_on && index_open);
+    let want = to.is_some();
+    let mut b = BACKOFF
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    {
+        let mut about = ABOUT
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *about != to {
+            *about = to;
+            *b = (None, 0);
+            START_FAILED.store(false, Ordering::Relaxed);
+        }
+    }
+    let active = unit_active();
+    if want && !active {
         if b.0.is_some_and(|t| Instant::now() < t) {
             return;
         }
@@ -345,9 +366,11 @@ pub fn state_json(switch_on: bool, locked: bool, index_open: bool, kept_relay: &
 /// What the service wrote; a file that is missing or odd reads as
 /// "starting" (the service writes it within seconds).
 fn read_status() -> Value {
-    let v: Value = fs::read_to_string(STATUS)
+    let mut t = String::new();
+    let v: Value = fs::File::open(STATUS)
+        .and_then(|f| f.take(STATUS_MOST).read_to_string(&mut t))
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|_| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
     let state = v["state"]
         .as_str()
@@ -366,9 +389,17 @@ fn unit_active_cached() -> bool {
     let mut l = LAST
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((t, v)) = *l
-        && t.elapsed() < Duration::from_secs(2)
-    {
+    if let Some((t, v)) = *l {
+        if t.elapsed() < Duration::from_secs(2) {
+            return v;
+        }
+        // Who asks meanwhile gets the last answer: systemd can take seconds.
+        *l = Some((Instant::now(), v));
+        drop(l);
+        let v = available() && unit_active();
+        *LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), v));
         return v;
     }
     let v = available() && unit_active();

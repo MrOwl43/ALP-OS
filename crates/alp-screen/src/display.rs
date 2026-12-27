@@ -682,14 +682,17 @@ impl ScreenRows {
     /// kept.
     fn change_mode(self: &Rc<Self>, m: &Mode) {
         let u = self.clone();
-        self.ctx
-            .post("live/display/mode", json!({"id": m.id}), move |r| match r {
+        self.ctx.post(
+            "live/display/mode",
+            json!({"id": m.id, "width": m.width, "height": m.height}),
+            move |r| match r {
                 Err(e) => {
                     u.fail(&e);
                     u.load_modes();
                 }
                 Ok(v) => u.keep_question(set::revert_in(&v)),
-            });
+            },
+        );
     }
 
     fn keep_question(self: &Rc<Self>, secs: u64) {

@@ -248,6 +248,9 @@ fn refusal(stdout: &str, stderr: &str) -> Fail {
     Fail::new("install.refused", format!("{detail} ({code})"))
 }
 
+/// How long the installer may look at the disks.
+const LOOK_WITHIN: std::time::Duration = std::time::Duration::from_secs(180);
+
 fn run_json(args: &[String]) -> Result<Value, Fail> {
     if !available() {
         return Err(Fail::new(
@@ -255,19 +258,18 @@ fn run_json(args: &[String]) -> Result<Value, Fail> {
             "This system cannot install ALP-OS. Start from the ALP-OS stick.",
         ));
     }
-    let out = Command::new(BIN)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| {
-            Fail::new(
-                "install.refused",
-                format!("The installer did not start: {e}"),
-            )
-        })?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() {
-        return Err(refusal(&stdout, &String::from_utf8_lossy(&out.stderr)));
+    // Only looks at the disks; one that does not answer must not hold the
+    // page for ever (audit K007-04).
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (good, stdout, stderr) = alp_live::job::run_out(BIN, &words, LOOK_WITHIN).map_err(|e| {
+        eprintln!("alpd: install: {e:?}");
+        Fail::new(
+            "install.refused",
+            "The installer did not start: a disk does not answer",
+        )
+    })?;
+    if !good {
+        return Err(refusal(&stdout, &stderr));
     }
     serde_json::from_str(stdout.trim()).map_err(|_| {
         Fail::new(
@@ -388,7 +390,7 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
             "This system cannot install ALP-OS. Start from the ALP-OS stick.",
         ));
     }
-    {
+    let before = {
         let mut g = job();
         if g.as_ref().is_some_and(|j| j.running) {
             return Err(Fail::new(
@@ -399,7 +401,7 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
         // Setup v3: never while the archive on the last installed disk is
         // being prepared or waits for its words (review blocker 1).
         crate::live_target::claim_for_install()?;
-        *g = Some(Job {
+        g.replace(Job {
             running: true,
             key: "install.start".into(),
             message: "Starting…".into(),
@@ -408,8 +410,8 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
             .then(|| disk_name(&b["system"]).ok())
             .flatten(),
             ..Job::default()
-        });
-    }
+        })
+    };
     let mut child = match Command::new(BIN)
         .args(&args)
         .stdin(Stdio::null())
@@ -419,7 +421,8 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
     {
         Ok(c) => c,
         Err(e) => {
-            *job() = None;
+            // What an earlier install left stays known.
+            *job() = before;
             return Err(Fail::new(
                 "install.refused",
                 format!("The installer did not start: {e}"),
@@ -459,11 +462,22 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
         let system = job().as_ref().and_then(|j| j.system.clone());
         let target = match system {
             Some(name) if good => {
-                let _ = Command::new("udevadm")
-                    .args(["settle", "--timeout=30"])
-                    .status();
-                let report = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
-                let t = alp_live::target::state_partuuid(&report.disks, &name);
+                // The next step needs it: a slow disk is looked at again.
+                let mut t = None;
+                for _ in 0..3 {
+                    let s = Command::new("udevadm")
+                        .args(["settle", "--timeout=30"])
+                        .status();
+                    if !s.as_ref().is_ok_and(|s| s.success()) {
+                        eprintln!("alpd: install: udevadm settle: {s:?}");
+                    }
+                    let report = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+                    t = alp_live::target::state_partuuid(&report.disks, &name);
+                    if t.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
                 if t.is_none() {
                     eprintln!("alpd: install: the installed disk's alp-state was not found");
                 }

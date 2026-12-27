@@ -311,11 +311,11 @@ impl Server {
 
     fn connection(&self, mut s: impl Read + Write, surface: Surface) {
         let asked = read_request(&mut Until(&mut s, Instant::now() + ASKED_WITHIN));
-        let resp = match asked {
-            Ok(req) => self.handle_on(&req, surface),
-            Err(r) => r,
+        let (resp, head) = match asked {
+            Ok(req) => (self.handle_on(&req, surface), req.method == "HEAD"),
+            Err(r) => (r, false),
         };
-        let _ = write_response(&mut s, &resp);
+        let _ = write_answer(&mut s, &resp, head);
     }
 
     /// A request on the console surface.
@@ -554,6 +554,11 @@ fn reason(status: u16) -> &'static str {
 }
 
 fn write_response(s: &mut impl Write, r: &Response) -> std::io::Result<()> {
+    write_answer(s, r, false)
+}
+
+/// `head`: the question was HEAD, whose answer has no body.
+fn write_answer(s: &mut impl Write, r: &Response, head_only: bool) -> std::io::Result<()> {
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n",
         r.status,
@@ -566,7 +571,9 @@ fn write_response(s: &mut impl Write, r: &Response) -> std::io::Result<()> {
     }
     head.push_str("\r\n");
     s.write_all(head.as_bytes())?;
-    s.write_all(&r.body)?;
+    if !head_only {
+        s.write_all(&r.body)?;
+    }
     s.flush()
 }
 

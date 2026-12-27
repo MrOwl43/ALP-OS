@@ -28,7 +28,7 @@ use alp_live::fail::Fail;
 use alp_live::userhome;
 use serde_json::{Value, json};
 
-use crate::live_api::{bounded, unit_ended};
+use crate::live_api::{bounded, journal, unit_ended};
 
 const UNIT_FILE: &str = "/usr/lib/systemd/system/alp-user-shell@.service";
 /// The one-time start ticket (root, 0600).
@@ -111,6 +111,8 @@ pub fn start(pts: u32, signed_in: impl Fn() -> bool + Send + 'static) -> Result<
     };
     if let Err(e) = write_ticket() {
         eprintln!("alpd: terminal: start ticket: {}", e.kind());
+        // One that was half written does not stay (audit K009-08).
+        let _ = fs::remove_file(TICKET);
         return Err(failed());
     }
     let started = bounded("systemctl", &["start", &unit], START_SECS);
@@ -192,7 +194,7 @@ fn any_active() -> bool {
 }
 
 fn note(msg: &str) {
-    let _ = bounded("logger", &["-t", TAG, "--", msg], 5);
+    journal(TAG, msg.into());
 }
 
 #[cfg(test)]

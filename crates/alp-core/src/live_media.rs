@@ -20,7 +20,7 @@
 //!   failure.
 
 use std::io::{Read, Seek, SeekFrom};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use alp_live::fail::Fail;
@@ -109,18 +109,29 @@ pub fn state() -> Value {
 }
 
 fn look() -> Value {
+    // What a look that failed shows once more (audit K008-11): the disks did
+    // not all go because one of them was slow.
+    static KEPT: Mutex<Option<Value>> = Mutex::new(None);
+    let kept = || {
+        KEPT.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
     match media::list() {
-        Ok(list) => list
-            .iter()
-            .map(|m| {
-                json!({"id": m.id, "label": m.label, "fs_type": m.fs_type,
+        Ok(list) => {
+            let v: Value = list
+                .iter()
+                .map(|m| {
+                    json!({"id": m.id, "label": m.label, "fs_type": m.fs_type,
                        "size_bytes": m.size_bytes, "mounted": m.mounted, "refused": m.refused})
-            })
-            .collect::<Vec<_>>()
-            .into(),
+                })
+                .collect::<Vec<_>>()
+                .into();
+            *kept() = Some(v.clone());
+            v
+        }
         Err(f) => {
             eprintln!("alpd: media list: {}", f.key);
-            json!([])
+            kept().take().unwrap_or_else(|| json!([]))
         }
     }
 }
@@ -358,9 +369,47 @@ fn exif(b: &[u8]) -> Option<&[u8]> {
 /// is in it is read by the screen.
 fn camera_small(b: &[u8]) -> Option<&[u8]> {
     let part = exif(b)?;
+    // Where the notes say it is; the first and last mark in them can belong
+    // to two pictures (audit K008-13).
+    if let Some(p) = camera_small_at(part) {
+        return Some(p);
+    }
     let start = part.windows(3).position(|w| w == [0xff, 0xd8, 0xff])?;
     let end = part.windows(2).rposition(|w| w == [0xff, 0xd9])? + 2;
     part.get(start..end).filter(|p| p.len() > 100)
+}
+
+/// The small picture's place and length, from the second list of the notes.
+fn camera_small_at(e: &[u8]) -> Option<&[u8]> {
+    let little = e.starts_with(b"II");
+    let two = |at: usize| {
+        let b = <[u8; 2]>::try_from(e.get(at..at.checked_add(2)?)?).ok()?;
+        Some(if little {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
+    };
+    let four = |at: usize| {
+        let b = <[u8; 4]>::try_from(e.get(at..at.checked_add(4)?)?).ok()?;
+        usize::try_from(if little {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
+        .ok()
+    };
+    let first = four(4)?;
+    let second = four(first.checked_add(2 + usize::from(two(first)?) * 12)?)?;
+    let entry = |tag: u16| {
+        (0..usize::from(two(second)?).min(200))
+            .filter_map(|n| second.checked_add(2 + n * 12))
+            .find(|at| two(*at) == Some(tag))
+            .and_then(|at| four(at + 8))
+    };
+    let (at, len) = (entry(0x0201)?, entry(0x0202)?);
+    e.get(at..at.checked_add(len)?)
+        .filter(|p| p.len() > 100 && p.starts_with(&[0xff, 0xd8, 0xff]))
 }
 
 /// How far the photo has to be turned to the right (0, 90, 180, 270).

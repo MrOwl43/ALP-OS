@@ -34,7 +34,7 @@ use alp_ml::models::Spec;
 use alp_ml::switch;
 use serde_json::{Value, json};
 
-use super::{Live, body, lock, password_field, systemctl, systemctl_ok};
+use super::{Live, body, lock, password_field, systemctl_ok};
 use crate::console::{Request, Response};
 use crate::live_ml;
 
@@ -63,6 +63,8 @@ type Installer = fn(
     &mut dyn FnMut(Step),
 ) -> Result<(), Fail>;
 
+type Told = (Option<&'static str>, Option<(String, u8)>);
+
 /// The card part of [`Live`].
 pub(super) struct Cards {
     sys: PathBuf,
@@ -76,7 +78,7 @@ pub(super) struct Cards {
     /// Installs (replaced in unit tests).
     install: Installer,
     /// Writes the units' parts (replaced in unit tests).
-    parts: fn(Option<&Card>, u8),
+    parts: fn(Option<&Card>, u8) -> Result<(), String>,
     /// Tells smart search why it waits (replaced in unit tests).
     tell: fn(Option<&'static str>),
     /// Tries the card (replaced in unit tests).
@@ -97,8 +99,8 @@ pub(super) struct Cards {
     /// The line "waits for the graphics card" on the live panel.
     waiting: Mutex<Option<Work>>,
     /// What smart search was told: why it waits, and whether the card is
-    /// used.
-    told: Mutex<Option<(Option<&'static str>, bool)>>,
+    /// used, with which card and rating the units' parts were written.
+    told: Mutex<Option<Told>>,
 }
 
 /// The rating's search model as `alp_live` installs it.
@@ -120,32 +122,52 @@ fn this_computers_model(rating: Option<u8>) -> Option<Model> {
 }
 
 /// The lines the units need for this card, from the image to `/run`.
-fn unit_parts(card: Option<&Card>, rating: u8) {
+fn unit_parts(card: Option<&Card>, rating: u8) -> Result<(), String> {
     let part = card.map(|c| match c.needs {
         Needs::NvidiaDriver => "nvidia.conf",
         _ => "amd.conf",
     });
     for d in UNIT_DIRS {
         let to = Path::new(d).join("50-card.conf");
-        let _ = std::fs::remove_file(&to);
-        if let Some(p) = part {
+        let r = if let Some(p) = part {
             // The check needs the rating also while smart search is off.
-            let r = std::fs::create_dir_all(d)
+            // Whole or not at all (audit K003-06).
+            let new = to.with_extension("new");
+            std::fs::create_dir_all(d)
                 .and_then(|()| std::fs::read_to_string(Path::new(UNIT_PARTS).join(p)))
                 .and_then(|t| {
-                    std::fs::write(&to, format!("{t}Environment=ALP_ML_RATING={rating}\n"))
-                });
-            if let Err(e) = r {
-                eprintln!("alpd: graphics card: {}: {e}", to.display());
-            }
-        }
+                    std::fs::write(&new, format!("{t}Environment=ALP_ML_RATING={rating}\n"))
+                })
+                .and_then(|()| std::fs::rename(&new, &to))
+        } else {
+            gone(&to)
+        };
+        r.map_err(|e| format!("{}: {e}", to.display()))?;
     }
-    systemctl(&["daemon-reload"]);
+    if systemctl_ok(&["daemon-reload"]) {
+        Ok(())
+    } else {
+        Err("systemd did not read the units again".into())
+    }
+}
+
+/// Removes a file; one that is not there is fine.
+fn gone(p: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn run_check(card: &Card, rating: u8) -> Check {
-    unit_parts(Some(card), rating);
-    let _ = std::fs::remove_file(CHECK_PATH);
+    // An answer of an earlier check is never taken for this one's
+    // (audit K003-07).
+    if let Err(e) = unit_parts(Some(card), rating)
+        .and_then(|()| gone(Path::new(CHECK_PATH)).map_err(|e| e.to_string()))
+    {
+        eprintln!("alpd: graphics card: {e}");
+        return Check::failed("failed", "the check could not be prepared");
+    }
     // Oneshot: this returns when the check is over (its own time limit).
     let ran = systemctl_ok(&["start", CHECK_UNIT]);
     std::fs::read_to_string(CHECK_PATH)
@@ -247,8 +269,7 @@ impl Cards {
         if k == before {
             return Ok(());
         }
-        k.save(&self.places.dir)
-            .map_err(|e| Fail::new("card.failed", format!("This could not be saved: {e}.")))
+        k.save(&self.places.dir).map_err(not_saved)
     }
 
     /// What an install downloads, for the page that asks.
@@ -307,11 +328,20 @@ impl Live {
         *lock(&c.rating) = self.rating();
         let mut told = lock(&c.told);
         let (card, _, phase) = c.look();
-        let now = (phase.wait_key(), phase == Phase::Ready);
-        if *told != Some(now) {
+        let used = card.as_ref().filter(|_| phase == Phase::Ready);
+        let now = (
+            phase.wait_key(),
+            used.map(|c| (format!("{} {}", c.slot, c.pci_id), self.cards.rating())),
+        );
+        if told.as_ref() != Some(&now) {
             // The check writes the unit's parts for itself.
-            if !c.checking.load(Ordering::SeqCst) {
-                (c.parts)(card.as_ref().filter(|_| now.1), c.rating());
+            if !c.checking.load(Ordering::SeqCst)
+                && let Err(e) = (c.parts)(used, c.rating())
+            {
+                // Again at the next look; until then search goes on as it
+                // was told before.
+                eprintln!("alpd: graphics card: {e}");
+                return phase;
             }
             (c.tell)(now.0);
             *told = Some(now);
@@ -321,13 +351,17 @@ impl Live {
 
     /// Somebody signed in at this computer's screen: they see its picture.
     pub(super) fn card_seen(&self) {
-        let loaded = boot::loaded();
-        if let Err(e) = self.cards.keep(|k| {
-            gpu::went_well(k, loaded, true);
-        }) {
+        if let Err(e) = self.picture_right() {
             // An install that runs clears the count itself.
             eprintln!("alpd: graphics card: sign-in not noted: {}", e.message);
         }
+    }
+
+    fn picture_right(&self) -> Result<(), Fail> {
+        let loaded = boot::loaded();
+        self.cards.keep(|k| {
+            gpu::went_well(k, loaded, true);
+        })
     }
 
     /// Follows the card in the background: the start went well, a driver
@@ -506,34 +540,40 @@ impl Live {
             // after it must know that this card shows the picture.
             let screen = hung_screen(&c.sys, &card.slot);
             let mut k = Kept::load(&c.places.dir);
-            if screen && !k.screen {
+            let noted = if screen && !k.screen {
                 k.screen = true;
-                if let Err(e) = k.save(&c.places.dir) {
-                    eprintln!("alpd: graphics card: {e}");
-                }
-            }
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (c.install)(
-                    &card,
-                    &model,
-                    &c.places,
-                    &|l| write_list(&c.list, l),
-                    &mut say,
-                )
-            }))
-            .unwrap_or_else(|_| {
-                Err(Fail::new(
-                    "card.failed",
-                    "The driver could not be installed.",
-                ))
-            });
+                k.save(&c.places.dir).map_err(not_saved)
+            } else {
+                Ok(())
+            };
+            let r = noted
+                .and_then(|()| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (c.install)(
+                            &card,
+                            &model,
+                            &c.places,
+                            &|l| write_list(&c.list, l),
+                            &mut say,
+                        )
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err(Fail::new(
+                            "card.failed",
+                            "The driver could not be installed.",
+                        ))
+                    })
+                })
+                // Still under the same lock: installed, and the card is used.
+                .and_then(|()| {
+                    let mut k = Kept::load(&c.places.dir);
+                    k.processor = false;
+                    k.not_now = None;
+                    k.save(&c.places.dir).map_err(not_saved)
+                });
             drop(one);
             match r {
                 Ok(()) => {
-                    let _ = c.keep(|k| {
-                        k.processor = false;
-                        k.not_now = None;
-                    });
                     let _ = std::fs::remove_file(&c.status);
                     eprintln!(
                         "alpd: graphics card: ready for {} ({})",
@@ -579,7 +619,14 @@ impl Live {
             "gpu/remove" => {
                 self.check_password(&password_field(req)?)?;
                 quiet(c)?;
-                let _one = lock(&c.change);
+                // Never waits for an install that started just now, only to
+                // delete what it brought (audit K003-05).
+                let _one = match c.change.try_lock() {
+                    Ok(g) => g,
+                    Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => return Err(busy()),
+                };
+                quiet(c)?;
                 install::remove(&c.places)?;
                 // Who removed it is not asked again right away.
                 let mut k = Kept::load(&c.places.dir);
@@ -618,7 +665,7 @@ impl Live {
             }
             "gpu/picture-ok" => {
                 body(req)?;
-                self.card_seen();
+                self.picture_right()?;
             }
             _ => return Err(Fail::new("request.path", "No such call.")),
         }
@@ -630,6 +677,10 @@ impl Live {
 /// stays under 100 percent until it is really there.
 fn about(done: u64) -> Option<u64> {
     Some(install::DRIVER_ABOUT.max(done + done / 100 + 1))
+}
+
+fn not_saved(e: impl std::fmt::Display) -> Fail {
+    Fail::new("card.failed", format!("This could not be saved: {e}."))
 }
 
 fn busy() -> Fail {
@@ -667,7 +718,14 @@ fn write_list(to: &Path, list: &str) -> Result<(), Fail> {
     std::fs::File::open(&part)
         .and_then(|f| f.sync_all())
         .map_err(bad)?;
-    std::fs::rename(&part, to).map_err(bad)
+    std::fs::rename(&part, to).map_err(bad)?;
+    // The new name too must outlive a power cut (audit K003-11).
+    match to.parent() {
+        Some(d) => std::fs::File::open(d)
+            .and_then(|f| f.sync_all())
+            .map_err(bad),
+        None => Ok(()),
+    }
 }
 
 /// A screen hangs on this card now (`/sys/.../drm/card0/card0-HDMI-A-1/
@@ -775,7 +833,7 @@ mod tests {
                 model: a_model,
                 install: fake_install,
                 check,
-                parts: |_, _| {},
+                parts: |_, _| Ok(()),
                 tell: |_| {},
                 status: dir.join("status"),
                 ..Cards::new()
@@ -881,7 +939,10 @@ mod tests {
         static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let mut b = a_box("told", "0x2507", works);
         let c = &mut Arc::get_mut(&mut b.l).unwrap().cards;
-        c.parts = |card, _| lock(&HEARD).push(format!("card {}", card.is_some()));
+        c.parts = |card, _| {
+            lock(&HEARD).push(format!("card {}", card.is_some()));
+            Ok(())
+        };
         c.tell = |w| lock(&HEARD).push(w.unwrap_or("go").into());
         let heard = || std::mem::take(&mut *lock(&HEARD));
         b.l.card_sync();

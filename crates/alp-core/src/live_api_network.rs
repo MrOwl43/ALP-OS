@@ -260,20 +260,45 @@ impl Live {
     /// At start: networkd's files from the kept settings. This also takes
     /// back a change that was not kept before alpd or the computer
     /// restarted.
-    pub fn restore_network(&self) {
+    pub fn restore_network(self: &Arc<Self>) {
         let _change = lock(&self.net.change);
         let kept = lock(&self.net.confirmed).clone();
         if let Err(e) = self.net.set(&kept) {
             eprintln!("alpd: network settings not restored: {}", e.message);
+            let me = Arc::clone(self);
+            std::thread::spawn(move || me.net_restore_again());
+        }
+    }
+
+    /// The way back at start failed: again, further apart each time, until
+    /// it worked or somebody made another change (audit K004-08).
+    fn net_restore_again(&self) {
+        let mut wait = Duration::from_secs(5);
+        while wait < Duration::from_secs(600) {
+            std::thread::sleep(wait);
+            wait *= 2;
+            let _change = lock(&self.net.change);
+            if lock(&self.net.pending).is_some() {
+                return;
+            }
+            let kept = lock(&self.net.confirmed).clone();
+            if self.net.set(&kept).is_ok() {
+                eprintln!("alpd: network settings restored after all");
+                return;
+            }
         }
     }
 
     /// `GET network/settings`.
     pub(super) fn net_settings(&self) -> Result<Response, Fail> {
-        let kept = lock(&self.net.confirmed).clone();
+        // Both at one moment, as Keep changes them (audit K004-11).
+        let (waiting, kept) = {
+            let p = lock(&self.net.pending);
+            (p.clone(), lock(&self.net.confirmed).clone())
+        };
         let ports = (self.net.ports)();
         let port = pick_port(&kept, &ports);
-        let pending = lock(&self.net.pending).as_ref().map(|p| {
+        let pending = waiting.as_ref().map(|p| {
             json!({
                 "change": p.serial,
                 "settings": alp_network::to_json(&p.new),
@@ -373,7 +398,12 @@ impl Live {
     /// stays waiting (Undo and Keep stay offered, review should-fix 2) and
     /// the next start writes the kept settings anyway.
     fn net_timer(&self, serial: u64) {
-        std::thread::sleep(self.net.revert_after);
+        // Ends with the answer: no thread stays behind for each try.
+        super::sleep_while(self.net.revert_after, || {
+            lock(&self.net.pending)
+                .as_ref()
+                .is_some_and(|p| p.serial == serial)
+        });
         for attempt in 0..12 {
             if attempt > 0 {
                 std::thread::sleep(Duration::from_secs(5));
@@ -435,8 +465,11 @@ impl Live {
         // or reload failed on the way).
         self.net.set(&new)?;
         alp_network::save(&self.net.stored, &new).map_err(|e| not_saved(e.to_string()))?;
-        *lock(&self.net.confirmed) = new;
-        *lock(&self.net.pending) = None;
+        {
+            let mut pending = lock(&self.net.pending);
+            *lock(&self.net.confirmed) = new;
+            *pending = None;
+        }
         eprintln!("alpd: network setting kept");
         Ok(Response::json(200, &json!({})))
     }

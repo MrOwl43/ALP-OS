@@ -205,7 +205,12 @@ impl Live {
         eprintln!("alpd: keyboard layouts tried; waiting for the password");
         let me = Arc::clone(self);
         std::thread::spawn(move || {
-            std::thread::sleep(me.keyboard.wait);
+            // Ends with the answer: no thread stays behind for each try.
+            super::sleep_while(me.keyboard.wait, || {
+                lock(&me.keyboard.pending)
+                    .as_ref()
+                    .is_some_and(|p| p.serial == serial)
+            });
             // A failed way back is tried again for a minute; after that the
             // change stays waiting (Undo stays offered), as for the network.
             for attempt in 0..12 {

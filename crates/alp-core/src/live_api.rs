@@ -141,6 +141,8 @@ impl Job {
         let message = if self.state == "running"
             && quiet >= STILL_WORKING
             && !self.id.starts_with("power.")
+            // Waits for the router, not for a disk (audit K002-08).
+            && !self.id.starts_with("wifi.")
         {
             format!(
                 "Still working: the disk has not answered for {}. Keep it plugged in, or press Cancel.",
@@ -1232,6 +1234,34 @@ const IMMICH_STOP_SECS: u64 = 35;
 /// (a late one is killed; a `systemctl` job it started goes on).
 pub(crate) fn bounded(cmd: &str, args: &[&str], secs: u64) -> bool {
     bounded_code(cmd, args, secs) == Some(0)
+}
+
+/// One line for the system's log, in the order they come. `logger` can take
+/// seconds, and whoever holds a lock must not wait for it (audit K001-09).
+pub(crate) fn journal(tag: &'static str, msg: String) {
+    use std::sync::{LazyLock, mpsc};
+    static LINES: LazyLock<Mutex<mpsc::Sender<(&'static str, String)>>> = LazyLock::new(|| {
+        let (line, lines) = mpsc::channel::<(&'static str, String)>();
+        std::thread::spawn(move || {
+            for (tag, msg) in lines {
+                let _ = bounded("logger", &["-t", tag, "--", &msg], 5);
+            }
+        });
+        Mutex::new(line)
+    });
+    let _ = lock(&LINES).send((tag, msg));
+}
+
+/// Sleeps for `all`, but not longer than `still` says yes.
+fn sleep_while(all: Duration, still: impl Fn() -> bool) {
+    let end = Instant::now() + all;
+    while still() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep(left.min(Duration::from_secs(1)));
+    }
 }
 
 /// [`bounded`], with the exit code; `None`: not started, late or killed.
@@ -5138,7 +5168,13 @@ impl Live {
             // The clock is right for now; only the answer is not kept.
             eprintln!("alpd: clock: answer not kept (the stick's storage is not ready)");
         } else if let Err(e) = next.save_to(&self.prefs_file) {
+            // The clock is right for now, but the next start would not know
+            // the answer (audit K002-07).
             eprintln!("alpd: prefs not saved: {e}");
+            return Err(Fail::new(
+                "internal",
+                "The setting was not saved. Please try again.",
+            ));
         }
         let prefs = next.json();
         *lock(&self.prefs) = next;
@@ -5227,7 +5263,13 @@ impl Live {
             ));
         }
         let o = self.display_output()?;
-        let new = o.modes.get(id).ok_or_else(|| {
+        // The number is a place in the list: with another screen plugged in
+        // meanwhile it may stand for another size (audit K002-06).
+        let meant = |m: &display::Listed| {
+            let same = |k: &str, v: u32| b.get(k).is_none_or(|w| w.as_u64() == Some(v.into()));
+            same("width", m.mode.width) && same("height", m.mode.height)
+        };
+        let new = o.modes.get(id).filter(|m| meant(m)).ok_or_else(|| {
             Fail::new(
                 "display.not_found",
                 "This screen setting is no longer offered.",
@@ -5295,25 +5337,33 @@ impl Live {
     /// on this same screen only (review N-T56-2).
     fn display_keep(&self, req: &Request) -> Result<Response, Fail> {
         body(req)?;
+        // The change stays waiting, and goes back in time, until all of it is
+        // kept (audit K002-04).
+        let not_kept = |e: String| {
+            eprintln!("alpd: screen mode not kept: {e}");
+            Fail::new("internal", "The setting was not saved. Please try again.")
+        };
         let mut pending = lock(&self.display_pending);
-        let d = pending.take().ok_or_else(|| {
+        let d = pending.clone().ok_or_else(|| {
             Fail::new("display.no_pending", "There is no screen setting waiting.")
         })?;
-        if self.require_index {
-            let _ = std::fs::remove_file(display::PENDING);
-        }
         let screen = display::screen().and_then(|s| s.edid).map(|e| e.identity);
         let _write = lock(&PREFS_WRITE);
         let now = lock(&self.prefs).clone();
         let mut next = now.clone();
         next.mode = screen.map(|s| (d.new, s));
+        if self.require_index
+            && let Err(e) = std::fs::remove_file(display::PENDING)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(not_kept(e.to_string()));
+        }
         if next != now {
-            if let Err(e) = next.save_to(&self.prefs_file) {
-                // The mode stays for now; it is only not kept for next time.
-                eprintln!("alpd: kept screen mode not saved: {e}");
-            }
+            next.save_to(&self.prefs_file)
+                .map_err(|e| not_kept(e.to_string()))?;
             *lock(&self.prefs) = next;
         }
+        *pending = None;
         Ok(Response::json(200, &json!({})))
     }
 
@@ -5349,12 +5399,17 @@ impl Live {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let mut seen: Option<(u64, i64)> = None;
+            let mut tried = None;
+            let mut tries = 0;
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 let Some((_, _, stamp)) = display::socket() else {
                     continue;
                 };
-                if lock(&me.display_pending).is_some() {
+                // Held for the whole look: a change made meanwhile would be
+                // taken for one that was left behind (audit K002-03).
+                let pending = lock(&me.display_pending);
+                if pending.is_some() {
                     continue;
                 }
                 if let Some((output, back)) = std::fs::read_to_string(display::PENDING)
@@ -5366,22 +5421,32 @@ impl Live {
                         let _ = std::fs::remove_file(display::PENDING);
                     }
                 }
-                if seen == Some(stamp) {
+                if tried != Some(stamp) {
+                    (tried, tries) = (Some(stamp), 0);
+                }
+                if seen == Some(stamp) || tries >= 12 {
                     continue;
                 }
-                seen = Some(stamp);
+                tries += 1;
                 let kept = lock(&me.prefs).mode.clone();
-                let Some((mode, screen)) = kept else { continue };
-                let same = display::screen()
-                    .and_then(|s| s.edid)
-                    .is_some_and(|e| e.identity == screen);
-                if !same {
+                let Some((mode, screen)) = kept else {
+                    seen = Some(stamp);
+                    continue;
+                };
+                // Not there yet, or it did not take it: again at the next
+                // look, for a minute (audit K002-05).
+                let Some(now) = display::screen().and_then(|s| s.edid) else {
+                    continue;
+                };
+                if now.identity != screen {
+                    seen = Some(stamp);
                     continue;
                 }
-                if let Ok(o) = me.display_output()
-                    && o.modes.iter().any(|m| m.mode == mode && !m.current)
+                let Ok(o) = me.display_output() else { continue };
+                if !o.modes.iter().any(|m| m.mode == mode && !m.current)
+                    || me.display_set(&o.name, mode).is_ok()
                 {
-                    let _ = me.display_set(&o.name, mode);
+                    seen = Some(stamp);
                 }
             }
         });
