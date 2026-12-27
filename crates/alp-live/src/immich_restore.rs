@@ -500,8 +500,10 @@ fn give_up() {
             }
         }
     }
-    if let Err(e) = unmark() {
-        eprintln!("alpd: gallery: the end of the restore was not noted: {e}");
+    match unmark() {
+        // Noted again by a new start of the database, it gets its own tries.
+        Ok(()) => tries().failed = 0,
+        Err(e) => eprintln!("alpd: gallery: the end of the restore was not noted: {e}"),
     }
 }
 

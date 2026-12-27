@@ -77,12 +77,77 @@ fn some_of(folder: &[String], most: usize, each: filelist::Each) -> Vec<Key> {
     best.into_sorted_vec().into_iter().map(|(_, k)| k).collect()
 }
 
-type Seen = Option<(u64, Instant, Vec<Key>)>;
+/// The photos of the folder shown now, as they were looked up.
+struct Listed {
+    folder: Vec<String>,
+    /// [`Kept::change`]: it starts again at 1 after a colour, so the folder
+    /// is compared too.
+    change: u64,
+    at: Instant,
+    keys: Vec<Key>,
+}
+
+type Seen = Option<Listed>;
 static SEEN: Mutex<Seen> = Mutex::new(None);
 
 fn seen() -> std::sync::MutexGuard<'static, Seen> {
     SEEN.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One look through a folder at a time.
+static LOOKING: Mutex<()> = Mutex::new(());
+
+/// Looks the folder up; kept only when it is still the one chosen.
+fn look(folder: &[String], change: u64) -> Vec<Key> {
+    let keys = some_of(folder, MOST, &mut |say| live_files::each(say));
+    let still = homephotos::here().kept().is_some_and(|k| {
+        k.change == change && matches!(&k.choice, Choice::Folder(f) if f == folder)
+    });
+    if still {
+        *seen() = Some(Listed {
+            folder: folder.to_vec(),
+            change,
+            at: Instant::now(),
+            keys: keys.clone(),
+        });
+    }
+    keys
+}
+
+/// The `n`th photo of what is known of the folder, and is that old?
+fn known(folder: &[String], change: u64, n: usize) -> Option<(Option<Key>, bool)> {
+    seen()
+        .as_ref()
+        .filter(|s| s.change == change && s.folder == folder)
+        .map(|s| (nth(&s.keys, n), s.at.elapsed() >= AGAIN))
+}
+
+fn nth(keys: &[Key], n: usize) -> Option<Key> {
+    keys.get(n % keys.len().max(1)).cloned()
+}
+
+fn of_folder(folder: Vec<String>, change: u64, n: usize) -> Option<Key> {
+    let known_now = |folder: &[String]| known(folder, change, n);
+    if let Some((key, old)) = known_now(&folder) {
+        if old {
+            // The next photo does not wait for a long look.
+            std::thread::spawn(move || {
+                if let Ok(_one) = LOOKING.try_lock() {
+                    look(&folder, change);
+                }
+            });
+        }
+        return key;
+    }
+    let _one = LOOKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Somebody else may have looked while this waited.
+    match known_now(&folder) {
+        Some((key, _)) => key,
+        None => nth(&look(&folder, change), n),
+    }
 }
 
 fn none_there() -> Fail {
@@ -121,6 +186,10 @@ pub fn set(b: &Value) -> Result<Response, Fail> {
             "Files are being moved now. Try again when that is done.",
         ));
     }
+    let folder = match &c {
+        Choice::Folder(f) => f.clone(),
+        _ => Vec::new(),
+    };
     let photos = match photo {
         Some(k) => {
             // One that cannot be shown is told now, not as an empty Home.
@@ -135,7 +204,12 @@ pub fn set(b: &Value) -> Result<Response, Fail> {
     };
     let k = here.set(c, photos).map_err(failed)?;
     drop(here);
-    *seen() = Some((k.change, Instant::now(), keys));
+    *seen() = Some(Listed {
+        folder,
+        change: k.change,
+        at: Instant::now(),
+        keys,
+    });
     Ok(Response::json(
         200,
         &json!({"home_photos": shown(Some(k), false)}),
@@ -159,22 +233,7 @@ pub fn photo(req: &Request) -> Result<Response, Fail> {
         Choice::At(at) => Key::Archive(at),
         Choice::Gallery(id) => Key::Gallery(id),
         Choice::Folder(_) if secret_move::working() => return Err(none_there()),
-        Choice::Folder(f) => {
-            let there = seen()
-                .as_ref()
-                .filter(|s| s.0 == k.change && s.1.elapsed() < AGAIN)
-                .map(|s| s.2.get(n % s.2.len().max(1)).cloned());
-            match there {
-                Some(k) => k,
-                None => {
-                    let keys = some_of(&f, MOST, &mut |say| live_files::each(say));
-                    let one = keys.get(n % keys.len().max(1)).cloned();
-                    *seen() = Some((k.change, Instant::now(), keys));
-                    one
-                }
-            }
-            .ok_or_else(none_there)?
-        }
+        Choice::Folder(f) => of_folder(f, k.change, n).ok_or_else(none_there)?,
     };
     live_files::picture(&key)
 }

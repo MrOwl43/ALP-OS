@@ -65,6 +65,9 @@ fn write_error(detail: String) -> CryptoError {
     }
 }
 
+/// A sealed key is some hundred bytes.
+const MOST_BYTES: u64 = 1 << 20;
+
 impl SealedBlob {
     #[allow(dead_code)] // used by the block 5 backends
     pub(crate) fn new(kind: SealBackendKind, bytes: Vec<u8>) -> Self {
@@ -85,6 +88,12 @@ impl SealedBlob {
         let dir = path
             .parent()
             .ok_or_else(|| write_error(format!("{} has no parent directory", path.display())))?;
+        // A bare name is in the current folder.
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
         let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
         tmp_name.push(".tmp");
         let tmp = path.with_file_name(tmp_name);
@@ -111,12 +120,15 @@ impl SealedBlob {
     /// Read a blob written by [`SealedBlob::store`].
     pub fn load(path: &Path) -> Result<Self> {
         let read = || -> std::io::Result<Zeroizing<Vec<u8>>> {
-            let mut f = File::open(path)?;
-            let len = usize::try_from(f.metadata()?.len()).unwrap_or(usize::MAX);
+            let f = File::open(path)?;
+            let len = f.metadata()?.len();
+            if len > MOST_BYTES {
+                return Err(std::io::Error::other("too long for a sealed blob"));
+            }
             // Sized up front so reading never reallocates and leaves
             // unwiped copies of the key bytes behind.
-            let mut raw = Zeroizing::new(Vec::with_capacity(len.saturating_add(1)));
-            f.read_to_end(&mut raw)?;
+            let mut raw = Zeroizing::new(Vec::with_capacity(len as usize + 1));
+            f.take(len).read_to_end(&mut raw)?;
             Ok(raw)
         };
         let raw = read()

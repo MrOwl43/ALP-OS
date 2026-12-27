@@ -3,6 +3,7 @@
 //! feature, decoding the JPEG previews Immich makes.
 
 use crate::model::RgbImage;
+use std::borrow::Cow;
 
 /// Bilinear resize to exactly `width` x `height`.
 #[must_use]
@@ -37,19 +38,32 @@ pub fn resize(img: &RgbImage, width: usize, height: usize) -> RgbImage {
     out
 }
 
-/// Shrinks so the longer side is at most `max_side`; returns the picture
-/// and the factor to multiply detector coordinates by to get back to the
-/// original (1 when nothing was shrunk).
+/// Shrinks so the longer side is at most `max_side` (at least 1); returns
+/// the picture and the factors (across, down) to multiply detector
+/// coordinates by to get back to the original (1 when nothing was shrunk).
 #[must_use]
-pub fn fit(img: &RgbImage, max_side: usize) -> (RgbImage, f32) {
+pub fn fit(img: &RgbImage, max_side: usize) -> (Cow<'_, RgbImage>, (f32, f32)) {
+    let max_side = max_side.max(1);
     let long = img.width.max(img.height);
-    if long <= max_side || long == 0 {
-        return (img.clone(), 1.0);
+    if long <= max_side {
+        return (Cow::Borrowed(img), (1.0, 1.0));
     }
     let f = max_side as f32 / long as f32;
     let w = ((img.width as f32 * f).round() as usize).max(1);
     let h = ((img.height as f32 * f).round() as usize).max(1);
-    (resize(img, w, h), long as f32 / max_side as f32)
+    let back = (img.width as f32 / w as f32, img.height as f32 / h as f32);
+    (Cow::Owned(resize(img, w, h)), back)
+}
+
+/// Reads a file, but not more than `most` bytes of it.
+#[cfg(feature = "onnx")]
+pub fn read_up_to(path: &std::path::Path, most: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(most).read_to_end(&mut bytes))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(bytes)
 }
 
 /// Decodes a JPEG to RGB. Immich's previews are already turned upright, so
@@ -88,11 +102,18 @@ mod tests {
     fn fit_shrinks_only_big_pictures() {
         let small = RgbImage::filled(100, 50, [9, 9, 9]);
         let (same, f) = fit(&small, 640);
-        assert_eq!((same.width, same.height, f), (100, 50, 1.0));
+        assert_eq!((same.width, same.height, f), (100, 50, (1.0, 1.0)));
         let big = RgbImage::filled(1280, 960, [9, 9, 9]);
         let (s, f) = fit(&big, 640);
         assert_eq!((s.width, s.height), (640, 480));
-        assert_eq!(f, 2.0);
+        assert_eq!(f, (2.0, 2.0));
+        // Each side is rounded for itself.
+        let thin = RgbImage::filled(1000, 3, [9, 9, 9]);
+        let (s, f) = fit(&thin, 640);
+        assert_eq!((s.width, s.height, f), (640, 2, (1.5625, 1.5)));
+        let (s, f) = fit(&small, 0);
+        assert_eq!((s.width, s.height, f), (1, 1, (100.0, 50.0)));
+        let (s, _) = fit(&big, 640);
         assert_eq!(s.pixel(10.0, 10.0), Some([9, 9, 9]));
     }
 

@@ -268,6 +268,9 @@ pub struct Report {
     pub photos_waiting: usize,
     /// Whether this run decided who is who and wrote it to Immich.
     pub organised: bool,
+    /// Nothing is left to do until something changes: every photo is read,
+    /// and who is who is decided and written.
+    pub settled: bool,
     /// Photos analysed before this run and still unchanged.
     pub photos_done: usize,
     pub analysed: usize,
@@ -544,18 +547,27 @@ pub fn analyse_new(
                 (0, 0, Vec::new())
             }
         };
+        let mut old = before.map_or_else(Vec::new, |p| p.faces.clone());
         let faces = obs
             .into_iter()
-            .map(|o| StoredFace {
-                id: photos.new_face_id(),
-                x: o.detection.x,
-                y: o.detection.y,
-                w: o.detection.w,
-                h: o.detection.h,
-                score: o.detection.score,
-                turn: o.quality.turn,
-                good: o.good,
-                embedding: family::quantise(&o.embedding),
+            .map(|o| {
+                let mut f = StoredFace {
+                    id: 0,
+                    x: o.detection.x,
+                    y: o.detection.y,
+                    w: o.detection.w,
+                    h: o.detection.h,
+                    score: o.detection.score,
+                    turn: o.quality.turn,
+                    good: o.good,
+                    embedding: family::quantise(&o.embedding),
+                };
+                // Read again: what the family said of a face stays with it.
+                f.id = match old.iter().position(|x| same_face(x, &f)) {
+                    Some(n) => old.swap_remove(n).id,
+                    None => photos.new_face_id(),
+                };
+                f
             })
             .collect();
         photos.put(
@@ -574,6 +586,17 @@ pub fn analyse_new(
         }
     }
     Ok(())
+}
+
+/// The same face in the same place of a photo that was read again?
+fn same_face(a: &StoredFace, b: &StoredFace) -> bool {
+    let near = (a.w + a.h + b.w + b.h) / 20.0;
+    let close = |x: f32, y: f32| (x - y).abs() <= near;
+    close(a.x, b.x)
+        && close(a.y, b.y)
+        && close(a.x + a.w, b.x + b.w)
+        && close(a.y + a.h, b.y + b.h)
+        && family::dot(&a.embedding, &b.embedding) >= 0.7
 }
 
 fn locate<'a>(
@@ -636,7 +659,15 @@ pub fn push(
     // Suggested groups keep their Immich person while they overlap.
     let mut kept: BTreeSet<String> = BTreeSet::new();
     for g in &out.groups {
-        let faces: BTreeSet<FaceId> = g.iter().copied().collect();
+        // Those the family took are not ALP's to show or to name.
+        let faces: BTreeSet<FaceId> = g
+            .iter()
+            .copied()
+            .filter(|f| !map.released.contains(f))
+            .collect();
+        if faces.is_empty() {
+            continue;
+        }
         let reuse = map
             .groups
             .iter()
@@ -648,7 +679,7 @@ pub fn push(
             None => api.create_person("")?,
         };
         kept.insert(rid.clone());
-        for f in faces.iter().filter(|f| !map.released.contains(f)) {
+        for f in &faces {
             want.insert(*f, rid.clone());
         }
         map.groups.insert(rid, faces);
@@ -668,14 +699,6 @@ pub fn push(
             r.deleted_faces += 1;
         }
     }
-    // Groups that no longer form: their (now empty) Immich person goes.
-    for rid in map.groups.keys().cloned().collect::<Vec<_>>() {
-        if !kept.contains(&rid) {
-            if_there(api.delete_person(&rid))?;
-            map.groups.remove(&rid);
-        }
-    }
-
     // Move, and collect what is new by photo.
     let mut new_on: BTreeMap<String, Vec<FaceId>> = BTreeMap::new();
     for (f, rid) in &want {
@@ -698,6 +721,13 @@ pub fn push(
                     new_on.entry(asset.to_owned()).or_default().push(*f);
                 }
             }
+        }
+    }
+    // Groups that no longer form, once nothing is in them: their Immich person goes.
+    for rid in map.groups.keys().cloned().collect::<Vec<_>>() {
+        if !kept.contains(&rid) {
+            if_there(api.delete_person(&rid))?;
+            map.groups.remove(&rid);
         }
     }
     let mut known: BTreeSet<String> = map.faces.values().map(|(rf, _)| rf.clone()).collect();
@@ -781,6 +811,10 @@ pub fn push(
             map.counts.insert(rid, n);
         }
     }
+    // One that was not drawn, or not found again, is looked at once more.
+    r.settled &= want
+        .keys()
+        .all(|f| map.faces.contains_key(f) || map.released.contains(f));
     Ok(true)
 }
 
@@ -813,17 +847,22 @@ pub fn sync_once(
     let mut r = Report::default();
     pull(api, map, k, photos, full, &mut r)?;
     keep.all(k, photos, map);
+    let before = photos.len();
     analyse_new(api, analyse, photos, limits, full, keep, &mut r)?;
     if keep.stop() {
         return Ok(r);
     }
-    if r.photos_waiting == 0 || r.family_changes > 0 || full || organise_now {
+    // Photos that went take their faces with them.
+    let news = r.analysed > 0 || photos.len() != before;
+    r.settled = r.photos_waiting == 0;
+    if (r.photos_waiting == 0 && news) || r.family_changes > 0 || full || organise_now {
         let faces = photos.faces();
         let out = family::organise(&faces, k, settings);
         drop(faces);
         // Face numbers must be on the disk before anything points to them.
         keep.all(k, photos, map);
         r.organised = push(api, map, k, photos, &out, keep, &mut r)?;
+        r.settled &= r.organised;
         r.questions = out.questions;
     }
     Ok(r)
@@ -840,13 +879,16 @@ pub fn delete_person(
     person: PersonId,
     forget_faces: bool,
 ) -> Result<(), ApiError> {
-    let mine: Vec<FaceId> = k
+    let mut mine: Vec<FaceId> = k
         .confirmed
         .iter()
         .filter(|(_, p)| **p == person)
         .map(|(f, _)| *f)
         .collect();
     if let Some(rid) = map.people.get(&person).cloned() {
+        // Those ALP found by itself are theirs too.
+        let drawn = map.faces.iter().filter(|(_, (_, rp))| *rp == rid);
+        mine.extend(drawn.map(|(f, _)| *f));
         for (f, (rf, _)) in map
             .faces
             .clone()
@@ -1410,6 +1452,17 @@ mod tests {
         try_run(api, embs, map, k, p, &mut Nothing).unwrap()
     }
 
+    /// The run after one that did not come to its end.
+    fn again(
+        api: &mut Fake,
+        embs: &BTreeMap<String, Vec<f32>>,
+        map: &mut Map,
+        k: &mut Knowledge,
+        p: &mut Photos,
+    ) {
+        sync(api, embs, map, k, p, &mut Nothing, true).unwrap();
+    }
+
     fn try_run(
         api: &mut Fake,
         embs: &BTreeMap<String, Vec<f32>>,
@@ -1417,6 +1470,18 @@ mod tests {
         k: &mut Knowledge,
         p: &mut Photos,
         keep: &mut dyn Keep,
+    ) -> Result<Report, ApiError> {
+        sync(api, embs, map, k, p, keep, false)
+    }
+
+    fn sync(
+        api: &mut Fake,
+        embs: &BTreeMap<String, Vec<f32>>,
+        map: &mut Map,
+        k: &mut Knowledge,
+        p: &mut Photos,
+        keep: &mut dyn Keep,
+        organise_now: bool,
     ) -> Result<Report, ApiError> {
         let mut analyse = |b: &[u8]| -> Result<(u32, u32, Vec<Observation>), String> {
             let id = String::from_utf8(b.to_vec()).unwrap();
@@ -1434,7 +1499,7 @@ mod tests {
                 until: None,
             },
             false,
-            false,
+            organise_now,
             keep,
         )
     }
@@ -1455,10 +1520,11 @@ mod tests {
     fn a_deleted_photo_of_a_known_person_stops_nothing() {
         let (mut api, embs, mut map, mut k, mut p) = with_dana();
         let binned = api.assets.remove(0);
-        for _ in 0..2 {
-            let r = run(&mut api, &embs, &mut map, &mut k, &mut p);
-            assert!(r.organised);
-        }
+        let r = run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert!(r.organised && r.settled);
+        // Nothing changed since: nothing is decided or written again.
+        let r = run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert!(!r.organised && r.settled);
         assert_eq!((p.len(), map.faces.len()), (5, 5));
         // Out of the recycle bin again: its face is taken over, not doubled.
         api.assets.insert(0, binned);
@@ -1495,7 +1561,7 @@ mod tests {
             // The next start knows only what was on the disk.
             api.dies_after = None;
             let mut map = disk.map;
-            run(&mut api, &embs, &mut map, &mut k, &mut p);
+            again(&mut api, &embs, &mut map, &mut k, &mut p);
             assert_eq!((api.people.len(), api.faces.len()), (1, 6), "{writes}");
             assert_eq!(map.faces.len(), 6);
             remove_everything(&mut api, &mut map).unwrap();

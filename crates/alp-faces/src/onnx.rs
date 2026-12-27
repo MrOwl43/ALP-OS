@@ -40,7 +40,8 @@ pub fn init(library: &str) -> Result<(), ModelError> {
 
 /// Reads a model file and checks it against `info`. Returns the bytes.
 pub fn read_checked(path: &Path, info: &ModelInfo) -> Result<Vec<u8>, ModelError> {
-    let bytes = std::fs::read(path).map_err(|e| ModelError(format!("{}: {e}", path.display())))?;
+    // One byte more than expected tells a longer file, whatever its size.
+    let bytes = image::read_up_to(path, info.size.saturating_add(1)).map_err(ModelError)?;
     if bytes.len() as u64 != info.size {
         return Err(ModelError(format!(
             "{}: {} bytes, expected {} ({})",
@@ -102,14 +103,9 @@ impl Yunet {
 
 impl FaceDetector for Yunet {
     fn detect(&mut self, img: &RgbImage) -> Result<Vec<Detection>, ModelError> {
-        let (small, factor) = image::fit(img, DETECT_SIDE);
-        let mut canvas = RgbImage::filled(DETECT_SIDE, DETECT_SIDE, [0, 0, 0]);
-        for y in 0..small.height {
-            let row = &small.data[y * small.width * 3..(y + 1) * small.width * 3];
-            let o = y * DETECT_SIDE * 3;
-            canvas.data[o..o + row.len()].copy_from_slice(row);
-        }
-        let (input, pw, ph) = model::yunet_input(&canvas);
+        let (small, back) = image::fit(img, DETECT_SIDE);
+        let (pw, ph) = (DETECT_SIDE, DETECT_SIDE);
+        let input = model::bgr_planes(&small, pw, ph);
         let tensor = Tensor::from_array(([1usize, 3, ph, pw], input)).map_err(err)?;
         let out = self.session.run(ort::inputs![tensor]).map_err(err)?;
         let get = |name: &str| -> Result<&[f32], ModelError> {
@@ -125,14 +121,17 @@ impl FaceDetector for Yunet {
             kps: [get("kps_8")?, get("kps_16")?, get("kps_32")?],
         };
         let found = detect::decode_yunet(&outputs, pw, ph, self.score_threshold).map_err(err)?;
-        let kept = detect::nms(found, self.nms_threshold, self.top_k);
-        // Drop anything centred in the padding, then map back to the photo.
-        Ok(kept
+        // Anything centred in the padding goes first: it must not hide a
+        // face beside it. Then back to the photo's own size.
+        let found = found
             .into_iter()
             .filter(|d| {
                 d.x + d.w / 2.0 < small.width as f32 && d.y + d.h / 2.0 < small.height as f32
             })
-            .map(|d| d.scaled(factor))
+            .collect();
+        Ok(detect::nms(found, self.nms_threshold, self.top_k)
+            .into_iter()
+            .map(|d| d.scaled(back))
             .collect())
     }
 }

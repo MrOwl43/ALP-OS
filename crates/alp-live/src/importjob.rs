@@ -785,8 +785,8 @@ type Answers = HashMap<String, Facts>;
 /// Asks for `files`; where the program breaks on them, for each half, so
 /// one bad file costs only its own date. `ask`: the answers, or `None` when
 /// it broke. `works`: does it work at all? `over`: asked before each run;
-/// `true`: no more of them (the person's stop, or the time for all of them is
-/// up), and the photos without an answer go by their files' own dates.
+/// `true`: no more of them (the person's stop, or no answer for too long);
+/// the caller then uses none of the answers.
 fn read_in_parts(
     files: &[PathBuf],
     ask: &dyn Fn(&[PathBuf]) -> Option<Answers>,
@@ -841,12 +841,21 @@ impl import::Meta for Exif {
                 false
             }
         };
+        let silent = Cell::new(false);
         let over = || {
-            CANCEL.load(Ordering::Relaxed)
-                || since.get().elapsed() > Duration::from_secs(3 * u64::from(META_SECS))
+            let long = Duration::from_secs(3 * u64::from(META_SECS));
+            if since.get().elapsed() > long {
+                silent.set(true);
+            }
+            CANCEL.load(Ordering::Relaxed) || silent.get()
         };
         // Stopped: the caller sees that itself and copies none of them.
         let mut by = read_in_parts(files, &ask, &works, &over)?;
+        if silent.get() && !CANCEL.load(Ordering::Relaxed) {
+            // Not filed under a wrong day: the person is told and tries again.
+            eprintln!("alpd: import: no answer about the photos' dates for too long");
+            return None;
+        }
         Some(
             files
                 .iter()

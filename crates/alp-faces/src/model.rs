@@ -124,6 +124,12 @@ pub trait FaceEmbedder {
 #[must_use]
 pub fn yunet_input(image: &RgbImage) -> (Vec<f32>, usize, usize) {
     let (pw, ph) = detect::padded_size(image.width, image.height);
+    (bgr_planes(image, pw, ph), pw, ph)
+}
+
+/// [`yunet_input`] on a canvas of `pw` times `ph`, no smaller than the image.
+#[must_use]
+pub fn bgr_planes(image: &RgbImage, pw: usize, ph: usize) -> Vec<f32> {
     let plane = pw * ph;
     let mut t = vec![0.0f32; plane * 3];
     for y in 0..image.height {
@@ -135,7 +141,7 @@ pub fn yunet_input(image: &RgbImage) -> (Vec<f32>, usize, usize) {
             t[2 * plane + i] = f32::from(image.data[o]);
         }
     }
-    (t, pw, ph)
+    t
 }
 
 /// ArcFace-style input: RGB, channels first, (value - 127.5) / 127.5.
@@ -173,22 +179,31 @@ pub fn analyse(
 ) -> Result<Vec<Observation>, ModelError> {
     let mut out = Vec::new();
     for d in detector.detect(image)? {
-        let Some(crop) = align::align(image, &d.landmarks) else {
-            continue;
-        };
-        let raw = embedder.embed(&crop)?;
-        let Some(embedding) = normalise(&raw) else {
-            continue;
-        };
-        let quality = Quality::of(&d);
-        out.push(Observation {
-            detection: d,
-            quality,
-            good: quality.is_good(limits),
-            embedding,
-        });
+        out.extend(describe(embedder, image, d, limits)?);
     }
     Ok(out)
+}
+
+/// Aligns and describes one found face; `None`: it is not usable.
+pub fn describe(
+    embedder: &mut dyn FaceEmbedder,
+    image: &RgbImage,
+    d: Detection,
+    limits: &QualityLimits,
+) -> Result<Option<Observation>, ModelError> {
+    let Some(crop) = align::align(image, &d.landmarks) else {
+        return Ok(None);
+    };
+    let Some(embedding) = normalise(&embedder.embed(&crop)?) else {
+        return Ok(None);
+    };
+    let quality = Quality::of(&d);
+    Ok(Some(Observation {
+        detection: d,
+        quality,
+        good: quality.is_good(limits),
+        embedding,
+    }))
 }
 
 /// Unit-length copy, or `None` for a wrong length, a zero vector or
