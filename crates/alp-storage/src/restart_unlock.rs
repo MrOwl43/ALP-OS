@@ -348,9 +348,13 @@ pub fn take(r: &mut dyn Run, dev: &str, mapper: &str, ticket: &Path, clock: &Clo
             // Not readable: the ticket goes, and slot 31 too (reserved for
             // this, ADR 0053), so a key left in old blocks is worthless
             // (review 2026-12-22). Never the last slot (`kill_once`).
-            let cleanup = remove_ticket(ticket)
-                .err()
-                .or_else(|| kill_once(r, dev).err().map(|e| e.detail));
+            // Both are tried, whatever the other said.
+            let left = [
+                remove_ticket(ticket).err(),
+                kill_once(r, dev).err().map(|e| e.detail),
+            ];
+            let left: Vec<String> = left.into_iter().flatten().collect();
+            let cleanup = (!left.is_empty()).then(|| left.join("; "));
             return Outcome {
                 taken: Taken::NotUsed(format!("the ticket could not be read: {e}")),
                 cleanup,
@@ -501,10 +505,12 @@ pub fn disarm(r: &mut dyn Run, dev: &str, ticket: &Path) -> Result<()> {
 /// claims (a ticket lost or damaged) would block every later restart. Slots
 /// 30 and 31 are reserved for this (ADR 0053), so it is removed then.
 pub fn clear_orphan(r: &mut dyn Run, dev: &str, ticket: &Path) -> Result<()> {
-    if ticket.exists() {
-        return Ok(());
+    match ticket.try_exists() {
+        Ok(true) => Ok(()),
+        Ok(false) => kill_once(r, dev),
+        // Not known: the ticket may be there and claim it.
+        Err(e) => Err(error(format!("the ticket: {e}"))),
     }
-    kill_once(r, dev)
 }
 
 /// Remove slot 31 if it is in use, never the last slot of the index.
@@ -532,6 +538,11 @@ fn kill_once(r: &mut dyn Run, dev: &str) -> Result<()> {
 // ------------------------------------------------------------- the ticket
 
 fn write_ticket(path: &Path, t: &Ticket) -> std::io::Result<()> {
+    // One writer at a time: two would share the temporary file's name.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = path.parent().unwrap_or(Path::new("/"));
     std::fs::create_dir_all(dir)?;
     // Room for the lines and the key from the start (see `secret_buf`).
@@ -576,12 +587,26 @@ fn remove_ticket(path: &Path) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Bytes a ticket has at most.
+const TICKET_MAX: usize = 4096;
+
 fn read_ticket(path: &Path) -> std::result::Result<Option<Ticket>, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => Zeroizing::new(t),
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
+    // A ticket has some 250 bytes; the buffer never grows (see `secret_buf`).
+    let mut raw = secret_buf(TICKET_MAX + 1);
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, TICKET_MAX as u64 + 1),
+        &mut raw,
+    )
+    .map_err(|e| e.to_string())?;
+    if raw.len() > TICKET_MAX {
+        return Err("too long for a ticket".into());
+    }
+    let text = std::str::from_utf8(&raw).map_err(|_| "not a text".to_string())?;
     let mut lines = text.lines();
     if lines.next() != Some(MAGIC) {
         return Err("not a ticket".into());

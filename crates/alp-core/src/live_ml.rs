@@ -1830,7 +1830,10 @@ mod tests {
         // A new model needs all of them, once the scan goes on.
         lock(&f.log).clear();
         run_on(f.as_ref(), 8, &MEDIUM, &NoGate).unwrap();
-        assert_eq!(f.log(), ["start", "quiet", "restart", "pause", "index all"]);
+        assert_eq!(
+            f.log(),
+            ["stop", "start", "quiet", "restart", "pause", "index all"]
+        );
         lock(&f.log).clear();
         press("scan/start");
         assert_eq!(f.log(), ["resume"]);
@@ -2041,7 +2044,7 @@ mod tests {
         // A new model (rating 8, enough memory): everything again.
         lock(&f.log).clear();
         run_on(f.as_ref(), 8, &MEDIUM, &NoGate).unwrap();
-        assert_eq!(f.log(), ["start", "quiet", "restart", "index all"]);
+        assert_eq!(f.log(), ["stop", "start", "quiet", "restart", "index all"]);
     }
 
     /// Field report 0.3.4: the server ended at once, and "on" was a success.

@@ -97,6 +97,8 @@ jobs:
       - run: sudo apt-get install -y -q --no-install-recommends nginx-light openssl mtools
       - run: cargo build -p alp-core -p alpctl --locked
       - run: sudo tests/ci/t-nolog-01.sh
+      # T-PAUSE-01: a pause refuses new photos only, without a reload.
+      - run: tests/ci/t-pause-01.sh
       - run: sudo ALP_BIN="$PWD/target/debug" tests/ci/t-nolog-02.sh
       # T-PHONEPW-01: every phone signs in with a password of its own; the
       # real alpd and nginx, test phones, a stand-in for the photo service.

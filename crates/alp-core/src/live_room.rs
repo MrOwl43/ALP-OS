@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What happens when the archive runs full, and the one place that pauses
-//! phone uploads (nginx, `critical-map.conf`).
+//! phone uploads (a file that nginx looks for).
 //!
 //! With little room left only new photos are refused: the photo service
 //! keeps running, because deleting photos and emptying the recycle bin go
@@ -13,7 +13,7 @@ use std::sync::Mutex;
 
 use alp_live::index;
 
-use crate::live_api::{lock, systemctl};
+use crate::live_api::lock;
 
 /// How much room the archive has, from bad to worse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -111,10 +111,11 @@ impl UploadPause {
     }
 }
 
-/// Pause (or allow again) phone uploads through nginx: a map file it reads
-/// (`$alp_critical`), then a reload. True when done.
+/// Pause (or allow again) phone uploads: a file nginx looks for at every
+/// upload (`$alp_critical`). No reload, which would cut off the downloads
+/// under way. True when done.
 fn write_map(on: bool) -> bool {
-    const MAP: &str = "/run/alp/critical-map.conf";
+    const MAP: &str = "/run/alp/uploads-paused";
     // Never the test machine's own nginx.
     if cfg!(test) {
         return true;
@@ -123,7 +124,7 @@ fn write_map(on: bool) -> bool {
         return true;
     }
     let written = if on {
-        std::fs::write(MAP, "\"~.\" 1;\n")
+        std::fs::write(MAP, "")
     } else {
         std::fs::remove_file(MAP)
     };
@@ -131,7 +132,6 @@ fn write_map(on: bool) -> bool {
         eprintln!("alpd: upload pause file: {}", e.kind());
         return false;
     }
-    systemctl(&["reload", "nginx.service"]);
     true
 }
 

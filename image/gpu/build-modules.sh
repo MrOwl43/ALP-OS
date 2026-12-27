@@ -23,10 +23,20 @@ read -r _ VERSION COMMIT URL < <(grep '^modules ' image/gpu/driver.lock)
 
 engine=$(command -v podman || command -v docker || true)
 [[ -n $engine ]] || { echo "build-modules: needs podman or docker" >&2; exit 1; }
-mkdir -p "$out"
+# Beside it first: a build that fails leaves nothing under the final name,
+# which would stop the next try.
+mkdir -p "$(dirname "$out")"
+new=$(mktemp -d "$out.XXXXXX.new")
+trap 'rm -rf "$new"' EXIT
+chmod 0755 "$new"
+# One compiler per 2 GB of memory at most (MAKE_JOBS: another number).
+gb=$(awk '/^MemAvailable/ { print int($2 / 2097152) }' /proc/meminfo)
+jobs=$(nproc)
+[[ $gb -ge $jobs ]] || jobs=$((gb > 0 ? gb : 1))
+jobs=${MAKE_JOBS:-$jobs}
 
 # shellcheck disable=SC2016  # the script runs inside the container
-tests/lib/locks.sh cargo "$engine" run --rm -v "$(realpath "$out"):/out" \
+tests/lib/locks.sh cargo "$engine" run --rm -v "$(realpath "$new"):/out" -e JOBS="$jobs" \
     -e SNAPSHOT="$SNAPSHOT" -e EPOCH="$EPOCH" -e VERSION="$VERSION" -e COMMIT="$COMMIT" -e URL="$URL" \
     "$IMAGE" bash -euo pipefail -c '
         # The kernel comes from the security archive when that is newer, as
@@ -52,7 +62,7 @@ deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/$S
         # The same input gives the same files (just repro-check).
         export SOURCE_DATE_EPOCH="$EPOCH" KBUILD_BUILD_TIMESTAMP="@$EPOCH" KBUILD_BUILD_USER=alp-os KBUILD_BUILD_HOST=alp-os
         export NV_BUILD_USER=alp-os NV_BUILD_HOST=alp-os
-        make -j"$(nproc)" modules KERNEL_UNAME="$kernel" DATE="date -u -d @$EPOCH"
+        make -j"$JOBS" modules KERNEL_UNAME="$kernel" DATE="date -u -d @$EPOCH"
 
         to=/out/usr/lib/modules/$kernel/updates/nvidia
         mkdir -p "$to" /out/usr/lib/alp/gpu
@@ -66,4 +76,6 @@ deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/$S
         echo "$VERSION" >/out/usr/lib/alp/gpu/nvidia-modules
         chown -R "$(stat -c %u:%g /out)" /out
     '
+mv -T --no-clobber "$new" "$out"
+[[ ! -e $new ]] || { echo "build-modules: $out appeared meanwhile" >&2; exit 1; }
 echo "build-modules: NVIDIA $VERSION in $out"

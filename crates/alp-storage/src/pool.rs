@@ -350,7 +350,13 @@ fn make_fs(plan: &PoolPlan, maps: &[String], mnt: &str, r: &mut dyn Run) -> Resu
     mount(r, maps, mnt, false, CODE_CREATE)?;
     for sv in SUBVOLUMES {
         let path = format!("{mnt}/{sv}");
-        if !r.run("test", &owned(&["-d", &path]), None).ok {
+        if r.run("test", &owned(&["-e", &path]), None).ok {
+            // A plain folder of that name cannot be a snapshot's source.
+            let out = r.run("btrfs", &owned(&["subvolume", "show", &path]), None);
+            if !out.ok {
+                return Err(err(CODE_CREATE, &format!("{sv} is not a subvolume"), &out));
+            }
+        } else {
             let out = r.run("btrfs", &owned(&["subvolume", "create", &path]), None);
             if !out.ok {
                 return Err(err(CODE_CREATE, &format!("subvolume {sv}"), &out));
@@ -960,11 +966,23 @@ fn unmount(r: &mut dyn Run, mnt: &str) -> Result<()> {
     }
 }
 
+/// Whether a question (`mountpoint`, `test`) was answered with yes. One that
+/// could not even be asked is an error, never a no.
+fn asked(out: &Out, what: &str) -> Result<bool> {
+    if !out.ok && out.code.is_none() && !out.stderr.is_empty() {
+        return Err(err(CODE_OPEN, what, out));
+    }
+    Ok(out.ok)
+}
+
 /// Close the pool mounted at `mnt` with `members` containers: unmount,
 /// then close every mapping that exists. Stops at the first failure, so
 /// a container is never closed under a mounted filesystem.
 pub fn close(members: usize, mnt: &str, r: &mut dyn Run) -> Result<()> {
-    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+    if asked(
+        &r.run("mountpoint", &owned(&["-q", mnt]), None),
+        "mountpoint",
+    )? {
         unmount(r, mnt)?;
     }
     for i in 0..members {
@@ -981,7 +999,7 @@ fn close_mapping(r: &mut dyn Run, i: usize) -> Result<()> {
         &owned(&["-e", &format!("/dev/mapper/{name}")]),
         None,
     );
-    if there.ok {
+    if asked(&there, "test")? {
         close_name(r, &name)?;
     }
     Ok(())
@@ -1212,14 +1230,22 @@ fn wrong_secret(out: &Out) -> bool {
     out.stderr.contains("No key available") || (out.code == Some(2) && out.stderr.contains(HIDDEN))
 }
 
+/// `secret` and a newline, in a buffer that never grows: growing would leave
+/// an unwiped copy in freed memory.
+fn one_line(secret: &str) -> Zeroizing<Vec<u8>> {
+    let mut b = Zeroizing::new(Vec::with_capacity(secret.len() + 1));
+    b.extend_from_slice(secret.as_bytes());
+    b.push(b'\n');
+    b
+}
+
 fn test_slot(r: &mut dyn Run, dev: &str, secret: &str, n: &str) -> Result<bool> {
     // cryptsetup reads up to the first newline: "ab\ncd" would be tested
     // as "ab". Such a secret opens nothing.
     if secret.is_empty() || secret.contains('\n') {
         return Ok(false);
     }
-    let mut input = Zeroizing::new(secret.as_bytes().to_vec());
-    input.push(b'\n');
+    let input = one_line(secret);
     let out = r.run(
         "cryptsetup",
         &owned(&["open", "--test-passphrase", &format!("--key-slot={n}"), dev]),
@@ -1385,8 +1411,7 @@ fn rekey_with(
             .and_then(|mut f| f.write_all(&key).and_then(|_| f.sync_all()))
     };
     let out = written.map(|_| {
-        let mut input = Zeroizing::new(secret.as_bytes().to_vec());
-        input.push(b'\n');
+        let input = one_line(secret);
         r.run(
             "cryptsetup",
             &owned(&[

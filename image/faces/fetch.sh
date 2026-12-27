@@ -18,12 +18,18 @@ ok() { # <file> <size> <sha256>
 grep -v '^\s*#' "$here/models.lock" | while read -r file size sha url; do
     [[ -n $file ]] || continue
     if ok "$out/$file" "$size" "$sha"; then echo "ok: $file (cached)"; continue; fi
-    curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors -o "$out/$file.part" "$url"
-    if ! ok "$out/$file.part" "$size" "$sha"; then
-        echo "FAIL: $file does not match models.lock (size or SHA-256)" >&2
-        rm -f "$out/$file.part"
+    # A name of its own for each run: two builds may fill one folder at once.
+    part=$(mktemp "$out/$file.XXXXXX.part")
+    if ! curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors -o "$part" "$url"; then
+        rm -f "$part"
         exit 1
     fi
-    mv "$out/$file.part" "$out/$file"
+    if ! ok "$part" "$size" "$sha"; then
+        echo "FAIL: $file does not match models.lock (size or SHA-256)" >&2
+        rm -f "$part"
+        exit 1
+    fi
+    chmod 0644 "$part"
+    mv "$part" "$out/$file"
     echo "ok: $file"
 done
