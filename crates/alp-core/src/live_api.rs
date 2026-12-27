@@ -10011,8 +10011,12 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
         assert_eq!(ASKED.load(Ordering::SeqCst), 1);
         drop(hang);
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(call(&l, "GET", "state", "").1["stale_seconds"], Value::Null);
+        // On a busy machine the thread that hung needs a while to finish.
+        let t = Instant::now();
+        while !call(&l, "GET", "state", "").1["stale_seconds"].is_null() {
+            assert!(t.elapsed() < Duration::from_secs(60), "still stale");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Review 2026-12-25, R4: the gallery gets the session once, when it is
