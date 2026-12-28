@@ -417,6 +417,7 @@ static TRIES: Mutex<Tries> = Mutex::new(Tries {
     ended: None,
     of: None,
     over: None,
+    sound: None,
 });
 
 struct Tries {
@@ -426,6 +427,10 @@ struct Tries {
     of: Option<String>,
     /// The backup that is back, while its marker could not be taken away.
     over: Option<String>,
+    /// The backup that was read whole and is not damaged. Reading it takes
+    /// minutes, and [`give_up`] comes back while its marker cannot be taken
+    /// away.
+    sound: Option<String>,
 }
 
 fn tries() -> std::sync::MutexGuard<'static, Tries> {
@@ -530,9 +535,10 @@ fn give_up() {
         if !keep_copy(&all, &n) && real_file(&all.join(&n)) && real_dir(&kept) {
             let _ = fs::rename(all.join(&n), kept.join(&n));
         }
-        if damaged(&kept.join(&n))
-            && let Some(older) = older_backup(all_backups(&all), &n)
-        {
+        let sound = tries().sound.as_ref() == Some(&n) || !damaged(&kept.join(&n));
+        if sound {
+            tries().sound = Some(n);
+        } else if let Some(older) = older_backup(all_backups(&all), &n) {
             eprintln!("alpd: gallery: the backup is damaged; an older one is tried ({older})");
             keep_copy(&all, &older);
             match immich::write_secret(&mark_path(), &format!("{older}\n")) {
