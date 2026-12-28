@@ -17,9 +17,14 @@ VM; the image has nftables 1.1.3 and uses no newer syntax).
 5. ICMP errors, echo, IPv6 neighbour discovery, router adverts, MLD queries
    from the link (needed for IPv6 multicast/mDNS), DHCPv6 from the link.
 6. TCP 443 (nginx) only from RFC 1918 (`10/8`, `172.16/12`, `192.168/16`),
-   `fc00::/7` and `fe80::/10`. The same for TCP 80. One device (IPv6: one
-   /64) may have at most 128 connections open to the two, so that it cannot
-   take all 1024 of nginx's and shut out the family; what is over is dropped.
+   `fc00::/7` and `fe80::/10`. The same for TCP 80. One IPv4
+   address may have at most 128 connections open to the two, so that one
+   broken or hostile device cannot take all 1024 of nginx's and shut out the
+   family; what is over is dropped. In IPv6 the 128 are for the whole home (one
+   /64), because a device can make up any number of addresses there; the phones
+   use IPv4 (`alparchive.local` is announced on IPv4 only). Limit: a proxied
+   connection takes two of the 1024, and a device that takes four or more IPv4
+   addresses can still fill nginx.
 7. mDNS UDP 5353 for `alparchive.local` (avahi-daemon, ADR 0031), from the
    RFC 1918 ranges only: to the mDNS group 224.0.0.251, or from port 5353
    to port 5353 on one of this computer's own addresses with IP TTL 255
