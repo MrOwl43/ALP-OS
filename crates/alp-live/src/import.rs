@@ -1728,6 +1728,12 @@ pub(crate) fn numbered(name: &str, n: u32) -> String {
     layout::with_number(name, n, layout::lead(name).len())
 }
 
+/// The number that [`numbered`] gave `name` in the archive's file `at`.
+fn number_of(name: &str, at: &Path) -> Option<u32> {
+    let there = at.file_name()?.to_string_lossy();
+    (1..1000).find(|n| numbered(name, *n) == there)
+}
+
 /// Removes a folder of unfinished copies ([`STAGING`], [`TAKING`]). With
 /// gocryptfs a power cut can leave a new folder in it, or itself, that
 /// cannot be listed; those are empty, and an empty one can be removed all
@@ -2003,10 +2009,10 @@ impl Work<'_> {
             .collect();
         let mut plan = layout::plan(source, &files, &months);
         let found = self.late_sidecars(items, &mut plan.placements)?;
-        let folders: std::collections::BTreeSet<String> =
+        let mut folders: std::collections::BTreeSet<String> =
             plan.placements.iter().map(|p| word(&p.folder)).collect();
+        folders.extend(self.left.lines().map(str::to_string));
         let list: String = folders.iter().map(|f| format!("{f}\n")).collect();
-        let list = format!("{}{list}", self.left);
         fs::write(open, list)
             .and_then(|()| fs::File::open(open)?.sync_all())
             .and_then(|()| fs::File::open(open.parent().unwrap_or(open))?.sync_all())
@@ -2058,17 +2064,30 @@ impl Work<'_> {
             };
             // Its photo is new, or there under a number: the edit file goes
             // beside it, whatever else the archive has.
+            // Unless that place has another edit file: then this one may be
+            // there under the next number.
             let key = pair(&pl.folder, i);
+            let name = i.path.file_name().unwrap_or_default().to_string_lossy();
+            let to = self.p.archive.join(&pl.folder);
             let beside = is_edit(&i.path)
                 && (found.contains_key(&i.path)
-                    || numbers.contains_key(&key)
+                    || numbers.get(&key).is_some_and(|n| {
+                        fs::symlink_metadata(to.join(numbered(&name, *n))).is_err()
+                    })
                     || group.iter().any(|c| pair(&c.pl.folder, c.i) == key));
             match self.fetch((i, pl, beside), n, shown, say) {
-                Ok(Some(c)) => {
+                Ok(Ok(c)) => {
                     waits += i.size;
                     group.push(c);
                 }
-                Ok(None) => {
+                Ok(Err(at)) => {
+                    // Its new edit file goes beside it there.
+                    if !is_edit(&i.path)
+                        && at.parent() == Some(pl.folder.as_path())
+                        && let Some(n) = number_of(&name, &at)
+                    {
+                        numbers.entry(key).or_insert(n);
+                    }
                     self.at.same += 1;
                     self.at.files += 1;
                     self.at.bytes += i.size;
@@ -2108,14 +2127,14 @@ impl Work<'_> {
     }
 
     /// One file, copied beside the archive's folders ([`STAGING`]) and not
-    /// safe on the disk yet ([`Work::finish`]). `None`: the archive has it.
+    /// safe on the disk yet ([`Work::finish`]), or where the archive has it.
     fn fetch<'a>(
         &mut self,
         (i, pl, beside): (&'a Item, &'a layout::Placement, bool),
         n: usize,
         mut at: At,
         say: &mut dyn FnMut(At),
-    ) -> Result<Option<Copied<'a>>, Copy> {
+    ) -> Result<Result<Copied<'a>, PathBuf>, Copy> {
         let mut src = open_file(&self.p.source, &i.path).map_err(|_| Copy::Unread)?;
         let m = src.metadata().map_err(|_| Copy::Unread)?;
         let done = i.done(mark(&mut src, m.len()).map_err(|_| Copy::Unread)?);
@@ -2128,7 +2147,7 @@ impl Work<'_> {
             &mut at,
             say,
         );
-        if !matches!(got, Ok(Some(_))) {
+        if !matches!(got, Ok(Ok(_))) {
             // Half of a very long video would take the room of the next ones.
             let _ = fs::remove_file(&tmp);
         }
@@ -2143,7 +2162,7 @@ impl Work<'_> {
         done: String,
         at: &mut At,
         say: &mut dyn FnMut(At),
-    ) -> Result<Option<Copied<'a>>, Copy> {
+    ) -> Result<Result<Copied<'a>, PathBuf>, Copy> {
         let mut out = fs::File::create(&tmp).map_err(Copy::written)?;
         let (sha, size) = pass(src, Some(&mut out), self.cancel, &mut |n| {
             at.bytes += n;
@@ -2152,9 +2171,9 @@ impl Work<'_> {
         if size != m.len() {
             return Err(Copy::Unread);
         }
-        if !beside && self.has(&i.path, &sha, size)? {
+        if !beside && let Some(at) = self.has(&i.path, &sha, size)? {
             self.done.add(&done).map_err(Copy::written)?;
-            return Ok(None);
+            return Ok(Err(at));
         }
         // Its own date: a photo without one inside has only this.
         if let Ok(t) = m.modified() {
@@ -2163,7 +2182,7 @@ impl Work<'_> {
         if let Some(o) = self.p.owner {
             std::os::unix::fs::fchown(&out, Some(o), Some(o)).map_err(Copy::written)?;
         }
-        Ok(Some(Copied {
+        Ok(Ok(Copied {
             i,
             pl,
             tmp,
@@ -2173,16 +2192,11 @@ impl Work<'_> {
         }))
     }
 
-    /// Does the archive have these bytes? Then they are wanted there now.
+    /// Where the archive has these bytes; they are wanted there now.
     /// An edit file also needs its name: the same edit on another photo is
     /// another file.
-    fn has(&mut self, from: &Path, sha: &str, size: u64) -> Result<bool, Copy> {
-        let name = |p: &Path| {
-            p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        };
+    fn has(&mut self, from: &Path, sha: &str, size: u64) -> Result<Option<PathBuf>, Copy> {
+        let name = from.file_name().unwrap_or_default().to_string_lossy();
         let edit = is_edit(from);
         let all = self
             .catalog
@@ -2191,19 +2205,19 @@ impl Work<'_> {
         // The list says what was put there once: the card may be emptied
         // after this, so the archive's file is read (K035-02). One that was
         // changed since does not hide a good one behind it.
-        for at in &all {
-            if edit && !(1..1000).any(|n| numbered(&name(from), n) == name(at)) {
+        for at in all {
+            if edit && number_of(&name, &at).is_none() {
                 continue;
             }
-            if !nameless(&self.p.archive, at)
-                && same_as(&self.p.archive, at, size, sha, self.cancel)?
+            if !nameless(&self.p.archive, &at)
+                && same_as(&self.p.archive, &at, size, sha, self.cancel)?
             {
                 // Before the file counts as done.
-                seen_again(&self.p.archive, at).map_err(Copy::written)?;
-                return Ok(true);
+                seen_again(&self.p.archive, &at).map_err(Copy::written)?;
+                return Ok(Some(at));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// The copies of a group become the archive's: all of them safe on the
@@ -2272,7 +2286,13 @@ impl Work<'_> {
             };
             let to = match placed {
                 Ok((Some(n), to)) => {
-                    numbers.insert(key, n);
+                    // An edit file that had to take another number does not
+                    // take the photo's next edit files with it.
+                    if edit {
+                        numbers.entry(key).or_insert(n);
+                    } else {
+                        numbers.insert(key, n);
+                    }
                     long |= to.as_deref().is_some_and(is_long);
                     named.insert(c.pl.folder.clone());
                     match Kind::of(&c.i.path.to_string_lossy()) {
@@ -3002,6 +3022,20 @@ mod tests {
         t.scan();
         assert_eq!(t.run(ROOM).unwrap().same, 9);
         assert_eq!(t.has().len(), 9, "{:?}", t.has());
+        // A photo the archive has under a number, on another card: its new
+        // edit files go beside it, or under the next number.
+        t.put("d/IMG_1.jpg", "another");
+        t.put("d/IMG_1.xmp", "a new edit");
+        t.put("d/IMG_1.aae", "edited again");
+        t.scan();
+        t.run(ROOM).unwrap();
+        let has = t.has();
+        assert!(has.contains(&format!("{AUG}/IMG_1 (2).xmp")), "{has:?}");
+        assert_eq!(has.len(), 11, "{has:?}");
+        fs::remove_file(t.p.notes.join("done")).unwrap();
+        t.scan();
+        assert_eq!(t.run(ROOM).unwrap().same, 12);
+        assert_eq!(t.has(), has);
     }
 
     /// Stopped while the files of a power cut are looked for: the note that
