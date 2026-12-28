@@ -289,6 +289,13 @@ jobs:
         group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "storage", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f", "installed-g"]') }}
     name: image (${{ matrix.group }})
     steps:
+      # The test build is made by the group "installed" only: without it the
+      # run would be green and hold no image.
+      - name: A test build needs the group "installed"
+        if: inputs.test_build != '' && !contains(fromJSON(inputs.vm_groups || '["installed"]'), 'installed')
+        run: |
+          echo '::error::test_build is set, but vm_groups does not name "installed": no image would be kept'
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install image build and VM test tools (exact versions)
         run: |
