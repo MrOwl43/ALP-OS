@@ -106,6 +106,20 @@ else
     bad "the loading screen's settings are not complete (ADR 0075):$gone"
 fi
 
+# It draws on the firmware's screen at once, and stays until the screen's
+# programs are in memory.
+sysd=$img/mkosi.profiles/installed/extra/usr/lib/systemd/system
+if grep -qxE 'DeviceTimeout=0\.[0-9]*[1-9]' "$img/bootload/plymouthd.conf" &&
+    grep -q '^ExecStartPre=-/usr/bin/udevadm wait .*/dev/fb0$' "$img/bootload/plymouth-start.conf" &&
+    grep -q '^After=.*alp-screen-warm.service' "$sysd/plymouth-quit.service.d/alp.conf" &&
+    grep -q '^Wants=.*alp-screen-warm.service' "$sysd/plymouth-quit.service.d/alp.conf" &&
+    grep -q '^TimeoutStartSec=' "$sysd/alp-screen-warm.service" &&
+    ! grep -rq 'alp-screen-warm' "$sysd/alp-screen.service" "$sysd/alp-screen.service.d"; then
+    ok "the loading screen comes at once and stays until the screen can start quickly"
+else
+    bad "the loading screen comes late or goes early (ADR 0075)"
+fi
+
 # A kernel that stopped starts again by itself, except where a person looks
 # for the fault (review 2026-12-25, R22).
 if grep -qx 'KernelCommandLine=panic=30' "$img/mkosi.conf" &&

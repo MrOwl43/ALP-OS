@@ -19,6 +19,7 @@ SRC = os.environ.get("SRCDIR") or os.path.join(os.path.dirname(os.path.abspath(_
 HERE = os.path.join(SRC, "bootload")
 THEME = "usr/share/plymouth/themes/alp"
 CONF = "etc/plymouth/plymouthd.conf"
+WAIT = "usr/lib/systemd/system/plymouth-start.service.d/50-alp.conf"
 SIZES = ("1", "1.5", "2", "3")
 ART = ("logo150", "logo110", "title", "track", "fill", "closed", "open", "glyphs", "glyphs-ok",
        # A start that failed (ADR 0090): two titles, three tries, what to do.
@@ -64,7 +65,7 @@ def script():
 def theme():
     """{path in the image: bytes}"""
     out = {f"{THEME}/alp.script": script().encode()}
-    for name, to in (("alp.plymouth", f"{THEME}/alp.plymouth"), ("plymouthd.conf", CONF)):
+    for name, to in (("alp.plymouth", f"{THEME}/alp.plymouth"), ("plymouthd.conf", CONF), ("plymouth-start.conf", WAIT)):
         with open(os.path.join(HERE, name), "rb") as f:
             out[to] = f.read()
     for size in SIZES:

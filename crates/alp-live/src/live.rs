@@ -1005,7 +1005,11 @@ const MEMORY_LOG_ARGS: [&str; 10] = [
 ];
 
 /// ALPArchive's own units, in start order.
-const BOOT_UNITS: [&str; 16] = [
+const BOOT_UNITS: [&str; 19] = [
+    // How long the loading screen was there (ADR 0075).
+    "plymouth-start.service",
+    "alp-screen-warm.service",
+    "plymouth-quit.service",
     "alp-live-protect.service",
     "alp-live-state.service",
     "alp-live-report.service",
@@ -1061,6 +1065,8 @@ pub fn boot_log_text(now: &str) -> String {
         "ALPArchive boot log, {now} (updated every minute at first, then every hour and when a program fails)\n\n== Version ==\n"
     );
     t += &fs::read_to_string("/usr/lib/alp/build").unwrap_or_else(|_| "(unknown)\n".into());
+    t += "\n== The way this start took ==\n";
+    t += &crate::startway::text(Path::new("/"));
     t += "\n== Up for ==\n";
     t += &fs::read_to_string("/proc/uptime").unwrap_or_default();
     t += "\n== Waiting jobs (a stuck start shows here) ==\n";

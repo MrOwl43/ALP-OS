@@ -6,6 +6,8 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 older fixes that were left on `M/base-0.3.5` (a `.ts`, `.mod` or `.dv` file hid the rest of its folder from an import; the way back when the first
 disk of a mirror does not open writable; two of tests). Not in, as before: the screen that ends itself, update addresses per product.
 "Replace a hard disk", use without a mouse and the gallery question stay hidden. More changes to the screens may come first.
+The loading screen is made to come at once and to stay until the first page can start quickly (ADR 0075, change of 2026-12-28), and the
+boot log says which way the computer started (ADR 0090). Neither has run on a real computer.
 
 **Audit of 0.3.6 (2026-12-27, `M/0.3.6-audited`):** a list of files that could not be read to its end now says so instead of
 looking complete; a revoked phone is cut off at once by a restart of the web server, other settings let a running upload finish;

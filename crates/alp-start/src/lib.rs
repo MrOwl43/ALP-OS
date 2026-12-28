@@ -12,6 +12,10 @@
 /// The entry of the older Macs' way, as systemd-boot names it.
 pub const DIRECT_ENTRY: &str = "alp-os-older-macs.conf";
 
+/// What `AlpStartWay` says for the logs: the way that was chosen here.
+pub const OLDER_MAC: &[u8] = b"older-mac";
+pub const USUAL: &[u8] = b"usual";
+
 /// Whether this computer needs the older Macs' entry: Apple's firmware from
 /// before UEFI 2 (it calls itself EFI 1.10), the kind that damages the
 /// initrd of the usual start file. Newer Macs start as any other computer

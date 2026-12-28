@@ -23,4 +23,8 @@ need=(efivarfs usr/lib/alp/alp-own-root usr/lib/udev/rules.d/61-alp-own-root.rul
 if mdir -b -i "$esp" ::/EFI/BOOT/refind.conf >/dev/null 2>&1; then
     mdir -b -i "$esp" ::/EFI/BOOT/alp-start.efi >/dev/null
 fi
+# With the loading screen: without these two it would come up as text.
+if grep -qa 'splash plymouth\.' "$tmp/uki.efi"; then
+    need+=(usr/bin/udevadm usr/lib/systemd/system/plymouth-start.service.d/50-alp.conf)
+fi
 python3 -I "$tests/vm/check-uki.py" modules "$tmp/uki.efi" "${need[@]}"

@@ -58,3 +58,8 @@ T-BOOTMENU-01 (the icons, the build stops without the start program), T-BOOTLOAD
 of alp-start (which firmware). `tests/ci/check-start-file.sh` looks into every finished image. **Not run anywhere yet:**
 alp-start.efi itself. That needs a computer or an emulator's firmware; the other three icons do not go through it, so they still start
 when it fails.
+
+**2026-12-28, the logs say which way it was.** `alp-start.efi` leaves a variable for the one start
+(`AlpStartWay`), and the boot log and the saved report have a part "The way this start took": the
+way, whether the ALP-OS icon chose it, and the entry systemd-boot started. Before, a log of an older
+Mac did not tell the icon's choice from the entry picked by hand.

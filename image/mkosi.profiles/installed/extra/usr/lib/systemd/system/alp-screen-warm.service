@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Reads the screen's programs into memory while the loading screen is still
+# there (ADR 0075): cage and alp-screen draw one page on a display that
+# exists only in memory, with the graphics card's own driver, and end. Only
+# plymouth-quit.service comes after it. The screen itself does not depend on
+# it: when this fails or takes too long, it starts as it did before.
+# Not with "safe graphics" and "show errors": they have no loading screen.
+[Unit]
+Description=ALP-OS: read the screen's programs into memory
+After=alp-gpu-boot.service
+Before=plymouth-quit.service
+ConditionKernelCommandLine=!plymouth.enable=0
+
+[Service]
+Type=oneshot
+User=alp-kiosk
+SupplementaryGroups=render video
+# Not alp-screen.service's own folder: that one goes when this ends.
+RuntimeDirectory=alp-screen-warm
+RuntimeDirectoryMode=0700
+Environment=HOME=/run/alp-screen-warm XDG_RUNTIME_DIR=/run/alp-screen-warm XDG_SESSION_TYPE=wayland
+Environment=WLR_BACKENDS=headless WLR_RENDERER_ALLOW_SOFTWARE=1
+# The same choice of drawing as the screen's (50-gpu.conf there, ADR 0060).
+EnvironmentFile=-/run/alp/gpu/screen.env
+# The card's driver may still be loading; without one there is nothing to wait for.
+ExecStartPre=/bin/sh -c 'for i in $(seq 50); do for c in /dev/dri/card*; do [ -e "$c" ] && exit 0; done; sleep 0.2; done'
+ExecStart=/usr/bin/cage -- /usr/lib/alp/alp-screen --warm
+TimeoutStartSec=25s
+TimeoutStopSec=2s
+KillMode=control-group
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS

@@ -271,11 +271,13 @@ fn main() -> glib::ExitCode {
         let safe = args.get(2).map(String::as_str) == Some(alp_screen::webview::SAFE_ARG);
         return webproc::main(kind, safe);
     }
+    // `alp-screen --warm`: behind the loading screen (alp-screen-warm.service).
+    let warm = args.first().map(String::as_str) == Some("--warm");
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(build);
+    app.connect_activate(if warm { warm_up } else { build });
     app.run_with_args::<&str>(&[])
 }
 
@@ -577,7 +579,7 @@ fn draw_alerts(ui: &Ui) {
 
 /// Text size, style and screen scale, before any page is built (the main
 /// screen and the web windows alike).
-pub(crate) fn prepare_look(client: &Arc<Client>) {
+fn plain_look() {
     // Without a desktop (cage has no settings service) GTK may report no
     // text DPI (-1); libadwaita then turns every size given in text units
     // into zero and squeezes its columns to their narrowest. Use the
@@ -588,6 +590,10 @@ pub(crate) fn prepare_look(client: &Arc<Client>) {
         st.set_gtk_xft_dpi(96 * 1024);
     }
     style::install(&style::Theme::DEFAULT);
+}
+
+pub(crate) fn prepare_look(client: &Arc<Client>) {
+    plain_look();
     // The size of text and controls is known before the pages are built, so
     // every gap and size starts right (alpd answers at once; a slow alpd
     // is not waited for longer than a moment).
@@ -600,6 +606,33 @@ pub(crate) fn prepare_look(client: &Arc<Client>) {
     if let Ok(w) = srx.recv_timeout(Duration::from_millis(1500)) {
         display::apply_scale(&w);
     }
+}
+
+/// Draws the sign-in page once on a display that nobody sees, and ends
+/// (ADR 0075). Reading GTK, WebKit, the fonts and the pictures from a USB
+/// stick takes seconds; done here, the loading screen covers them, and the
+/// real screen then finds them in memory. Nothing works on this page, and
+/// alpd is not asked for anything: to it this is no screen.
+fn warm_up(app: &adw::Application) {
+    plain_look();
+    let texts = Rc::new(Texts::load(Path::new(i18n::DIR), "en"));
+    let (page, _lock) = lock_page(&texts);
+    let win = adw::ApplicationWindow::builder()
+        .application(app)
+        .content(&page)
+        .fullscreened(true)
+        .build();
+    let (frames, a) = (Cell::new(0), app.clone());
+    win.add_tick_callback(move |_, _| {
+        frames.set(frames.get() + 1);
+        if frames.get() < 3 {
+            return glib::ControlFlow::Continue;
+        }
+        println!("ALP-OS: the screen's parts are in memory");
+        a.quit();
+        glib::ControlFlow::Break
+    });
+    win.present();
 }
 
 fn build(app: &adw::Application) {

@@ -51,7 +51,8 @@ done
 # The loading screen (ADR 0075): without one of these the start would be a
 # black screen or lines of text again.
 for f in "$BUILDROOT"/usr/sbin/plymouthd "$BUILDROOT"/usr/bin/plymouth "$lib"/plymouth/{script.so,renderers/drm.so,renderers/frame-buffer.so} \
-    "$BUILDROOT"/usr/share/plymouth/themes/alp/alp.{plymouth,script}; do
+    "$BUILDROOT"/usr/share/plymouth/themes/alp/alp.{plymouth,script} \
+    "$BUILDROOT"/usr/lib/systemd/system/alp-screen-warm.service; do
     [[ -s $f ]] || { echo "FAIL: ${f#"$BUILDROOT"} is missing (loading screen)" >&2; exit 1; }
 done
 

@@ -61,6 +61,7 @@ pub mod secret;
 pub mod secret_move;
 pub mod sound;
 pub mod speedtest;
+pub mod startway;
 pub mod sysbackup;
 pub mod target;
 pub mod tls;
