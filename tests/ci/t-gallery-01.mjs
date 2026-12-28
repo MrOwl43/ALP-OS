@@ -449,8 +449,19 @@ for (const m of menus) {
   }
 }
 // Two people are one: the name of the first stays.
-await task("merge two people", "/photos", async (page) => {
-  await api(page, "/people/merge", { ids: people });
+// Another person's name, and yes: the same person (owner, 2026-12-28).
+await task("merge two people", `/people/${people[1]}`, async (page) => {
+  await hit(page, "Edit name");
+  await page.keyboard.press("Control+A");
+  await page.keyboard.type("Dana", { delay: 60 });
+  await page.waitForTimeout(1000);
+  await shot(page, "same-name");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(1200);
+  await shot(page, "same-person");
+  await hit(page, "Yes", '[role="dialog"]');
+  await page.waitForTimeout(1500);
+  await shot(page, "one-person");
   const all = (await api(page, "/people?withHidden=true")).people;
   return all.length === 1 && all[0].id === people[0] && (await api(page, `/people/${people[0]}/statistics`)).assets === 3;
 });

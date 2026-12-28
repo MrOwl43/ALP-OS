@@ -199,6 +199,23 @@
   }
   showPeople();
   document.addEventListener("visibilitychange", () => !document.hidden && showPeople());
+  // The photo service leaves "People" out of its side menu until the account
+  // asks for it. Asked once, before there are any, so that it is there then.
+  async function wantPeople() {
+    const at = "/api/users/me/preferences";
+    try {
+      const r = await fetch(at);
+      if (!r.ok || (await r.json()).people?.sidebarWeb) return;
+      await fetch(at, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ people: { sidebarWeb: true } }),
+      });
+    } catch {
+      // The next page asks again.
+    }
+  }
+  wantPeople();
 
   // Enter searches for the people that were chosen: the page's own Search
   // button stands at the end of a long list, out of sight (owner, 2026-12-28).
