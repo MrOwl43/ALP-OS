@@ -342,13 +342,13 @@ technician = "disks/prepare refused (ADR 0014): not an external disk, the ALP-OS
 severity = "now"
 title = "Starting over did not finish"
 action = "Restart the computer with the stick in and choose Start over again. If it stays, write ALP-OS to the stick again."
-technician = "reset job (POST live/reset): archive::reset, cryptsetup erase or the secure wipe of an unprotected index (crates/alp-live/src/wipe.rs: blkdiscard, zero overwrite, else the first and last 16 MiB) failed; an unfinished wipe of an unprotected index resumes at the next setup (index-wipe-pending). Logs: journalctl -u alpd | grep -E 'reset|wipe'; alpctl live diag."
+technician = "reset job (POST live/reset): archive::reset, cryptsetup erase or the secure wipe of an unprotected index (crates/alp-live/src/wipe.rs: zero overwrite, else the first and last 16 MiB, then blkdiscard) failed; an unfinished wipe of an unprotected index resumes at the next setup (index-wipe-pending). Logs: journalctl -u alpd | grep -E 'reset|wipe'; alpctl live diag."
 
 [ALP-STO-122]
 severity = "now"
 title = "The disk was not formatted completely"
-action = "Unplug the disk, plug it in again and format it once more. If a secure format says the disk was only partly erased, the disk may be failing: do not use it for anything private."
-technician = "disk.format job (POST live/disks/format, T49): sfdisk or mkfs.exfat failed, or a secure format could overwrite only the first and last 16 MiB (crates/alp-live/src/wipe.rs, Method::Edges). The disk is read-only again afterwards (format::ALLOWED_FORMAT removed). Logs: journalctl -u alpd | grep -E 'disk.format|wipe'."
+action = "Unplug the disk, plug it in again and format it once more."
+technician = "disk.format job (POST live/disks/format, T49): sfdisk or mkfs.exfat failed. The disk is read-only again afterwards (format::ALLOWED_FORMAT removed). Logs: journalctl -u alpd | grep -E 'disk.format|wipe'."
 
 [ALP-STO-123]
 severity = "action"

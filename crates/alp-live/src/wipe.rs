@@ -27,7 +27,6 @@ use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const BLOCK: usize = 4 << 20;
@@ -51,9 +50,6 @@ pub enum Method {
     /// Only the first and last [`EDGE`] bytes overwritten.
     Edges { discarded: bool },
 }
-
-/// Stopped on request: the device is partly overwritten.
-pub const CANCELLED: &str = "cancelled";
 
 impl Method {
     /// True only when the whole device was handled as asked: a quick wipe,
@@ -112,18 +108,7 @@ fn discard(dev: &Path) -> bool {
 
 /// Erase `dev`. Quick never fails on a missing discard; secure fails only
 /// when not even the edges could be overwritten.
-/// `cancel` stops a secure wipe at its next block: the error is then
-/// [`CANCELLED`] and the device is partly overwritten.
-pub fn wipe(
-    dev: &Path,
-    mode: Mode,
-    cancel: &AtomicBool,
-    progress: Progress,
-) -> Result<Method, String> {
-    // A discard cannot be taken back: Cancel pressed before it counts.
-    if cancel.load(Ordering::Relaxed) {
-        return Err(CANCELLED.into());
-    }
+pub fn wipe(dev: &Path, mode: Mode, progress: Progress) -> Result<Method, String> {
     let m = match mode {
         Mode::Quick => {
             let discarded = discard(dev);
@@ -140,19 +125,17 @@ pub fn wipe(
             }
             Method::Quick { discarded }
         }
-        Mode::Secure => match zero_fill(dev, cancel, progress) {
+        Mode::Secure => match zero_fill(dev, progress) {
             Ok(()) => Method::Full {
                 discarded: discard(dev),
             },
-            Err(e) if e == CANCELLED => return Err(e),
             Err(full) => {
                 eprintln!(
                     "ALP-OS Live: wipe: full overwrite of {} failed: {full}",
                     dev.display()
                 );
-                zero_edges(dev).map_err(|e| {
-                    format!("the stick could not be overwritten ({full}; edges: {e})")
-                })?;
+                zero_edges(dev)
+                    .map_err(|e| format!("it could not be overwritten ({full}; edges: {e})"))?;
                 let discarded = discard(dev);
                 if edges(size_of(dev)?).len() == 1 {
                     // So small that the edges are all of it.
@@ -182,8 +165,12 @@ fn blind_after(full: u32) -> u32 {
     (1 << full.saturating_sub(1).min(BLIND_MAX - 1)) - 1
 }
 
+/// On a slow stick the progress is told this often, also before the next
+/// [`SYNC_EVERY`] bytes are full.
+const TELL_EVERY: Duration = Duration::from_secs(10);
+
 /// Every byte is zero afterwards, with progress: what is not is overwritten.
-pub fn zero_fill(dev: &Path, cancel: &AtomicBool, progress: Progress) -> Result<(), String> {
+pub fn zero_fill(dev: &Path, progress: Progress) -> Result<(), String> {
     let total = size_of(dev)?;
     let f = fs::OpenOptions::new()
         .read(true)
@@ -193,15 +180,12 @@ pub fn zero_fill(dev: &Path, cancel: &AtomicBool, progress: Progress) -> Result<
     let zeros = vec![0u8; BLOCK];
     let mut there = vec![0u8; BLOCK];
     let started = Instant::now();
+    let mut told = started;
     let (mut done, mut since_sync) = (0u64, 0u64);
     // How many looks in a row found data, and how many blocks are written
     // without a look because of it.
     let (mut full, mut blind) = (0u32, 0u32);
     while done < total {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = f.sync_data();
-            return Err(CANCELLED.into());
-        }
         let n = BLOCK.min(usize::try_from(total - done).unwrap_or(BLOCK));
         let empty = if blind > 0 {
             blind -= 1;
@@ -218,10 +202,11 @@ pub fn zero_fill(dev: &Path, cancel: &AtomicBool, progress: Progress) -> Result<
         }
         done += n as u64;
         since_sync += n as u64;
-        if since_sync >= SYNC_EVERY || done == total {
+        if since_sync >= SYNC_EVERY || done == total || told.elapsed() >= TELL_EVERY {
             f.sync_data()
                 .map_err(|e| format!("sync at byte {done}: {e}"))?;
             since_sync = 0;
+            told = Instant::now();
             let secs = started.elapsed().as_secs().max(1);
             progress(done, total, done / secs);
         }
@@ -283,26 +268,32 @@ pub fn guess_secs(disks: &[(PathBuf, bool)]) -> u64 {
         .iter()
         .cloned()
         .map(|(dev, spins)| {
+            let size = known_size(&dev);
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let size = size_of(&dev).unwrap_or(0);
-                let _ = tx.send((size, None));
-                let _ = tx.send((size, read_speed(&dev)));
+                let _ = tx.send(read_speed(&dev));
             });
-            (spins, rx)
+            (size, spins, rx)
         })
         .collect();
     waits
         .into_iter()
-        .map(|(spins, rx)| {
-            let (mut size, mut read) = (0, None);
-            while let Ok((s, r)) = rx.recv_timeout(until.saturating_duration_since(Instant::now()))
-            {
-                (size, read) = (s, r);
-            }
+        .map(|(size, spins, rx)| {
+            let left = until.saturating_duration_since(Instant::now());
+            let read = rx.recv_timeout(left).ok().flatten();
             estimate_secs(size, write_speed(read, spins))
         })
         .fold(0, u64::saturating_add)
+}
+
+/// The size of the disk `dev` as the kernel knows it: nothing is asked of
+/// the disk, so one that hangs still counts. 0 when it is no disk.
+fn known_size(dev: &Path) -> u64 {
+    let name = dev.file_name().unwrap_or_default();
+    fs::read_to_string(Path::new("/sys/block").join(name).join("size"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map_or(0, |sectors| sectors.saturating_mul(512))
 }
 
 /// The write speed assumed from a read speed (pure): a stick writes at about
@@ -404,7 +395,7 @@ mod tests {
     fn zero_fill_overwrites_everything_with_progress() {
         let p = temp("full", 9 * (1 << 20) + 123);
         let mut last = (0, 0);
-        zero_fill(&p, &AtomicBool::new(false), &mut |d, t, _| last = (d, t)).unwrap();
+        zero_fill(&p, &mut |d, t, _| last = (d, t)).unwrap();
         assert!(all_zero(&p));
         assert_eq!(last.0, last.1, "progress reaches the end");
         assert_eq!(size_of(&p).unwrap(), 9 * (1 << 20) + 123, "size unchanged");
@@ -424,29 +415,11 @@ mod tests {
         }
         f.sync_all().unwrap();
         let mut last = 0;
-        zero_fill(&p, &AtomicBool::new(false), &mut |d, _, _| last = d).unwrap();
+        zero_fill(&p, &mut |d, _, _| last = d).unwrap();
         assert!(all_zero(&p));
         assert_eq!(last, 20 * block + 5);
         // Two blocks were written; the rest of the file has no room on disk.
         assert!(f.metadata().unwrap().blocks() * 512 < 3 * block);
-        let _ = fs::remove_file(p);
-    }
-
-    #[test]
-    fn cancel_stops_a_secure_wipe() {
-        let p = temp("cancel", 3 * (1 << 20));
-        let stop = AtomicBool::new(true);
-        assert_eq!(
-            zero_fill(&p, &stop, &mut |_, _, _| {}),
-            Err(CANCELLED.into())
-        );
-        assert!(!all_zero(&p), "nothing written after an early cancel");
-        for mode in [Mode::Quick, Mode::Secure] {
-            assert_eq!(
-                wipe(&p, mode, &stop, &mut |_, _, _| {}),
-                Err(CANCELLED.into())
-            );
-        }
         let _ = fs::remove_file(p);
     }
 

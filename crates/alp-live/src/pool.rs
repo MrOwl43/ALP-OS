@@ -2756,7 +2756,6 @@ pub fn start_over(
         return Err(CHANGED.into());
     }
     let (mut erased, mut missing) = (Vec::new(), Vec::new());
-    let never = std::sync::atomic::AtomicBool::new(false);
     let disks = plan.len().max(1) as u64;
     // What a safe delete writes over, on all the disks and so far.
     let sizes: Vec<u64> = plan
@@ -2789,7 +2788,6 @@ pub fn start_over(
                     &shown,
                     rec.encrypted,
                     mode,
-                    &never,
                     &mut |u| {
                         // The disk's own steps, as this disk's share.
                         let at = (nth * 90 + u64::from(u.percent.min(100)) * 90 / 100) / disks;

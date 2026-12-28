@@ -404,7 +404,7 @@ r=\$(c -X POST "\$A/reset/confirm" -d '{"password":"$pw","erase_archive":true}')
 t=\$(grep -o '"confirm": *"[0-9a-f]*"' <<<"\$r" | grep -o '[0-9a-f]\{16,\}')
 echo "S4-CONFIRM-ERASES \$(grep -o '"erases": *\[[^]]*\]' <<<"\$r")"
 echo "S4-CONFIRM-MISSING \$(grep -o '"missing": *\[[^]]*\]' <<<"\$r")"
-echo "S4-RESET \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\",\\"erase_archive\\":true}")"
+echo "S4-RESET \$(c -o /dev/null -w '%{http_code}' -X POST "\$A/reset" -d "{\\"password\\":\\"$pw\\",\\"confirm\\":\\"\$t\\",\\"erase_archive\\":true,\\"way\\":\\"safe\\"}")"
 rj=
 for _ in \$(seq 900); do
     # A failed job's "error" is an object: the match steps over it.
@@ -486,7 +486,7 @@ expect "C: keeping a pool with no recovery words is refused (reset)" '^S4-NOFLAG
 expect "C: the refused keep changed nothing" '^S4-NOFLAG-KEPT yes' "$out"
 expect "C: Start over with the warning is accepted" '^S4-RESET 202$' "$out"
 expect "C: the reset erased both disks and restarts" '^S4-RESET-JOB .*"step": *"restarting"' "$out"
-expect "C: the job names what happened to the disks" '^S4-RESET-JOB .*were erased and are now empty exFAT disks' "$out"
+expect "C: the job names what happened to the disks" '^S4-RESET-JOB .*were written over and are now empty exFAT disks' "$out"
 if [[ $(grep -c '^S4-AFTER-PARTS 1$' <<<"$out") == 2 ]]; then
     echo "ok:   C: each disk has one partition"
 else

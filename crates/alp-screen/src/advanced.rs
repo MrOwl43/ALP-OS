@@ -42,7 +42,7 @@ use zeroize::Zeroizing;
 
 use crate::dialogs::{self, Confirm, Ctx, Danger};
 use crate::disks::DisksUi;
-use alp_screen::delete_wizard::{Choice, State, Wizard, about_time};
+use alp_screen::delete_wizard::{Choice, State, Way, Wizard, about_time};
 
 use crate::files::FilesUi;
 use crate::messages::card_page::CardRows;
@@ -56,6 +56,8 @@ const GATE: Duration = Duration::from_secs(10 * 60);
 struct ResetRun {
     /// The archive was erased too (the done page's words).
     erase: bool,
+    /// The archive is written over: hours, not a minute.
+    safe: bool,
     /// How long it takes.
     sub: gtk4::Label,
     bar: gtk4::ProgressBar,
@@ -1372,12 +1374,47 @@ impl AdvancedUi {
             // erase now, and how long writing over them takes.
             let (m, pw2) = (me.clone(), pw.clone());
             let body = json!({"password": pw.as_str(), "erase_archive": true});
-            me.ctx
-                .post_slow("live/reset/confirm", body, move |r| match r {
+            let left = me.show_looking();
+            me.ctx.post_slow("live/reset/confirm", body, move |r| {
+                if left.get() {
+                    return;
+                }
+                match r {
                     Err(e) => m.destroy_failed(&e),
                     Ok(v) => m.destroy_last(pw2.clone(), set::reset_last(&v)),
-                });
+                }
+            });
         });
+    }
+
+    /// A slow disk needs seconds to answer: say so, with a way back. The
+    /// cell tells whether it was taken.
+    fn show_looking(&self) -> Rc<Cell<bool>> {
+        let left = Rc::new(Cell::new(false));
+        let spin = gtk4::Spinner::builder()
+            .spinning(true)
+            .width_request(style::px(48))
+            .height_request(style::px(48))
+            .halign(gtk4::Align::Center)
+            .build();
+        let line = style::text(&self.ctx.t("disks.checking"), &["lead"], true);
+        let back = style::button(
+            "go-previous-symbolic",
+            &self.ctx.t("common.back"),
+            &["pill"],
+        );
+        back.set_halign(gtk4::Align::Center);
+        let (c, l) = (self.ctx.clone(), left.clone());
+        back.connect_clicked(move |_| {
+            l.set(true);
+            c.back_to("advanced");
+        });
+        let page = style::scroll(&style::panel(
+            &[spin.upcast_ref(), line.upcast_ref(), back.upcast_ref()],
+            620,
+        ));
+        self.ctx.show_page("danger", &page);
+        left
     }
 
     fn destroy_last(self: &Rc<Self>, pw: Rc<Zeroizing<String>>, last: set::ResetLast) {
@@ -1404,7 +1441,7 @@ impl AdvancedUi {
                 Err(e) => m.destroy_failed(&e),
                 Ok(v) => {
                     m.close_gate();
-                    m.reset_progress(true, v["job"]["message"].as_str());
+                    m.reset_progress(true, way == Way::Safe, v["job"]["message"].as_str());
                 }
             });
         });
@@ -1580,7 +1617,7 @@ impl AdvancedUi {
                                 Err(e) => h.fail(&e),
                                 Ok(v) => {
                                     m.close_gate();
-                                    m.reset_progress(erase, v["job"]["message"].as_str());
+                                    m.reset_progress(erase, false, v["job"]["message"].as_str());
                                 }
                             },
                         );
@@ -1594,7 +1631,7 @@ impl AdvancedUi {
 
     /// The reset job: erasing can take many minutes on a big stick. It is
     /// done when the lock state is `setup` again; alpd then restarts.
-    fn reset_progress(self: &Rc<Self>, erase: bool, first: Option<&str>) {
+    fn reset_progress(self: &Rc<Self>, erase: bool, safe: bool, first: Option<&str>) {
         let ctx = &self.ctx;
         let hero = style::hero("view-refresh-symbolic", Tone::Warn);
         let run_title = if erase {
@@ -1603,7 +1640,15 @@ impl AdvancedUi {
             "reset.run.title.keep"
         };
         let title = style::text(&ctx.t(run_title), &["title-1"], true);
-        let sub = style::text(&ctx.t("reset.run.sub"), &["lead"], true);
+        let sub = style::text(
+            &ctx.t(if safe {
+                "reset.run.safe"
+            } else {
+                "reset.run.sub"
+            }),
+            &["lead"],
+            true,
+        );
         let bar = gtk4::ProgressBar::builder().fraction(0.05).build();
         bar.set_accessible_role(gtk4::AccessibleRole::Img);
         let line = style::text(
@@ -1629,6 +1674,7 @@ impl AdvancedUi {
         ctx.show_page("reset", &page);
         *self.reset.borrow_mut() = Some(Rc::new(ResetRun {
             erase,
+            safe,
             sub,
             bar,
             line,
@@ -1660,7 +1706,7 @@ impl AdvancedUi {
             r.bar.set_fraction(p as f64 / 100.0);
             r.bar
                 .update_property(&[gtk4::accessible::Property::Label(&format!("{p} %"))]);
-            let over = w["archive"]["job"]["step"].as_str() == Some("overwriting");
+            let over = r.safe || w["archive"]["job"]["step"].as_str() == Some("overwriting");
             r.sub.set_label(&match (over, j.seconds_left) {
                 (false, _) => ctx.t("reset.run.sub"),
                 (true, None) => ctx.t("reset.run.safe"),

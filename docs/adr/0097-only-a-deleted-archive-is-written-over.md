@@ -24,12 +24,21 @@ details), which can hold up an installation for hours.
    waits for an overwrite. The API refuses `"mode": "secure"`.
 3. **A reset that keeps the archive empties the index the quick way.** A kept
    encrypted archive never has its key in an index without a password
-   (ADR 0041), so nothing that opens it stays behind.
+   (ADR 0041), so nothing that opens it stays behind. A kept archive that is
+   not encrypted is open to whoever has its disk anyway; what recovery tools
+   may still find on the stick then are thumbnails, the hash of the ALP-OS
+   Password and the key of the settings backup on that disk. The same quick
+   way is taken when the archive is to be erased but none of its disks is
+   connected: its photos are then still on those disks.
 4. **Keys go first in both ways.** An encrypted archive's key slots are
    destroyed before anything else.
 5. **The safe way writes over the partitions, not the partition table.** The
    disk then still counts as the archive's after a power cut in these hours,
-   and the delete can be started again. The quick format comes last.
+   and the delete can be started again. The quick format comes last, and not
+   at all when a part could not be written over: a failing disk stays the
+   archive's, so the delete can be tried again, also the quick way. When a
+   safe delete stops between the disks and the stick, the next try still
+   writes over the stick.
 6. **What is zero already is not written.** A block is read first; where data
    follows data the reading is left out more and more often (up to 31 blocks),
    so a full disk is not read and written both.
@@ -44,6 +53,8 @@ details), which can hold up an installation for hours.
   the index held, can be found with recovery tools. The screen says it.
 - On sticks and SSDs the spare blocks can keep old data after a safe delete
   too, so the screen says "very hard to bring back", never "impossible".
-- Checked with unit tests and once on a virtual disk with two partitions, one
-  of them encrypted: no byte of the old data was left. T-LIVE-04 covers the
-  index. How long it takes on real disks has not been measured.
+- An index with a password only loses its keys. If the power goes in that
+  moment, the next setup writes over all of it before it goes on.
+- T-SAFEDEL-01 (CI) checks on a virtual disk with two partitions, one of them
+  encrypted, that no byte of the old data is left. T-LIVE-04 covers the index
+  and T-SCREEN-04 the whole delete with two disks. How long it takes on real disks has not been measured.

@@ -10,7 +10,7 @@ The loading screen is made to come at once and to stay until the first page can 
 boot log says which way the computer started (ADR 0090). Neither has run on a real computer.
 Backups pause while the Secret folder is made (ADR 0057), and an import skips what a phone sent already (ADR 0077).
 **Open: on the owner's computer making the Secret folder still never ends, also with an idle disk. Cause not known.**
-"Destroy archive" ends with a choice, safe or quick; every other disk is only formatted quickly (ADR 0097, demo 0.48).
+"Destroy archive" ends with a choice, safe or quick; every other disk is only formatted quickly (ADR 0097, demo 0.48, T-SAFEDEL-01). Times on real disks are not measured.
 Demo 0.47 (phone by cable, details of a photo, merging people) waits for the owner; the merge itself is in alp-faces already.
 
 **Audit of 0.3.6 (2026-12-27, `M/0.3.6-audited`):** a list of files that could not be read to its end now says so instead of

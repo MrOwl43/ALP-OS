@@ -114,6 +114,9 @@ jobs:
       - run: sudo ALP_BIN="$PWD/target/debug" tests/ci/t-phonepw-01.sh
       # T-BOOTMENU-01: the boot menu step of the image build.
       - run: tests/ci/t-bootmenu-01.sh
+      # T-SAFEDEL-01: a safe delete leaves nothing of the old files.
+      - run: sudo apt-get install -y -q --no-install-recommends cryptsetup-bin
+      - run: tests/ci/t-safedelete-01.sh
       # T-UPDFILES-01: only the image that people have becomes an update.
       - run: tests/ci/t-updfiles-01.sh
       # T-OWNROOT-01: an installed system takes its root from its own disk.

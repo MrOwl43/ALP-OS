@@ -145,10 +145,15 @@ impl Job {
             && !self.id.starts_with("wifi.")
         {
             format!(
-                "Still working: the disk has not answered for {}. Keep it plugged in, or press Cancel.",
+                "Still working: the disk has not answered for {}. Keep it plugged in{}.",
                 job::about(quiet)
                     .replace("about ", "")
-                    .replace("less than a minute", "a minute")
+                    .replace("less than a minute", "a minute"),
+                if self.can_stop() {
+                    ", or press Cancel"
+                } else {
+                    ""
+                }
             )
         } else {
             self.message.clone()
@@ -728,10 +733,9 @@ pub struct Live {
     password_ok: fn(&str) -> Result<(), Fail>,
     /// Deletes the archive and the index (`reset_everything`; replaced in
     /// unit tests).
-    /// The reset's work: the plan confirmed (review S4, `None` without a
-    /// pool or when keeping), whether the archive is erased too (owner
-    /// decision 2026-12-21; `false`: kept) and the job's progress.
-    /// The disk plan confirmed, the archive erased too and how, progress.
+    /// It takes the disk plan confirmed (review S4, `None` without a pool or
+    /// when keeping), how the archive is erased too (`None`: kept) and the
+    /// job's progress.
     wipe: ResetFn,
     /// Formats an external disk (`format_disk`, T49; replaced in unit
     /// tests). Returns the method used.
@@ -7255,7 +7259,7 @@ impl Live {
                 if j.id == "disk.prepare" || j.whole {
                     "Preparing a disk cannot be stopped; it takes about a minute."
                 } else if j.id == "disk.format" {
-                    "Only the overwrite of a secure format can be stopped; this part takes about a minute."
+                    "Formatting a disk cannot be stopped; it takes about a minute."
                 } else {
                     "Opening an archive cannot be stopped; it takes only a moment."
                 },
@@ -8310,18 +8314,32 @@ fn reset_everything(
     // disks are never written.
     //
     // The job's percentage: the disks' part, then the stick's.
-    let mode = way.unwrap_or(WipeMode::Quick);
+    let mode = match way {
+        Some(m) => {
+            index::ask_safe(m == WipeMode::Secure).map_err(failed)?;
+            m
+        }
+        // The archive went in a safe delete that stopped before the stick.
+        None if pool::record().is_none() && index::safe_asked() => WipeMode::Secure,
+        None => WipeMode::Quick,
+    };
+    let safe = mode == WipeMode::Secure;
     let stick = match mode {
         WipeMode::Secure => index::overwrite_bytes(),
         WipeMode::Quick => 0,
     };
     let mut at = 0u8;
+    let mut on_disks = 0u64;
     let mut disks_say = |u: &job::Update| {
         let mut u = u.clone();
         if let (Some(done), Some(total)) = (u.done_bytes, u.total_bytes) {
             // The stick is written over after the disks.
+            on_disks = total;
             u.total_bytes = Some(total.saturating_add(stick));
             u.percent = share(done, total.saturating_add(stick));
+        } else if safe {
+            // Hours are in the bytes; the short steps between do not count.
+            u.percent = at;
         }
         at = at.max(u.percent);
         u.percent = at;
@@ -8352,7 +8370,7 @@ fn reset_everything(
         Some(d) => d,
         None => what,
     };
-    let from = at.clamp(10, 95);
+    let from = if safe { at } else { at.clamp(10, 95) };
     say(&job::Update::step("erasing", "Erasing the stick…", from));
     // A typed password's key work still runs for a moment and writes the
     // maintenance login again: it ends first, and later work finds no index
@@ -8361,11 +8379,14 @@ fn reset_everything(
     systemctl(&["stop", "alp-live-index.service"]);
     let how = index::reset(mode, &mut |done, total, speed| {
         // Only a safe delete tells of its progress: the rest is done at once.
-        let part = u64::from(99 - from) * u64::from(share(done, total)) / 100;
+        let (done, total) = (
+            done.saturating_add(on_disks),
+            total.saturating_add(on_disks),
+        );
         let mut u = job::Update::step(
             "overwriting",
             "Writing over the stick…",
-            from + u8::try_from(part).unwrap_or(0),
+            share(done, total).clamp(from.min(99), 99),
         );
         u.done_bytes = Some(done);
         u.total_bytes = Some(total);

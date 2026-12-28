@@ -1296,6 +1296,8 @@ pub fn reset(mode: crate::wipe::Mode, progress: crate::wipe::Progress) -> Result
         // A failure, or only a partial overwrite, is reported and the marker
         // stays, so the next setup tries again (review W2).
         write_atomic(&wipe_marker(), &wipe_note(&partuuid, mode))?;
+        // The marker says how from here on.
+        ask_safe(false)?;
         fs::remove_file(config_path()).map_err(|e| e.to_string())?;
         clear_plain_cache();
         // Really gone before the wipe: a config that came back after a
@@ -1313,6 +1315,7 @@ pub fn reset(mode: crate::wipe::Mode, progress: crate::wipe::Progress) -> Result
         // lands at setup, which overwrites the whole partition before it
         // formats anything (`new_partition`).
         write_atomic(&wipe_marker(), &format!("{partuuid}\n"))?;
+        ask_safe(false)?;
         fs::remove_file(config_path()).map_err(|e| e.to_string())?;
         clear_plain_cache();
         sync_state_dir()?;
@@ -1345,6 +1348,29 @@ fn sync_state_dir() -> Result<(), String> {
 /// partition's PARTUUID); removed when the wipe is done.
 fn wipe_marker() -> PathBuf {
     Path::new(STATE_DIR).join("live/index-wipe-pending")
+}
+
+/// There while a safe delete of the archive has not come to the index yet.
+fn safe_asked_path() -> PathBuf {
+    Path::new(STATE_DIR).join("live/safe-delete-asked")
+}
+
+/// Keep (or forget) that the person asked for a safe delete. When it stops
+/// after the archive's disks, the next try finds no archive to ask about,
+/// and the index is still erased the way they chose.
+pub fn ask_safe(safe: bool) -> Result<(), String> {
+    if safe {
+        return write_atomic(&safe_asked_path(), "safe\n");
+    }
+    match fs::remove_file(safe_asked_path()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// Did a safe delete stop before it came to the index?
+pub fn safe_asked() -> bool {
+    safe_asked_path().exists()
 }
 
 /// Written before a first setup touches the index partition, removed once
@@ -1499,8 +1525,7 @@ fn finish_wipe(
     let name = index_part_by_uuid(&parts, uuid).ok_or_else(|| {
         format!("the partition to erase ({uuid}) is not this stick's index partition")
     })?;
-    let never = std::sync::atomic::AtomicBool::new(false);
-    let m = crate::wipe::wipe(Path::new(&format!("/dev/{name}")), mode, &never, progress)?;
+    let m = crate::wipe::wipe(Path::new(&format!("/dev/{name}")), mode, progress)?;
     if !m.complete() {
         return Err(format!(
             "the stick was only partly erased ({}); it will be tried again at the next start",

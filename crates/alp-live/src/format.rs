@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Format an external disk (T49, Advanced > Disks), quick or secure
-//! (owner, 2026-11-03), under the Security and Network Expert's conditions
+//! Format an external disk (T49, Advanced > Disks), always the quick way
+//! (ADR 0097), under the Security and Network Expert's conditions
 //! (ux-0.2.4-security-review.md section 4; review of patch 0005):
 //!
 //! - Any disk but the one ALP-OS runs from or the disk the archive is on
@@ -9,15 +9,14 @@
 //!   the call, by disk id (`diskseq`) and PARTUUID, whatever the screen
 //!   sent. A disk with anything mounted (an open Import or Files view) is
 //!   refused until it is ejected.
-//! - **Quick:** a new partition table and one exFAT partition. Fast; the
-//!   old files can often still be recovered with special tools.
-//! - **Secure:** `blkdiscard` where the disk supports it, then every byte
-//!   overwritten with zeros ([`crate::wipe`]), then the same new partition
-//!   table and exFAT. On USB flash and SSDs, wear-levelling can keep old
-//!   copies in spare blocks: very hard to recover, not impossible. If only
-//!   the edges could be overwritten, the job fails with "only partly
-//!   erased" and never says Done (review W2). Can be stopped; the disk is
-//!   then partly erased and has no file system.
+//! - A new partition table and one exFAT partition. Fast; the old files
+//!   can often still be recovered with special tools.
+//! - Only a safe delete of the archive ([`erase_for_start_over`]) writes
+//!   zeros over the disk's partitions first ([`crate::wipe`]). On USB flash
+//!   and SSDs, wear-levelling can keep old copies in spare blocks: very hard
+//!   to recover, not impossible. If only the edges could be overwritten, the
+//!   job fails with "only partly erased", never says Done (review W2) and
+//!   leaves the partition table, so it can be tried again.
 //! - The disk is writable only while the job runs, through its own
 //!   allowance file ([`ALLOWED_FORMAT`]), so the archive's allowance
 //!   ([`archive::ALLOWED`]) is never touched while an archive is open.
@@ -405,7 +404,6 @@ pub fn format(
         fs_kind,
         label,
         false,
-        &AtomicBool::new(false),
         say,
     )
 }
@@ -426,7 +424,6 @@ pub fn erase_for_start_over(
     shown: &[String],
     encrypted: bool,
     mode: Mode,
-    cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, End> {
     let folder: Vec<String> = archive::record()
@@ -440,7 +437,6 @@ pub fn erase_for_start_over(
         Fs::Exfat,
         START_OVER_LABEL,
         encrypted,
-        cancel,
         say,
     )
 }
@@ -655,7 +651,6 @@ fn format_with(
     fs_kind: Fs,
     label: &str,
     destroy_luks: bool,
-    cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, End> {
     let fail = |step, e: String| End::failed(CODE_FORMAT_FAILED, step, e);
@@ -681,16 +676,7 @@ fn format_with(
         }
     );
     let allowance = Allowance::take(&disk, disk_id).map_err(|e| fail("checking", e))?;
-    let res = run(
-        &disk,
-        disk_id,
-        mode,
-        fs_kind,
-        label,
-        destroy_luks,
-        cancel,
-        say,
-    );
+    let res = run(&disk, disk_id, mode, fs_kind, label, destroy_luks, say);
     // Read-only again in every case, partitions first, then the disk.
     let mut back: Vec<String> = archive::partitions()
         .into_iter()
@@ -727,26 +713,12 @@ fn format_with(
     let _ = Command::new("udevadm")
         .args(["settle", "--timeout=30"])
         .output();
-    let m = match res {
-        Ok(m) => m,
-        Err(e) if e == wipe::CANCELLED => return Err(End::Cancelled),
-        Err(e) => return Err(fail("formatting", e)),
-    };
+    let m = res.map_err(|e| fail("formatting", e))?;
     eprintln!(
         "{} disk.format: {disk_id}: {}",
         crate::job::LOG_PREFIX,
         m.describe()
     );
-    if !m.complete() {
-        // Review W2: never "Done" after an edges-only overwrite.
-        return Err(fail(
-            "erasing",
-            format!(
-                "the disk was only partly erased ({}); it has a new, empty file system, but old files may still be found",
-                m.describe()
-            ),
-        ));
-    }
     say(&Update::step("done", "The disk is formatted.", 100));
     Ok(m)
 }
@@ -757,7 +729,6 @@ fn format_with(
 fn overwrite_parts(
     disk: &str,
     same: &dyn Fn() -> Result<(), String>,
-    cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, String> {
     let mut parts = Vec::new();
@@ -775,7 +746,7 @@ fn overwrite_parts(
     say(&Update::step("overwriting", "Writing over the disk…", 5));
     for (dev, size) in parts {
         same()?;
-        let m = wipe::wipe(&dev, Mode::Secure, cancel, &mut |done, _, bps| {
+        let m = wipe::wipe(&dev, Mode::Secure, &mut |done, _, bps| {
             let done = before + done;
             let mut u = Update::step(
                 "overwriting",
@@ -790,6 +761,15 @@ fn overwrite_parts(
         before += size;
         all = all.and(m);
     }
+    if !all.complete() {
+        // Never "Done" after an edges-only overwrite (review W2), and no new
+        // partition table either: the disk stays the archive's, so the
+        // delete can be tried again, also the quick way.
+        return Err(format!(
+            "the disk was only partly erased ({}), so old files may still be found on it",
+            all.describe()
+        ));
+    }
     Ok(all)
 }
 
@@ -801,7 +781,6 @@ fn run(
     fs_kind: Fs,
     label: &str,
     destroy_luks: bool,
-    cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, String> {
     // The same disk, still external (review R2), before each write.
@@ -825,7 +804,7 @@ fn run(
         Mode::Quick => Method::Quick { discarded: false },
         Mode::Secure => {
             same()?;
-            overwrite_parts(disk, &same, cancel, say)?
+            overwrite_parts(disk, &same, say)?
         }
     };
     same()?;
@@ -974,6 +953,36 @@ pub fn binding(disk_id: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// T-SAFEDEL-01 (`tests/ci/t-safedelete-01.sh`): both partitions of a
+    /// loop device, one of them encrypted, hold only zeros after a safe
+    /// delete, and the partition table still names them.
+    #[test]
+    #[ignore = "needs root and a loop device; tests/ci/t-safedelete-01.sh"]
+    fn a_safe_delete_writes_over_every_partition() {
+        use super::*;
+        let disk = std::env::var("ALP_TEST_LOOP").expect("ALP_TEST_LOOP");
+        assert!(disk.starts_with("loop"), "only ever a loop device");
+        let before = partitions_of(&Path::new("/sys/block").join(&disk)).unwrap();
+        assert_eq!(before.len(), 2);
+        destroy_keys(&disk).unwrap();
+        let mut last = (0, 0);
+        let m = overwrite_parts(&disk, &|| Ok(()), &mut |u| {
+            if let (Some(d), Some(t)) = (u.done_bytes, u.total_bytes) {
+                assert!(d >= last.0 && d <= t, "{d} after {} of {t}", last.0);
+                last = (d, t);
+            }
+        })
+        .unwrap();
+        assert!(matches!(m, Method::Full { .. }), "{m:?}");
+        assert!(last.0 == last.1 && last.1 > 0, "{last:?}");
+        let gone = overwrite_parts(&disk, &|| Err("unplugged".into()), &mut |_| {});
+        assert_eq!(gone, Err("unplugged".into()));
+        assert_eq!(
+            partitions_of(&Path::new("/sys/block").join(&disk)).unwrap(),
+            before
+        );
+    }
+
     /// Review S2: a LUKS member's key slots are wiped before its signatures
     /// and before the format; a partition already without LUKS (a run cut
     /// short) only gets its signatures removed.
