@@ -116,7 +116,43 @@ fn ready_now(pong: bool, last: &mut Option<Instant>, now: Instant, grace: Durati
 const READ_ONLY: &str =
     "The gallery needs every disk of your archive, and one is missing. Your photos are in Files.";
 
+/// The last answer of [`state`], and that one thread asks now.
+static LAST_STATE: Mutex<Option<(Instant, State)>> = Mutex::new(None);
+static ASKING: Mutex<()> = Mutex::new(());
+/// So old may an answer be for who comes while another one asks.
+const SHARED: Duration = Duration::from_secs(20);
+
+/// How the photo service is. A slow one is asked once at a time: who comes
+/// meanwhile gets the last answer, if it is not old.
 pub fn state() -> State {
+    let last = || {
+        LAST_STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    // Known without asking, and at once.
+    if !crate::index::is_open() || !crate::archive::is_open() || crate::pool::is_degraded() {
+        *last() = None;
+        return look();
+    }
+    let _one = match ASKING.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            if let Some((_, s)) = last().clone().filter(|(t, _)| t.elapsed() < SHARED) {
+                return s;
+            }
+            ASKING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+    };
+    let s = look();
+    *last() = Some((Instant::now(), s.clone()));
+    s
+}
+
+fn look() -> State {
     // Never held across the ping or a command: the console's state answer
     // comes through here from several threads.
     let last = || {
@@ -145,7 +181,8 @@ pub fn state() -> State {
         };
     }
     let is_failed = |args: &[&str]| {
-        Command::new("systemctl")
+        Command::new("timeout")
+            .args(["3", "systemctl"])
             .args(args)
             .status()
             .is_ok_and(|s| s.success())
@@ -214,8 +251,10 @@ fn user_units_failed(units: &[&str]) -> bool {
 }
 
 fn unit_show() -> Option<String> {
-    let o = Command::new("systemctl")
+    let o = Command::new("timeout")
         .args([
+            "5",
+            "systemctl",
             "show",
             "-p",
             "ActiveState",
@@ -307,7 +346,8 @@ pub fn load_busy(l: &Load) -> bool {
 
 /// The loader's progress file as it is now.
 pub fn load_now() -> Option<Load> {
-    fs::read_to_string(LOAD_STATUS)
+    // The photo service's user may write it: never more than it needs.
+    crate::read_small(Path::new(LOAD_STATUS), 4096)
         .ok()
         .and_then(|t| parse_load(&t))
 }
@@ -467,7 +507,22 @@ pub fn unix_of_iso(t: &str) -> Option<u64> {
     let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<u64>().ok();
     let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
     let (h, mi, s) = (n(11..13)?, n(14..16)?, n(17..19)?);
-    if y < 1970 || !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
+    if y < 1970 || !(1..=12).contains(&m) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    // A day that is in the calendar, and nothing but a fraction at the end.
+    let last = match m {
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=last).contains(&d) {
+        return None;
+    }
+    let end = &t[19..t.len() - 1];
+    let fraction = |f: &str| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit());
+    if !end.is_empty() && !end.strip_prefix('.').is_some_and(fraction) {
         return None;
     }
     // Days from 1970-01-01 (the civil-date algorithm; March-based years).
@@ -512,14 +567,21 @@ pub fn remove_idle_sessions(now: u64) -> Result<usize, Fail> {
         return Ok(0);
     };
     let auth = api_key_header(&k);
-    let sessions = call("GET", &format!("/admin/users/{id}/sessions"), &auth, None)?
-        .json()
+    let sessions = sessions_of(&id, &auth)
         .ok_or_else(|| failed("The photo service did not list the signed-in devices."))?;
     let mut gone = 0;
     for sid in idle_sessions(&sessions, now, IDLE_SESSION_SECS) {
-        if remove_device(&sid).is_ok() {
-            eprintln!("alpd: phone: a device not seen for 60 days was signed out (session {sid})");
-            gone += 1;
+        match remove_device(&sid) {
+            Ok(()) => {
+                eprintln!(
+                    "alpd: phone: a device not seen for 60 days was signed out (session {sid})"
+                );
+                gone += 1;
+            }
+            Err(e) => eprintln!(
+                "alpd: phone: a device not seen for 60 days is still signed in: {}",
+                e.message
+            ),
         }
     }
     Ok(gone)
@@ -609,19 +671,8 @@ pub(crate) fn write_secret(path: &Path, value: &str) -> Result<(), Fail> {
     let dir = path.parent().unwrap_or(Path::new("/"));
     fs::create_dir_all(dir).map_err(io)?;
     fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(io)?;
-    let tmp = path.with_extension("tmp");
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(io)?;
-    f.write_all(value.as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(io)?;
-    fs::rename(&tmp, path).map_err(io)?;
-    crate::pool::sync_parent(path).map_err(|e| failed(format!("Could not store a secret: {e}")))
+    crate::pool::write_atomic(path, value.as_bytes(), 0o600)
+        .map_err(|e| failed(format!("Could not store a secret: {e}")))
 }
 
 /// A request's path for the log: words only, no id of a photo or a person.
@@ -746,6 +797,11 @@ pub fn admin_key() -> Result<Zeroizing<String>, Fail> {
         if r.status == 200 {
             return Ok(k);
         }
+        // Only "this key is not known" is a reason for a new one: an error
+        // of the service says nothing about the key (K033-06).
+        if !matches!(r.status, 401 | 403) {
+            return Err(failed("The photo service gave an unexpected answer."));
+        }
     }
     // Before anyone can own the gallery, so before the first photo.
     database_works()?;
@@ -756,7 +812,7 @@ pub fn admin_key() -> Result<Zeroizing<String>, Fail> {
         "",
         Some(&json!({"email": ADMIN_EMAIL, "name": "ALPArchive", "password": password.as_str()})),
     )?;
-    if r.status == 400 {
+    if r.status == 400 && crate::immich_restore::has_owner() == Some(true) {
         // The owner exists but its password is gone: alpd's own sign-up
         // whose answer was lost (a slow first start passed the 30 s
         // timeout, trial 2026-12-09). The database is on this stick's
@@ -1741,13 +1797,15 @@ pub fn family() -> Option<Family> {
     let id = family_id(&k).ok()??;
     let auth = api_key_header(&k);
     let devices = family_devices(&id, &auth)?;
-    let photos = photos_of(&id, &auth).unwrap_or(0);
+    // No number is not 0 photos: the whole answer waits.
+    let photos = photos_of(&id, &auth)?;
     Some(Family { devices, photos })
 }
 
 fn photos_of(id: &str, auth: &str) -> Option<u64> {
     call("GET", &format!("/admin/users/{id}/statistics"), auth, None)
-        .ok()?
+        .ok()
+        .filter(|r| r.status == 200)?
         .json()?["total"]
         .as_u64()
 }
@@ -1790,10 +1848,17 @@ pub fn sender(headers: &[String]) -> Option<String> {
         .find(|n| !n.is_empty())
 }
 
+/// The list of an account's sign-ins, never something else (an error).
+fn sessions_of(id: &str, auth: &str) -> Option<Value> {
+    call("GET", &format!("/admin/users/{id}/sessions"), auth, None)
+        .ok()
+        .filter(|r| r.status == 200)?
+        .json()
+        .filter(Value::is_array)
+}
+
 fn family_devices(id: &str, auth: &str) -> Option<Vec<Device>> {
-    let sessions = call("GET", &format!("/admin/users/{id}/sessions"), auth, None)
-        .ok()?
-        .json()?;
+    let sessions = sessions_of(id, auth)?;
     Some(devices(&sessions))
 }
 
@@ -1871,8 +1936,7 @@ pub(crate) fn unescape_mount(s: &str) -> String {
 }
 
 fn is_mount_point(path: &str) -> bool {
-    fs::read_to_string("/proc/self/mountinfo")
-        .is_ok_and(|m| mount_points(&m).iter().any(|p| p == path))
+    crate::mountinfo().is_ok_and(|m| mount_points(&m).iter().any(|p| p == path))
 }
 
 /// The database password file the Quadlet units read (`EnvironmentFile=`):
@@ -1900,14 +1964,15 @@ fn ensure_dir(path: &Path, mode: u32, uid: u32, gid: u32, force_owner: bool) -> 
     if new {
         fs::create_dir_all(path).map_err(io)?;
     }
+    // Opened as a folder that is no link, and changed through that: the
+    // photo service's user could put a link in its place meanwhile. Also
+    // when nothing is changed: a file in its place is told here.
+    let dir = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_DIRECTORY | O_NOFOLLOW)
+        .open(path)
+        .map_err(io)?;
     if new || force_owner {
-        // Opened as a folder that is no link, and changed through that: the
-        // photo service's user could put a link in its place meanwhile.
-        let dir = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(O_DIRECTORY | O_NOFOLLOW)
-            .open(path)
-            .map_err(io)?;
         let m = dir.metadata().map_err(io)?;
         if (m.uid(), m.gid()) != (uid, gid) {
             // exFAT and NTFS have no per-file owners: the archive disk is
@@ -1920,7 +1985,10 @@ fn ensure_dir(path: &Path, mode: u32, uid: u32, gid: u32, force_owner: bool) -> 
             }
         }
         if dir.metadata().map_err(io)?.mode() & 0o7777 != mode {
-            let _ = dir.set_permissions(fs::Permissions::from_mode(mode));
+            // exFAT and NTFS have none: the service may work all the same.
+            if let Err(e) = dir.set_permissions(fs::Permissions::from_mode(mode)) {
+                eprintln!("ALP-OS Live: {}: its rights stay: {e}", path.display());
+            }
         }
     }
     Ok(())
@@ -1931,7 +1999,8 @@ fn is_link(path: &Path) -> bool {
 }
 
 fn bind(src: &str, dst: &str) -> Result<(), String> {
-    if is_mount_point(dst) {
+    // Another archive's folder that stayed there is taken away first.
+    if crate::pool::shown_already(src, dst)? {
         return Ok(());
     }
     let out = Command::new("mount")
@@ -1949,7 +2018,8 @@ fn bind(src: &str, dst: &str) -> Result<(), String> {
 }
 
 fn unbind(dst: &str) -> Result<(), String> {
-    if !is_mount_point(dst) {
+    let table = crate::mountinfo().map_err(|e| format!("the mount table: {e}"))?;
+    if !mount_points(&table).iter().any(|p| p == dst) {
         return Ok(());
     }
     let ok = |args: &[&str]| {
@@ -2165,10 +2235,15 @@ fn data_place_ready(pool_recorded: bool, data_bound: bool) -> Result<(), String>
 /// loader's progress file. Not the data folder: that waits for the archive
 /// ([`prepare`]). On Live the archive may not exist yet.
 pub fn prepare_store() -> Result<(), String> {
-    if !store_ready() {
+    // Asked once: the place that was looked at is the one that is used.
+    let live = on_live();
+    if !store_ready_with(
+        is_mount_point(crate::index::MNT),
+        live,
+        is_mount_point(DATA),
+    ) {
         return Err("the place for the photo service's image store is not open yet".into());
     }
-    let live = on_live();
     let src = store_source(live);
     if !live {
         ensure_dir(Path::new(DATA), 0o750, UID, UID, true)?;
@@ -2201,9 +2276,14 @@ pub fn prepare_store() -> Result<(), String> {
     // RAM): `prepare` runs again when the archive opens, maybe while the
     // loader is half way, and must not reset its progress.
     let status = Path::new(LOAD_STATUS);
-    if !status.exists() && fs::write(status, "state=waiting\n").is_ok() {
-        let _ = std::os::unix::fs::chown(status, Some(UID), Some(UID));
-        let _ = fs::set_permissions(status, fs::Permissions::from_mode(0o644));
+    if !status.exists() {
+        fs::write(status, "state=waiting\n").map_err(|e| format!("{LOAD_STATUS}: {e}"))?;
+    }
+    // Also one of an earlier call that failed here: the loader must write it.
+    if fs::symlink_metadata(status).is_ok_and(|m| m.is_file() && m.uid() != UID) {
+        std::os::unix::fs::lchown(status, Some(UID), Some(UID))
+            .and_then(|()| fs::set_permissions(status, fs::Permissions::from_mode(0o644)))
+            .map_err(|e| format!("{LOAD_STATUS}: {e}"))?;
     }
     Ok(())
 }
@@ -2274,6 +2354,11 @@ fn checksums_again(
         data.join("postgres.old"),
     );
     let said = |e: std::io::Error| format!("{}: {e}", pg.display());
+    // An empty folder made in its place (by a start that could not put the
+    // old one back) is no database: `old` would be thrown away for it.
+    if old.exists() && fs::read_dir(&pg).is_ok_and(|mut d| d.next().is_none()) {
+        fs::remove_dir(&pg).map_err(said)?;
+    }
     let gone = |d: &Path| match fs::remove_dir_all(d) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(said(e)),
         _ => Ok(()),
@@ -2340,6 +2425,11 @@ pub fn prepare() -> Result<(), String> {
     if !running
         && let Err(e) = checksums_again(data, &|p| two_disks && no_checksums(p), &copy_folder)
     {
+        // Its database is under the other name and could not be put back:
+        // a start now would make an empty one (K033-01).
+        if !pg.exists() && data.join("postgres.old").exists() {
+            return Err(e);
+        }
         // The database stays as it was and works.
         eprintln!("alp: the gallery's database keeps no checksums yet: {e}");
     }
@@ -2720,23 +2810,21 @@ pub fn let_go() -> Result<(), String> {
             eprintln!("alp-live: ended {left} leftover processes of the photo service");
             std::thread::sleep(Duration::from_millis(500));
         }
-        last = binds.iter().try_for_each(|at| {
-            if !is_mount_point(at) {
-                return Ok(());
-            }
-            let o = Command::new("umount")
-                .arg(at)
-                .output()
-                .map_err(|e| format!("umount: {e}"))?;
-            if o.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "umount: {}",
-                    String::from_utf8_lossy(&o.stderr).trim()
-                ))
-            }
-        });
+        // Every one, also after one that is busy: all that are, are named.
+        let busy: Vec<String> = binds
+            .iter()
+            .filter(|at| is_mount_point(at))
+            .filter_map(|at| match Command::new("umount").arg(at).output() {
+                Ok(o) if o.status.success() => None,
+                Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+                Err(e) => Some(format!("{at}: {e}")),
+            })
+            .collect();
+        last = if busy.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("umount: {}", busy.join("; ")))
+        };
         if last.is_ok() && left == 0 {
             return Ok(());
         }
@@ -2833,7 +2921,7 @@ pub fn imports_library_id() -> Result<Option<String>, Fail> {
     let list = call("GET", "/libraries", &api_key_header(&k), None)?;
     let v = list
         .json()
-        .filter(|_| list.status == 200)
+        .filter(|v| list.status == 200 && v.is_array())
         .ok_or_else(|| failed(format!("no library list (answer {})", list.status)))?;
     Ok(imports_library(&v, &owner))
 }
@@ -3419,6 +3507,8 @@ mod tests {
             "2026-11-14 08:15:55",
             "2026-13-01T00:00:00Z",
             "2026-11-14T08:15:55+02:00",
+            "2026-02-31T00:00:00Z",
+            "2026-11-14T08:15:55 Sat Z",
         ] {
             assert_eq!(super::unix_of_iso(bad), None, "{bad}");
         }
@@ -4069,6 +4159,11 @@ mod tests {
         is("a");
         fs::rename(&pg, &old).unwrap();
         fill(&new, "a");
+        checksums_again(&d, &|_| false, &full).unwrap();
+        is("a");
+        // An empty folder in its place is not the database.
+        fs::rename(&pg, &old).unwrap();
+        fs::create_dir(&pg).unwrap();
         checksums_again(&d, &|_| false, &full).unwrap();
         is("a");
         let _ = fs::remove_dir_all(&d);

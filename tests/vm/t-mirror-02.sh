@@ -132,6 +132,8 @@ systemctl mask --runtime alp-immich.service alp-immich-images.service
 signin '$pw'
 opened
 owed CUT
+# The first look at the disks comes within a minute; "check" is null before it.
+for _ in \$(seq 30); do st | grep -q '"check":{' && break; sleep 5; done
 echo "M2-ALONE \$(st | grep -oE '"check":\{[^}]*' | grep -oE '"state":"[a-z]*"')"
 compare
 owed COMPARED

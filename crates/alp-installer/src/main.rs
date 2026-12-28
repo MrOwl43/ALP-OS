@@ -78,8 +78,8 @@ fn lsblk(r: &mut SystemRunner, args: &[&str]) -> Result<String, String> {
 /// another plan was confirmed.
 fn archive_still_to_choose() -> Result<(), String> {
     let paths = alp_core::state::paths();
-    if paths.root.join("pool.toml").exists() {
-        return Err("this system already has its archive".into());
+    if let Some(e) = pool_there(&paths.root.join("pool.toml")) {
+        return Err(e);
     }
     let file = paths.firstboot_seed;
     let text = std::fs::read_to_string(&file).map_err(|e| {
@@ -105,16 +105,35 @@ fn state_settled() -> Option<String> {
 }
 
 fn settled_in(pool: &std::path::Path, seed: &std::path::Path) -> Option<String> {
-    if pool.exists() {
-        return Some("this system already has its archive".into());
+    if let Some(e) = pool_there(pool) {
+        return Some(e);
     }
-    if seed.exists() {
-        return Some(format!(
+    match there(seed) {
+        Ok(false) => None,
+        Ok(true) => Some(format!(
             "{} exists: the photos disks are chosen with first-start or were chosen already",
             seed.display()
-        ));
+        )),
+        Err(e) => Some(format!("{}: {e}", seed.display())),
     }
-    None
+}
+
+/// The name exists, whatever it is (a link to nothing too). Only "not
+/// found" is "no": a state that cannot be read is never an empty one.
+fn there(file: &std::path::Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(file) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn pool_there(pool: &std::path::Path) -> Option<String> {
+    match there(pool) {
+        Ok(false) => None,
+        Ok(true) => Some("this system already has its archive".into()),
+        Err(e) => Some(format!("{}: {e}", pool.display())),
+    }
 }
 
 /// The choice for a command line. Setup v3 (ADR 0034): every answer is
@@ -158,13 +177,46 @@ fn destroy_fits(disks: &[Assessed], data: &[String], disk: &str) -> bool {
 
 fn fail(code: &str, detail: &str) -> ExitCode {
     eprintln!("{code}: {detail}");
-    println!("RESULT {code}");
+    say(&format!("RESULT {code}"));
     ExitCode::from(1)
+}
+
+/// One line for the caller. One that stopped reading must not stop the work
+/// half way, and `println!` panics on a closed pipe (K022-01). (A restart of
+/// the daemon itself ends the install with it, by its unit: such a half
+/// install is offered to be erased again.)
+fn say(line: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+}
+
+/// Held by a run that may write, from before it looks at the state until
+/// it ends: two of them passed the same checks and wrote over each other
+/// (K022-05). `None`: another one is at work, or the lock cannot be taken.
+fn only_writer() -> Option<std::fs::File> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open("/run/alp-installer-writes.lock")
+        .ok()?;
+    f.try_lock().ok()?;
+    Some(f)
 }
 
 fn main() -> ExitCode {
     alp_core::hide::quiet_panics();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that is not text is an unknown one, not a crash.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    // Before the disks are asked, which can take a while.
+    if args.is_empty() {
+        eprintln!("usage: alp-installer list | install ... | keep-running ...");
+        return ExitCode::from(2);
+    }
     let limits = match limits() {
         Ok(l) => l,
         Err(e) => return fail("ALP-INST-400", &e),
@@ -197,6 +249,16 @@ fn main() -> ExitCode {
             sys: Some(std::path::Path::new("/sys")),
             archive_parts: &archive_parts,
         },
+    };
+    // To the end of the run, before the state and the disks are looked at.
+    let writes = matches!(
+        args.first().map(String::as_str),
+        Some("install" | "keep-running" | "first-start")
+    );
+    let _only_writer = match writes.then(only_writer) {
+        None => None,
+        Some(Some(f)) => Some(f),
+        Some(None) => return fail("ALP-INST-402", "another setup of the disks is running"),
     };
     let mut runner = SystemRunner;
     // Held until the list is made: one run never unmounts another's look, nor
@@ -250,7 +312,17 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if cmd == "disks" {
-        println!("{}", alp_installer::view::disks(&disks, &ctx));
+        let mut v = alp_installer::view::disks(&disks, &ctx);
+        for d in v["disks"].as_array_mut().into_iter().flatten() {
+            // New for every plug-in: tells a disk swapped under the same
+            // name apart, also one of the same model.
+            let at = format!("/sys/block/{}/diskseq", d["name"].as_str().unwrap_or(""));
+            d["plugged"] = std::fs::read_to_string(at)
+                .unwrap_or_default()
+                .trim()
+                .into();
+        }
+        println!("{v}");
         return ExitCode::SUCCESS;
     }
     let mut system = None;
@@ -264,8 +336,16 @@ fn main() -> ExitCode {
     let mut reopen = Vec::new();
     let mut confirm = Vec::new();
     let mut token = String::new();
+    let mut once = std::collections::BTreeSet::new();
     let mut it = args.iter().skip(1);
     while let Some(flag) = it.next() {
+        if matches!(
+            flag.as_str(),
+            "--system" | "--confirm-token" | "--confirm-erase"
+        ) && !once.insert(flag)
+        {
+            return fail("ALP-INST-402", &format!("{flag} may be given only once"));
+        }
         if flag == "--keep-running" {
             keep = true;
             continue;
@@ -450,15 +530,15 @@ fn main() -> ExitCode {
         &mut runner,
         &ContractDigest,
         &mut |e| {
-            println!(
+            say(&format!(
                 "PROGRESS {} {}/{} {} {}",
                 e.percent, e.step, e.steps, e.key, e.message
-            );
+            ));
         },
     );
     match r {
         Ok(()) => {
-            println!("RESULT ok");
+            say("RESULT ok");
             ExitCode::SUCCESS
         }
         Err(e) => fail(e.code, &format!("step {}: {}", e.step, e.detail)),

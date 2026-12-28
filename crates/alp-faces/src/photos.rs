@@ -21,7 +21,7 @@
 use crate::family::{Face, FaceId};
 use crate::model::EMBEDDING_DIM;
 use crate::store::StoreError;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -123,7 +123,7 @@ impl Photos {
     /// Adds or replaces a photo (written by the next [`flush`]).
     pub fn put(&mut self, asset: &str, photo: Photo) {
         for f in &photo.faces {
-            self.next_face = self.next_face.max(f.id + 1);
+            self.next_face = self.next_face.max(f.id.saturating_add(1));
         }
         let rec = record(&photo_payload(asset, &photo));
         self.sizes.insert(asset.to_owned(), rec.len());
@@ -194,25 +194,28 @@ impl Photos {
     /// Forgets the faces with these ids (their photos stay analysed, so the
     /// faces are not found again).
     pub fn forget_faces(&mut self, ids: &[FaceId]) -> usize {
+        let ids: BTreeSet<FaceId> = ids.iter().copied().collect();
         let mut changed = Vec::new();
         let mut n = 0;
         for (a, p) in &self.photos {
+            if !p.faces.iter().any(|f| ids.contains(&f.id)) {
+                continue;
+            }
             let keep: Vec<StoredFace> = p
                 .faces
                 .iter()
                 .filter(|f| !ids.contains(&f.id))
                 .cloned()
                 .collect();
-            if keep.len() != p.faces.len() {
-                n += p.faces.len() - keep.len();
-                changed.push((
-                    a.clone(),
-                    Photo {
-                        faces: keep,
-                        ..p.clone()
-                    },
-                ));
-            }
+            n += p.faces.len() - keep.len();
+            changed.push((
+                a.clone(),
+                Photo {
+                    checksum: p.checksum.clone(),
+                    faces: keep,
+                    ..*p
+                },
+            ));
         }
         for (a, p) in changed {
             self.put(&a, p);
@@ -239,8 +242,16 @@ fn photo_payload(asset: &str, p: &Photo) -> Vec<u8> {
     b.extend(p.taken_at.unwrap_or(i64::MIN).to_le_bytes());
     b.extend(p.width.to_le_bytes());
     b.extend(p.height.to_le_bytes());
-    b.extend((p.faces.len().min(u16::MAX as usize) as u16).to_le_bytes());
-    for f in p.faces.iter().take(u16::MAX as usize) {
+    // Only faces that can be read back: one of another length would end the
+    // reading there, and every later photo would be lost (audit K015-02).
+    let faces: Vec<&StoredFace> = p
+        .faces
+        .iter()
+        .filter(|f| f.embedding.len() == EMBEDDING_DIM)
+        .take(u16::MAX as usize)
+        .collect();
+    b.extend((faces.len() as u16).to_le_bytes());
+    for f in faces {
         b.extend(f.id.to_le_bytes());
         for v in [f.x, f.y, f.w, f.h, f.score, f.turn] {
             b.extend(v.to_le_bytes());
@@ -319,7 +330,7 @@ fn apply(p: &mut Photos, payload: &[u8], rec_len: usize) -> Option<()> {
                     .iter()
                     .map(|v| i8::from_le_bytes([*v]))
                     .collect();
-                p.next_face = p.next_face.max(id + 1);
+                p.next_face = p.next_face.max(id.checked_add(1)?);
                 faces.push(StoredFace {
                     id,
                     x,
@@ -361,6 +372,17 @@ fn apply(p: &mut Photos, payload: &[u8], rec_len: usize) -> Option<()> {
     Some(())
 }
 
+/// Fills `buf`; `false` at the end of the file. Any other failure is an
+/// error: taken for the end, the next [`flush`] would cut off all that comes
+/// after it (audit K015-01).
+fn read_or_end(r: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
+    match r.read_exact(buf) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Reads the file; a missing file is empty. A damaged or cut-short tail is
 /// dropped (the next [`flush`] writes over it).
 pub fn load(path: &Path) -> Result<Photos, StoreError> {
@@ -371,10 +393,12 @@ pub fn load(path: &Path) -> Result<Photos, StoreError> {
     };
     let mut r = BufReader::new(f);
     let mut head = [0u8; HEADER];
-    r.read_exact(&mut head).map_err(|_| StoreError::Format {
-        line: 0,
-        reason: "photos file is cut short",
-    })?;
+    if !read_or_end(&mut r, &mut head)? {
+        return Err(StoreError::Format {
+            line: 0,
+            reason: "photos file is cut short",
+        });
+    }
     if &head[..MAGIC.len()] != MAGIC {
         return Err(StoreError::Format {
             line: 0,
@@ -390,7 +414,7 @@ pub fn load(path: &Path) -> Result<Photos, StoreError> {
     let mut good_end = HEADER as u64;
     loop {
         let mut len = [0u8; 4];
-        if r.read_exact(&mut len).is_err() {
+        if !read_or_end(&mut r, &mut len)? {
             break;
         }
         let n = u32::from_le_bytes(len) as usize;
@@ -398,7 +422,7 @@ pub fn load(path: &Path) -> Result<Photos, StoreError> {
             break;
         }
         let mut payload = vec![0u8; n + 4];
-        if r.read_exact(&mut payload).is_err() {
+        if !read_or_end(&mut r, &mut payload)? {
             break;
         }
         let mut sum = [0u8; 4];
@@ -471,10 +495,12 @@ pub fn rewrite(path: &Path, p: &mut Photos) -> Result<(), StoreError> {
         f.sync_all()?;
     }
     fs::rename(&tmp, path)?;
-    File::open(dir)?.sync_all()?;
+    // The new file is there now, whatever the folder's sync says: the next
+    // flush must go on at its end, not at the old one's (audit K015-05).
     p.sizes = sizes;
     p.file_bytes = bytes;
     p.pending.clear();
+    File::open(dir)?.sync_all()?;
     Ok(())
 }
 

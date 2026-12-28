@@ -2,6 +2,24 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+**Audit of 0.3.6 (2026-12-27, `M/0.3.6-audited`):** a list of files that could not be read to its end now says so instead of
+looking complete; a revoked phone is cut off at once by a restart of the web server, other settings let a running upload finish;
+unused code is out (Health screen, sample pages, `spikes/`). An installed computer still takes no new version (`docs/plans/installed-updates.md`);
+T-REMOTE-02 runs on CI. Open for the owner: the update file is 2.7 GB and a GitHub release file stops at 2 GiB, so a release now
+fails with a clear message until the file is smaller or kept elsewhere; the unused storage interfaces the spec names stay.
+
+**0.3.65 (2026-12-27, `M/0.3.65`):** the second outside review plus the audit fixes, built as a test image. Checklist: `docs/qa/test-0.3.65-checklist.md`.
+Tests brought up to date: a restart is now seen by the VM ending (`ALP_RESTART_WAIT` in `run-vm.sh`; it was
+stopped too early before), T-LIVE-04 asks for the archive to be erased (Start over keeps it otherwise), T-LIVE-05, T-PHONEPW-01, T-MIRROR-02.
+Found by T-LIVE-04 and fixed (`80414a1b`): Start over could leave the old maintenance password (`admin.pwd`) on the stick, because
+a sign-in's key work wrote it again; the reset now takes the same lock. CI run 52137091622: all 12 VM groups and all checks pass.
+On the Mac (emulated) the image passes T-LOCAL-SCREEN, T-BOOT-04, T-NET-01 and T-API-01. T-PAIR-01 and T-UI-01 cannot run there
+(no `sfdisk`, `mkfs.ext4`, `socat` or GNU `mktemp`); both pass on CI. The image is in `builds/0.3.65/` on the owner's Mac. Next: the owner's laptop test. `M/0.3.6-audited` does not have this fix.
+
+**Second outside review (2026-12-27, for the build after 0.3.6, not merged):** all 1,099 findings are fixed, answered with a reason, or wait
+for the demo (texts and looks). ADR 0095. Only unit tests, the screen tests and stand-ins ran; T-REMOTE and `cargo deny` did not. Real
+computers have to show: two archive disks with one pulled out, a power cut, a full stick, a card pulled out during an import.
+
 **Next test build (after 0.3.5; nothing built yet, 2026-12-25):** the owner's findings on 0.3.5. ADR 0081 (the archive opens
 sooner), 0082 (no check by itself), 0083 (no message moves the tiles), 0084 (a search has an end), 0085 (a full file manager,
 T-FILEMAN-01), 0086 (keys in Files, system log), and additions to 0057 and 0076. The code review is done and its findings
@@ -532,7 +550,7 @@ parity list all pass. Next, in this order of value:
   do: restart button after an update, T-UPD-04 (power cut; T-UPD-03 rollback and T-UPD-05 bad signature
   pass in t-upd-02.sh, with the restart of an unhealthy counted start), bump
   `image/extra/usr/lib/alp/release` to 0.2.7 at release (the release job checks it).
-- (3) trial step 1 done: `docs/plans/remote-access.md`, `spikes/iroh-tunnel` (iroh 1.4.1 + own iroh-relay on
+- (3) trial step 1 done: `docs/plans/remote-access.md`, `spikes/iroh-tunnel` (in git history up to 0.3.6; iroh 1.4.1 + own iroh-relay on
   one machine: direct, relay-only, refusal of an unapproved phone). Product design there (own unprivileged
   `alp-tunnel`, never inside alpd). Step 2 needs the owner's phone and a relay server on the internet
   (owner decision), and the app repository.

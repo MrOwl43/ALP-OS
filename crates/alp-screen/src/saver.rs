@@ -32,9 +32,9 @@ pub struct SaverUi {
 /// The pictures: licence-checked photos listed in `photos/index.json`
 /// replace the drawn scenes one by one (names are plain file names).
 pub fn pictures(dir: &Path) -> Vec<PathBuf> {
-    let mut list: Vec<PathBuf> = (1..=5)
-        .map(|i| dir.join(format!("scene-{i}.svg")))
-        .filter(|p| p.is_file())
+    // Each scene in its own place, also when one before it is missing.
+    let mut list: Vec<Option<PathBuf>> = (1..=5)
+        .map(|i| Some(dir.join(format!("scene-{i}.svg"))).filter(|p| p.is_file()))
         .collect();
     let index = std::fs::read_to_string(dir.join("photos/index.json"))
         .ok()
@@ -46,14 +46,10 @@ pub fn pictures(dir: &Path) -> Vec<PathBuf> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
         let p = dir.join("photos").join(f);
         if ok && p.is_file() {
-            if i < list.len() {
-                list[i] = p;
-            } else {
-                list.push(p);
-            }
+            list[i] = Some(p);
         }
     }
-    list
+    list.into_iter().flatten().collect()
 }
 
 impl SaverUi {

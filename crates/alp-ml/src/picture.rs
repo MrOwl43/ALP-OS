@@ -174,6 +174,9 @@ pub fn input(img: &RgbImage, side: usize) -> Vec<f32> {
     let sq = square(img, side);
     let plane = side * side;
     let mut out = vec![0f32; 3 * plane];
+    if plane == 0 {
+        return out;
+    }
     for (i, px) in sq.data.as_chunks::<3>().0.iter().enumerate() {
         for c in 0..3 {
             out[c * plane + i] = f32::from(px[c]) / 127.5 - 1.0;
@@ -223,7 +226,11 @@ pub fn jpeg_size(b: &[u8]) -> Option<(usize, usize)> {
         }
         let is_frame = (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC);
         if is_frame {
-            let f = b.get(i + 4..i + 9)?;
+            let f = b.get(i + 4..i + 2 + len)?;
+            // Its own length, with three bytes for each colour.
+            if f.len() < 6 || f.len() < 6 + 3 * usize::from(f[5]) {
+                return None;
+            }
             let h = usize::from(u16::from_be_bytes([f[1], f[2]]));
             let w = usize::from(u16::from_be_bytes([f[3], f[4]]));
             return Some((w, h));

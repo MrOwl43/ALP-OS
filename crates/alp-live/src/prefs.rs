@@ -187,9 +187,14 @@ pub fn relay_ok(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("https://") else {
         return false;
     };
-    let host = rest.split(['/', ':']).next().unwrap_or("");
+    let place = rest.split('/').next().unwrap_or("");
+    let (host, port) = match place.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (place, None),
+    };
     s.len() <= RELAY_MAX
         && !host.is_empty()
+        && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|n| n > 0))
         && !host.starts_with('.')
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".:/_-".contains(&b))
@@ -570,15 +575,25 @@ impl Prefs {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
-            .filter(|t| t.len() <= 4096)
-            .map_or_else(Self::default, |t| Self::parse(&t))
+        match crate::read_small(path, 4096) {
+            Ok(t) => Self::parse(&t),
+            Err(e) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("alpd: the settings cannot be read, the usual ones count: {e}");
+                }
+                Self::default()
+            }
+        }
     }
 
     /// Write atomically: temporary file, fsync, rename, fsync the folder.
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         let body = serde_json::to_string(&self.file_json()).map_err(|e| e.to_string())?;
+        // One at a time: they share the name of the new file.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = path.with_extension("json.tmp");
         let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
         f.write_all(body.as_bytes())
@@ -596,7 +611,11 @@ impl Prefs {
 
 /// Start over: the preferences go too.
 pub fn clear() {
-    let _ = fs::remove_file(PATH);
+    if let Err(e) = fs::remove_file(PATH)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("alpd: the settings stay: {e}");
+    }
 }
 
 #[cfg(test)]

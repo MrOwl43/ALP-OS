@@ -83,7 +83,8 @@ pub fn backoff(now: Instant, attempt: u32) -> Instant {
     const BASE: Duration = Duration::from_secs(5 * 60); // 5 min
     const MAX: Duration = Duration::from_secs(60 * 60); // 1 h
 
-    let exp = 1u32 << attempt; // 2^attempt
+    // 2^attempt; past the fourth it is over the hour anyway.
+    let exp = 1u32 << attempt.min(4);
     let dur = BASE * exp;
     now + dur.min(MAX)
 }
@@ -92,6 +93,14 @@ pub fn backoff(now: Instant, attempt: u32) -> Instant {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn many_failures_wait_an_hour() {
+        let now = Instant::now();
+        for n in [4, 31, 32, u32::MAX] {
+            assert_eq!(backoff(now, n), now + Duration::from_secs(3600), "{n}");
+        }
+    }
 
     #[test]
     fn user_setting_disabled() {

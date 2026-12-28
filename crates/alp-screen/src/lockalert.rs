@@ -18,8 +18,11 @@ pub struct LockAlert {
     rows: gtk4::Box,
     /// What the rows show (id and text): the same again changes nothing,
     /// or every 2 s poll would take the focus and clicks away.
-    shown: RefCell<Vec<(String, String)>>,
+    shown: RefCell<Vec<Row>>,
 }
+
+/// One line: its message, its words, and whether it can be closed here.
+type Row = (String, String, bool);
 
 impl LockAlert {
     /// Create a new instance.
@@ -91,19 +94,38 @@ impl LockAlert {
 
     /// Update the banner with the given alerts.
     pub fn update(self: &Rc<Self>, alerts: &[Msg], signed_in: bool) {
-        let now: Vec<(String, String)> = alerts
+        let now: Vec<Row> = alerts
             .iter()
-            .map(|m| (m.id.clone(), m.text.clone()))
+            .map(|m| (m.id.clone(), m.text.clone(), signed_in && !m.stays()))
             .collect();
-        if self.shown.replace(now.clone()) == now {
+        let was = self.shown.replace(now.clone());
+        if was == now {
             return;
         }
-        // Remove all existing rows.
-        while let Some(child) = self.rows.first_child() {
-            self.rows.remove(&child);
+        // A row that says the same stays (the keyboard may be on its
+        // button); the others go.
+        let mut kept: Vec<(Row, gtk4::Widget)> = Vec::new();
+        for row in was {
+            let Some(w) = (match kept.last() {
+                Some((_, last)) => last.next_sibling(),
+                None => self.rows.first_child(),
+            }) else {
+                break;
+            };
+            if now.contains(&row) && !kept.iter().any(|(k, _)| *k == row) {
+                kept.push((row, w));
+            } else {
+                self.rows.remove(&w);
+            }
         }
 
-        for m in alerts {
+        let mut last: Option<gtk4::Widget> = None;
+        for (m, key) in alerts.iter().zip(&now) {
+            if let Some((_, w)) = kept.iter().find(|(k, _)| k == key) {
+                self.rows.reorder_child_after(w, last.as_ref());
+                last = Some(w.clone());
+                continue;
+            }
             let hbox = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
                 .spacing(style::px(6))
@@ -118,14 +140,15 @@ impl LockAlert {
             hbox.append(&label);
 
             // Close button if the user is signed in.
-            if signed_in && !m.stays() {
+            if key.2 {
                 let btn = gtk4::Button::new();
                 btn.set_label(&self.ctx.t("msg.lock.close"));
                 btn.add_css_class("flat");
 
-                let me = self.clone();
+                let me = Rc::downgrade(self);
                 let id = m.id.clone();
                 btn.connect_clicked(move |_| {
+                    let Some(me) = me.upgrade() else { return };
                     let changed = me.ctx.errs.borrow_mut().dismiss(&id);
                     if changed {
                         let _ = me.ctx.tx.send(crate::Msg::ErrorsChanged);
@@ -135,7 +158,8 @@ impl LockAlert {
                 hbox.append(&btn);
             }
 
-            self.rows.append(&hbox);
+            self.rows.insert_child_after(&hbox, last.as_ref());
+            last = Some(hbox.upcast());
         }
 
         // Show or hide the banner.
@@ -155,4 +179,14 @@ pub fn the_same_rows_are_not_rebuilt(ctx: &Ctx) {
     m.text = "other".into();
     alert.update(std::slice::from_ref(&m), true);
     assert_ne!(alert.rows.first_child().unwrap(), row);
+    // One more in front of it, then only that one: the row stays the same.
+    let row = alert.rows.first_child().unwrap();
+    let new = Msg::new("sv:2", alp_screen::set::Lv::Info, "new");
+    alert.update(&[new.clone(), m.clone()], true);
+    assert_eq!(alert.rows.last_child().unwrap(), row);
+    alert.update(&[m.clone(), new], true);
+    assert_eq!(alert.rows.first_child().unwrap(), row);
+    alert.update(&[m], true);
+    assert_eq!(alert.rows.first_child().unwrap(), row);
+    assert_eq!(alert.rows.last_child().unwrap(), row);
 }

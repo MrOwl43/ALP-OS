@@ -67,7 +67,9 @@ pub fn lock_view(w: &Value, now: u64) -> LockView {
             if tiles.health != "ok" {
                 t.tone = "warn";
             }
-            if tiles.free_bytes > 0 {
+            // A full disk is told too; not known (closed) is left out.
+            let known = w["archive"]["size_bytes"].as_u64().is_some_and(|b| b > 0);
+            if known || tiles.free_bytes > 0 {
                 t.lines.push(Line {
                     key: "lock3.free",
                     values: vec![("size", home::size(tiles.free_bytes))],

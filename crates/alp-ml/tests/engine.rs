@@ -2,7 +2,7 @@
 //! Glue test with stand-in models (NOT SigLIP2), made by
 //! `tools/ml/make-fake-models.py`. Run with
 //! `ORT_DYLIB_PATH=<libonnxruntime.so> ALP_ML_FAKE_MODELS=<dir>
-//! cargo test -p alp-ml --features onnx -- --ignored`.
+//! cargo test -p alp-ml --features onnx --test engine -- --ignored`.
 #![cfg(feature = "onnx")]
 
 use alp_faces::model::ModelInfo;
@@ -57,6 +57,7 @@ fn runs_stand_in_models_through_onnx_runtime() {
     // "dog" -> [265 "dog", 1 <eos>, 0, ...]; the fake model returns the
     // first 8 ids, scaled to length 1.
     let v = e.text("fake", "Dog").unwrap();
+    assert_eq!(v.len(), spec.dims);
     let n = (265f32 * 265.0 + 1.0).sqrt();
     assert!(
         (v[0] - 265.0 / n).abs() < 1e-5 && (v[1] - 1.0 / n).abs() < 1e-5,

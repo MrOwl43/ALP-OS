@@ -255,7 +255,14 @@ fn understand(all: &[Value]) -> Sound {
             let id_ = format!("{name}|{port}");
             if now.is_some_and(|n| n["index"].as_u64() == Some(index)) {
                 r.output = Some(id_.clone());
-                level = now.map(|n| n["props"]["channelVolumes"].clone());
+                // One that says no number leaves the output's own.
+                let own = now.map(|n| n["props"]["channelVolumes"].clone());
+                if own.as_ref().is_some_and(|v| {
+                    v.as_array()
+                        .is_some_and(|a| a.iter().any(|x| x.as_f64().is_some()))
+                }) {
+                    level = own;
+                }
             }
             r.outputs.push(Output {
                 id: id_,
@@ -294,6 +301,15 @@ fn understand(all: &[Value]) -> Sound {
             detail: words(p["node.description"].as_str().unwrap_or("")),
             how: How::Sink(id),
         });
+    }
+    // The one in use is never cut off.
+    if let Some(at) = r
+        .outputs
+        .iter()
+        .position(|o| Some(&o.id) == r.output.as_ref())
+        .filter(|at| *at >= MOST_OUTPUTS)
+    {
+        r.outputs.swap(MOST_OUTPUTS - 1, at);
     }
     r.outputs.truncate(MOST_OUTPUTS);
     // The loudest channel, on the scale people hear (the cube root), as
@@ -371,33 +387,79 @@ fn dump() -> Result<String, String> {
         .ok_or("no output")?
         .take(MOST_BYTES)
         .read_to_string(&mut text);
-    let _ = child.kill();
-    let _ = child.wait();
+    // At its end it is through; one that says too much is not waited for.
+    if text.len() as u64 >= MOST_BYTES {
+        let _ = child.kill();
+    }
+    let ended = child.wait();
     got.map_err(|e| e.to_string())?;
-    Ok(text)
+    match ended {
+        Ok(s) if s.success() => Ok(text),
+        Ok(s) => Err(format!("pw-dump: {s}")),
+        Err(e) => Err(format!("pw-dump: {e}")),
+    }
 }
 
 pub fn read() -> Result<Sound, String> {
     parse(&dump()?)
 }
 
-/// The sink of a card's PCM, once it is there.
-fn sink_of(text: &str, card: u64, pcms: &[u64]) -> Option<u64> {
+/// The setting a card has now.
+fn profile_of(text: &str, card: u64) -> Option<u64> {
     let all: Vec<Value> = serde_json::from_str(text).ok()?;
     all.iter()
-        .find(|o| {
-            let p = &o["info"]["props"];
-            p["media.class"] == "Audio/Sink"
-                && p["device.id"].as_u64() == Some(card)
-                && p["card.profile.device"]
-                    .as_u64()
-                    .is_some_and(|d| pcms.contains(&d))
-        })
-        .and_then(|o| o["id"].as_u64())
+        .find(|o| o["id"].as_u64() == Some(card))
+        .and_then(|o| o["info"]["params"]["Profile"][0]["index"].as_u64())
 }
 
-/// Plays through this output from now on.
+fn set_profile(card: u64, index: u64) -> Result<(), String> {
+    run(
+        "pw-cli",
+        &[
+            "set-param",
+            &card.to_string(),
+            "Profile",
+            &format!("{{ index: {index}, save: false }}"),
+        ],
+    )
+    .map(drop)
+}
+
+/// The card's output for one of `pcms`, and which of them it is.
+fn sink_of(text: &str, card: u64, pcms: &[u64]) -> Result<Option<(u64, u64)>, String> {
+    let all: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    Ok(all.iter().find_map(|o| {
+        let p = &o["info"]["props"];
+        let pcm = p["card.profile.device"].as_u64()?;
+        (p["media.class"] == "Audio/Sink"
+            && p["device.id"].as_u64() == Some(card)
+            && pcms.contains(&pcm))
+        .then(|| Some((o["id"].as_u64()?, pcm)))?
+    }))
+}
+
+/// Plays through this output from now on. When that fails, a card that got
+/// another setting for it gets its old one back.
 pub fn choose(o: &Output) -> Result<(), String> {
+    let before = match &o.how {
+        How::Port {
+            card,
+            profile: Some(_),
+            ..
+        } => profile_of(&dump()?, *card).map(|p| (*card, p)),
+        _ => None,
+    };
+    let done = switch(o);
+    if done.is_err()
+        && let Some((card, p)) = before
+        && let Err(e) = set_profile(card, p)
+    {
+        eprintln!("alpd: sound: the card's old setting did not come back: {e}");
+    }
+    done
+}
+
+fn switch(o: &Output) -> Result<(), String> {
     let sink = match &o.how {
         How::Sink(id) => *id,
         How::Port {
@@ -408,27 +470,19 @@ pub fn choose(o: &Output) -> Result<(), String> {
         } => {
             let card_s = card.to_string();
             if let Some(p) = profile {
-                run(
-                    "pw-cli",
-                    &[
-                        "set-param",
-                        &card_s,
-                        "Profile",
-                        &format!("{{ index: {p}, save: false }}"),
-                    ],
-                )?;
+                set_profile(*card, *p)?;
             }
-            let pcm = pcms.first().ok_or("the output has no device")?;
             // After another setting the sink takes a moment.
-            let mut sink = None;
-            for _ in 0..20 {
-                sink = sink_of(&dump()?, *card, pcms);
-                if sink.is_some() {
-                    break;
+            let by = std::time::Instant::now() + Duration::from_secs(5);
+            let sink = loop {
+                let sink = sink_of(&dump()?, *card, pcms)?;
+                if sink.is_some() || std::time::Instant::now() >= by {
+                    break sink;
                 }
                 std::thread::sleep(Duration::from_millis(150));
-            }
-            let sink = sink.ok_or("the output did not start")?;
+            };
+            // The very device this sink plays on, not another of the card's.
+            let (sink, pcm) = sink.ok_or("the output did not start")?;
             run(
                 "pw-cli",
                 &[
@@ -446,15 +500,29 @@ pub fn choose(o: &Output) -> Result<(), String> {
 
 /// Sets the volume of the output in use.
 pub fn set_volume(percent: u8) -> Result<(), String> {
+    // Asked once: a device plugged in between must not get half of it.
+    const IN_USE: &str = "@DEFAULT_AUDIO_SINK@";
+    let sink = run("wpctl", &["inspect", IN_USE])
+        .ok()
+        .and_then(|t| inspected(&t))
+        .map_or(IN_USE.to_string(), |id| id.to_string());
     run(
         "wpctl",
-        &[
-            "set-volume",
-            "@DEFAULT_AUDIO_SINK@",
-            &format!("{}%", percent.min(100)),
-        ],
+        &["set-volume", &sink, &format!("{}%", percent.min(100))],
     )?;
-    run("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "0"]).map(drop)
+    run("wpctl", &["set-mute", &sink, "0"]).map(drop)
+}
+
+/// `id 47, type PipeWire:Interface:Node`: the first line of `wpctl inspect`.
+fn inspected(text: &str) -> Option<u32> {
+    text.lines()
+        .next()?
+        .strip_prefix("id ")?
+        .split(',')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Two soft tones, one after the other: 0.9 s, 48 kHz, 16 bit, mono.
@@ -495,8 +563,12 @@ fn test_wav() -> Vec<u8> {
 /// Plays the test sound and waits for its end.
 pub fn test() -> Result<(), String> {
     let p = Path::new(TEST_SOUND);
-    if !p.exists() {
-        fs::write(p, test_wav()).map_err(|e| e.to_string())?;
+    let wav = test_wav();
+    if fs::metadata(p).map_or(true, |m| m.len() != wav.len() as u64) {
+        let new = p.with_extension("new");
+        fs::write(&new, wav)
+            .and_then(|()| fs::rename(&new, p))
+            .map_err(|e| e.to_string())?;
     }
     run("pw-play", &[TEST_SOUND]).map(drop)
 }
@@ -559,13 +631,34 @@ impl Changes {
     /// Waits for the next change. None: PipeWire ended.
     pub fn wait(&mut self) -> Option<Sound> {
         self.left.store(MOST_BYTES, Ordering::Relaxed);
-        let list = self.lists.next()?.ok()?;
+        let list = match self.lists.next()? {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("alpd: sound: no longer followed: {e}");
+                return None;
+            }
+        };
         merge(&mut self.now, list);
         if self.now.len() > MOST_OBJECTS {
+            eprintln!(
+                "alpd: sound: no longer followed: {} objects",
+                self.now.len()
+            );
             return None;
         }
         Some(understand(&self.now.values().cloned().collect::<Vec<_>>()))
     }
+}
+
+/// The kinds [`understand`] reads. The others (programs, links, ports) are
+/// not kept: only they grow with what runs (K047-01).
+fn is_read(o: &Value) -> bool {
+    ["Core", "Device", "Metadata", "Node"].iter().any(|t| {
+        o["type"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("PipeWire:Interface:"))
+            == Some(t)
+    })
 }
 
 /// An object that is gone comes as its number with no `info`.
@@ -574,7 +667,7 @@ fn merge(now: &mut BTreeMap<u64, Value>, list: Vec<Value>) {
         let Some(id) = o["id"].as_u64() else { continue };
         if o["info"].is_null() && o["metadata"].is_null() {
             now.remove(&id);
-        } else {
+        } else if is_read(&o) {
             now.insert(id, o);
         }
     }

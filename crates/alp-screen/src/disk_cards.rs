@@ -106,6 +106,8 @@ impl Button {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub disk: String,
+    /// The very disk behind that name: its number of this plug-in and size.
+    pub which: (String, u64),
     pub title: String,
     /// `SSD`, `HDD`, `USB`, `Card` or empty.
     pub kind: String,
@@ -236,6 +238,13 @@ fn kind_word(kind: &str) -> String {
 /// SSD, for the archive the first empty hard disk (owner 2026-11-25: the
 /// archive is best kept on a hard disk), else the first empty disk.
 pub fn cards(disks: &[Disk], page: Page) -> Cards {
+    let mut out = plain_cards(disks, page);
+    recommend(&mut out, page);
+    out
+}
+
+/// The cards in the order of the scan, none recommended yet.
+fn plain_cards(disks: &[Disk], page: Page) -> Cards {
     let mut out = Cards::default();
     for d in disks {
         if d.offers.is_null() || d.hidden(page.key()) {
@@ -243,6 +252,7 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
         }
         let card = Card {
             disk: d.name.clone(),
+            which: (d.plugged.clone(), d.size_bytes),
             title: if d.model.is_empty() {
                 d.name.clone()
             } else {
@@ -270,6 +280,11 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
             out.disks.push(card);
         }
     }
+    out
+}
+
+/// The recommended card comes first (demo 0.27).
+fn recommend(out: &mut Cards, page: Page) {
     let empty = |c: &Card| c.chips == [Chip::Empty];
     let best = if page == Page::FullSystem {
         "SSD"
@@ -282,12 +297,10 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
         .position(|c| empty(c) && c.kind == best)
         .or_else(|| out.disks.iter().position(empty));
     if let Some(i) = pick {
-        out.disks[i].chips.insert(0, Chip::Recommended);
-        // The recommended card comes first (demo 0.27).
-        let c = out.disks.remove(i);
+        let mut c = out.disks.remove(i);
+        c.chips.insert(0, Chip::Recommended);
         out.disks.insert(0, c);
     }
-    out
 }
 
 /// The cards of an archive page in the real setup: the disk chosen for
@@ -304,7 +317,7 @@ pub fn cards_for(disks: &[Disk], page: Page, system: Option<&str>) -> Cards {
             }
         }
     }
-    let mut out = cards(&list, page);
+    let mut out = plain_cards(&list, page);
     let by_name = |n: &str| list.iter().find(|d| d.name == n);
     for c in out.old_archives.iter_mut().chain(out.disks.iter_mut()) {
         let d = by_name(&c.disk);
@@ -312,17 +325,21 @@ pub fn cards_for(disks: &[Disk], page: Page, system: Option<&str>) -> Cards {
             .retain(|b| d.is_some_and(|d| installer_takes(d, page, &b.action)));
     }
     // A card left without a button is greyed with the scan's reason.
-    let (keep, gone): (Vec<Card>, Vec<Card>) =
-        out.disks.into_iter().partition(|c| !c.buttons.is_empty());
+    let with = |c: &Card| !c.buttons.is_empty();
+    let (keep, mut gone): (Vec<Card>, Vec<Card>) = out.disks.into_iter().partition(with);
     out.disks = keep;
+    let (keep, old): (Vec<Card>, Vec<Card>) = out.old_archives.into_iter().partition(with);
+    out.old_archives = keep;
+    gone.extend(old);
     for mut c in gone {
-        c.chips.retain(|ch| *ch != Chip::Recommended);
         c.locked = by_name(&c.disk)
             .and_then(|d| d.reason.as_ref().map(|r| r.0.clone()))
             .filter(|k| !k.is_empty())
             .or_else(|| Some("not_usable".into()));
         out.locked.push(c);
     }
+    // Only now: what cannot be used is never the one recommended.
+    recommend(&mut out, page);
     out
 }
 
@@ -396,7 +413,8 @@ pub fn still_there(before: &[Disk], now: &[Disk], name: Option<&String>) -> Opti
     (a.model == b.model
         && a.size_bytes == b.size_bytes
         && a.contents == b.contents
-        && a.offers == b.offers)
+        && a.offers == b.offers
+        && a.can_be_data == b.can_be_data)
         .then_some(b.name)
 }
 
@@ -830,8 +848,7 @@ pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Op
 }
 
 /// A sample (alp-installer's home fixture: Windows SSD inside, empty and
-/// full hard disks, the start stick, an old archive), for the tests and
-/// the preview page.
+/// full hard disks, the start stick, an old archive), for the tests.
 pub fn sample() -> Vec<Disk> {
     let wiz = serde_json::json!(["popup", "stop", "last_chance"]);
     let live = serde_json::json!(["live_stick_only", "popup", "stop", "last_chance"]);
@@ -1015,6 +1032,12 @@ mod tests {
         enc.reason = Some(("encrypted".into(), "Locked.".into()));
         d.push(usb);
         d.push(enc);
+        // The first in the list, and still never the one recommended.
+        let mut first = d.clone();
+        first.rotate_right(2);
+        let sys = cards_for(&first, Page::FullSystem, None);
+        assert!(sys.disks.iter().all(|c| c.disk != "sde"));
+        assert!(sys.disks[0].chips.contains(&Chip::Recommended));
         let sys = cards_for(&d, Page::FullSystem, None);
         assert!(sys.disks.iter().all(|c| c.disk != "sde"));
         assert!(sys.locked.iter().any(|c| c.disk == "sde"));

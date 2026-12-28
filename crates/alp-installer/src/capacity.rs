@@ -2,8 +2,9 @@
 //! Usable capacity of a planned pool, shown before the user confirms
 //! (spec block 4: "show the effective capacity"; plan (d)).
 //!
-//! An estimate from the disk sizes, before anything is written: Btrfs
-//! metadata and the LUKS2 header are subtracted as fixed amounts, and the
+//! An estimate from the disk sizes, before anything is written: the system
+//! partitions, the GPT and the LUKS2 header are subtracted. Btrfs' own
+//! metadata is not (it grows with the files, about 1 % or less). The
 //! real figure comes from `btrfs filesystem usage` after first boot
 //! (**VERIFY** the numbers against trixie's btrfs-progs in the VM test).
 //! When stream B's `BtrfsBackend::plan_pool` arrives it must give the same
@@ -58,10 +59,19 @@ pub fn copies(profile: RaidProfile) -> u64 {
 /// leave some space on odd or mixed sets unused).
 pub fn usable_bytes(profile: RaidProfile, sizes: &[u64]) -> u64 {
     match profile {
-        RaidProfile::Dup => sizes.iter().sum::<u64>() / 2,
-        RaidProfile::Single => sizes.iter().sum(),
+        RaidProfile::Dup => most(total(sizes) / 2),
+        RaidProfile::Single => most(total(sizes)),
         _ => spread(sizes, copies(profile)),
     }
+}
+
+/// In u128: disks that report nonsense never make the sum wrap.
+fn total(sizes: &[u64]) -> u128 {
+    sizes.iter().map(|s| u128::from(*s)).sum()
+}
+
+fn most(bytes: u128) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
 fn spread(sizes: &[u64], copies: u64) -> u64 {
@@ -72,15 +82,15 @@ fn spread(sizes: &[u64], copies: u64) -> u64 {
         if (sorted.len() as u64) < c {
             return 0;
         }
-        let total: u64 = sorted.iter().sum();
+        let all = total(&sorted);
         let largest = *sorted.last().unwrap_or(&0);
-        if largest.saturating_mul(c) <= total {
-            return total / c;
+        if u128::from(largest) * u128::from(c) <= all {
+            return most(all / u128::from(c));
         }
         sorted.pop();
         c -= 1;
     }
-    sorted.iter().sum()
+    most(total(&sorted))
 }
 
 #[cfg(test)]
@@ -88,6 +98,15 @@ mod tests {
     use super::*;
 
     const TB: u64 = 1_000_000_000_000;
+
+    #[test]
+    fn sizes_that_cannot_be_never_wrap() {
+        assert_eq!(usable_bytes(RaidProfile::Raid1, &[u64::MAX - 1, 1]), 1);
+        assert_eq!(
+            usable_bytes(RaidProfile::Single, &[u64::MAX, u64::MAX]),
+            u64::MAX
+        );
+    }
 
     #[test]
     fn one_disk_is_all_room() {

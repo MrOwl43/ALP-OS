@@ -44,6 +44,8 @@ pub struct Wallpaper {
     /// Bumped with every other choice: an older photo that arrives late is
     /// dropped, and an older clock ends.
     seq: Cell<u32>,
+    /// A photo of this choice is on its way.
+    reading: Cell<bool>,
 }
 
 thread_local! {
@@ -108,6 +110,7 @@ impl Wallpaper {
             behind: Cell::default(),
             n: Cell::new(0),
             seq: Cell::new(0),
+            reading: Cell::new(false),
         });
         HERE.set(Some(me.clone()));
         me
@@ -136,6 +139,7 @@ impl Wallpaper {
             if let Some(me) = w.upgrade()
                 && me.behind.get() != Behind::Colour
                 && me.now.borrow().is_none()
+                && !me.reading.get()
             {
                 me.read(me.n.get());
             }
@@ -169,7 +173,8 @@ impl Wallpaper {
             let w = Rc::downgrade(self);
             glib::timeout_add_local(EVERY, move || match w.upgrade() {
                 Some(me) if me.seq.get() == my => {
-                    if me.seen() {
+                    // One at a time: a slow disk gets no queue.
+                    if me.seen() && !me.reading.get() {
                         let n = (me.n.get() + 1) % me.behind.get().photos().max(1);
                         me.n.set(n);
                         me.read(n);
@@ -194,6 +199,7 @@ impl Wallpaper {
             .map(|p| p.page.width().max(p.page.height()).max(1280) * p.page.scale_factor())
             .max()
             .unwrap_or(1280);
+        self.reading.set(true);
         let me = self.clone();
         self.ctx.run(
             move |c| {
@@ -204,6 +210,7 @@ impl Wallpaper {
                 if me.seq.get() != my {
                     return;
                 }
+                me.reading.set(false);
                 match t {
                     Some(t) => me.show(&t),
                     // It cannot be shown (any more), so nor can one from

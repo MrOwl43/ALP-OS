@@ -74,6 +74,8 @@ struct Reboot {
     /// alpd's last answer: the rows are filled again only when it changes,
     /// so a change being made is not undone by the next state read.
     seen: RefCell<String>,
+    /// What "Save" sent: rows changed since then keep the change.
+    sent: RefCell<Option<Value>>,
 }
 
 impl Reboot {
@@ -103,6 +105,9 @@ impl Reboot {
             return;
         }
         *self.seen.borrow_mut() = key;
+        if self.sent.take().is_some_and(|s| s != self.plan().body()) {
+            return;
+        }
         let p = restartplan::Plan::from_state(w);
         self.every.set_selected(p.kind as u32);
         self.weekday.set_selected(p.weekday as u32);
@@ -145,6 +150,10 @@ pub struct AdvancedUi {
     drivers_seen: RefCell<String>,
     /// "Allow the Immich app": on while the phone connection is not strict.
     immich_app: adw::SwitchRow,
+    /// Turning it off is on its way: a state read meanwhile leaves it alone.
+    immich_busy: Cell<bool>,
+    /// The driver last asked for here (its PCI id): the job's words are its.
+    driver_asked: RefCell<Option<String>>,
     /// The switch is being set from the state, not by the person.
     quiet: Cell<bool>,
     until: Cell<Option<Instant>>,
@@ -399,6 +408,7 @@ impl AdvancedUi {
                 minute,
                 save,
                 seen: RefCell::new(String::new()),
+                sent: RefCell::new(None),
             })
         };
         reboot.show_rows();
@@ -410,21 +420,22 @@ impl AdvancedUi {
             let (r, c) = (reboot.clone(), ctx.clone());
             reboot.save.connect_clicked(move |b| {
                 b.set_sensitive(false);
-                let (b, c2) = (b.clone(), c.clone());
-                c.post(
-                    "live/prefs",
-                    json!({"reboot_schedule": r.plan().body()}),
-                    move |res| {
-                        b.set_sensitive(true);
-                        match res {
-                            Ok(_) => {
-                                c2.note.say("ok", &c2.t("set.reboot.saved"));
-                                c2.refresh();
-                            }
-                            Err(e) => c2.fail(&e),
+                let (b, c2, r2) = (b.clone(), c.clone(), r.clone());
+                let body = r.plan().body();
+                *r.sent.borrow_mut() = Some(body.clone());
+                c.post("live/prefs", json!({"reboot_schedule": body}), move |res| {
+                    b.set_sensitive(true);
+                    match res {
+                        Ok(_) => {
+                            c2.note.say("ok", &c2.t("set.reboot.saved"));
+                            c2.refresh();
                         }
-                    },
-                );
+                        Err(e) => {
+                            r2.sent.take();
+                            c2.fail(&e);
+                        }
+                    }
+                });
             });
         }
 
@@ -501,6 +512,8 @@ impl AdvancedUi {
             trash_row,
             destroy_row,
             immich_app: immich_app.clone(),
+            immich_busy: Cell::new(false),
+            driver_asked: RefCell::new(None),
             drivers,
             card,
             driver_rows: RefCell::new(Vec::new()),
@@ -685,8 +698,9 @@ impl AdvancedUi {
         }
         // alpd answers the mode only while the archive is open.
         let open = alp_screen::model::setup::phones_can_connect(w);
-        self.immich_app.set_sensitive(open);
-        if open {
+        let busy = self.immich_busy.get();
+        self.immich_app.set_sensitive(open && !busy);
+        if open && !busy {
             self.set_immich_app(!alp_screen::set::Phones::from_state(w).strict);
         }
         self.draw_drivers(w);
@@ -819,21 +833,51 @@ impl AdvancedUi {
 
     // -------------------------------------------------------------- drivers
 
+    /// The line of one driver: what the job says when it is this one's, else
+    /// whether it is there.
+    fn driver_words(&self, d: &Value, job: &Value) -> String {
+        let t = &self.ctx.texts;
+        let asked = self.driver_asked.borrow();
+        let its = asked.as_deref().is_none_or(|a| d["pci_id"] == *a);
+        let installed = d["installed"].as_bool().unwrap_or(false);
+        let says = match job["state"].as_str() {
+            Some("running") => true,
+            // Nobody asked here: only one that is missing can have failed.
+            Some("failed") => asked.is_some() || !installed,
+            _ => false,
+        };
+        if says && its {
+            job["message"].as_str().unwrap_or_default().to_string()
+        } else if installed {
+            text(t, "drivers.installed", "Installed")
+        } else {
+            format!(
+                "{} · {}",
+                text(t, "drivers.missing", "No driver yet"),
+                d["limits"].as_str().unwrap_or_default()
+            )
+        }
+    }
+
     fn draw_drivers(self: &Rc<Self>, w: &Value) {
         let list = w["network"]["drivers"].clone();
         let job = &w["network"]["drivers_job"];
-        let key = format!("{list}{}{}", job["state"], job["message"]);
+        let items = list.as_array().cloned().unwrap_or_default();
+        // Only the words changed: the rows and the keyboard stay.
+        let key = format!("{list}{}", job["state"]);
         if *self.drivers_seen.borrow() == key {
+            for (r, d) in self.driver_rows.borrow().iter().zip(&items) {
+                r.set_subtitle(&esc(&self.driver_words(d, job)));
+            }
             return;
         }
         *self.drivers_seen.borrow_mut() = key;
         for r in self.driver_rows.borrow_mut().drain(..) {
             self.drivers.remove(&r);
         }
-        let items = list.as_array().cloned().unwrap_or_default();
         self.drivers.set_visible(!items.is_empty());
         let running = job["state"].as_str() == Some("running");
-        for d in items {
+        for d in &items {
             let (Some(id), Some(name)) = (d["pci_id"].as_str(), d["name"].as_str()) else {
                 continue;
             };
@@ -843,20 +887,7 @@ impl AdvancedUi {
                 "network-wireless-symbolic",
                 Tone::Blue,
             );
-            let sub = if running {
-                job["message"].as_str().unwrap_or_default().to_string()
-            } else if installed {
-                text(&self.ctx.texts, "drivers.installed", "Installed")
-            } else if job["state"].as_str() == Some("failed") {
-                job["message"].as_str().unwrap_or_default().to_string()
-            } else {
-                format!(
-                    "{} · {}",
-                    text(&self.ctx.texts, "drivers.missing", "No driver yet"),
-                    d["limits"].as_str().unwrap_or_default()
-                )
-            };
-            r.set_subtitle(&esc(&sub));
+            r.set_subtitle(&esc(&self.driver_words(d, job)));
             let b = if installed {
                 style::button(
                     "edit-delete-symbolic",
@@ -876,6 +907,7 @@ impl AdvancedUi {
             b.connect_clicked(move |b| {
                 let (m2, id2) = (m.clone(), id.clone());
                 dialogs::ask_password(&m.ctx, b, "drivers.pw", move |pw| {
+                    *m2.driver_asked.borrow_mut() = Some(id2.clone());
                     if installed {
                         let c = m2.ctx.clone();
                         m2.ctx.post(
@@ -954,7 +986,11 @@ impl AdvancedUi {
         let ctx = self.ctx.clone();
         if !on {
             let me = self.clone();
+            self.immich_busy.set(true);
+            self.immich_app.set_sensitive(false);
             ctx.post("live/pair/strict", json!({"on": true}), move |r| {
+                me.immich_busy.set(false);
+                me.immich_app.set_sensitive(true);
                 if let Err(e) = r {
                     me.set_immich_app(true);
                     me.ctx.fail(&e);
@@ -1112,9 +1148,20 @@ impl AdvancedUi {
         }
         let secret = Zeroizing::new(pw);
         let m = self.clone();
+        let here = |c: &Ctx| c.stack.visible_child_name();
+        let from = here(&self.ctx);
         self.ctx.run(
             move |c| c.post("live/terminal/start", &json!({"password": secret.as_str()})),
-            move |r| m.terminal_answer(r),
+            move |r| {
+                // The person went on to another page: not pulled back.
+                if here(&m.ctx) != from {
+                    if r.is_ok() {
+                        m.stop_session();
+                    }
+                    return;
+                }
+                m.terminal_answer(r);
+            },
         );
     }
 
@@ -1255,18 +1302,34 @@ impl AdvancedUi {
         let old = self.term.borrow_mut().take();
         if old.is_some() {
             drop(old);
-            self.ctx.post("live/terminal/stop", json!({}), |_| {});
+            self.stop_session();
         }
+    }
+
+    /// Ends the session on alpd; one that goes on is told.
+    fn stop_session(&self) {
+        let c = self.ctx.clone();
+        self.ctx.post("live/terminal/stop", json!({}), move |r| {
+            if let Err(e) = r
+                && c.open.get()
+            {
+                c.fail(&e);
+            }
+        });
     }
 
     fn follow_terminal(self: &Rc<Self>, w: &Value) {
         let Some(t) = self.term.borrow().clone() else {
             return;
         };
-        let off = w["terminal"]["state"].as_str() == Some("off");
-        if !off {
-            t.seen_on.set(true);
-            return;
+        match w["terminal"]["state"].as_str() {
+            Some("off") => {}
+            // Not told: nothing is known about it.
+            None => return,
+            Some(_) => {
+                t.seen_on.set(true);
+                return;
+            }
         }
         if t.seen_on.get() || t.started.elapsed() > Duration::from_secs(8) {
             self.end_terminal();
@@ -1311,9 +1374,8 @@ impl AdvancedUi {
         // alpd found connected (review S4).
         let state_disks = set::reset_erases(&self.state.borrow());
         let (erases, missing) = match &last {
-            Some(l) if erase && (!l.erases.is_empty() || !l.missing.is_empty()) => {
-                (l.erases.clone(), l.missing.clone())
-            }
+            // What alpd says now, also when that is no disk at all.
+            Some(l) if erase => (l.erases.clone(), l.missing.clone()),
             _ => (state_disks.clone(), vec![]),
         };
         let names = if erases.is_empty() {
@@ -1516,6 +1578,7 @@ impl AdvancedUi {
             }
             if j.state == "failed" {
                 r.fin.set(true);
+                *self.reset.borrow_mut() = None;
                 r.line.set_visible(false);
                 let msg = j
                     .error

@@ -305,12 +305,16 @@ pub(crate) fn give_way() {
 pub fn ask_stop() {
     ASKED.store(false, Ordering::Relaxed);
     STOPPED.store(true, Ordering::Relaxed);
-    stop();
+    show_stopped(stop());
+    wake();
+}
+
+/// `ended`: one that did not end is not shown as stopped.
+fn show_stopped(ended: bool) {
     if let Some(s) = open(&SHOWN).as_mut() {
-        s.running = false;
+        s.running &= !ended;
         s.held = true;
     }
-    wake();
 }
 
 fn watch() -> std::sync::MutexGuard<'static, Option<Watch>> {
@@ -332,7 +336,11 @@ fn write_whole(at: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut f = fs::File::create(&new)?;
     f.write_all(bytes)?;
     f.sync_all()?;
-    fs::rename(&new, at)
+    fs::rename(&new, at)?;
+    match at.parent() {
+        Some(dir) => fs::File::open(dir)?.sync_all(),
+        None => Ok(()),
+    }
 }
 
 /// Copies the place of a check when it changed.
@@ -374,12 +382,17 @@ pub fn tick(working: bool) {
 
 fn look(working: bool) {
     let Some(rec) = pool::record() else {
+        // One that was asked for was meant for the archive that is gone.
+        ASKED.store(false, Ordering::Relaxed);
         *watch() = None;
         return;
     };
     // Not on a pool that lost a disk: every disk that is left is needed for
     // the rebuild first, and a read-only pool cannot repair anything.
     if !crate::archive::is_open() || pool::is_degraded() {
+        if let Some(w) = watch().as_mut() {
+            w.running = false;
+        }
         return;
     }
     // While files are copied to or from a second disk (ADR 0058) the check
@@ -414,7 +427,10 @@ fn look(working: bool) {
         ..Watch::default()
     });
     if w.notes.pool != rec.fs_uuid {
-        w.notes = Notes::read("", &rec.fs_uuid);
+        *w = Watch {
+            notes: Notes::read("", &rec.fs_uuid),
+            ..Watch::default()
+        };
     }
     // A repair noted before 0.3 owes one without saying so.
     let unclean = owed().or_else(|| repairing.then(|| "new".into()));
@@ -489,7 +505,7 @@ fn look(working: bool) {
                 && w.started.is_none_or(|t| t.elapsed() >= START_AGAIN),
             busy: working || w.busy >= BUSY_LOOKS,
         },
-        asked || repairing,
+        at_once(asked, repairing, held),
         working,
         w.started.map(|t| t.elapsed()),
     ));
@@ -503,9 +519,17 @@ fn look(working: bool) {
             }
         }
         Step::Start => {
-            // The old result must not be read as the new one's.
-            let _ = fs::remove_file(&here);
-            let _ = fs::remove_file(PLACE);
+            // The old result must not be read as the new one's: while it
+            // cannot be taken away, nothing starts (K045-02).
+            for old in [here.as_path(), Path::new(PLACE)] {
+                if let Err(e) = fs::remove_file(old)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("alpd: damage check: not started: {}: {e}", old.display());
+                    w.started = Some(Instant::now());
+                    return;
+                }
+            }
             w.notes.open = true;
             w.notes.writes = crate::repair::writes().unwrap_or(0);
             if !keep(&w.notes) {
@@ -513,29 +537,45 @@ fn look(working: bool) {
                 return;
             }
             w.again = doubtful;
-            begin(w, "start");
+            if !begin(w, "start") {
+                // Nothing runs, so nothing is half done.
+                w.notes.open = false;
+                w.percent = None;
+                keep(&w.notes);
+                return;
+            }
         }
-        Step::Resume => begin(w, "resume"),
+        Step::Resume => {
+            begin(w, "resume");
+        }
         Step::Stop => {
             eprintln!(
                 "alpd: damage check: stopped at {}%, other work first",
                 status.percent()
             );
-            stop();
-            w.running = false;
+            w.running = !stop();
         }
         Step::Note => {
+            let done = Notes {
+                open: false,
+                last: Some(events::now()),
+                repaired: status.repaired,
+                lost: status.lost,
+                ..w.notes.clone()
+            };
+            // Written down before anything else says that it is done; the
+            // next look tries again (K045-03).
+            if !keep(&done) {
+                return;
+            }
             ASKED.store(false, Ordering::Relaxed);
-            w.notes.open = false;
-            w.notes.last = Some(events::now());
-            w.notes.repaired = status.repaired;
-            w.notes.lost = status.lost;
+            w.notes = done;
             let whole = !repairing || crate::repair::finish(status.lost, w.notes.writes);
             if whole {
                 settle_counters(&rec);
             }
             w.percent = None;
-            if keep(&w.notes) && whole {
+            if whole {
                 // It worked, however short: the next one need not wait.
                 w.started = None;
                 compared();
@@ -563,6 +603,12 @@ fn look(working: bool) {
     if w.notes.open {
         copy_place(&here, Path::new(PLACE));
     }
+}
+
+/// A repair begins without a quiet moment, as a check that was asked for,
+/// but not after the person stopped it: only a press goes on then.
+fn at_once(asked: bool, repairing: bool, held: bool) -> bool {
+    asked || (repairing && !held)
 }
 
 /// What counts when the person asked for the check: only our own work on the
@@ -729,13 +775,14 @@ fn forget(at: &Path) {
     }
 }
 
-fn begin(w: &mut Watch, how: &str) {
+/// `false`: it did not start.
+fn begin(w: &mut Watch, how: &str) -> bool {
     w.started = Some(Instant::now());
     let on = crate::repair::only().unwrap_or_else(|| TOP_MNT.into());
     let on = format!("ON={on}\n");
     if let Err(e) = pool::write_atomic(Path::new(ON), on.as_bytes(), 0o644) {
         eprintln!("alpd: damage check: not started: {e}");
-        return;
+        return false;
     }
     let unit = format!("alp-pool-check@{how}.service");
     let ok = systemctl(&["start", "--no-block", &unit]);
@@ -743,6 +790,7 @@ fn begin(w: &mut Watch, how: &str) {
         "alpd: damage check: {how}{}",
         if ok { "" } else { " did not work" }
     );
+    ok
 }
 
 fn keep(notes: &Notes) -> bool {
@@ -759,9 +807,11 @@ fn keep_at(at: &Path, notes: &Notes) -> Result<(), String> {
 
 /// End a running check and keep its place: before the pool closes (it
 /// cannot be unmounted under a check) and when other work begins. Waits
-/// until it has ended; nothing to do when none runs.
-pub fn stop() {
-    if !systemctl(&["stop", UNITS]) {
+/// until it has ended; nothing to do when none runs. `false`: it may still
+/// run.
+pub fn stop() -> bool {
+    let ended = systemctl(&["stop", UNITS]);
+    if !ended {
         eprintln!("ALP-OS: the damage check could not be stopped");
     }
     if let Some(rec) = pool::record()
@@ -769,6 +819,7 @@ pub fn stop() {
     {
         copy_place(&btrfs_note(&rec.fs_uuid), Path::new(PLACE));
     }
+    ended
 }
 
 /// Forget a check that is half done: files were written since then that it
@@ -848,6 +899,9 @@ mod tests {
             scrub::next(facts(owed(false), false, false, None)),
             Step::Wait
         );
+        // So is a repair that was stopped: it does not begin by itself.
+        assert!(at_once(false, true, false) && !at_once(false, true, true));
+        assert!(at_once(true, true, true) && !at_once(false, false, false));
         // "Check now" does not wait.
         assert_eq!(
             scrub::next(facts(owed(false), true, false, None)),
@@ -1014,6 +1068,13 @@ mod tests {
         watcher.join().unwrap();
         assert!(t.elapsed() < EVERY / 2);
         assert!(!ASKED.load(Ordering::Relaxed) && STOPPED.swap(false, Ordering::Relaxed));
+        *open(&SHOWN) = Some(Shown {
+            running: true,
+            ..Shown::default()
+        });
+        show_stopped(false);
+        assert_eq!(json()["state"], json!("running"));
+        show_stopped(true);
         let v = json();
         assert_eq!((&v["state"], &v["held"]), (&json!("none"), &json!(true)));
         *open(&SHOWN) = None;

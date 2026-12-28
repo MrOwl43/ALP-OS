@@ -30,9 +30,13 @@ check() { # <file> <sha256:hex>
 
 fetch() { # <url> <file> <digest> <token> [accept]
     if [[ -f $2 ]] && check "$2" "$3"; then return 0; fi
-    curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors -H "Authorization: Bearer $4" ${5:+-H "Accept: $5"} -o "$2.part" "$1"
-    check "$2.part" "$3" || { echo "FAIL: digest mismatch for $1" >&2; rm -f "$2.part"; return 1; }
-    mv "$2.part" "$2"
+    # A name of its own for each run: two builds may fill one folder at once.
+    local part
+    part=$(mktemp "$2.XXXXXX.part")
+    curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors -H "Authorization: Bearer $4" ${5:+-H "Accept: $5"} -o "$part" "$1" || { rm -f "$part"; return 1; }
+    check "$part" "$3" || { echo "FAIL: digest mismatch for $1" >&2; rm -f "$part"; return 1; }
+    chmod 0644 "$part"
+    mv "$part" "$2"
 }
 
 grep -v '^\s*#' "$here/images.lock" | while read -r name ref tag index amd64; do
@@ -44,7 +48,10 @@ grep -v '^\s*#' "$here/images.lock" | while read -r name ref tag index amd64; do
     jq -e --arg d "$amd64" '.manifests[] | select(.digest == $d and .platform.os == "linux" and .platform.architecture == "amd64")' \
         "$dir/index.json" >/dev/null || { echo "FAIL: $name: index does not list $amd64 for linux/amd64" >&2; exit 1; }
     fetch "https://$host/v2/$repo/manifests/$amd64" "$dir/manifest.json" "$amd64" "$t" "$accept"
-    for d in $(jq -r '.config.digest, .layers[].digest' "$dir/manifest.json"); do
+    # In a "for" list a failure of jq would go unseen.
+    digests=$(jq -er '(.config.digest, .layers[].digest) | select(test("^sha256:[0-9a-f]{64}$")) // error("no digest")' "$dir/manifest.json")
+    [[ $(wc -l <<<"$digests") == $(jq -e '1 + (.layers | length)' "$dir/manifest.json") ]] || { echo "FAIL: $name: the manifest's list of parts" >&2; exit 1; }
+    for d in $digests; do
         fetch "https://$host/v2/$repo/blobs/$d" "$dir/${d#sha256:}" "$d" "$t"
     done
     printf 'Directory Transport Version: 1.1\n' > "$dir/version"

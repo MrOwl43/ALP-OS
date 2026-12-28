@@ -34,6 +34,8 @@ pub struct NetworkUi {
     speed: Rc<speed::Speed>,
     wait_row: adw::ActionRow,
     left: Cell<u64>,
+    /// The change the row asks about: Keep and Undo name it.
+    change: Cell<Option<u64>>,
     address: RefCell<String>,
     needs_pw: Cell<bool>,
 }
@@ -85,6 +87,7 @@ impl NetworkUi {
             speed,
             wait_row,
             left: Cell::new(0),
+            change: Cell::new(None),
             address: RefCell::new(String::new()),
             needs_pw: Cell::new(true),
         });
@@ -126,6 +129,7 @@ impl NetworkUi {
         self.wait_group.set_visible(pending.is_some());
         if let Some(n) = pending {
             self.left.set(n);
+            self.change.set(netset::pending_change(w));
             *self.address.borrow_mut() = w["network"]["address"]
                 .as_str()
                 .unwrap_or_default()
@@ -152,7 +156,14 @@ impl NetworkUi {
     /// Keep or Undo.
     fn answer(self: &Rc<Self>, path: &'static str, done_key: &'static str) {
         let u = self.clone();
-        self.ctx.post(path, json!({}), move |r| {
+        // One answer: a second one would be told that nothing waits.
+        self.wait_group.set_sensitive(false);
+        let about = self
+            .change
+            .get()
+            .map_or_else(|| json!({}), |c| json!({"change": c}));
+        self.ctx.post(path, about, move |r| {
+            u.wait_group.set_sensitive(true);
             match r {
                 Ok(_) => u.ctx.note.say("ok", &u.ctx.t(done_key)),
                 // network.no_pending: alpd already went back.
@@ -167,11 +178,16 @@ impl NetworkUi {
 
     fn open_editor(self: &Rc<Self>, from: &gtk4::Button) {
         let (u, from) = (self.clone(), from.clone());
+        // One window for one press, however slow the answer is.
+        from.set_sensitive(false);
         self.ctx.run(
             |c| c.get("live/network/settings"),
-            move |r| match r {
-                Ok(v) => u.editor(&from, &v),
-                Err(e) => u.ctx.fail(&e),
+            move |r| {
+                from.set_sensitive(true);
+                match r {
+                    Ok(v) => u.editor(&from, &v),
+                    Err(e) => u.ctx.fail(&e),
+                }
             },
         );
     }
@@ -234,10 +250,18 @@ impl NetworkUi {
             let fixed = fixed.clone();
             // A fixed address needs a DNS server; the router is the usual one.
             let (dns, gateway) = (dns.clone(), gateway.clone());
+            let ours = RefCell::new(None::<String>);
             manual.connect_toggled(move |m| {
                 fixed.set_visible(m.is_active());
                 if m.is_active() && dns.text().trim().is_empty() {
-                    dns.set_text(gateway.text().trim());
+                    let router = gateway.text().trim().to_string();
+                    dns.set_text(&router);
+                    *ours.borrow_mut() = Some(router);
+                } else if !m.is_active()
+                    && ours.borrow_mut().take().is_some_and(|o| dns.text() == o)
+                {
+                    // Automatic again, and nobody typed it: automatic too.
+                    dns.set_text("");
                 }
             });
         }
@@ -284,14 +308,17 @@ impl NetworkUi {
             .default_widget(&go)
             .build();
         {
-            let d = dialog.clone();
+            let d = dialog.downgrade();
             cancel.connect_clicked(move |_| {
-                d.close();
+                if let Some(d) = d.upgrade() {
+                    d.close();
+                }
             });
         }
         let u = self.clone();
-        let d = dialog.clone();
+        let d = dialog.downgrade();
         go.connect_clicked(move |go| {
+            let Some(d) = d.upgrade() else { return };
             let go = go.clone();
             let form = Form {
                 manual: manual.is_active(),

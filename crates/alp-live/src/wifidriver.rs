@@ -213,6 +213,7 @@ pub fn start_installed() {
 /// lines.
 pub fn install(pci_id: &str, say: &dyn Fn(&str)) -> Result<(), Fail> {
     let k = chip(pci_id)?;
+    let _one = one();
     let src = source(k.plan).ok_or_else(|| fail("driver.unknown", "No plan for this device."))?;
     if src.sha256.is_empty() {
         return Err(fail(
@@ -258,10 +259,20 @@ pub fn install(pci_id: &str, say: &dyn Fn(&str)) -> Result<(), Fail> {
             "b43-fwcutter",
             &[
                 "-w",
-                &dir.to_string_lossy(),
+                &work.to_string_lossy(),
                 &work.join(src.member).to_string_lossy(),
             ],
         )?;
+        // In place only when all of it is there.
+        let broken = |e: std::io::Error| {
+            fail(
+                "driver.failed",
+                format!("The driver could not be installed: {e}."),
+            )
+        };
+        gone(&wifidrivers::marker(&dir, k.plan)).map_err(broken)?;
+        gone(&dir.join(k.plan)).map_err(broken)?;
+        fs::rename(work.join(k.plan), dir.join(k.plan)).map_err(broken)?;
         // The files are on the disk before the mark says that they are: after
         // a power cut an empty one counted as installed.
         run("sync", &["-f", &dir.to_string_lossy()])?;
@@ -288,13 +299,42 @@ pub fn install(pci_id: &str, say: &dyn Fn(&str)) -> Result<(), Fail> {
     Ok(())
 }
 
+/// One install or removal at a time: they use the same folders.
+fn one() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Takes a file or folder away; one that is not there is gone already.
+fn gone(at: &Path) -> std::io::Result<()> {
+    let r = if at.is_dir() {
+        fs::remove_dir_all(at)
+    } else {
+        fs::remove_file(at)
+    };
+    match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Removes what [`install`] put in place and reloads the driver.
 pub fn remove(pci_id: &str) -> Result<(), Fail> {
     let k = chip(pci_id)?;
+    let _one = one();
     let dir = PathBuf::from(FIRMWARE_DIR);
     // b43-fwcutter writes into a folder named after the driver.
-    let _ = fs::remove_dir_all(dir.join(k.plan));
-    let _ = fs::remove_file(wifidrivers::marker(&dir, k.plan));
+    // The mark first: without it the rest counts for nothing.
+    gone(&wifidrivers::marker(&dir, k.plan))
+        .and_then(|()| gone(&dir.join(k.plan)))
+        .map_err(|e| {
+            eprintln!("alpd: Wi-Fi driver not removed: {e}");
+            fail(
+                "driver.failed",
+                format!("The driver could not be removed: {e}."),
+            )
+        })?;
     reload(k.plan);
     eprintln!("alpd: Wi-Fi driver removed for {} ({})", k.name, k.pci_id);
     Ok(())

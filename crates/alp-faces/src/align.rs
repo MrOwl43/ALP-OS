@@ -50,12 +50,21 @@ impl Similarity {
         }
         let a = self.a / det;
         let b = -self.b / det;
-        Some(Self {
+        Self {
             a,
             b,
             tx: -(a * self.tx - b * self.ty),
             ty: -(b * self.tx + a * self.ty),
-        })
+        }
+        .finite()
+    }
+
+    /// `None` when a number in it is not one.
+    fn finite(self) -> Option<Self> {
+        [self.a, self.b, self.tx, self.ty]
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some(self)
     }
 }
 
@@ -84,12 +93,13 @@ pub fn estimate(src: &[[f32; 2]; 5], dst: &[[f32; 2]; 5]) -> Option<Similarity> 
     }
     let a = num_a / sxx;
     let b = num_b / sxx;
-    Some(Similarity {
+    Similarity {
         a,
         b,
         tx: md[0] - (a * ms[0] - b * ms[1]),
         ty: md[1] - (b * ms[0] + a * ms[1]),
-    })
+    }
+    .finite()
 }
 
 /// Cuts the aligned 112x112 face out of `image`, or `None` when the points

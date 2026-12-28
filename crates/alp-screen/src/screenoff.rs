@@ -56,7 +56,7 @@ pub fn seconds(w: &Value, saver: bool) -> u64 {
     }
     match chosen(w) {
         0 => 0,
-        n if saver => n + w["console"]["idle_lock_seconds"].as_u64().unwrap_or(300),
+        n if saver => n.saturating_add(w["console"]["idle_lock_seconds"].as_u64().unwrap_or(300)),
         n => n,
     }
 }

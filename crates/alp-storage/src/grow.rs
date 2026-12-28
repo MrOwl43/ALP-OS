@@ -280,7 +280,7 @@ pub fn strays<'a>(list: &'a [Device], ours: &[String]) -> Vec<&'a Device> {
 
 /// Errors btrfs counted on the disk at `path` while writing to it (kept on
 /// the disks over a restart): it may lack what the other disk has.
-pub fn errors_of(stats: &str, path: &str) -> u64 {
+pub fn errors_of(stats: &str, path: &str) -> Option<u64> {
     let own = format!("[{path}].");
     let mine: Vec<&str> = stats
         .lines()
@@ -293,7 +293,9 @@ pub fn errors_of(stats: &str, path: &str) -> u64 {
 pub fn errors(mnt: &str, path: &str, r: &mut dyn Run) -> Option<u64> {
     let out = r.run("btrfs", &owned(&["device", "stats", mnt]), None);
     // Bit 6 of the exit code (64) says that a counter is not zero.
-    (out.ok || out.code == Some(64)).then(|| errors_of(&out.stdout, path))
+    (out.ok || out.code == Some(64))
+        .then(|| errors_of(&out.stdout, path))
+        .flatten()
 }
 
 /// Is any counter of the disks `devs` not zero, reading ones too?
@@ -863,8 +865,8 @@ mod tests {
         assert!(any_error_of(read, &devs(&["/dev/a", "/dev/ab"])));
         let stats = "[/dev/a].write_io_errs    3\n[/dev/a].flush_io_errs    0\n\
                      [/dev/b].write_io_errs    2\n[/dev/b].flush_io_errs    1\n";
-        assert_eq!(errors_of(stats, "/dev/b"), 3);
-        assert_eq!(errors_of(stats, "/dev/c"), 0);
+        assert_eq!(errors_of(stats, "/dev/b"), Some(3));
+        assert_eq!(errors_of(stats, "/dev/c"), None);
     }
 
     #[test]

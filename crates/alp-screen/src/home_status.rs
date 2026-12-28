@@ -42,11 +42,11 @@ pub fn home_status(
     // Determine storage state
     let storage = match (free_bytes, total_bytes) {
         (Some(free), Some(total)) if total > 0 => {
-            // Compute percentage of free space
-            let percent = free * 100 / total;
-            if percent <= 2 {
+            // Compared without rounding: 2.9 % is not "2 % or less".
+            let at_most = |percent: u128| u128::from(free) * 100 <= u128::from(total) * percent;
+            if at_most(2) {
                 StorageState::Full
-            } else if percent <= 10 {
+            } else if at_most(10) {
                 StorageState::Low
             } else {
                 StorageState::Ok

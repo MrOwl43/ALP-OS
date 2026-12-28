@@ -211,6 +211,21 @@ const MOST_OPEN: usize = 200;
 const ACCEPT_PAUSE: Duration = Duration::from_millis(200);
 const READ_WITHIN: Duration = Duration::from_secs(10);
 const WRITE_WITHIN: Duration = Duration::from_secs(30);
+/// The whole question must be here by then: one that comes a byte at a time
+/// passes [`READ_WITHIN`] for ever and keeps a place (audit K001-04).
+const ASKED_WITHIN: Duration = Duration::from_secs(30);
+
+/// Reads until a moment, whatever still comes.
+struct Until<R>(R, Instant);
+
+impl<R: Read> Read for Until<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() >= self.1 {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.0.read(buf)
+    }
+}
 
 pub type Handler = dyn Fn(&Request) -> Response + Send + Sync;
 
@@ -295,11 +310,12 @@ impl Server {
     }
 
     fn connection(&self, mut s: impl Read + Write, surface: Surface) {
-        let resp = match read_request(&mut s) {
-            Ok(req) => self.handle_on(&req, surface),
-            Err(r) => r,
+        let asked = read_request(&mut Until(&mut s, Instant::now() + ASKED_WITHIN));
+        let (resp, head) = match asked {
+            Ok(req) => (self.handle_on(&req, surface), req.method == "HEAD"),
+            Err(r) => (r, false),
         };
-        let _ = write_response(&mut s, &resp);
+        let _ = write_answer(&mut s, &resp, head);
     }
 
     /// A request on the console surface.
@@ -439,11 +455,16 @@ fn read_request(s: &mut impl Read) -> Result<Request, Response> {
     // wiped, and none grows: a buffer that grows leaves a copy behind.
     let mut buf = Zeroizing::new(Vec::with_capacity(MAX_HEAD + 2 * CHUNK));
     let mut chunk = Zeroizing::new([0u8; CHUNK]);
+    let mut looked = 0;
     let head_end = loop {
-        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        // From where the last look ended, less a part of the mark.
+        let from = usize::saturating_sub(looked, 3);
+        let end = buf[from..].windows(4).position(|w| w == b"\r\n\r\n");
+        looked = buf.len();
+        if let Some(i) = end.map(|i| from + i).filter(|i| *i <= MAX_HEAD) {
             break i;
         }
-        if buf.len() > MAX_HEAD {
+        if end.is_some() || buf.len() > MAX_HEAD {
             return Err(Response::error(
                 431,
                 "request.too_large",
@@ -538,6 +559,11 @@ fn reason(status: u16) -> &'static str {
 }
 
 fn write_response(s: &mut impl Write, r: &Response) -> std::io::Result<()> {
+    write_answer(s, r, false)
+}
+
+/// `head`: the question was HEAD, whose answer has no body.
+fn write_answer(s: &mut impl Write, r: &Response, head_only: bool) -> std::io::Result<()> {
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n",
         r.status,
@@ -550,12 +576,26 @@ fn write_response(s: &mut impl Write, r: &Response) -> std::io::Result<()> {
     }
     head.push_str("\r\n");
     s.write_all(head.as_bytes())?;
-    s.write_all(&r.body)?;
+    if !head_only {
+        s.write_all(&r.body)?;
+    }
     s.flush()
 }
 
 #[cfg(test)]
 mod tests {
+    /// Audit K001-04: bytes that trickle in do not keep a place for ever.
+    #[test]
+    fn a_question_that_trickles_in_ends() {
+        let mut late = Until(std::io::repeat(b'a'), Instant::now());
+        assert_eq!(
+            late.read(&mut [0; 4]).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        let mut early = Until(&b"abc"[..], Instant::now() + ASKED_WITHIN);
+        assert_eq!(early.read(&mut [0; 4]).unwrap(), 3);
+    }
+
     #[test]
     fn a_requests_json_is_never_printed_and_can_be_wiped() {
         let r = Request {

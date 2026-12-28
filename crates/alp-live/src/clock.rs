@@ -86,11 +86,23 @@ pub fn synced_at() -> Option<u64> {
 /// What was said about the hardware clock since this start: `Some(true)`
 /// local time, `Some(false)` UTC, `None` nothing yet.
 pub fn base() -> Option<bool> {
-    applied().map(|s| s != 0)
+    read_base(&fs::read_to_string(BASE).ok()?).map(|(_, local)| local)
 }
 
 fn applied() -> Option<i64> {
-    fs::read_to_string(BASE).ok()?.trim().parse().ok()
+    read_base(&fs::read_to_string(BASE).ok()?).map(|(offset, _)| offset)
+}
+
+/// [`BASE`]: the seconds, and `local` when the person said local time (a
+/// zone that is at UTC now takes 0 off as well).
+fn read_base(text: &str) -> Option<(i64, bool)> {
+    let mut w = text.split_whitespace();
+    let offset: i64 = w.next()?.parse().ok()?;
+    Some((offset, offset != 0 || w.next() == Some("local")))
+}
+
+fn base_text(offset: i64, local: bool) -> String {
+    format!("{offset}{}\n", if local { " local" } else { "" })
 }
 
 /// A tz database name by its shape: one to three parts of letters, digits,
@@ -135,6 +147,13 @@ pub fn zone_offset(zone: &str, at: u64) -> Result<i64, String> {
     parse_offset(&String::from_utf8_lossy(&out.stdout))
         .filter(|_| out.status.success())
         .ok_or_else(|| "the time zone's offset could not be read".into())
+}
+
+/// The offset where the zone's own clocks show `raw`: around a change to or
+/// from summer time it is another one than at `raw` taken as UTC.
+fn offset_of_local(zone: &str, raw: u64) -> Result<i64, String> {
+    let first = zone_offset(zone, raw)?;
+    zone_offset(zone, raw.saturating_add_signed(-first))
 }
 
 /// Seconds between the hardware clock's reading and the system clock:
@@ -197,7 +216,11 @@ fn set_clock(to: u64) -> Result<(), String> {
 }
 
 fn note(file: &Path, value: i64) {
-    if let Err(e) = crate::index::write_atomic(file, &format!("{value}\n")) {
+    write_note(file, &format!("{value}\n"));
+}
+
+fn write_note(file: &Path, text: &str) {
+    if let Err(e) = crate::index::write_atomic(file, text) {
         eprintln!("ALP-OS: clock: {}: {e}", file.display());
     }
 }
@@ -214,7 +237,7 @@ pub fn restore(local: bool, zone: Option<&str>) {
     let last = remembered(Path::new(LAST), image);
     let offset = zone
         .filter(|_| local)
-        .and_then(|z| zone_offset(z, raw).ok());
+        .and_then(|z| offset_of_local(z, raw).ok());
     let (to, d, kept) = at_start(raw, image, last, offset.unwrap_or(0));
     if to != raw {
         if let Err(e) = set_clock(to) {
@@ -227,7 +250,7 @@ pub fn restore(local: bool, zone: Option<&str>) {
         note(Path::new(FLOOR), d);
     }
     if let Some(o) = offset {
-        note(Path::new(BASE), o);
+        write_note(Path::new(BASE), &base_text(o, true));
     }
     // The kept time counts as right for keeping it on: else a computer with
     // an empty clock and no network would stay at the same time for ever.
@@ -299,20 +322,21 @@ pub fn set_base(zone: Option<&str>) -> Result<(), String> {
     if synced() {
         return Err("the clock is already set from the network".into());
     }
-    let had = applied();
-    let before = had.unwrap_or(0);
+    let had = fs::read_to_string(BASE).ok();
+    let before = had.as_deref().and_then(read_base).map_or(0, |(o, _)| o);
     let floor = floor();
     let raw = now().saturating_add_signed(-moved(before, floor));
     let offset = match zone {
-        Some(z) => zone_offset(z, raw)?,
+        Some(z) => offset_of_local(z, raw)?,
         None => 0,
     };
-    let note = |o: i64| -> Result<(), String> {
+    let note = |text: &str| -> Result<(), String> {
         if let Some(dir) = Path::new(BASE).parent() {
             let _ = fs::create_dir_all(dir);
         }
-        fs::write(BASE, format!("{o}\n")).map_err(|e| e.to_string())
+        fs::write(BASE, text).map_err(|e| e.to_string())
     };
+    let new = base_text(offset, zone.is_some());
     if moved(offset, floor) != moved(before, floor) {
         // The network may have set the clock while the offset was read.
         if synced() {
@@ -320,11 +344,11 @@ pub fn set_base(zone: Option<&str>) -> Result<(), String> {
         }
         // Noted first: if it cannot be, the clock is not moved at all; if
         // the clock cannot be moved, the old note is put back.
-        note(offset)?;
+        note(&new)?;
         if let Err(e) = set_clock(based(raw, offset, floor)) {
             match had {
                 Some(h) => {
-                    let _ = note(h);
+                    let _ = note(&h);
                 }
                 None => {
                     let _ = fs::remove_file(BASE);
@@ -334,7 +358,7 @@ pub fn set_base(zone: Option<&str>) -> Result<(), String> {
         }
         return Ok(());
     }
-    note(offset)
+    note(&new)
 }
 
 /// At start: the answer kept on the stick ("the hardware clock holds local

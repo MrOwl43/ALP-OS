@@ -90,9 +90,16 @@ impl Drop for Allowance {
     fn drop(&mut self) {
         // Not another disk that got the name meanwhile.
         if self.lock && archive::disk_key(&self.disk) == self.disk_id {
-            let _ = Command::new("blockdev")
+            let o = Command::new("blockdev")
                 .args(["--setro", &format!("/dev/{}", self.disk)])
                 .output();
+            if !o.is_ok_and(|o| o.status.success()) {
+                eprintln!(
+                    "{} disk.format: /dev/{} was not set read-only again",
+                    crate::job::LOG_PREFIX,
+                    self.disk
+                );
+            }
         }
         let _ = fs::remove_file(ALLOWED_FORMAT);
     }
@@ -338,7 +345,14 @@ pub fn disk_warnings(disk_id: &str, shown: &[String]) -> Result<Vec<&'static str
 fn all_warnings(name: &str) -> Vec<&'static str> {
     let all = archive::candidates();
     let mine: Vec<_> = all.iter().filter(|(p, _)| p.disk == name).collect();
-    let mut w = warnings(&mine);
+    warnings_of(name, &mine)
+}
+
+fn warnings_of(
+    name: &str,
+    mine: &[&(Part, Result<archive::Probe, archive::Refusal>)],
+) -> Vec<&'static str> {
+    let mut w = warnings(mine);
     let parts = archive::partitions();
     let own: Vec<&Part> = parts.iter().filter(|p| p.disk == name).collect();
     for x in type_warnings(&own) {
@@ -376,7 +390,7 @@ pub fn estimate(disk_id: &str, shown: &[String]) -> Result<Estimate, PrepareRefu
         size_bytes,
         bytes_per_second,
         secure_secs: wipe::estimate_secs(size_bytes, bytes_per_second),
-        warnings: all_warnings(&name),
+        warnings: warnings_of(&name, &mine),
         bytes_used: bytes_used(&mine),
     })
 }

@@ -92,15 +92,11 @@ ext() { lsblk -nrpo NAME,PARTUUID | awk -v u=$ext_uuid 'tolower(\$2)==u{print \$
 # Look at the external disk read-only, from a private mount point.
 peek() { mkdir -p /run/rst-peek; mount -o ro "\$(ext)" /run/rst-peek 2>/dev/null || mount -o ro,norecovery "\$(ext)" /run/rst-peek; }
 unpeek() { umount /run/rst-peek 2>/dev/null || true; }
-# "Delete everything" with the single-use last-chance token (review S1).
+# "Delete everything", the archive too (it is kept unless asked, owner
+# 2026-12-21), with the single-use last-chance token (review S1).
 reset_all() { # password
-  t=\$(c -X POST \$A/reset/confirm -d "{\\"password\\":\\"\$1\\"}" | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
-  code -X POST \$A/reset -d "{\\"password\\":\\"\$1\\",\\"confirm\\":\\"\$t\\"}"
-}
-# Wait (up to 60 s) for alpd's own restart after a reset: its power job.
-restarts() {
-  for i in \$(seq 60); do c \$A/state | grep -q '"id": *"power.restart"' && return 0; sleep 1; done
-  return 1
+  t=\$(c -X POST \$A/reset/confirm -d "{\\"password\\":\\"\$1\\",\\"erase_archive\\":true}" | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
+  code -X POST \$A/reset -d "{\\"password\\":\\"\$1\\",\\"erase_archive\\":true,\\"confirm\\":\\"\$t\\"}"
 }
 # The wrapped master keys are the most sensitive files on the disk.
 nokeys() {
@@ -172,7 +168,8 @@ echo "\$rj" | grep -q '"step": *"restarting"' && ok "reset job deleted everythin
 lstate | grep -q '"setup"' && ok "lock.state is setup after reset" || bad "lock.state after reset: \$(lstate)"
 snap RESET
 grep -qE '/var/lib/alp-index|/var/lib/alp-pool' /proc/self/mountinfo && bad "index or archive still mounted" || ok "index and archive unmounted"
-restarts && ok "the computer restarts by itself after the reset" || bad "no restart after the reset"
+# Printed before the restart, which can be faster than any look at its job
+# (CI run 52131562861); the host checks that it came.
 echo RST-END
 # The restart ends this boot (the runner's QEMU has -no-reboot).
 sleep 600
@@ -217,20 +214,14 @@ status=0
 # This boot ends with alpd's own restart, which stops QEMU (-no-reboot)
 # before the probe ends: the runner then reports an early exit and prints
 # only the console's last lines, so the whole console is read from a copy.
-ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" ALP_SERIAL_COPY="$work/boot1.log" \
+ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" ALP_RESTART_WAIT=180 ALP_SERIAL_COPY="$work/boot1.log" \
     "$here/run-vm.sh" "$image" 900 >"$work/boot1.out" 2>&1 || status=$?
 out=$(tr -d '\r' <"$work/boot1.log" 2>/dev/null || true)
 res=$(sed -n '/RST-BEGIN/,/RST-END/p' <<<"$out" | grep -E '^(ok|FAIL):' || true)
 echo "$res"
 if ! grep -q 'RST-END' <<<"$out" || [[ -z $res ]]; then tail -n 40 "$work/boot1.out"; echo "FAIL: T-LIVE-04 boot 1" >&2; exit 1; fi
-# The shutdown can end the probe first; the runner then stops QEMU (status 0)
-# before the kernel's last line. A shutdown after the probe's own end mark ($3)
-# counts as the restart (as in T-SCREEN-04). No pipe into grep -q: pipefail.
-restarted() {
-    if (( $1 != 0 )); then grep -q 'reboot: Restarting system' <<<"$2"
-    else grep -q 'Stopped target .*Graphical Interface' <<<"$(sed -n "/^$3/,\$p" <<<"$2")"; fi
-}
-if restarted "$status" "$out" RST-END; then echo "ok:   the computer restarted by itself after the reset"
+# The runner waits for the restart (ALP_RESTART_WAIT) and says so with status 3.
+if (( status == 3 )); then echo "ok:   the computer restarted by itself after the reset"
 else tail -n 40 "$work/boot1.out"; echo "FAIL: T-LIVE-04 boot 1 did not end in a restart (runner status $status)" >&2; exit 1; fi
 
 # Boot 2: the same stick, after the restart.
@@ -284,9 +275,6 @@ case "\$how" in
   *"secure: "*"overwritten with zeros"*) ok "level 1: the whole partition was overwritten with zeros" ;;
   *) bad "level 1: not a full overwrite: \$how" ;;
 esac
-r=
-for i in \$(seq 60); do c \$A/state | grep -q '"id": *"power.restart"' && { r=1; break; }; sleep 1; done
-[ -n "\$r" ] && ok "level 1: the computer restarts by itself" || bad "level 1: no restart after the reset"
 echo WIPE-END
 # The restart ends this boot (the runner's QEMU has -no-reboot).
 sleep 600
@@ -316,12 +304,12 @@ b64w=$(base64 -w0 <<<"$guest3")
 status=0
 export ALP_OVERLAY="$work/stick-level1.qcow2"
 # Ends with alpd's restart too: the whole console from a copy (see boot 1).
-ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="-/bin/bash -c 'echo $b64w | base64 -d | bash'" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" ALP_SERIAL_COPY="$work/boot3.log" \
+ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="-/bin/bash -c 'echo $b64w | base64 -d | bash'" ALP_PROBE_DELAY=15 ALP_QEMU_ARGS="$args" ALP_RESTART_WAIT=180 ALP_SERIAL_COPY="$work/boot3.log" \
     "$here/run-vm.sh" "$image" 1800 >"$work/boot3.out" 2>&1 || status=$?
 out3=$(tr -d '\r' <"$work/boot3.log" 2>/dev/null || true)
 res3=$(sed -n '/WIPE-BEGIN/,/WIPE-END/p' <<<"$out3" | grep -E '^(ok|FAIL):|wipe: ' || true)
 echo "$res3"
-if ! restarted "$status" "$out3" WIPE-END || ! grep -q 'WIPE-END' <<<"$out3"; then
+if (( status != 3 )) || ! grep -q 'WIPE-END' <<<"$out3"; then
     tail -n 80 "$work/boot3.out"; echo "FAIL: T-LIVE-04 boot 3 did not end in a restart (runner status $status)" >&2; exit 1
 fi
 b64m=$(base64 -w0 <<<"$guest4")
@@ -334,7 +322,7 @@ echo "$res4"
 # 41622595568 showed only the first two lines and still passed).
 need=("the marker is gone from the raw partition" "no unfinished wipe left"
       "the whole partition was overwritten with zeros" "the result names the method"
-      "the computer restarts by itself" "the stick starts at setup after the restart")
+      "the stick starts at setup after the restart")
 missing=0
 for n in "${need[@]}"; do grep -qF "ok:   level 1: $n" <<<"$res3"$'\n'"$res4" || missing=1; done
 if (( status != 0 )) || (( missing )) || ! grep -q 'MARK-END' <<<"$out4"; then

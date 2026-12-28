@@ -298,6 +298,8 @@ pub struct SetupUi {
     installing: Cell<bool>,
     /// Setup v3: `install/prepare` was sent.
     prep_sent: Cell<bool>,
+    /// alpd refused it; the page says why until the person goes back.
+    prep_refused: Cell<bool>,
     /// Setup v3: `install/finish` was sent.
     finish_sent: Cell<bool>,
     /// It failed, and the page says so with "Try again".
@@ -1682,6 +1684,7 @@ impl SetupUi {
             system: RefCell::new(None),
             installing: Cell::new(false),
             prep_sent: Cell::new(false),
+            prep_refused: Cell::new(false),
             finish_sent: Cell::new(false),
             finish_failed: Cell::new(false),
             install_words: Cell::new(false),
@@ -2523,6 +2526,7 @@ impl SetupUi {
         self.sending.set(true);
         self.installing.set(true);
         self.prep_sent.set(false);
+        self.prep_refused.set(false);
         self.finish_sent.set(false);
         self.finish_failed.set(false);
         self.install_back.set(false);
@@ -2601,6 +2605,7 @@ impl SetupUi {
             self.system.borrow_mut().take();
             self.kept_stick.set(false);
             self.prep_sent.set(false);
+            self.prep_refused.set(false);
             let hook = self.open_install.borrow().clone();
             if let Some(f) = hook {
                 f();
@@ -2616,6 +2621,7 @@ impl SetupUi {
             return;
         };
         self.prep_sent.set(true);
+        self.prep_refused.set(false);
         let body = setup_body(&pw, self.encrypt.get(), self.no_pw.get());
         let mut body = body;
         if body.get("protection").is_none() {
@@ -2646,6 +2652,8 @@ impl SetupUi {
             }
             // The end of the install failed: that and "Try again" stay.
             Prep::Ready if self.finish_failed.get() => self.show_loading(),
+            // alpd refused to prepare: that and "Back" stay.
+            Prep::Start if self.prep_refused.get() => self.show_loading(),
             Prep::Start | Prep::Running(_) | Prep::Ready => {
                 self.show_loading();
                 self.ms.show_row(1, true);
@@ -4531,7 +4539,7 @@ impl SetupUi {
             self.installing.set(false);
         }
         self.choose.set(w["pool"].as_str() == Some("choose"));
-        *self.net_words.borrow_mut() = {
+        let net = {
             use alp_screen::model::bar::{Bar, Net};
             match Bar::from_state(w).net {
                 Net::Cable => self.texts.t("summary.net.cable"),
@@ -4539,6 +4547,11 @@ impl SetupUi {
                 Net::Off | Net::Waiting => String::new(),
             }
         };
+        if self.net_words.replace(net.clone()) != net
+            && self.stack.visible_child_name().as_deref() == Some(PAGES[8])
+        {
+            self.fill_summary();
+        }
         let enc = w["archive"]["encrypted"].as_bool() == Some(true);
         self.home_enc.show(Some(enc));
         self.home_gallery
@@ -4741,6 +4754,7 @@ impl SetupUi {
                     // install.busy / install.prepared: the state shows it.
                     if !matches!(e.key.as_str(), "install.busy" | "install.prepared") {
                         self.ms.at(None);
+                        self.prep_refused.set(true);
                         self.pool_line.say("bad", &error_text(t, &e));
                         style::set_button_text(&self.pool_retry, &text(t, "common.back", "Back"));
                         self.install_back.set(true);

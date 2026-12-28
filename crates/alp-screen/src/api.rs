@@ -16,6 +16,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::order::Order;
@@ -62,6 +63,8 @@ impl ApiError {
 pub struct Client {
     target: Target,
     session: Mutex<Option<zeroize::Zeroizing<String>>>,
+    /// How often the session was forgotten; read and changed under its lock.
+    forgotten: AtomicU64,
     order: Order,
 }
 
@@ -69,6 +72,14 @@ pub struct Client {
 pub struct StateRead {
     begun: Instant,
     pub answer: Result<Value, ApiError>,
+}
+
+impl StateRead {
+    /// Both answered, and `newer` was asked for later: this one need not
+    /// be shown.
+    pub fn replaced_by(&self, newer: &StateRead) -> bool {
+        self.answer.is_ok() && newer.answer.is_ok() && newer.begun >= self.begun
+    }
 }
 
 /// Where alpd listens.
@@ -84,18 +95,62 @@ enum Conn {
 }
 
 impl Conn {
-    fn timeouts(&self, read: Duration, write: Duration) {
+    fn read_within(&self, d: Duration) -> std::io::Result<()> {
         match self {
-            Conn::Unix(s) => {
-                let _ = s.set_read_timeout(Some(read));
-                let _ = s.set_write_timeout(Some(write));
-            }
-            Conn::Tcp(s) => {
-                let _ = s.set_read_timeout(Some(read));
-                let _ = s.set_write_timeout(Some(write));
-            }
+            Conn::Unix(s) => s.set_read_timeout(Some(d)),
+            Conn::Tcp(s) => s.set_read_timeout(Some(d)),
         }
     }
+
+    fn write_within(&self, d: Duration) -> std::io::Result<()> {
+        match self {
+            Conn::Unix(s) => s.set_write_timeout(Some(d)),
+            Conn::Tcp(s) => s.set_write_timeout(Some(d)),
+        }
+    }
+
+    /// Sends `req` and reads the answer: until the body has the length it
+    /// said, alpd closes, or `limit` bytes are there; all of it by `within`
+    /// from now.
+    fn ask(&mut self, req: &str, limit: usize, within: Duration) -> std::io::Result<Vec<u8>> {
+        let end = Instant::now() + within;
+        self.write_within(within.min(TIMEOUT))?;
+        self.write_all(req.as_bytes())?;
+        let mut raw = Vec::new();
+        let mut part = [0u8; 16 * 1024];
+        // Where the answer ends, once its head was read.
+        let mut whole: Option<usize> = None;
+        while raw.len() < limit.min(whole.unwrap_or(usize::MAX)) {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.read_within(left)?;
+            let n = match self.read(&mut part) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            raw.extend_from_slice(&part[..n]);
+            if whole.is_none()
+                && let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let len = std::str::from_utf8(&raw[..at]).ok().and_then(body_length);
+                whole = Some(len.map_or(usize::MAX, |n| n.saturating_add(at + 4)));
+            }
+        }
+        raw.truncate(limit);
+        Ok(raw)
+    }
+}
+
+/// The body's length as an answer's head gives it.
+fn body_length(head: &str) -> Option<usize> {
+    head.lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse().ok())
 }
 
 impl Read for Conn {
@@ -154,6 +209,7 @@ impl Client {
         Client {
             target,
             session: Mutex::new(None),
+            forgotten: AtomicU64::new(0),
             order: Order::default(),
         }
     }
@@ -353,13 +409,9 @@ impl Client {
             "Range: bytes={from}-{}\r\n\r\n",
             from.saturating_add(max as u64).saturating_sub(1)
         );
-        let mut s = self.connect()?;
-        s.timeouts(SLOW_TIMEOUT, TIMEOUT);
-        s.write_all(req.as_bytes())
-            .map_err(|_| ApiError::unreachable())?;
-        let mut raw = Vec::new();
-        s.take(max as u64 + 16 * 1024)
-            .read_to_end(&mut raw)
+        let raw = self
+            .connect()?
+            .ask(&req, max.saturating_add(16 * 1024), SLOW_TIMEOUT)
             .map_err(|_| ApiError::unreachable())?;
         let split = raw
             .windows(4)
@@ -385,6 +437,10 @@ impl Client {
         let mut body = raw[split + 4..].to_vec();
         body.truncate(max);
         if (200..300).contains(&status) {
+            // Cut off on the way: half a picture is no picture.
+            if body_length(head).is_some_and(|n| body.len() < n.min(max)) {
+                return Err(ApiError::unreachable());
+            }
             return Ok((kind, total, body));
         }
         let e: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -413,6 +469,7 @@ impl Client {
     /// Forgets the session (after locking, or when alpd says it is locked).
     pub fn forget(&self) {
         if let Ok(mut s) = self.session.lock() {
+            self.forgotten.fetch_add(1, Ordering::Relaxed);
             *s = None;
         }
     }
@@ -428,19 +485,17 @@ impl Client {
         body: Option<&Value>,
         timeout: Duration,
     ) -> Result<Value, ApiError> {
-        let cookie = self
-            .session
-            .lock()
-            .ok()
-            .and_then(|s| s.as_ref().map(|c| c.to_string()));
+        let (cookie, forgotten) = match self.session.lock() {
+            Ok(s) => (
+                s.as_ref().map(|c| c.to_string()),
+                self.forgotten.load(Ordering::Relaxed),
+            ),
+            Err(_) => return Err(ApiError::unreachable()),
+        };
         let req = request(method, path, body, cookie.as_deref());
-        let mut s = self.connect()?;
-        s.timeouts(timeout, TIMEOUT);
-        s.write_all(req.as_bytes())
-            .map_err(|_| ApiError::unreachable())?;
-        let mut raw = Vec::new();
-        s.take(MAX_ANSWER as u64 + 1)
-            .read_to_end(&mut raw)
+        let raw = self
+            .connect()?
+            .ask(&req, MAX_ANSWER + 1, timeout)
             .map_err(|_| ApiError::unreachable())?;
         if raw.len() > MAX_ANSWER {
             return Err(ApiError::unreachable());
@@ -448,6 +503,8 @@ impl Client {
         let answer = parse(&raw).ok_or_else(ApiError::unreachable)?;
         if let Some(c) = answer.session
             && let Ok(mut s) = self.session.lock()
+            // Locked while the answer was on its way: it stays locked.
+            && self.forgotten.load(Ordering::Relaxed) == forgotten
         {
             *s = Some(zeroize::Zeroizing::new(c));
         }
@@ -467,8 +524,13 @@ impl Client {
             retry_after: e["retry_after_seconds"].as_u64().unwrap_or(0),
             index: e["index"].as_u64().map(|i| i as usize),
         };
-        if err.key == "console.locked" {
-            self.forget();
+        // Only the session this call was made with: a late answer must not
+        // end a newer sign-in.
+        if err.key == "console.locked"
+            && let Ok(mut s) = self.session.lock()
+            && s.as_ref().map(|c| c.as_str()) == cookie.as_deref()
+        {
+            *s = None;
         }
         Err(err)
     }
@@ -544,7 +606,8 @@ fn parse(raw: &[u8]) -> Option<Answer> {
             }
         }
     }
-    let body = &rest[..len.unwrap_or(rest.len()).min(rest.len())];
+    // Fewer bytes than it said: cut off on the way.
+    let body = rest.get(..len.unwrap_or(rest.len()))?;
     let body = if body.is_empty() {
         Value::Null
     } else {
@@ -625,6 +688,24 @@ mod tests {
         assert!(c.session.lock().unwrap().is_none());
         let seen = server.join().unwrap();
         assert!(seen[1].contains("Cookie: alp_console=s1"));
+    }
+
+    #[test]
+    fn an_answer_from_before_the_lock_does_not_sign_in_again() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = std::sync::Arc::new(Client::new(l.local_addr().unwrap().port()));
+        let asking = {
+            let c = c.clone();
+            std::thread::spawn(move || c.get("live/state"))
+        };
+        let (mut s, _) = l.accept().unwrap();
+        let _ = s.read(&mut [0u8; 4096]).unwrap();
+        c.forget();
+        s.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: alp_console=old; Path=/api/\r\nContent-Length: 2\r\n\r\n{}")
+            .unwrap();
+        drop(s);
+        asking.join().unwrap().unwrap();
+        assert!(c.session().is_none());
     }
 
     /// Asked for before a POST and answered after it: not shown.
@@ -795,7 +876,13 @@ mod tests {
             "parse session body empty"
         );
 
-        // parse: header with Content-Length but body shorter than length
+        // parse: a body shorter than its length, also an empty one
+        for cut in ["", "{\"a\""] {
+            let raw = format!("HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n{cut}");
+            assert!(parse(raw.as_bytes()).is_none(), "parse cut-off body");
+        }
+
+        // parse: more bytes than the length: what is inside it counts
         let raw_clen = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{\"a\":1}";
         assert!(parse(raw_clen).is_none(), "parse content‑length truncation");
 

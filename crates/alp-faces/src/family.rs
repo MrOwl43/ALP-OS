@@ -69,14 +69,12 @@ pub struct Knowledge {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KnowledgeError {
     NoSuchPerson(PersonId),
-    SamePerson,
 }
 
 impl fmt::Display for KnowledgeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoSuchPerson(p) => write!(f, "no person {p}"),
-            Self::SamePerson => write!(f, "cannot merge a person into itself"),
         }
     }
 }
@@ -108,15 +106,6 @@ impl Knowledge {
         Ok(())
     }
 
-    pub fn set_hidden(&mut self, person: PersonId, hidden: bool) -> Result<(), KnowledgeError> {
-        let p = self
-            .people
-            .get_mut(&person)
-            .ok_or(KnowledgeError::NoSuchPerson(person))?;
-        p.hidden = hidden;
-        Ok(())
-    }
-
     /// "This face is that person."
     pub fn confirm(&mut self, face: FaceId, person: PersonId) -> Result<(), KnowledgeError> {
         if !self.people.contains_key(&person) {
@@ -142,38 +131,6 @@ impl Knowledge {
         self.not_faces.insert(face);
     }
 
-    /// Moves everything about `from` to `into` and removes `from`.
-    pub fn merge(&mut self, from: PersonId, into: PersonId) -> Result<(), KnowledgeError> {
-        if from == into {
-            return Err(KnowledgeError::SamePerson);
-        }
-        for p in [from, into] {
-            if !self.people.contains_key(&p) {
-                return Err(KnowledgeError::NoSuchPerson(p));
-            }
-        }
-        for v in self.confirmed.values_mut() {
-            if *v == from {
-                *v = into;
-            }
-        }
-        let moved: Vec<FaceId> = self
-            .rejected
-            .iter()
-            .filter(|(_, p)| *p == from)
-            .map(|(f, _)| *f)
-            .collect();
-        for f in moved {
-            self.rejected.remove(&(f, from));
-            // A face confirmed as the merged person is no longer "not them".
-            if self.confirmed.get(&f) != Some(&into) {
-                self.rejected.insert((f, into));
-            }
-        }
-        self.people.remove(&from);
-        Ok(())
-    }
-
     /// Deletes a person and everything the family said about them. Their
     /// faces become unknown faces again; returns how many confirmations
     /// were removed.
@@ -185,14 +142,6 @@ impl Knowledge {
         self.confirmed.retain(|_, p| *p != person);
         self.rejected.retain(|(_, p)| *p != person);
         Ok(before - self.confirmed.len())
-    }
-
-    /// Forgets everything (face recognition turned off).
-    pub fn forget_everything(&mut self) {
-        *self = Self {
-            next_person: self.next_person,
-            ..Self::default()
-        };
     }
 }
 
@@ -291,6 +240,9 @@ pub fn quantise(unit: &[f32]) -> Vec<i8> {
 /// Cosine of two quantised unit vectors.
 #[must_use]
 pub fn dot(a: &[i8], b: &[i8]) -> f32 {
+    if a.len() != b.len() {
+        return 0.0; // of another model: they say nothing about each other
+    }
     let s: i32 = a
         .iter()
         .zip(b)
@@ -343,20 +295,34 @@ pub fn prototypes<'a>(confirmed: &[&'a [i8]], max: usize) -> Vec<&'a [i8]> {
     picked
 }
 
+/// How often faces without a place get another turn at new groups.
+const GROUP_PASSES: usize = 5;
+
+/// The longest burst, in times [`Settings::burst_seconds`].
+const BURST_LONGEST: i64 = 10;
+
 /// Union-find over face indices that refuses to join two faces of one
 /// photo or two faces confirmed as different people.
 struct Bursts {
     parent: Vec<usize>,
+    /// First and last moment of each burst, and how far apart they may be:
+    /// a chain of close moments can go on for minutes (audit K012-02).
+    span: HashMap<usize, (i64, i64)>,
+    longest: i64,
     photos: HashMap<usize, BTreeSet<PhotoId>>,
     people: HashMap<usize, BTreeSet<PersonId>>,
 }
 
 impl Bursts {
-    fn new(faces: &[&Face], k: &Knowledge) -> Self {
+    fn new(faces: &[&Face], k: &Knowledge, longest: i64) -> Self {
+        let mut span = HashMap::new();
         let mut photos = HashMap::new();
         let mut people = HashMap::new();
         for (i, f) in faces.iter().enumerate() {
             photos.insert(i, BTreeSet::from([f.photo]));
+            if let Some(t) = f.taken_at {
+                span.insert(i, (t, t));
+            }
             let mut p = BTreeSet::new();
             if let Some(&c) = k.confirmed.get(&f.id) {
                 p.insert(c);
@@ -365,6 +331,8 @@ impl Bursts {
         }
         Self {
             parent: (0..faces.len()).collect(),
+            span,
+            longest,
             photos,
             people,
         }
@@ -390,6 +358,13 @@ impl Bursts {
             return;
         }
         let (keep, gone) = if ra < rb { (ra, rb) } else { (rb, ra) };
+        if let (Some(&(a0, a1)), Some(&(b0, b1))) = (self.span.get(&ra), self.span.get(&rb)) {
+            let both = (a0.min(b0), a1.max(b1));
+            if both.1 - both.0 > self.longest {
+                return;
+            }
+            self.span.insert(keep, both);
+        }
         self.parent[gone] = keep;
         let moved = self.photos.remove(&gone).unwrap_or_default();
         self.photos.entry(keep).or_default().extend(moved);
@@ -402,9 +377,15 @@ impl Bursts {
 /// same outcome, and nothing is saved.
 #[must_use]
 pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
-    let mut faces: Vec<&Face> = faces
+    let all: Vec<&Face> = faces
         .iter()
-        .filter(|f| !k.not_faces.contains(&f.id) && !f.embedding.is_empty())
+        .filter(|f| !k.not_faces.contains(&f.id))
+        .collect();
+    // A face without numbers can only be who the family says.
+    let mut faces: Vec<&Face> = all
+        .iter()
+        .copied()
+        .filter(|f| !f.embedding.is_empty())
         .collect();
     faces.sort_by_key(|f| f.id);
     let mut out = Outcome::default();
@@ -422,7 +403,7 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
         .collect();
 
     // 2. Bursts.
-    let mut bursts = Bursts::new(&faces, k);
+    let mut bursts = Bursts::new(&faces, k, s.burst_seconds * BURST_LONGEST);
     let mut by_time: Vec<(i64, usize)> = faces
         .iter()
         .enumerate()
@@ -431,7 +412,7 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
     by_time.sort_unstable();
     for (n, &(t, i)) in by_time.iter().enumerate() {
         for &(t2, j) in by_time[n + 1..].iter().take(s.burst_neighbours) {
-            if t2 - t > s.burst_seconds {
+            if t2.saturating_sub(t) > s.burst_seconds {
                 break;
             }
             if faces[i].photo != faces[j].photo
@@ -449,7 +430,7 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
 
     // 3. Confirmed faces.
     let mut taken: BTreeSet<(PhotoId, PersonId)> = BTreeSet::new();
-    for f in &faces {
+    for f in &all {
         if let Some(&p) = k.confirmed.get(&f.id).filter(|p| k.people.contains_key(p)) {
             out.assigned.insert(
                 f.id,
@@ -497,6 +478,11 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
             .filter_map(|&i| out.assigned.get(&faces[i].id).map(|a| a.person))
             .collect();
         for &p in protos.keys() {
+            // The family said who this is: nobody else, also when that person
+            // cannot be given to every face here (audit K012-01).
+            if !carried.is_empty() && !carried.contains(&p) {
+                continue;
+            }
             if unconfirmed
                 .iter()
                 .any(|&i| k.rejected.contains(&(faces[i].id, p)))
@@ -529,9 +515,13 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
     });
 
     let mut asked: BTreeMap<usize, (PersonId, f32)> = BTreeMap::new();
+    let mut named: BTreeSet<usize> = BTreeSet::new();
     for c in &cands {
+        if named.contains(&c.group) {
+            continue;
+        }
         let Some(members) = open.get(&c.group) else {
-            continue; // already named
+            continue;
         };
         if members
             .iter()
@@ -540,12 +530,30 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
             continue; // once per photo
         }
         if c.score >= s.assign {
+            // The faces that show it is this person. The others get the name
+            // only when they look like one of them: along a chain of close
+            // matches the last can be somebody else (audit K012-02).
+            let clear: Vec<usize> = groups[&c.group]
+                .iter()
+                .copied()
+                .filter(|&i| match out.assigned.get(&faces[i].id) {
+                    Some(a) => a.person == c.person,
+                    None => effective(faces[i], own_score(faces[i], c.person)) >= s.assign,
+                })
+                .collect();
+            let mut other = Vec::new();
             for &i in members {
                 let raw = own_score(faces[i], c.person);
                 let reason = if effective(faces[i], raw) >= s.assign {
                     Reason::Similar
-                } else {
+                } else if clear
+                    .iter()
+                    .any(|&j| dot(&faces[i].embedding, &faces[j].embedding) >= s.burst_similarity)
+                {
                     Reason::Burst
+                } else {
+                    other.push(i);
+                    continue;
                 };
                 out.assigned.insert(
                     faces[i].id,
@@ -557,8 +565,13 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
                 );
                 taken.insert((faces[i].photo, c.person));
             }
-            open.remove(&c.group);
+            named.insert(c.group);
             asked.remove(&c.group);
+            if other.is_empty() {
+                open.remove(&c.group);
+            } else {
+                open.insert(c.group, other);
+            }
         } else {
             asked.entry(c.group).or_insert((c.person, c.score));
         }
@@ -589,7 +602,23 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
             .then(b.1.similarity.total_cmp(&a.1.similarity))
             .then(a.0.cmp(&b.0))
     });
-    for (g, q) in questions.into_iter().take(s.max_questions) {
+    // Once per photo here too: not two faces of a photo as one person.
+    let mut offered: BTreeSet<(PhotoId, PersonId)> = BTreeSet::new();
+    for (g, q) in questions {
+        if out.questions.len() >= s.max_questions {
+            break;
+        }
+        let Some(members) = open.get(&g) else {
+            continue;
+        };
+        let here: Vec<_> = members
+            .iter()
+            .map(|&i| (faces[i].photo, q.person))
+            .collect();
+        if here.iter().any(|x| offered.contains(x)) {
+            continue;
+        }
+        offered.extend(here);
         open.remove(&g);
         out.questions.push(q);
     }
@@ -612,61 +641,79 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
             .then(b.2.len().cmp(&a.2.len()))
             .then(a.1.cmp(&b.1))
     });
-    let mut made: Vec<NewGroup> = Vec::new();
+    let mut done: Vec<NewGroup> = Vec::new();
     let mut leftover: Vec<FaceId> = Vec::new();
-    for (has_good, _, members) in rest {
-        let lead: Vec<usize> = if has_good {
-            members.iter().copied().filter(|&i| faces[i].good).collect()
-        } else {
-            members.clone()
-        };
-        let dim = faces[lead[0]].embedding.len();
-        let mut sum = vec![0.0f32; dim];
-        for &i in &lead {
-            for (s_, x) in sum.iter_mut().zip(&faces[i].embedding) {
-                *s_ += f32::from(*x);
+    // Strangers seen once can take every place: those too few for a group
+    // make room, and what found none gets another turn.
+    for _ in 0..GROUP_PASSES {
+        let places = s.max_new_groups.saturating_sub(done.len());
+        let mut made: Vec<NewGroup> = Vec::new();
+        let mut later = Vec::new();
+        for (has_good, seed, members) in rest {
+            let lead: Vec<usize> = if has_good {
+                members.iter().copied().filter(|&i| faces[i].good).collect()
+            } else {
+                members.clone()
+            };
+            let dim = faces[lead[0]].embedding.len();
+            let mut sum = vec![0.0f32; dim];
+            for &i in &lead {
+                for (s_, x) in sum.iter_mut().zip(&faces[i].embedding) {
+                    *s_ += f32::from(*x);
+                }
+            }
+            let v = unit(&sum);
+            let photos: BTreeSet<PhotoId> = members.iter().map(|&i| faces[i].photo).collect();
+            let need = if has_good {
+                s.cluster
+            } else {
+                s.cluster + weak_penalty
+            };
+            let best = made
+                .iter()
+                .enumerate()
+                .map(|(n, g)| (n, dotf(&g.centre, &v)))
+                .filter(|(n, sim)| *sim >= need && made[*n].photos.is_disjoint(&photos))
+                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+            let ids: Vec<FaceId> = members.iter().map(|&i| faces[i].id).collect();
+            match best {
+                Some((n, _)) => {
+                    let g = &mut made[n];
+                    for (s_, x) in g.sum.iter_mut().zip(&sum) {
+                        *s_ += x;
+                    }
+                    g.centre = unit(&g.sum);
+                    g.photos.extend(photos);
+                    g.faces.extend(ids);
+                }
+                None if has_good && made.len() < places => made.push(NewGroup {
+                    centre: v,
+                    sum,
+                    photos,
+                    faces: ids,
+                }),
+                None => later.push((has_good, seed, members)),
             }
         }
-        let v = unit(&sum);
-        let photos: BTreeSet<PhotoId> = members.iter().map(|&i| faces[i].photo).collect();
-        let need = if has_good {
-            s.cluster
-        } else {
-            s.cluster + weak_penalty
-        };
-        let best = made
-            .iter()
-            .enumerate()
-            .map(|(n, g)| (n, dotf(&g.centre, &v)))
-            .filter(|(n, sim)| *sim >= need && made[*n].photos.is_disjoint(&photos))
-            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
-        let ids: Vec<FaceId> = members.iter().map(|&i| faces[i].id).collect();
-        match best {
-            Some((n, _)) => {
-                let g = &mut made[n];
-                for (s_, x) in g.sum.iter_mut().zip(&sum) {
-                    *s_ += x;
-                }
-                g.centre = unit(&g.sum);
-                g.photos.extend(photos);
-                g.faces.extend(ids);
+        for g in made {
+            if g.faces.len() >= s.min_group {
+                done.push(g);
+            } else {
+                leftover.extend(g.faces);
             }
-            None if has_good && made.len() < s.max_new_groups => made.push(NewGroup {
-                centre: v,
-                sum,
-                photos,
-                faces: ids,
-            }),
-            None => leftover.extend(ids),
+        }
+        rest = later;
+        if !rest.iter().any(|(good, ..)| *good) {
+            break;
         }
     }
-    for mut g in made {
+    leftover.extend(
+        rest.iter()
+            .flat_map(|(_, _, m)| m.iter().map(|&i| faces[i].id)),
+    );
+    for mut g in done {
         g.faces.sort_unstable();
-        if g.faces.len() >= s.min_group {
-            out.groups.push(g.faces);
-        } else {
-            leftover.extend(g.faces);
-        }
+        out.groups.push(g.faces);
     }
     out.groups
         .sort_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
@@ -679,6 +726,32 @@ pub fn organise(faces: &[Face], k: &Knowledge, s: &Settings) -> Outcome {
 mod tests {
     use super::*;
     use crate::testutil::{Rng, noisy};
+
+    #[test]
+    fn strangers_seen_once_do_not_keep_a_person_out() {
+        let mut r = Rng::new(3);
+        let one = |n: usize| {
+            let mut v = vec![0.0; 128];
+            v[n] = 1.0;
+            v
+        };
+        let mut faces: Vec<Face> = (0..10)
+            .map(|n| face(n, n, None, true, one(n as usize)))
+            .collect();
+        let who = one(100);
+        for n in 10..13 {
+            let mut e = who.clone();
+            e[101] = 0.01 * r.unit()[0];
+            faces.push(face(n, n, None, true, e));
+        }
+        let s = Settings {
+            max_new_groups: 4,
+            ..Settings::default()
+        };
+        let o = organise(&faces, &Knowledge::default(), &s);
+        assert_eq!(o.groups, vec![vec![10, 11, 12]]);
+        assert_eq!(o.unassigned.len(), 10);
+    }
 
     fn face(id: FaceId, photo: PhotoId, t: Option<i64>, good: bool, e: Vec<f32>) -> Face {
         Face {
@@ -804,8 +877,9 @@ mod tests {
         // Every face is in exactly one place.
         let mut all: Vec<FaceId> = g.iter().chain(&out.unassigned).copied().collect();
         all.sort_unstable();
-        all.dedup();
-        assert_eq!(all.len(), faces.len());
+        let mut each: Vec<FaceId> = faces.iter().map(|f| f.id).collect();
+        each.sort_unstable();
+        assert_eq!(all, each);
     }
 
     #[test]
@@ -820,21 +894,6 @@ mod tests {
         assert_eq!(k.delete_person(d), Err(KnowledgeError::NoSuchPerson(d)));
         // Ids are not reused.
         assert_ne!(k.new_person("Someone"), d);
-    }
-
-    #[test]
-    fn merging_moves_confirmations_and_rejections() {
-        let mut k = Knowledge::default();
-        let a = k.new_person("Grandma");
-        let b = k.new_person("Savta");
-        k.confirm(1, a).unwrap();
-        k.confirm(2, b).unwrap();
-        k.reject(3, b);
-        k.merge(b, a).unwrap();
-        assert_eq!(k.confirmed[&2], a);
-        assert!(k.rejected.contains(&(3, a)));
-        assert!(!k.people.contains_key(&b));
-        assert_eq!(k.merge(a, a), Err(KnowledgeError::SamePerson));
     }
 
     #[test]
@@ -875,13 +934,5 @@ mod tests {
             let exact = dotf(&a, &b);
             assert!((dot(&quantise(&a), &quantise(&b)) - exact).abs() < 0.01);
         }
-    }
-
-    #[test]
-    fn turning_off_forgets_everything() {
-        let (_, _, _, _, mut k, d) = family();
-        k.forget_everything();
-        assert!(k.people.is_empty() && k.confirmed.is_empty());
-        assert_ne!(k.new_person("New"), d);
     }
 }

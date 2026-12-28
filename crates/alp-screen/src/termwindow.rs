@@ -74,7 +74,10 @@ pub fn user_space(state: &Value) -> Option<(String, String)> {
 /// Decimal units like the rest of the screen, one decimal below 10 GB
 /// (a new home holds megabytes, not whole gigabytes).
 fn space_size(b: u64) -> String {
-    if b < 10_000_000_000 {
+    if (1..100_000_000).contains(&b) {
+        // "0 GB" is nothing at all.
+        crate::set::file_size(b)
+    } else if b < 10_000_000_000 {
         let g = format!("{:.1}", b as f64 / 1e9);
         format!("{} GB", g.strip_suffix(".0").unwrap_or(&g))
     } else {

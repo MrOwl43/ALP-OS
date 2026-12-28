@@ -67,6 +67,8 @@ pub enum Stage {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportView {
+    /// Which look at the disk this shows; said back with every choice.
+    pub look: Option<u64>,
     pub stage: Stage,
     /// The disks that can be read, the one in use first.
     pub disks: Vec<Media>,
@@ -238,6 +240,7 @@ pub fn import_view(state: &Value, t: &Texts) -> ImportView {
         _ => Stage::Choose,
     };
     ImportView {
+        look: i["look"].as_u64(),
         stage,
         disks,
         using,

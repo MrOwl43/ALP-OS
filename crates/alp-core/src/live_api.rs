@@ -141,6 +141,8 @@ impl Job {
         let message = if self.state == "running"
             && quiet >= STILL_WORKING
             && !self.id.starts_with("power.")
+            // Waits for the router, not for a disk (audit K002-08).
+            && !self.id.starts_with("wifi.")
         {
             format!(
                 "Still working: the disk has not answered for {}. Keep it plugged in, or press Cancel.",
@@ -449,7 +451,8 @@ fn lock_within<T>(m: &Mutex<T>, wait: Duration) -> Option<std::sync::MutexGuard<
     }
 }
 
-/// Held by a password change and by a sign-in's key work (ADR 0054).
+/// Held by a password change, by a sign-in's key work (ADR 0054) and by
+/// Start over while it erases the index and forgets the old setup.
 static PASSWORD_CHANGE: Mutex<()> = Mutex::new(());
 
 /// How long the three positions of a password change stay the same
@@ -572,7 +575,8 @@ impl KeptSettings {
             if let Err(e) = pairing::write_map() {
                 eprintln!("alpd: device allowlist: {}", e.message);
             }
-            systemctl(&["try-reload-or-restart", "nginx.service"]);
+            // The list from the backup may lack phones that are connected.
+            systemctl(&["try-restart", "nginx.service"]);
         });
     }
 
@@ -1238,29 +1242,77 @@ const IMMICH_STOP_SECS: u64 = 35;
 
 /// Run a command, waiting at most `secs`; true when it ended well in time
 /// (a late one is killed; a `systemctl` job it started goes on).
-fn bounded(cmd: &str, args: &[&str], secs: u64) -> bool {
-    let Ok(mut child) = Command::new(cmd)
+pub(crate) fn bounded(cmd: &str, args: &[&str], secs: u64) -> bool {
+    bounded_code(cmd, args, secs) == Some(0)
+}
+
+/// One line for the system's log, in the order they come. `logger` can take
+/// seconds, and whoever holds a lock must not wait for it (audit K001-09).
+pub(crate) fn journal(tag: &'static str, msg: String) {
+    use std::sync::{LazyLock, mpsc};
+    static LINES: LazyLock<Mutex<mpsc::Sender<(&'static str, String)>>> = LazyLock::new(|| {
+        let (line, lines) = mpsc::channel::<(&'static str, String)>();
+        std::thread::spawn(move || {
+            for (tag, msg) in lines {
+                let _ = bounded("logger", &["-t", tag, "--", &msg], 5);
+            }
+        });
+        Mutex::new(line)
+    });
+    let _ = lock(&LINES).send((tag, msg));
+}
+
+/// Sleeps for `all`, but not longer than `still` says yes.
+fn sleep_while(all: Duration, still: impl Fn() -> bool) {
+    let end = Instant::now() + all;
+    while still() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep(left.min(Duration::from_secs(1)));
+    }
+}
+
+/// [`bounded`], with the exit code; `None`: not started, late or killed.
+fn bounded_code(cmd: &str, args: &[&str], secs: u64) -> Option<i32> {
+    let mut child = Command::new(cmd)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .spawn()
-    else {
-        return false;
-    };
+        .ok()?;
     let t = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(s)) => return s.success(),
+            Ok(Some(s)) => return s.code(),
             Ok(None) if t.elapsed() < Duration::from_secs(secs) => {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(100));
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
+}
+
+/// Has every unit of this name or pattern ended? False also when systemd
+/// did not answer: a shell that may still run is not said to be closed, and
+/// is still watched (audit K009-02).
+pub(crate) fn unit_ended(unit: &str) -> bool {
+    ended(bounded_code(
+        "systemctl",
+        &["is-active", "--quiet", unit],
+        5,
+    ))
+}
+
+/// `systemctl is-active`: 3 is a unit that does not run, 4 one that systemd
+/// does not know (any more). Everything else may be a question gone wrong.
+fn ended(code: Option<i32>) -> bool {
+    matches!(code, Some(3 | 4))
 }
 
 /// Ctrl+Alt+F2 on the screen (ADR 0047, owner decision 2026-12-18): the
@@ -3856,7 +3908,8 @@ impl Live {
 
     /// `POST media/import/start {folders?}` or `{picked}`: copy what the last
     /// look found, all of it, or only those of `state.import.folders` (by
-    /// number), or the files chosen one by one.
+    /// number), or the files chosen one by one. `look`: `state.import.look` of
+    /// the page the choice was made on; another one is refused.
     fn import_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let picked = match b.get("folders") {
@@ -3879,7 +3932,7 @@ impl Live {
         if way.is_some() {
             secret::may_change()?;
         }
-        importjob::start(picked, way)?;
+        importjob::start(b["look"].as_u64(), picked, way)?;
         Ok(Response::json(202, &json!({})))
     }
 
@@ -5154,7 +5207,13 @@ impl Live {
             // The clock is right for now; only the answer is not kept.
             eprintln!("alpd: clock: answer not kept (the stick's storage is not ready)");
         } else if let Err(e) = next.save_to(&self.prefs_file) {
+            // The clock is right for now, but the next start would not know
+            // the answer (audit K002-07).
             eprintln!("alpd: prefs not saved: {e}");
+            return Err(Fail::new(
+                "internal",
+                "The setting was not saved. Please try again.",
+            ));
         }
         *lock(&self.prefs) = next;
         let prefs = self.prefs_here(&self.front()).json();
@@ -5264,7 +5323,13 @@ impl Live {
             ));
         }
         let o = self.display_output()?;
-        let new = o.modes.get(id).ok_or_else(|| {
+        // The number is a place in the list: with another screen plugged in
+        // meanwhile it may stand for another size (audit K002-06).
+        let meant = |m: &display::Listed| {
+            let same = |k: &str, v: u32| b.get(k).is_none_or(|w| w.as_u64() == Some(v.into()));
+            same("width", m.mode.width) && same("height", m.mode.height)
+        };
+        let new = o.modes.get(id).filter(|m| meant(m)).ok_or_else(|| {
             Fail::new(
                 "display.not_found",
                 "This screen setting is no longer offered.",
@@ -5332,25 +5397,33 @@ impl Live {
     /// on this same screen only (review N-T56-2).
     fn display_keep(&self, req: &Request) -> Result<Response, Fail> {
         body(req)?;
+        // The change stays waiting, and goes back in time, until all of it is
+        // kept (audit K002-04).
+        let not_kept = |e: String| {
+            eprintln!("alpd: screen mode not kept: {e}");
+            Fail::new("internal", "The setting was not saved. Please try again.")
+        };
         let mut pending = lock(&self.display_pending);
-        let d = pending.take().ok_or_else(|| {
+        let d = pending.clone().ok_or_else(|| {
             Fail::new("display.no_pending", "There is no screen setting waiting.")
         })?;
-        if self.require_index {
-            let _ = std::fs::remove_file(display::PENDING);
-        }
         let screen = display::screen().and_then(|s| s.edid).map(|e| e.identity);
         let _write = lock(&PREFS_WRITE);
         let now = lock(&self.prefs).clone();
         let mut next = now.clone();
         next.mode = screen.map(|s| (d.new, s));
+        if self.require_index
+            && let Err(e) = std::fs::remove_file(display::PENDING)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(not_kept(e.to_string()));
+        }
         if next != now {
-            if let Err(e) = next.save_to(&self.prefs_file) {
-                // The mode stays for now; it is only not kept for next time.
-                eprintln!("alpd: kept screen mode not saved: {e}");
-            }
+            next.save_to(&self.prefs_file)
+                .map_err(|e| not_kept(e.to_string()))?;
             *lock(&self.prefs) = next;
         }
+        *pending = None;
         Ok(Response::json(200, &json!({})))
     }
 
@@ -5386,12 +5459,17 @@ impl Live {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let mut seen: Option<(u64, i64)> = None;
+            let mut tried = None;
+            let mut tries = 0;
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 let Some((_, _, stamp)) = display::socket() else {
                     continue;
                 };
-                if lock(&me.display_pending).is_some() {
+                // Held for the whole look: a change made meanwhile would be
+                // taken for one that was left behind (audit K002-03).
+                let pending = lock(&me.display_pending);
+                if pending.is_some() {
                     continue;
                 }
                 if let Some((output, back)) = std::fs::read_to_string(display::PENDING)
@@ -5403,24 +5481,34 @@ impl Live {
                         let _ = std::fs::remove_file(display::PENDING);
                     }
                 }
-                if seen == Some(stamp) {
+                if tried != Some(stamp) {
+                    (tried, tries) = (Some(stamp), 0);
+                    // A console that just started has the screen's own resolution.
+                    *lock(&me.mode_now) = None;
+                }
+                if seen == Some(stamp) || tries >= 12 {
                     continue;
                 }
-                seen = Some(stamp);
-                // A console that just started has the screen's own resolution.
-                *lock(&me.mode_now) = None;
+                tries += 1;
                 let kept = lock(&me.prefs).mode.clone();
-                let Some((mode, screen)) = kept else { continue };
-                let same = display::screen()
-                    .and_then(|s| s.edid)
-                    .is_some_and(|e| e.identity == screen);
-                if !same {
+                let Some((mode, screen)) = kept else {
+                    seen = Some(stamp);
+                    continue;
+                };
+                // Not there yet, or it did not take it: again at the next
+                // look, for a minute (audit K002-05).
+                let Some(now) = display::screen().and_then(|s| s.edid) else {
+                    continue;
+                };
+                if now.identity != screen {
+                    seen = Some(stamp);
                     continue;
                 }
-                if let Ok(o) = me.display_output()
-                    && o.modes.iter().any(|m| m.mode == mode && !m.current)
+                let Ok(o) = me.display_output() else { continue };
+                if !o.modes.iter().any(|m| m.mode == mode && !m.current)
+                    || me.display_set(&o.name, mode).is_ok()
                 {
-                    let _ = me.display_set(&o.name, mode);
+                    seen = Some(stamp);
                 }
             }
         });
@@ -5494,6 +5582,7 @@ impl Live {
                 // the seconds left for a change waiting for "Keep".
                 "ipv4_mode": self.net.mode(),
                 "settings_pending": self.net.pending_seconds(),
+                "settings_change": self.net.pending_change(),
                 // Known Wi-Fi chips whose driver files may not be shipped
                 // and are installed on the computer (ADR 0042).
                 "drivers": alp_hw::wifidrivers::found(
@@ -5549,7 +5638,7 @@ impl Live {
             "archive": self.archive_state(),
             // Installed system (ADR 0028): "waiting" until the first start
             // made the pool from the installer's choices, then "made".
-            "pool": if pool::record().is_some() { "made" } else if pool::seed_choose() { "choose" } else if pool::seed_reopen() { "reopen" } else if pool::seed_waiting() { "waiting" } else { "none" },
+            "pool": if pool::record().is_some() { "made" } else if pool::seed_choose() { "choose" } else if pool::seed_reopen(false) { "reopen" } else if pool::seed_waiting() { "waiting" } else { "none" },
             "immich": with_room(immich_state, *lock(&self.room)),
             "phone": phone,
             "chain": match self.chain.get() {
@@ -5929,13 +6018,18 @@ impl Live {
                 .to_string(),
         );
         let dev = wifi::device().ok_or_else(no_wifi)?;
-        let mut net = lock(&self.networks)
-            .iter()
-            .find(|n| n.ssid == ssid)
-            .cloned();
+        // Of two networks with one name: a password is for the one that asks
+        // for it, never for an open one that calls itself the same.
+        let pick = |l: &[wifi::Network]| {
+            let named = l.iter().filter(|n| n.ssid == ssid);
+            named
+                .min_by_key(|n| (n.security == "open") != password.is_empty())
+                .cloned()
+        };
+        let mut net = pick(&lock(&self.networks));
         if net.is_none() {
             let nets = wifi::scan(&dev);
-            net = nets.iter().find(|n| n.ssid == ssid).cloned();
+            net = pick(&nets);
             *lock(&self.networks) = nets;
         }
         let net = net.ok_or_else(|| {
@@ -6052,7 +6146,7 @@ impl Live {
                 "Choose the disks for your photos first.",
             ));
         }
-        if pool::seed_reopen() {
+        if pool::seed_reopen(true) {
             return Err(Fail::new(
                 "archive.reopen_needed",
                 "These disks hold an archive: type its recovery words to open it (12 words, or 15 on papers from versions before 0.3).",
@@ -6134,7 +6228,7 @@ impl Live {
                     .ok_or_else(|| Fail::new("request.json", "\"password\" must be text."))?
                     .to_string(),
             );
-            if !pool::seed_reopen() {
+            if !pool::seed_reopen(true) {
                 return Err(Fail::new(
                     "archive.no_pool_plan",
                     "There is no old archive from the installation to open.",
@@ -6169,7 +6263,7 @@ impl Live {
             Some(Value::String(p)) => Some(zeroize::Zeroizing::new(p.clone())),
             Some(_) => return Err(Fail::new("request.json", "\"password\" must be text.")),
         };
-        if !pool::seed_reopen() {
+        if !pool::seed_reopen(true) {
             return Err(Fail::new(
                 "archive.no_pool_plan",
                 "There is no old archive from the installation to open.",
@@ -7823,20 +7917,25 @@ impl Live {
             power_last_words(restart, armed_at.is_some(), encrypted),
             100,
         );
-        systemctl(&[verb]);
+        // The 90 s start before the ask, and the ask itself ends within them:
+        // a systemctl that hangs must not keep the watchdog from running
+        // (audit K002-01).
+        let asked = Instant::now();
+        bounded("systemctl", &[verb], 90);
         // Watchdog: alpd is normally stopped by the shutdown before this
         // ends (then poweroff.target's own JobTimeoutSec forces it).
-        std::thread::sleep(Duration::from_secs(90));
+        std::thread::sleep(Duration::from_secs(90).saturating_sub(asked.elapsed()));
         eprintln!("alpd: still on 90 s after asking to {verb}; forcing it");
         let _ = bounded("sync", &[], 10);
-        systemctl(&[verb, "--force"]);
+        bounded("systemctl", &[verb, "--force"], 30);
         std::thread::sleep(Duration::from_secs(30));
-        systemctl(&[verb, "--force", "--force"]);
-        // Still here: the restart never happened. The one-time unlock goes
-        // when its time is up (ADR 0053).
-        if let Some(t) = armed_at {
-            let limit = Duration::from_secs(alp_live::index::RESTART_MAX_AGE_SECS);
-            std::thread::sleep(limit.saturating_sub(t.elapsed()));
+        bounded("systemctl", &[verb, "--force", "--force"], 30);
+        std::thread::sleep(Duration::from_secs(30));
+        // Still here: every way failed. The one-time unlock goes (ADR 0053),
+        // then the screen stops saying that the computer goes off, and it can
+        // be asked again (audit K002-02).
+        eprintln!("alpd: the computer is still on; {verb} failed");
+        if armed_at.is_some() {
             match index::restart_disarm() {
                 Ok(()) => {
                     eprintln!("alpd: the restart did not happen; planned-restart unlock removed")
@@ -7844,6 +7943,7 @@ impl Live {
                 Err(e) => eprintln!("alpd: planned-restart unlock not removed: {e}"),
             }
         }
+        *lock(&self.power_job) = None;
     }
 
     fn chain_create(&self) -> Result<Response, Fail> {
@@ -8200,6 +8300,10 @@ fn reset_everything(bound: Option<&str>, erase: bool, say: job::Progress) -> Res
         None => what,
     };
     say(&job::Update::step("erasing", "Erasing the stick…", 10));
+    // A typed password's key work still runs for a moment and writes the
+    // maintenance login again: it ends first, and later work finds no index
+    // to check its password against (T-LIVE-04: admin.pwd came back).
+    let _change = lock(&PASSWORD_CHANGE);
     systemctl(&["stop", "alp-live-index.service"]);
     let how = index::reset(&mut |done, total, speed| {
         let pct = done.saturating_mul(100) / total.max(1);
@@ -9567,6 +9671,17 @@ mod rating_tests {
 
 #[cfg(test)]
 mod tests {
+    /// Audit K009-02: a question systemd did not answer is not an ended unit.
+    #[test]
+    fn only_a_clear_answer_ends_a_unit() {
+        assert!(ended(Some(3)) && ended(Some(4)));
+        for unclear in [None, Some(0), Some(1)] {
+            assert!(!ended(unclear), "{unclear:?}");
+        }
+        assert_eq!(bounded_code("sleep", &["5"], 0), None);
+        assert_eq!(bounded_code("sh", &["-c", "exit 3"], 5), Some(3));
+    }
+
     #[test]
     fn stop_is_offered_only_where_it_stops_something() {
         let mut j = Job::start("archive.create", "preparing", "", Some(0));
@@ -9981,8 +10096,12 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
         assert_eq!(ASKED.load(Ordering::SeqCst), 1);
         drop(hang);
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(call(&l, "GET", "state", "").1["stale_seconds"], Value::Null);
+        // On a busy machine the thread that hung needs a while to finish.
+        let t = Instant::now();
+        while !call(&l, "GET", "state", "").1["stale_seconds"].is_null() {
+            assert!(t.elapsed() < Duration::from_secs(60), "still stale");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Review 2026-12-25, R4: the gallery gets the session once, when it is

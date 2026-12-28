@@ -33,15 +33,15 @@ const LEFT_OUT: &str = "\u{2026}";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Message {
     /// Seconds since 1970.
-    pub time: u64,
-    pub category: &'static str,
-    pub level: &'static str,
+    time: u64,
+    category: &'static str,
+    level: &'static str,
     /// The key of its text in `en.json`.
-    pub text: Option<&'static str>,
+    text: Option<&'static str>,
     /// alpd's name for an error.
-    pub key: Option<String>,
+    key: Option<String>,
     /// A code of the error catalog, and its title.
-    pub code: Option<(&'static str, &'static str)>,
+    code: Option<(&'static str, &'static str)>,
 }
 
 /// One line of the file: only [`file`] makes one, from words compiled in and
@@ -160,8 +160,9 @@ fn file(messages: &[Message], now: u64, zone: &dyn Fn(u64) -> i64) -> Vec<Line> 
     lines
 }
 
-/// `ALP-OS log 2026-12-22.txt` (`what` is "log"); the first that is free.
-fn free(root: &Path, what: &str, day: &str) -> std::io::Result<(fs::File, PathBuf)> {
+/// Gives the file `new` its name, `ALP-OS log 2026-12-22.txt` (`what` is
+/// "log"); the first that is free.
+fn named(new: &Path, root: &Path, what: &str, day: &str) -> std::io::Result<PathBuf> {
     for n in 1..1000 {
         let name = if n == 1 {
             format!("ALP-OS {what} {day}.txt")
@@ -169,8 +170,8 @@ fn free(root: &Path, what: &str, day: &str) -> std::io::Result<(fs::File, PathBu
             format!("ALP-OS {what} {day} ({n}).txt")
         };
         let at = root.join(name);
-        match fs::File::create_new(&at) {
-            Ok(f) => return Ok((f, at)),
+        match crate::publish::no_replace(new, &at) {
+            Ok(()) => return Ok(at),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
@@ -189,13 +190,17 @@ fn write(root: &Path, day: &str, lines: &[Line]) -> std::io::Result<String> {
 }
 
 fn put(root: &Path, what: &str, day: &str, text: &str) -> std::io::Result<String> {
-    let (mut f, at) = free(root, what, day)?;
-    let done = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
-    if let Err(e) = done {
-        drop(f);
-        let _ = fs::remove_file(&at);
-        return Err(e);
-    }
+    // Under its own name only when it is whole: half a log looks like one.
+    let new = root.join(format!("ALP-OS {what} {day}.part"));
+    let done = fs::File::create(&new)
+        .and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| named(&new, root, what, day));
+    let at = done.inspect_err(|_| {
+        let _ = fs::remove_file(&new);
+    })?;
     Ok(at
         .file_name()
         .unwrap_or_default()

@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use alp_hw::inspect::{self, gb, in_use};
 
+use crate::index::run;
 use crate::job::{End, RunError, Update};
 
 /// Stick partition with Live's own state (image/repart.d/40-live-state.conf).
@@ -709,21 +710,6 @@ pub fn partitions() -> Vec<Part> {
     out
 }
 
-fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
-    let o = Command::new(cmd)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{cmd}: {e}"))?;
-    if o.status.success() {
-        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-    } else {
-        Err(format!(
-            "{cmd} failed: {}",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
-    }
-}
-
 fn fs_driver(fs_type: &str) -> &str {
     if fs_type == "ntfs" { "ntfs3" } else { fs_type }
 }
@@ -915,10 +901,15 @@ fn dirty(p: &Part) -> bool {
 
 /// Mount read-only, look, unmount. Writes nothing.
 pub fn probe(p: &Part) -> Result<Probe, String> {
+    use std::os::unix::fs::MetadataExt;
     let at = format!("{PROBE_MNT}/{}", p.name);
     mount(p, &at, false)?;
-    let partial_bytes = fs::metadata(Path::new(&at).join(DIR).join(format!("{FILE}.partial")))
-        .map_or(0, |m| m.len());
+    // What deleting it would give back: only the room it really takes.
+    let partial_bytes =
+        fs::symlink_metadata(Path::new(&at).join(DIR).join(format!("{FILE}.partial")))
+            .ok()
+            .filter(|m| m.is_file() && m.nlink() == 1)
+            .map_or(0, |m| m.len().min(m.blocks().saturating_mul(512)));
     let pr = Probe {
         free_bytes: free_bytes(&at).saturating_add(partial_bytes),
         hibernated: p.fs_type == "ntfs" && hibernated(&at),
@@ -1427,22 +1418,9 @@ fn new_password() -> Result<zeroize::Zeroizing<String>, String> {
     ))
 }
 
-/// Write a secret file inside the index: mode 0600 from the start,
-/// temporary name, fsync, rename, fsync of the folder.
+/// Write a secret file inside the index: mode 0600 from the start.
 fn write_secret(path: &Path, body: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    let _ = fs::remove_file(&tmp);
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| format!("{}: {e}", tmp.display()))?;
-    f.write_all(body)
-        .and_then(|()| f.sync_all())
-        .map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    sync_dir(path.parent().unwrap_or(Path::new("/")))
+    crate::pool::write_atomic(path, body, 0o600)
 }
 
 /// The archive password from the index.
@@ -1597,16 +1575,8 @@ impl Record {
     }
 }
 
-/// Write a file atomically: temporary file, fsync, rename, fsync the
-/// directory (without the last step a power cut can lose the rename).
 fn write_atomic(path: &str, body: &str) -> Result<(), String> {
-    let tmp = format!("{path}.tmp");
-    let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    f.write_all(body.as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    sync_dir(Path::new(path).parent().unwrap_or(Path::new("/")))
+    crate::pool::write_atomic(Path::new(path), body.as_bytes(), 0o644)
 }
 
 fn sync_dir(dir: &Path) -> Result<(), String> {
@@ -2907,8 +2877,15 @@ pub fn open() -> Result<(), String> {
 fn check_read_only(p: &Part, rec: &Record) -> Result<(), String> {
     let at = format!("{PROBE_MNT}/{}", p.name);
     mount(p, &at, false)?;
-    let dir = Path::new(&at).join(DIR);
-    let res = match rec.format {
+    let res = archive_id_at(&Path::new(&at).join(DIR), rec.format);
+    unmount(&at)?;
+    is_ours(res, rec)
+}
+
+/// The id of the archive in the folder `dir`: the LUKS UUID, or the
+/// folder's own id.
+fn archive_id_at(dir: &Path, format: Format) -> Result<String, String> {
+    match format {
         Format::Luks => {
             let file = dir.join(FILE);
             // cryptsetup reads the header from the file itself. No loop
@@ -2927,9 +2904,11 @@ fn check_read_only(p: &Part, rec: &Record) -> Result<(), String> {
         Format::Plain => fs::read_to_string(dir.join(PLAIN_ID))
             .map(|s| s.trim().to_string())
             .map_err(|e| e.to_string()),
-    };
-    unmount(&at)?;
-    match res {
+    }
+}
+
+fn is_ours(id: Result<String, String>, rec: &Record) -> Result<(), String> {
+    match id {
         Ok(u) if u == rec.id => Ok(()),
         Ok(_) => Err("this is not the archive made with this stick".into()),
         Err(_) => Err("the archive was not found or cannot be read".into()),
@@ -2949,13 +2928,10 @@ fn unmount(at: &str) -> Result<(), String> {
 
 /// Options of the mount at `at` (field 6 of /proc/self/mountinfo).
 fn mount_opts(at: &str) -> Option<String> {
-    fs::read_to_string("/proc/self/mountinfo")
-        .ok()?
-        .lines()
-        .find_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            (f.get(4) == Some(&at)).then(|| f.get(5).unwrap_or(&"").to_string())
-        })
+    crate::mountinfo().ok()?.lines().find_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        (f.get(4) == Some(&at)).then(|| f.get(5).unwrap_or(&"").to_string())
+    })
 }
 
 fn open_on(p: &Part, rec: &Record) -> Result<(), String> {
@@ -3062,7 +3038,7 @@ fn top_fstype(mountinfo: &str, at: &str) -> Option<String> {
 /// `FILES_MNT` shows the encrypted archive (gocryptfs), not a bind of the
 /// open one.
 fn encrypted_on_top() -> Result<(), String> {
-    let mi = fs::read_to_string("/proc/self/mountinfo").map_err(|e| e.to_string())?;
+    let mi = crate::mountinfo().map_err(|e| e.to_string())?;
     match top_fstype(&mi, FILES_MNT).as_deref() {
         Some("fuse.gocryptfs") => Ok(()),
         other => Err(format!(
@@ -3082,7 +3058,7 @@ fn no_layer_on_top(mountinfo: &str) -> bool {
 /// one it is done already; a whole disk that the gallery is busy with takes
 /// minutes to settle (owner report 0.3.5).
 pub fn settle_synced() -> Result<(), String> {
-    if fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| no_layer_on_top(&m)) {
+    if crate::mountinfo().is_ok_and(|m| no_layer_on_top(&m)) {
         return Ok(());
     }
     settle()
@@ -3112,8 +3088,7 @@ fn forget_read() -> Result<(), String> {
 }
 
 pub(crate) fn is_mounted(at: &str) -> bool {
-    fs::read_to_string("/proc/self/mountinfo")
-        .is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
+    crate::mountinfo().is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(at)))
 }
 
 /// Repairs what is safe to repair on ALP-OS's own settings partition, before
@@ -3231,12 +3206,32 @@ pub fn record() -> Option<Record> {
         .and_then(|s| Record::from_toml(&s))
 }
 
+/// [`record`], told apart: no file is "no archive" (`Ok(None)`); one that
+/// cannot be read is an error, never "there is no archive" (K024-02).
+fn record_checked() -> Result<Option<Record>, String> {
+    record_from(fs::read_to_string(RECORD))
+}
+
+fn record_from(text: std::io::Result<String>) -> Result<Option<Record>, String> {
+    match text {
+        Ok(t) => Record::from_toml(&t)
+            .map(Some)
+            .ok_or_else(|| "the record of your archive cannot be read".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("the record of your archive cannot be read ({e})")),
+    }
+}
+
 pub fn status() -> Status {
     if crate::pool::record().is_some() {
         return pool_status();
     }
-    let Some(rec) = record() else {
-        return Status::None;
+    let rec = match record_checked() {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return Status::None,
+        Err(why) => {
+            return Status::Missing(format!("The archive could not be opened: {why}."));
+        }
     };
     if is_open() {
         // gocryptfs answers with the backing disk's numbers (ADR 0014).
@@ -3376,7 +3371,9 @@ pub fn forget(now: &str) -> Result<(), String> {
     if is_open() {
         return Err("the archive is open".into());
     }
-    if record().is_none() {
+    // A record that cannot be read may be put aside too: it is the only
+    // way on from it, and it is kept under another name.
+    if matches!(record_checked(), Ok(None)) {
         return Err("no archive is set up".into());
     }
     // The forgotten archive's words must not prove a password change any
@@ -3421,30 +3418,36 @@ const REPLACED_PREFIX: &str = "gocryptfs.conf.replaced-";
 /// Anything else in it (and anything outside it) stays; symbolic links are
 /// never followed. Returns whether an archive was deleted.
 pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
-    if !fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir()) {
+    // What cannot be looked at may still be there: never "nothing found".
+    let kind = |f: &Path| match fs::symlink_metadata(f) {
+        Ok(m) => Ok(Some(m.file_type())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", f.display())),
+    };
+    if !kind(dir)?.is_some_and(|t| t.is_dir()) {
         // Not there, or a link (never followed): nothing of ours to delete.
         return Ok(false);
     }
     let mut archive = false;
-    let is_file = |f: &Path| fs::symlink_metadata(f).is_ok_and(|m| m.file_type().is_file());
     let mut names: Vec<String> = OWN_FILES.iter().map(|s| s.to_string()).collect();
-    if let Ok(it) = fs::read_dir(dir) {
-        names.extend(
-            it.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.starts_with(REPLACED_PREFIX)),
-        );
+    let unread = |e: std::io::Error| format!("{}: {e}", dir.display());
+    for e in fs::read_dir(dir).map_err(unread)? {
+        let name = e.map_err(unread)?.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(REPLACED_PREFIX) {
+            names.push(name.into_owned());
+        }
     }
     for name in &names {
         let f = dir.join(name);
-        if is_file(&f) {
+        if kind(&f)?.is_some_and(|t| t.is_file()) {
             fs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?;
             archive |= name == FILE || name == "archive.alp.partial";
         }
     }
     for name in OWN_DIRS {
         let d = dir.join(name);
-        if fs::symlink_metadata(&d).is_ok_and(|m| m.file_type().is_dir()) {
+        if kind(&d)?.is_some_and(|t| t.is_dir()) {
             // Never follows symbolic links (std's remove_dir_all).
             fs::remove_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
             archive |= name == DATA;
@@ -3474,7 +3477,7 @@ pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
 /// either way (its photos are the user's normal files).
 pub fn reset(erase: bool) -> Result<String, String> {
     state_ready()?;
-    let Some(rec) = record() else {
+    let Some(rec) = record_checked()? else {
         return Ok("no archive was set up".into());
     };
     // Kept (review S1): the disk is left alone, an unprotected folder's
@@ -3516,10 +3519,26 @@ fn delete_archive(rec: &Record) -> Result<String, String> {
         allow_write(&p)?;
         mount(&p, HOST_MNT, true)?;
     }
+    // Whoever mounted it, and whenever: what is there now must be the
+    // recorded archive before anything of it is deleted (K024-01).
+    if is_ours(
+        archive_id_at(&Path::new(HOST_MNT).join(DIR), rec.format),
+        rec,
+    )
+    .is_err()
+    {
+        return Ok("the archive on the backup disk is not the one made with this stick; nothing was deleted on it".into());
+    }
     if rec.format == Format::Plain {
         // Unprotected: the photos are normal files of the user now; they
         // stay (ADR 0016). Only our id file goes, so it is not reopened.
-        let _ = fs::remove_file(Path::new(HOST_MNT).join(DIR).join(PLAIN_ID));
+        let dir = Path::new(HOST_MNT).join(DIR);
+        match fs::remove_file(dir.join(PLAIN_ID)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{PLAIN_ID}: {e}"));
+            }
+            _ => sync_dir(&dir)?,
+        }
         return Ok(
             "the archive was forgotten; its photos stay on the backup disk in ALPArchive/files"
                 .into(),
@@ -3927,7 +3946,7 @@ pub fn disk_held(disk: &str) -> bool {
 /// Something of this disk is mounted (never erase it then).
 pub fn disk_in_use(disk: &str) -> bool {
     in_use::in_btrfs(Path::new("/sys"), disk)
-        || fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| mounted_in(&m, disk))
+        || crate::mountinfo().is_ok_and(|m| mounted_in(&m, disk))
 }
 
 /// Does this mount list name the disk or one of its partitions?

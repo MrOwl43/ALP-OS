@@ -116,6 +116,7 @@ sed -e '/^user /d' -e '/listen \[::\]/d' \
     "$etc/nginx/nginx.conf" >"$w/nginx.conf"
 sed "s#/run/#$w/run/#g" "$etc/nginx/alp-phone-login.conf" >"$w/alp-phone-login.conf"
 sed "s#/run/#$w/run/#g" "$etc/nginx/alp-phone-sent.conf" >"$w/alp-phone-sent.conf"
+sed "s#/run/#$w/run/#g" "$etc/nginx/alp-phone-starting.conf" >"$w/alp-phone-starting.conf"
 [[ $(grep -cE '^[^#]*error_log ' "$w/nginx.conf") == 2 && $(grep -cE '^[^#]*access_log ' "$w/nginx.conf") == 2 ]] &&
     grep -q "error_log $w/own.log" "$w/nginx.conf" && grep -q "^    error_log $w/error.log emerg;" "$w/nginx.conf" &&
     grep -q "access_log $w/access.log alp if" "$w/nginx.conf" && grep -q "log_format alp_sent '\$request_id \$content_length \$msec \$status';" "$w/nginx.conf" || bad "nginx.conf: its log lines have changed; this test must follow"
@@ -148,7 +149,7 @@ sleep 0.5
 clean "nginx" "$w/access.log" "$w/error.log" "$w/own.log" "$w/nginx.err"
 grep -qi 'zq7markertoken' <(tr -d '0-9' <"$w/access.log") && bad "nginx: a made-up method is in the log" || ok "nginx: a made-up method is not in the log"
 grep -q 'exited on signal 11' "$w/own.log" && ok "nginx: a worker that died is in the log" || bad "nginx: a worker's death is not logged"
-grep -q '"GET /api/assets" 502 .* upstream=502$' "$w/access.log" &&
+grep -q '"GET /api/assets" 503 .* upstream=502$' "$w/access.log" &&
     ok "nginx: the photo service that does not answer is in the log" || bad "nginx: no 502 line"
 grep -q '"POST /api/auth/login" 429 ' "$w/access.log" && ok "nginx: too many sign-ins are in the log" || bad "nginx: no 429 line"
 grep -q '"GET (other)" 404 ' "$w/access.log" && ok "nginx: an unknown path is logged without its text" || bad "nginx: no (other) line"

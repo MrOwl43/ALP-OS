@@ -66,8 +66,8 @@ pub struct GalleryUi {
     spin: gtk4::Spinner,
     retry: gtk4::Button,
     texts: Rc<Texts>,
-    /// The address, once the view was opened.
-    last: RefCell<Option<String>>,
+    /// Opens the page, with its sign-in; once the view was opened.
+    start: RefCell<Option<Rc<dyn Fn()>>>,
     /// Changes on every try: a pending automatic try from an older one
     /// does nothing.
     opening: Rc<Cell<u64>>,
@@ -126,7 +126,7 @@ impl GalleryUi {
             spin,
             retry: retry.clone(),
             texts: texts.clone(),
-            last: RefCell::new(None),
+            start: RefCell::new(None),
             opening: Rc::new(Cell::new(0)),
             safe,
         });
@@ -152,14 +152,14 @@ impl GalleryUi {
     /// Loads the page again in the same view.
     fn again(&self) {
         self.opening.set(self.opening.get().wrapping_add(1));
-        let (view, url) = (self.view.borrow().clone(), self.last.borrow().clone());
-        if let (Some(v), Some(u)) = (view, url) {
+        let (view, start) = (self.view.borrow().clone(), self.start.borrow().clone());
+        if let (Some(v), Some(start)) = (view, start) {
             if !v.is_web_process_responsive() {
                 v.terminate_web_process();
             }
             self.fail.set_visible(false);
             self.holder.set_visible(true);
-            v.load_uri(&u);
+            start();
         }
     }
 
@@ -167,6 +167,9 @@ impl GalleryUi {
     /// (the service is starting or slow, not refused) it tries again by
     /// itself after a few seconds, as long as nothing else happened.
     fn show_fail(f: &Fail, key: &str, again: bool) {
+        // The clock of the line before ends: it must not load again what
+        // stopped since.
+        f.opening.set(f.opening.get().wrapping_add(1));
         f.line.set_label(&f.texts.t(key));
         f.title.set_label(&f.texts.t(if again {
             "gallery.wait.title"
@@ -202,7 +205,6 @@ impl GalleryUi {
         if self.view.borrow().is_some() || !gallery::allowed(url) {
             return;
         }
-        *self.last.borrow_mut() = Some(url.to_string());
         self.fail.set_visible(false);
         self.holder.set_visible(true);
         // No session with "No password" (protection none): alpd's gate
@@ -301,6 +303,7 @@ impl GalleryUi {
                 });
             });
         }
+        let after = f.clone();
         view.connect_decide_policy(move |_, decision, kind| {
             let uri = match kind {
                 PolicyDecisionType::NavigationAction | PolicyDecisionType::NewWindowAction => {
@@ -327,7 +330,14 @@ impl GalleryUi {
                             502..=504 => "gallery.wait.starting",
                             _ => "gallery.wait.slow",
                         };
-                        Self::show_fail(&f, key, !matches!(status, 401 | 403));
+                        // A page that is not there does not come by waiting.
+                        let again = !matches!(status, 401 | 403 | 404 | 410);
+                        let key = if matches!(status, 404 | 410) {
+                            "gallery.fail.slow"
+                        } else {
+                            key
+                        };
+                        Self::show_fail(&f, key, again);
                         decision.ignore();
                         return true;
                     }
@@ -350,21 +360,36 @@ impl GalleryUi {
         });
         let host = gallery::ORIGIN.trim_start_matches("http://");
         let domain = host.split(':').next().unwrap_or("127.0.0.1");
-        match (token, session.cookie_manager()) {
-            (Some(token), Some(cm)) => {
-                let mut cookie = webkit6::soup::Cookie::new(COOKIE, token, domain, "/api/", -1);
-                cookie.set_http_only(true);
-                let (v, u) = (view.clone(), url.to_string());
-                cm.add_cookie(&cookie, None::<&gtk4::gio::Cancellable>, move |r| {
-                    if r.is_ok() {
-                        v.load_uri(&u);
-                    }
-                });
+        let cookie = token.map(|token| {
+            let mut c = webkit6::soup::Cookie::new(COOKIE, token, domain, "/api/", -1);
+            c.set_http_only(true);
+            c
+        });
+        let (v, u) = (view.downgrade(), url.to_string());
+        let start: Rc<dyn Fn()> = Rc::new(move || {
+            let Some(v) = v.upgrade() else { return };
+            match (&cookie, session.cookie_manager()) {
+                (Some(cookie), Some(cm)) => {
+                    let (v, u, f) = (v.clone(), u.clone(), after.clone());
+                    cm.add_cookie(cookie, None::<&gtk4::gio::Cancellable>, move |r| match r {
+                        Ok(()) => v.load_uri(&u),
+                        // Never a blank page: ours, which tries again.
+                        Err(e) => {
+                            eprintln!("alp-screen --web gallery: no sign-in: {e}");
+                            Self::show_fail(&f, "gallery.wait.slow", true);
+                        }
+                    });
+                }
+                (Some(_), None) => {
+                    eprintln!("alp-screen --web gallery: no place for the sign-in");
+                    Self::show_fail(&after, "gallery.wait.slow", true);
+                }
+                (None, _) => v.load_uri(&u),
             }
-            (Some(_), None) => return,
-            (None, _) => view.load_uri(url),
-        }
+        });
+        *self.start.borrow_mut() = Some(start.clone());
         self.holder.append(&view);
         *self.view.borrow_mut() = Some(view);
+        start();
     }
 }

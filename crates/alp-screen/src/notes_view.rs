@@ -175,8 +175,7 @@ pub fn date_of(days: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn day_of(t: u64, now: u64, offset: i64) -> Day {
-    let (d, today) = (local_day(t, offset), local_day(now, offset));
+fn day_of(d: i64, today: i64) -> Day {
     if d >= today {
         // A clock ahead of ours still counts as today.
         Day::Today
@@ -201,14 +200,21 @@ fn found(m: &Msg, words: &[String]) -> bool {
     words.iter().all(|w| hay.contains(w))
 }
 
-/// Build the page from the message list at `now`, `offset` seconds east of
-/// UTC (the computer's time zone).
-pub fn notes_view<'a>(list: &'a [Msg], q: &Query, now: u64, offset: i64) -> NotesView<'a> {
+/// Build the page from the message list at `now`; `offset` says how many
+/// seconds east of UTC the computer's time zone is at a moment (another
+/// number in summer than in winter).
+pub fn notes_view<'a>(
+    list: &'a [Msg],
+    q: &Query,
+    now: u64,
+    offset: &dyn Fn(u64) -> i64,
+) -> NotesView<'a> {
+    let local = |t: u64| local_day(t, offset(t));
     let words: Vec<String> = q.search.split_whitespace().map(str::to_lowercase).collect();
-    let today = local_day(now, offset);
+    let today = local(now);
     let base: Vec<&Msg> = list
         .iter()
-        .filter(|m| q.history || local_day(m.time, offset) >= today)
+        .filter(|m| q.history || local(m.time) >= today)
         .filter(|m| q.history || q.cleared_at.is_none_or(|c| m.time > c))
         .filter(|m| found(m, &words))
         .collect();
@@ -229,7 +235,7 @@ pub fn notes_view<'a>(list: &'a [Msg], q: &Query, now: u64, offset: i64) -> Note
     rows.sort_by_key(|m| std::cmp::Reverse(m.time));
     let mut groups: Vec<Group> = Vec::new();
     for m in rows {
-        let day = day_of(m.time, now, offset);
+        let day = day_of(local(m.time), today);
         match groups.last_mut() {
             Some(g) if g.day == day => g.rows.push(m),
             _ => groups.push(Group { day, rows: vec![m] }),
@@ -253,6 +259,9 @@ pub fn notes_view<'a>(list: &'a [Msg], q: &Query, now: u64, offset: i64) -> Note
 
 /// Messages of one log at most, as alpd takes them.
 const LOG_MOST: usize = 400;
+
+/// And their size: alpd takes 64 KiB with the disk's name around them.
+const LOG_BYTES: usize = 60 * 1024;
 
 /// The messages for "Save log to USB", newest first: only names ALP-OS
 /// knows (the text's key, the error, the code), never the words themselves.
@@ -280,6 +289,10 @@ pub fn log_messages(list: &[Msg], key_of: &dyn Fn(&str) -> Option<String>) -> Ve
                 "key": m.key,
                 "code": m.code,
             })
+        })
+        .scan(0, |size, m: Value| {
+            *size += m.to_string().len() + 1;
+            (*size <= LOG_BYTES).then_some(m)
         })
         .collect()
 }
@@ -389,7 +402,7 @@ mod tests {
     #[test]
     fn counts_and_day_groups_newest_first() {
         let l = list();
-        let v = notes_view(&l, &Query::default(), NOW, 0);
+        let v = notes_view(&l, &Query::default(), NOW, &|_| 0);
         assert_eq!(count(&v, Category::All), 6);
         assert_eq!(count(&v, Category::Alerts), 2);
         assert_eq!(count(&v, Category::Network), 1);
@@ -407,7 +420,7 @@ mod tests {
             category: Category::Alerts,
             ..Query::default()
         };
-        let v = notes_view(&l, &q, NOW, 0);
+        let v = notes_view(&l, &q, NOW, &|_| 0);
         assert_eq!(v.groups.iter().map(|g| g.rows.len()).sum::<usize>(), 2);
         assert_eq!(count(&v, Category::All), 6);
     }
@@ -419,18 +432,24 @@ mod tests {
             search: "  GALLERY start ".into(),
             ..Query::default()
         };
-        let v = notes_view(&l, &q, NOW, 0);
+        let v = notes_view(&l, &q, NOW, &|_| 0);
         assert_eq!(count(&v, Category::All), 1);
         let q = Query {
             search: "wifi".into(),
             ..Query::default()
         };
-        assert_eq!(count(&notes_view(&l, &q, NOW, 0), Category::Network), 1);
+        assert_eq!(
+            count(&notes_view(&l, &q, NOW, &|_| 0), Category::Network),
+            1
+        );
         let q = Query {
             search: "nothing like this".into(),
             ..Query::default()
         };
-        assert_eq!(notes_view(&l, &q, NOW, 0).empty_key, Some("notes3.empty"));
+        assert_eq!(
+            notes_view(&l, &q, NOW, &|_| 0).empty_key,
+            Some("notes3.empty")
+        );
     }
 
     #[test]
@@ -440,15 +459,15 @@ mod tests {
             history: false,
             ..Query::default()
         };
-        let v = notes_view(&l, &q, NOW, 0);
+        let v = notes_view(&l, &q, NOW, &|_| 0);
         assert_eq!(count(&v, Category::All), 4);
         q.cleared_at = Some(NOW - 30);
-        let v = notes_view(&l, &q, NOW, 0);
+        let v = notes_view(&l, &q, NOW, &|_| 0);
         assert_eq!(v.empty_key, Some("notes3.empty.new"));
         assert!(!v.can_clear);
         // With history shown, everything is still there under its heading.
         q.history = true;
-        let v = notes_view(&l, &q, NOW, 0);
+        let v = notes_view(&l, &q, NOW, &|_| 0);
         assert_eq!(count(&v, Category::All), 6);
         assert!(v.history_heading);
     }
@@ -458,9 +477,9 @@ mod tests {
         // 23:30 UTC yesterday is already today two hours east.
         let late = NOW - NOW % DAY - 1800;
         let l = vec![msg("x", late, Lv::Info, None, "late")];
-        let v = notes_view(&l, &Query::default(), NOW, 0);
+        let v = notes_view(&l, &Query::default(), NOW, &|_| 0);
         assert_eq!(v.groups[0].day, Day::Yesterday);
-        let v = notes_view(&l, &Query::default(), NOW, 2 * 3600);
+        let v = notes_view(&l, &Query::default(), NOW, &|_| 2 * 3600);
         assert_eq!(v.groups[0].day, Day::Today);
     }
 

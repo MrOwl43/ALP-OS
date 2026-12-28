@@ -14,7 +14,7 @@
   const useMock = params.get("mock") === "1";
 
   async function real(method, path, body) {
-    let r;
+    let r, data = null;
     // Never wait forever for alpd (lead fix 2026-10-21): a request that hangs would stop the state polling.
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 20000);
     try {
@@ -23,10 +23,10 @@
         headers: method === "GET" ? {} : { "Content-Type": "application/json" },   // Origin is set by the browser
         body: method === "GET" ? undefined : JSON.stringify(body === undefined ? {} : body),
       });
+      // The body counts too: one that stops half way is no answer (K096-01).
+      try { data = await r.json(); } catch (e) { if (ctl.signal.aborted) throw e; /* empty body */ }
     } catch (e) { throw new ApiError("api.unreachable", "", null, 0); }
     finally { clearTimeout(timer); }
-    let data = null;
-    try { data = await r.json(); } catch (e) { /* empty body */ }
     if (!r.ok) {
       const er = (data && data.error) || {};
       if (er.key === "console.locked") window.dispatchEvent(new Event("alp-locked"));
@@ -34,7 +34,9 @@
     }
     return data;
   }
-  const raw = (m, p, b) => (useMock && window.MockApi ? window.MockApi.call(m, p, b) : real(m, p, b));
+  // ?mock=1 never reaches the real computer, also when the mock is not there (K096-02).
+  const mock = (part) => { if (!window.MockApi || !window.MockApi[part]) throw new ApiError("api.unreachable", "", null, 0); return window.MockApi; };
+  const raw = async (m, p, b) => (useMock ? mock("call").call(m, p, b) : real(m, p, b));
 
   // Wire state -> what the screens use.
   function normalize(w) {
@@ -177,10 +179,10 @@
     mediaList: (media, path, offset) => raw("POST", "live/media/list", { media, path: path || [], offset: offset || 0 }),
     // A file is shown only by URL on the console's own origin (img/video, CSP 'self'), never as HTML: the server
     // sends an allow-listed type with nosniff and a sandbox CSP. Text is read as text into a text node.
-    mediaFileUrl: (media, path) => useMock && window.MockApi && window.MockApi.fileUrl ? window.MockApi.fileUrl(media, path)
+    mediaFileUrl: (media, path) => useMock ? (window.MockApi && window.MockApi.fileUrl ? window.MockApi.fileUrl(media, path) : "")
       : BASE + "live/media/file?media=" + encodeURIComponent(media) + "&path=" + encodeURIComponent(JSON.stringify(path)),
     mediaText: async (media, path, max) => {
-      if (useMock && window.MockApi && window.MockApi.fileText) return window.MockApi.fileText(media, path);
+      if (useMock) return mock("fileText").fileText(media, path);
       const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 20000);
       try {
         const r = await fetch(BASE + "live/media/file?media=" + encodeURIComponent(media) + "&path=" + encodeURIComponent(JSON.stringify(path)),

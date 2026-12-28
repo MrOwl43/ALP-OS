@@ -128,7 +128,12 @@ pub fn wipe(
                 zero_edges(dev).map_err(|e| {
                     format!("the stick could not be overwritten ({full}; edges: {e})")
                 })?;
-                Method::Edges { discarded }
+                if edges(size_of(dev)?).len() == 1 {
+                    // So small that the edges are all of it.
+                    Method::Full { discarded }
+                } else {
+                    Method::Edges { discarded }
+                }
             }
         },
     };
@@ -227,7 +232,8 @@ pub fn guess_write_speed(dev: &Path) -> Option<u64> {
         return None;
     }
     let secs = t.elapsed().as_secs_f64().max(0.01);
-    let read = (64u64 << 20) as f64 / secs;
+    // A small stick ends before that.
+    let read = (64u64 << 20).min(size_of(dev).ok()?) as f64 / secs;
     Some(((read / 2.0) as u64).clamp(1 << 20, 200_000_000))
 }
 

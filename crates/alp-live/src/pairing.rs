@@ -411,6 +411,8 @@ impl Pairing {
     /// Approve on the console: sign the device certificate, register it,
     /// allow it in nginx.
     pub fn approve(&mut self, id: &str, now: &str) -> Result<Device, Fail> {
+        // Its five minutes count here too, whoever looked in between.
+        self.requests.retain(|r| r.created.elapsed() < REQUEST_TTL);
         let r = self
             .requests
             .iter_mut()
@@ -457,7 +459,17 @@ impl Pairing {
             None => Vec::new(),
         };
         register_append(&dev)?;
-        write_map()?;
+        if let Err(e) = write_map() {
+            // Not let in: then not on the list either, or a second try
+            // would put it there twice.
+            if let Err(e) = revoke(&dev.serial, now) {
+                eprintln!(
+                    "alpd: pairing: a phone that was not let in stays on the list: {}",
+                    e.key
+                );
+            }
+            return Err(e);
+        }
         // A running tunnel lets the new phone in at once (review should-fix 2).
         reload_tunnel();
         for serial in older {
@@ -485,7 +497,10 @@ impl Pairing {
         r.password = Some(password);
         // The phone has 5 minutes from now to fetch it.
         r.created = Instant::now();
-        self.window = None;
+        // A new code that no phone used yet is for the next phone.
+        if self.window.as_ref().is_some_and(|w| w.used) {
+            self.window = None;
+        }
         Ok(dev)
     }
 
@@ -508,6 +523,7 @@ impl Pairing {
     }
 
     pub fn reject(&mut self, id: &str) -> Result<(), Fail> {
+        self.requests.retain(|r| r.created.elapsed() < REQUEST_TTL);
         let r = self
             .requests
             .iter_mut()
@@ -836,16 +852,23 @@ fn sign_kid(msg: &str) -> Result<String, String> {
 }
 
 /// Register lines: `{"entry": {…}, "sig": "<base64>"}`.
-fn register_lines() -> Vec<Value> {
-    lines_of(&register_path())
+fn lines_of(register: &Path) -> Vec<Value> {
+    lines_read(register).unwrap_or_default()
 }
 
-fn lines_of(register: &Path) -> Vec<Value> {
-    fs::read_to_string(register)
-        .unwrap_or_default()
+/// The register's lines. Only one that is not there is empty: a register
+/// that cannot be read now must never become an empty allowlist, or a line
+/// that is signed as if it were the first one (K042-02).
+fn lines_read(register: &Path) -> std::io::Result<Vec<Value>> {
+    let text = match fs::read(register) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(text
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+        .collect())
 }
 
 fn register_append(d: &Device) -> Result<(), Fail> {
@@ -870,7 +893,8 @@ fn register_append_entry(entry: &Value) -> Result<(), Fail> {
             format!("The device list could not be saved: {e}."),
         )
     };
-    let prev = register_lines()
+    let prev = lines_read(&register_path())
+        .map_err(|e| failed(e.to_string()))?
         .last()
         .and_then(|l| l["sig"].as_str().map(str::to_string))
         .unwrap_or_default();
@@ -918,8 +942,17 @@ pub fn devices() -> Vec<Device> {
 
 /// [`devices`] of the register in the folder `dir`.
 pub(crate) fn devices_in(dir: &Path) -> Vec<Device> {
+    devices_from(lines_of(&dir.join("devices.jsonl")))
+}
+
+/// [`devices`], or why the register cannot be read now.
+fn devices_read() -> std::io::Result<Vec<Device>> {
+    lines_read(&register_path()).map(devices_from)
+}
+
+fn devices_from(lines: Vec<Value>) -> Vec<Device> {
     let mut out: Vec<Device> = Vec::new();
-    for l in lines_of(&dir.join("devices.jsonl")) {
+    for l in lines {
         let e = &l["entry"];
         let s = |k: &str| e[k].as_str().unwrap_or("").to_string();
         let d = Device {
@@ -1007,9 +1040,16 @@ pub fn write_tunnel_file(name: &str, data: &[u8]) -> std::io::Result<()> {
 /// Tell a running alp-tunnel that its approved list changed (it closes the
 /// tunnels of removed phones at once). Nothing happens when it is off.
 pub fn reload_tunnel() {
-    let _ = Command::new("systemctl")
-        .args(["--no-block", "try-reload-or-restart", "alp-tunnel.service"])
-        .status();
+    let ask = |what: &str| {
+        Command::new("systemctl")
+            .args(["--no-block", what, "alp-tunnel.service"])
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    // One that cannot be told still lets a removed phone in: it ends.
+    if !ask("try-reload-or-restart") && !ask("stop") {
+        eprintln!("alpd: the tunnel could not be told about the new list of phones");
+    }
 }
 
 /// Write the allowlist and the mode for nginx (also at start, from the
@@ -1028,7 +1068,7 @@ fn write_map_locked() -> Result<(), Fail> {
     };
     let _ = fs::create_dir_all("/run/alp");
     // Not *.conf: nginx's include pattern must never see a half-written file.
-    let devs = devices();
+    let devs = devices_read().map_err(|e| failed(e.to_string()))?;
     let tmp = format!("{DEVICES_MAP}.new");
     fs::write(&tmp, map_text(&devs)).map_err(|e| failed(e.to_string()))?;
     fs::rename(&tmp, DEVICES_MAP).map_err(|e| failed(e.to_string()))?;
@@ -1081,16 +1121,23 @@ pub fn set_strict(on: bool) -> Result<(), Fail> {
         .and_then(|d| d.sync_all())
         .map_err(|e| failed(e.to_string()))?;
     write_map()?;
-    let _ = Command::new("systemctl")
-        .args(["try-reload-or-restart", "nginx.service"])
-        .status();
-    Ok(())
+    // Off lets more in, so a running upload may finish; on must cut off.
+    let verb = if on {
+        "try-restart"
+    } else {
+        "try-reload-or-restart"
+    };
+    tell_nginx("systemctl", verb).map_err(|_| {
+        failed("the part that lets phones in could not be told. Restart the computer".into())
+    })
 }
 
-/// nginx reads the new allowlist (nothing to do when it is not running).
-fn tell_nginx(systemctl: &str) -> Result<(), Fail> {
+/// nginx takes the new allowlist. `try-restart` ends every open connection;
+/// `try-reload-or-restart` lets them go on. Nothing to do when it is not
+/// running.
+fn tell_nginx(systemctl: &str, verb: &str) -> Result<(), Fail> {
     let told = Command::new(systemctl)
-        .args(["try-reload-or-restart", "nginx.service"])
+        .args([verb, "nginx.service"])
         .status()
         .is_ok_and(|s| s.success());
     told.then_some(()).ok_or_else(|| {
@@ -1102,26 +1149,33 @@ fn tell_nginx(systemctl: &str) -> Result<(), Fail> {
 }
 
 /// Revoke a paired device: a register line, a new allowlist, nginx
-/// reloaded so its open connections close within seconds (ADR 0017 §4).
+/// restarted so its open connections close at once (ADR 0017 §4).
 /// The outer error: nothing was removed. The inner one: it is removed, but
-/// nginx still serves the old list.
+/// nginx still serves the old list. Asked again for a phone that is off the
+/// list already, it does the rest once more: the first time may have stopped
+/// between the register and the lists (K042-01).
 pub fn revoke(serial: &str, now: &str) -> Result<Result<(), Fail>, Fail> {
-    let Some(d) = devices()
-        .into_iter()
-        .find(|d| d.serial == serial && !d.revoked)
-    else {
+    let all = devices_read().map_err(|e| {
+        Fail::new(
+            "pair.failed",
+            format!("The device list could not be read: {e}."),
+        )
+    })?;
+    let Some(d) = all.into_iter().find(|d| d.serial == serial) else {
         return Err(Fail::new("pair.unknown", "This device is not paired."));
     };
-    let mut gone = d;
-    gone.revoked = true;
-    let mut e = gone.entry();
-    e["revoked_at"] = now.into();
     {
         let _w = write_lock();
-        register_append_entry(&e)?;
+        if !d.revoked {
+            let mut gone = d;
+            gone.revoked = true;
+            let mut e = gone.entry();
+            e["revoked_at"] = now.into();
+            register_append_entry(&e)?;
+        }
         write_map_locked()?;
     }
-    let told = tell_nginx("systemctl");
+    let told = tell_nginx("systemctl", "try-restart");
     reload_tunnel();
     Ok(told)
 }
@@ -1279,8 +1333,11 @@ mod tests {
 
     #[test]
     fn a_reload_that_fails_is_reported() {
-        assert!(tell_nginx("true").is_ok());
-        assert_eq!(tell_nginx("false").unwrap_err().key, "pair.reload");
+        assert!(tell_nginx("true", "try-restart").is_ok());
+        assert_eq!(
+            tell_nginx("false", "try-restart").unwrap_err().key,
+            "pair.reload"
+        );
     }
 
     #[test]

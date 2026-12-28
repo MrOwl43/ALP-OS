@@ -114,7 +114,10 @@ pub fn mount_args(passfile: &Path, cipherdir: &Path, mountpoint: &Path) -> Vec<S
 /// (`gocryptfs.diriv`, 16 bytes, never changes), as hex. Not secret: it is
 /// stored plain on the disk; it tells this archive apart from another one.
 pub fn archive_id(cipherdir: &Path) -> Result<String, String> {
-    let b = fs::read(cipherdir.join("gocryptfs.diriv"))
+    use std::io::Read;
+    let mut b = Vec::new();
+    fs::File::open(cipherdir.join("gocryptfs.diriv"))
+        .and_then(|f| f.take(17).read_to_end(&mut b))
         .map_err(|e| format!("the archive's folder cannot be read: {e}"))?;
     if b.len() != 16 {
         return Err("the archive's folder is damaged (gocryptfs.diriv)".into());
@@ -272,7 +275,7 @@ pub(crate) fn sync_dir(dir: &Path) -> Result<(), String> {
 
 pub(crate) fn is_mounted(at: &Path) -> bool {
     let at = at.to_string_lossy();
-    fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
+    crate::mountinfo().is_ok_and(|m| {
         m.lines()
             .any(|l| l.split_whitespace().nth(4) == Some(at.as_ref()))
     })
@@ -401,6 +404,9 @@ fn unmount_at(p: &Place) -> Result<(), String> {
             .args(["kill", "--signal=SIGTERM", p.scope])
             .status();
         wait_gone(15);
+        if scope_active(p.scope) {
+            return Err(format!("the folder's program ({}) did not end", p.scope));
+        }
     }
     Ok(())
 }

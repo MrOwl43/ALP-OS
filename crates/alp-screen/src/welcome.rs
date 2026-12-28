@@ -56,6 +56,9 @@ fn early_page(welcomed: bool, net_done: bool, zone_done: bool) -> Option<&'stati
     }
 }
 
+/// A join alpd says nothing about is given up after so long.
+const JOIN_UNKNOWN_SECS: u64 = 30;
+
 /// The time in `zone` (UTC when none or unknown) at `secs`.
 #[allow(deprecated)] // TimeZone::new: the build machines' GLib is older than 2.68.
 fn tz(zone: Option<&str>) -> glib::TimeZone {
@@ -75,12 +78,21 @@ pub(crate) fn set_zone(z: Option<&str>) {
 /// The chosen zone in words: "Japan, Tokyo".
 pub(crate) fn zone_label() -> String {
     let z = CHOSEN_ZONE.with(|c| c.borrow().clone());
-    let places = start::places(
-        &std::fs::read_to_string(ZONE_TAB).unwrap_or_default(),
-        &std::fs::read_to_string(COUNTRIES).unwrap_or_default(),
-    );
+    // The tables are part of the image: read once.
+    static PLACES: std::sync::OnceLock<std::collections::HashMap<String, String>> =
+        std::sync::OnceLock::new();
     z.as_ref()
-        .and_then(|z| places.get(z).cloned())
+        .and_then(|z| {
+            PLACES
+                .get_or_init(|| {
+                    start::places(
+                        &std::fs::read_to_string(ZONE_TAB).unwrap_or_default(),
+                        &std::fs::read_to_string(COUNTRIES).unwrap_or_default(),
+                    )
+                })
+                .get(z)
+                .cloned()
+        })
         .unwrap_or_else(|| start::zone_city(z.as_deref()))
 }
 
@@ -221,6 +233,8 @@ pub struct StartUi {
     net_done: Cell<bool>,
     /// The time zone step was confirmed (setup v3: its own page).
     zone_done: Cell<bool>,
+    /// The zone is on its way to alpd: Confirm and Back wait for the answer.
+    zone_saving: Cell<bool>,
     /// Welcome and Network were skipped once for a job already running.
     resumed: Cell<bool>,
     /// Where Network and Time zone go back to: the setup, or Settings.
@@ -250,6 +264,8 @@ pub struct StartUi {
     driver_row: adw::ActionRow,
     driver_btn: gtk4::Button,
     driver_id: RefCell<String>,
+    /// The install was asked for; alpd has not answered.
+    driver_asked: Cell<bool>,
     driver_err: RefCell<Option<String>>,
     net_icon: gtk4::Image,
     small: style::Note,
@@ -601,6 +617,7 @@ impl StartUi {
             welcomed: Cell::new(false),
             net_done: Cell::new(false),
             zone_done: Cell::new(false),
+            zone_saving: Cell::new(false),
             resumed: Cell::new(false),
             from_settings: Cell::new(false),
             last: RefCell::new(Value::Null),
@@ -617,6 +634,7 @@ impl StartUi {
             driver_row,
             driver_btn: driver_btn.clone(),
             driver_id: RefCell::new(String::new()),
+            driver_asked: Cell::new(false),
             driver_err: RefCell::new(None),
             net_icon,
             ready: ready.clone(),
@@ -904,7 +922,16 @@ impl StartUi {
         }
         match self.stack.visible_child_name().as_deref() {
             Some(WELCOME) => self.draw_welcome(),
+            // The check of the memory ended after "Continue": it stops
+            // here all the same, where the reason stands.
+            Some(NETWORK | ZONE)
+                if !self.from_settings.get() && start::too_small(&start::checks(w).0) =>
+            {
+                self.stack.set_visible_child_name(WELCOME);
+                self.draw_welcome();
+            }
             Some(NETWORK) => self.draw_network(),
+            Some(ZONE) => self.draw_zone_preview(),
             _ => {}
         }
     }
@@ -1104,10 +1131,20 @@ impl StartUi {
         let Some(secs) = ours else {
             return;
         };
+        let dlg = self.dlg.borrow().clone();
         let Some((state, msg)) = start::our_wifi_job(&w, secs) else {
+            // Taken on long ago and nothing about it: alpd started anew, and
+            // the end of it was never seen.
+            if secs > JOIN_UNKNOWN_SECS {
+                self.attempt.replace(None);
+                let why = t.t("err.wifi.failed");
+                match &dlg {
+                    Some(d) => d.failed(&why),
+                    None => self.wifi_note.say("bad", &why),
+                }
+            }
             return;
         };
-        let dlg = self.dlg.borrow().clone();
         match state.as_str() {
             "running" | "cancelling" => {
                 if let Some(d) = &dlg {
@@ -1285,8 +1322,19 @@ impl StartUi {
     /// The time-zone page (nothing changes before Confirm).
     pub fn open_zone(&self, from_settings: bool) {
         self.from_settings.set(from_settings);
+        let clock = start::clock(&self.last.borrow());
         if self.zone_rows.borrow().is_empty() {
             self.fill_zones();
+        } else if let Some(c) = clock {
+            // Summer time, or a clock that was wrong: as it is now.
+            for (z, _, hint) in self.zone_rows.borrow().iter() {
+                let zone = (z != "UTC").then_some(z.as_str());
+                hint.set_label(&offset_text(offset_min(zone, c.now as i64)));
+            }
+        }
+        // An answer that was not confirmed is not kept.
+        for b in [&self.base_local, &self.base_utc, &self.base_unsure] {
+            b.set_active(false);
         }
         let zone = start::clock(&self.last.borrow()).and_then(|c| c.zone);
         *self.zone_chosen.borrow_mut() = zone.clone();
@@ -1386,6 +1434,8 @@ impl StartUi {
         let t = &self.texts;
         let chosen = self.zone_chosen.borrow().clone();
         let Some((raw, synced, base)) = self.raw_now() else {
+            // No clock yet: there is nothing to confirm.
+            self.zone_go.set_sensitive(false);
             return;
         };
         self.zone_prev.set_label(&self.place(chosen.as_deref()));
@@ -1416,9 +1466,10 @@ impl StartUi {
             }
             self.zone_prev_d.set_label("");
             self.zone_go.set_sensitive(
-                self.base_local.is_active()
-                    || self.base_utc.is_active()
-                    || self.base_unsure.is_active(),
+                !self.zone_saving.get()
+                    && (self.base_local.is_active()
+                        || self.base_utc.is_active()
+                        || self.base_unsure.is_active()),
             );
         } else {
             let now = start::clock(&self.last.borrow())
@@ -1432,7 +1483,7 @@ impl StartUi {
                     "zone.prev.unsure"
                 })
             ));
-            self.zone_go.set_sensitive(true);
+            self.zone_go.set_sensitive(!self.zone_saving.get());
         }
     }
 
@@ -1441,6 +1492,10 @@ impl StartUi {
         let Some(c) = start::clock(&self.last.borrow()) else {
             return;
         };
+        if self.zone_saving.replace(true) {
+            return;
+        }
+        self.zone_cancel.set_sensitive(false);
         let ask = self.ask_base();
         let local = ask && self.base_local.is_active();
         let set_zone = chosen != c.zone;
@@ -1513,11 +1568,15 @@ impl StartUi {
         self.driver_row
             .set_subtitle(&glib::markup_escape_text(&sub));
         self.driver_btn.set_visible(true);
-        self.driver_btn.set_sensitive(state != "running");
+        self.driver_btn
+            .set_sensitive(state != "running" && !self.driver_asked.get());
         self.driver_row.set_visible(true);
     }
 
     fn install_driver(&self) {
+        if self.driver_asked.replace(true) {
+            return;
+        }
         *self.driver_err.borrow_mut() = None;
         self.driver_btn.set_sensitive(false);
         let id = self.driver_id.borrow().clone();
@@ -1542,6 +1601,8 @@ impl StartUi {
                 }
             }
             StartMsg::Driver(r) => {
+                self.driver_asked.set(false);
+                let _ = self.tx.send(Msg::Refresh);
                 let why = r.err().map(|e| err(&e));
                 *self.driver_err.borrow_mut() = why.clone();
                 let phone = self.phone_net.borrow().clone();
@@ -1562,21 +1623,29 @@ impl StartUi {
                     }
                 }
             }
-            StartMsg::ZoneSaved(r) => match r {
-                Ok(_) => {
-                    if self.from_settings.get() {
-                        self.stack.set_visible_child_name("settings");
-                    } else {
-                        // The next state shows the next step.
-                        self.zone_done.set(true);
+            StartMsg::ZoneSaved(r) => {
+                self.zone_saving.set(false);
+                self.zone_cancel.set_sensitive(true);
+                match r {
+                    Ok(_) => {
+                        // Another page by now (a lock): it stays there.
+                        if self.stack.visible_child_name().as_deref() != Some(ZONE) {
+                        } else if self.from_settings.get() {
+                            self.stack.set_visible_child_name("settings");
+                        } else {
+                            // The next state shows the next step.
+                            self.zone_done.set(true);
+                        }
+                        let _ = self.tx.send(Msg::Refresh);
                     }
-                    let _ = self.tx.send(Msg::Refresh);
+                    Err(e) => {
+                        self.zone_go.set_sensitive(true);
+                        self.zone_note.say("bad", &err(&e));
+                        // The zone may be saved already, only the clock not.
+                        let _ = self.tx.send(Msg::Refresh);
+                    }
                 }
-                Err(e) => {
-                    self.zone_go.set_sensitive(true);
-                    self.zone_note.say("bad", &err(&e));
-                }
-            },
+            }
         }
     }
 }

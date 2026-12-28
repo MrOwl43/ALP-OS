@@ -337,8 +337,14 @@ pub fn to_json(s: &Settings) -> Value {
 /// (the caller then uses the defaults) when it is unreadable or holds
 /// anything [`parse_request`] would refuse.
 pub fn load(path: &Path) -> Result<Settings, String> {
-    let raw = match fs::read(path) {
-        Ok(r) => r,
+    // Some hundred bytes; more is not ours.
+    const MOST: u64 = 64 << 10;
+    let mut raw = Vec::new();
+    let read = fs::File::open(path)
+        .and_then(|f| io::Read::read_to_end(&mut io::Read::take(f, MOST + 1), &mut raw));
+    match read {
+        Ok(n) if n as u64 > MOST => return Err(format!("{}: too long", path.display())),
+        Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
@@ -351,8 +357,13 @@ pub fn load(path: &Path) -> Result<Settings, String> {
 }
 
 /// Writes `data` to `path` so that a power cut leaves the old or the new
-/// file, never half of one.
+/// file, never half of one. One writer at a time: they share the name of the
+/// temporary file.
 fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
     let tmp = path.with_extension("tmp");
@@ -452,24 +463,55 @@ UseDNS=no
 
 /// Makes `dir` hold exactly the files of [`render`] for `s` (and removes
 /// ours that are not wanted). Returns whether anything changed, so the
-/// caller asks networkd to reload only then.
+/// caller asks networkd to reload only then. They belong together: when one
+/// cannot be written, those before it are put back as they were (K054-02).
 pub fn write(dir: &Path, s: &Settings) -> io::Result<bool> {
+    let mut before = Vec::new();
+    for name in OWN_FILES {
+        let path = dir.join(name);
+        let was = match fs::read(&path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        before.push((path, was));
+    }
+    write_all(dir, s).inspect_err(|_| {
+        for (path, was) in &before {
+            let back = match was {
+                Some(b) if fs::read(path).is_ok_and(|now| now == *b) => Ok(()),
+                Some(b) => write_atomic(path, b),
+                None => match fs::remove_file(path) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                    _ => Ok(()),
+                },
+            };
+            if let Err(e) = back {
+                eprintln!("{}: not put back: {e}", path.display());
+            }
+        }
+    })
+}
+
+fn write_all(dir: &Path, s: &Settings) -> io::Result<bool> {
     let want = render(s);
     let mut changed = false;
     for name in OWN_FILES {
         let path = dir.join(name);
-        let have = fs::read_to_string(&path).ok();
         match want.iter().find(|(n, _)| *n == name) {
-            Some((_, text)) if have.as_deref() != Some(text.as_str()) => {
-                write_atomic(&path, text.as_bytes())?;
-                changed = true;
+            Some((_, text)) => {
+                // What cannot be read is written anew.
+                if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+                    write_atomic(&path, text.as_bytes())?;
+                    changed = true;
+                }
             }
-            Some(_) => {}
-            None if have.is_some() || path.exists() => {
-                fs::remove_file(&path)?;
-                changed = true;
-            }
-            None => {}
+            // Asked by name: a link to nowhere is there too.
+            None => match fs::remove_file(&path) {
+                Ok(()) => changed = true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            },
         }
     }
     Ok(changed)
@@ -516,6 +558,38 @@ mod tests {
         ] {
             assert_eq!(Mac::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_write_that_fails_half_way_puts_the_others_back() {
+        let d = std::env::temp_dir().join(format!("alpnet-half-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let old = manual("192.168.1.20", json!(24), "192.168.1.1").unwrap();
+        write(&d, &old).unwrap();
+        let files = || {
+            let mut v: Vec<_> = fs::read_dir(&d)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| (e.file_name(), fs::read(e.path()).unwrap()))
+                .collect();
+            v.sort();
+            v
+        };
+        let before = files();
+        // The last file's temporary name is taken by a folder.
+        let last = render(&Settings::default())
+            .iter()
+            .map(|(n, _)| n.to_string())
+            .chain(render(&old).iter().map(|(n, _)| n.to_string()))
+            .max()
+            .unwrap();
+        let new = manual("192.168.1.21", json!(24), "192.168.1.1").unwrap();
+        fs::create_dir_all(d.join(&last).with_extension("tmp")).unwrap();
+        if write(&d, &new).is_err() {
+            assert_eq!(files(), before);
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

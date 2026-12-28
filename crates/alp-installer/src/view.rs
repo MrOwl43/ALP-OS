@@ -555,5 +555,16 @@ mod tests {
         sdb.disk.size_bytes += 1;
         let p2 = crate::plan::plan(&disks, &choice).unwrap();
         assert_ne!(t, confirm_token(&p2, &ids));
+        // The same size, and only what is on it changed.
+        let mut disks = home();
+        let sdb = disks.iter_mut().find(|d| d.disk.name == "sdb").unwrap();
+        let Verdict::Usable { contents, .. } = &mut sdb.verdict else {
+            panic!("sdb is usable");
+        };
+        let other = Contents::Files(vec!["ext4 \"Other\" (1 GB)".into()]);
+        assert_ne!(*contents, other);
+        *contents = other;
+        let p2 = crate::plan::plan(&disks, &choice).unwrap();
+        assert_ne!(t, confirm_token(&p2, &ids));
     }
 }

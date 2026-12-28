@@ -262,10 +262,11 @@ impl NotesPage {
     fn draw(self: &Rc<Self>) {
         let t = now();
         let zone = self.zone.borrow().clone();
-        let offset = at(t as i64, zone.as_deref()).map_or(0, |d| d.utc_offset().as_seconds());
+        let offset =
+            |t: u64| at(t as i64, zone.as_deref()).map_or(0, |d| d.utc_offset().as_seconds());
         let list = self.ctx.errs.borrow().list.clone();
         let q = self.q.borrow().clone();
-        let v = notes_view(&list, &q, t, offset);
+        let v = notes_view(&list, &q, t, &offset);
         for (c, _, count) in &self.cats {
             let n = v.counts.iter().find(|(x, _)| x == c).map_or(0, |(_, n)| *n);
             count.set_label(&n.to_string());

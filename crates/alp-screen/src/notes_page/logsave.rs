@@ -198,6 +198,10 @@ impl Saver {
             move |r| {
                 me.free(true);
                 match r {
+                    // Without a file's name nothing says it was written.
+                    Ok(v) if v["file"].as_str().is_none_or(str::is_empty) => {
+                        me.say("bad", &me.ctx.t("err.generic"));
+                    }
                     Ok(v) => {
                         let file = v["file"].as_str().unwrap_or_default();
                         me.say("ok", &me.ctx.fill(done, &[("disk", &disk), ("file", file)]));

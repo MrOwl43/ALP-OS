@@ -67,7 +67,7 @@ fn take_in(from: &str, secret: bool) -> Result<(), String> {
         &p,
         &source,
         &mut Nothing,
-        &free,
+        &|| Ok(free()),
         &|_| Day::parse("2024-01-05").expect("a day"),
         &no,
         &mut |_| {},
@@ -84,11 +84,16 @@ fn copy_out(to: &str) -> Result<(), String> {
     filelist::cataloged(&secret::catalog(), &mut |f| {
         all.0 += 1;
         all.1 += f.size;
-    });
+    })
+    .map_err(|e| e.to_string())?;
     let t = export::Target {
         root,
         fat32: false,
-        free: &|| index::usage(to).map_or(0, |(_, free)| free),
+        free: &|| {
+            index::usage(to)
+                .map(|(_, free)| free)
+                .ok_or_else(|| "free room?".into())
+        },
         keep: &|| {
             std::process::Command::new("sync")
                 .args(["-f", to])
@@ -103,7 +108,7 @@ fn copy_out(to: &str) -> Result<(), String> {
             for i in export::Item::of(&f, &files, &|_| None) {
                 copy(i);
             }
-        });
+        })
     };
     let at = export::run(&t, all, &mut each, &AtomicBool::new(false), &mut |_| {})
         .map_err(|e| format!("{e:?}"))?;
@@ -114,12 +119,12 @@ fn copy_out(to: &str) -> Result<(), String> {
 /// The archive's own files that the script chose (their name begins with an
 /// `M`), and every photo of the photo service: `<id> <size> <store>
 /// <name>` a line.
-fn chosen(gallery: Vec<String>, say: &mut dyn FnMut(File)) {
+fn chosen(gallery: Vec<String>, say: &mut dyn FnMut(File)) -> std::io::Result<()> {
     filelist::cataloged(&index::path("alp/files.catalog"), &mut |f| {
         if f.name.starts_with('M') {
             say(f);
         }
-    });
+    })?;
     for l in gallery {
         let w: Vec<&str> = l.splitn(4, ' ').collect();
         let [id, size, store, name] = w[..] else {
@@ -138,6 +143,7 @@ fn chosen(gallery: Vec<String>, say: &mut dyn FnMut(File)) {
             live: None,
         });
     }
+    Ok(())
 }
 
 fn wait() -> Result<(), String> {

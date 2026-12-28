@@ -907,7 +907,14 @@ impl QuickLook {
                 if key.is_null() {
                     return None;
                 }
-                c.view_file(&key, PICTURE_MAX, inside).ok()
+                let (mime, bytes) = c.view_file(&key, PICTURE_MAX, inside).ok()?;
+                // Unpacked here: a large photo takes a while.
+                Some(if mime.starts_with("text/") {
+                    (bytes, None)
+                } else {
+                    let t = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes));
+                    (Vec::new(), Some(t.ok()))
+                })
             },
             move |r| {
                 let Some(me) = me.upgrade() else { return };
@@ -916,7 +923,7 @@ impl QuickLook {
                 }
                 me.stage.remove(&wait);
                 let shown: gtk4::Widget = match r {
-                    Some((mime, bytes)) if mime.starts_with("text/") => {
+                    Some((bytes, None)) => {
                         let t = gtk4::Label::builder()
                             .label(String::from_utf8_lossy(&bytes).replace('\0', "\u{fffd}"))
                             .selectable(true)
@@ -931,9 +938,9 @@ impl QuickLook {
                         s.set_vexpand(true);
                         s.upcast()
                     }
-                    Some((_, bytes)) => {
-                        match gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
-                            Ok(t) => {
+                    Some((_, Some(picture))) => {
+                        match picture {
+                            Some(t) => {
                                 let p = gtk4::Picture::for_paintable(&t);
                                 p.set_content_fit(gtk4::ContentFit::Contain);
                                 p.set_hexpand(true);
@@ -959,7 +966,7 @@ impl QuickLook {
                                     p.upcast()
                                 }
                             }
-                            Err(_) => me.no_picture(kind, "files.unreadable"),
+                            None => me.no_picture(kind, "files.unreadable"),
                         }
                     }
                     None if me.inside => me.no_picture(kind, "secret.noview"),

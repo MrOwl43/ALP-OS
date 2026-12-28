@@ -71,6 +71,11 @@ pub struct RemoteUi {
     entering: Cell<bool>,
     /// What alpd says now: on, and the saved relay.
     saved: RefCell<(bool, String)>,
+    /// An address is being checked.
+    checking: Cell<bool>,
+    /// Changes with every edit and every end of the flow: the answer to an
+    /// earlier check says nothing about the address there now.
+    attempt: Cell<u32>,
 }
 
 fn device_icon(kind: &str) -> &'static str {
@@ -155,7 +160,24 @@ impl PhonesUi {
         self.add.set_subtitle(&glib::markup_escape_text(&sub));
         let p = Phones::from_state(w);
         let zone = dialogs::zone_of(w);
-        if self.last.borrow().as_ref() == Some(&(p.clone(), zone.clone())) {
+        let last = self.last.borrow().clone();
+        let (all, rows) = match last {
+            Some((l, z)) => (
+                l == p && z == zone,
+                // All that the rows below are made from.
+                l.devices == p.devices
+                    && l.paired == p.paired
+                    && l.remote.is_some() == p.remote.is_some()
+                    && z == zone,
+            ),
+            None => (false, false),
+        };
+        if rows {
+            if !all {
+                self.away.update(&p);
+                self.setup_remote.update(&p);
+                *self.last.borrow_mut() = Some((p, zone));
+            }
             return;
         }
         for r in self.rows.borrow_mut().drain(..) {
@@ -344,6 +366,8 @@ impl RemoteUi {
             flow: RefCell::new(set::RelayFlow::default()),
             pw: RefCell::new(None),
             entering: Cell::new(false),
+            checking: Cell::new(false),
+            attempt: Cell::new(0),
             saved: RefCell::new((false, String::new())),
         });
         let me = Rc::downgrade(&ui);
@@ -372,6 +396,7 @@ impl RemoteUi {
                 if ui.quiet.get() {
                     return;
                 }
+                ui.attempt.set(ui.attempt.get().wrapping_add(1));
                 ui.flow.borrow_mut().edited(&e.text());
                 ui.msg.set("");
                 ui.sync();
@@ -415,6 +440,10 @@ impl RemoteUi {
     pub fn update(&self, p: &Phones) {
         let t = &self.ctx;
         self.repair.set(p.paired.iter().any(|d| !d.remote));
+        if p.remote.is_none() && self.entering.get() {
+            // Not offered any more: a turning on that was begun ends.
+            self.left();
+        }
         self.quiet.set(true);
         self.root.set_visible(p.remote.is_some());
         if let Some(r) = &p.remote {
@@ -462,6 +491,7 @@ impl RemoteUi {
 
     /// The password was right: now the relay address.
     fn begin(&self, pw: Zeroizing<String>) {
+        self.attempt.set(self.attempt.get().wrapping_add(1));
         *self.pw.borrow_mut() = Some(pw);
         self.flow.borrow_mut().reset();
         self.entering.set(true);
@@ -477,6 +507,7 @@ impl RemoteUi {
     /// The turn-on flow ends without turning anything on: the password is
     /// forgotten and the entry shows what is saved again.
     fn end_entry(&self) {
+        self.attempt.set(self.attempt.get().wrapping_add(1));
         self.pw.borrow_mut().take();
         self.entering.set(false);
         self.flow.borrow_mut().reset();
@@ -517,6 +548,10 @@ impl RemoteUi {
 
     /// "Check Relay" (the button or Enter in the entry).
     fn check_clicked(self: &Rc<Self>) {
+        // Enter in the entry comes here too.
+        if self.checking.get() {
+            return;
+        }
         let relay = self.relay.text().trim().to_string();
         if !set::relay_looks_ok(&relay) {
             self.strike();
@@ -541,6 +576,8 @@ impl RemoteUi {
         };
         self.msg.wait(&self.ctx.t("remote.relay.checking"));
         self.check.set_sensitive(false);
+        self.checking.set(true);
+        let my = self.attempt.get();
         let me = self.clone();
         let sent = relay.clone();
         self.ctx.post(
@@ -548,6 +585,12 @@ impl RemoteUi {
             json!({"relay": relay, "password": pw.as_str()}),
             move |r| {
                 me.check.set_sensitive(true);
+                me.checking.set(false);
+                if me.attempt.get() != my {
+                    // Another address or another try by now.
+                    me.msg.set("");
+                    return;
+                }
                 match r {
                     Ok(_) if me.relay.text().trim() == sent => {
                         me.flow.borrow_mut().passed(&sent);
@@ -585,23 +628,35 @@ impl RemoteUi {
         };
         let pw = Zeroizing::new(pw);
         self.go.set_sensitive(false);
+        // Off, or another address, waits for the answer: which of the two
+        // came last would be chance.
+        self.busy(true);
         let me = self.clone();
         self.ctx.post(
             "live/tunnel",
             json!({"on": true, "relay": relay, "password": pw.as_str()}),
-            move |r| match r {
-                Ok(_) => {
-                    me.end_entry();
-                    me.ctx.note.set("");
-                    me.ctx.refresh();
-                }
-                Err(e) => {
-                    me.flow.borrow_mut().reset();
-                    me.sync();
-                    me.ctx.fail(&e);
+            move |r| {
+                me.busy(false);
+                match r {
+                    Ok(_) => {
+                        me.end_entry();
+                        me.ctx.note.set("");
+                        me.ctx.refresh();
+                    }
+                    Err(e) => {
+                        me.flow.borrow_mut().reset();
+                        me.sync();
+                        me.ctx.fail(&e);
+                    }
                 }
             },
         );
+    }
+
+    fn busy(&self, on: bool) {
+        self.remote.set_sensitive(!on);
+        self.relay.set_sensitive(!on);
+        self.check.set_sensitive(!on);
     }
 
     /// `POST live/tunnel` off; on a refusal the switch goes back on.

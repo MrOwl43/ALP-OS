@@ -26,7 +26,9 @@ use alp_hw::{HwError, Result};
 use zeroize::Zeroizing;
 
 use crate::pool::{Out, Run, keyslots};
-use crate::restart_unlock::{CHEAP_KDF, NO_TOKENS, WRONG_KEY, opens, push_hex, secret_buf};
+use crate::restart_unlock::{
+    AUTH_SLOT, CHEAP_KDF, NO_TOKENS, WRONG_KEY, opens, push_hex, secret_buf,
+};
 
 /// The change slot of the index (ADR 0054).
 pub const CHANGE_SLOT: u8 = 29;
@@ -102,9 +104,9 @@ impl Proof<'_> {
 
     fn check(&self) -> Result<()> {
         match self {
-            Proof::Key { slot, .. } if *slot <= LAST_PASSWORD_SLOT => Err(error(format!(
-                "key slot {slot} is not a key slot of ALP-OS"
-            ))),
+            Proof::Key { slot, .. } if ![CHANGE_SLOT, AUTH_SLOT].contains(slot) => Err(error(
+                format!("key slot {slot} is not a key slot of ALP-OS"),
+            )),
             Proof::Password(p) => one_line(p),
             Proof::Key { .. } => Ok(()),
         }
@@ -123,6 +125,9 @@ fn one_line(pw: &str) -> Result<()> {
 /// Does `proof` open its slot (a key) or any slot (a password) of `dev`?
 /// Nothing is opened.
 pub fn proof_works(r: &mut dyn Run, dev: &str, proof: &Proof) -> Result<bool> {
+    if matches!(proof, Proof::Key { .. }) {
+        proof.check()?;
+    }
     match proof {
         Proof::Key { slot, key } => opens(r, dev, *slot, key),
         Proof::Password(pw) => password_opens(r, dev, pw, None),
@@ -325,36 +330,42 @@ pub fn change(
             Ok(_) => kill(r, dev, proof, n).is_ok(),
             Err(_) => false,
         };
-        if gone {
-            let _ = marker(None);
-        }
-        return Err(e);
+        // What stays is said: the next change waits for a sign-in then.
+        let stays = if gone {
+            marker(None).err()
+        } else {
+            Some(format!("slot {n} may be there"))
+        };
+        return Err(match stays {
+            None => e,
+            Some(s) => error(format!("{}; left for the next sign-in: {s}", e.detail)),
+        });
     }
     let tested = password_opens(r, dev, new_password, Some(n));
     if !matches!(tested, Ok(true)) {
         // Undo with the original proof (it opens another slot); the old
         // password keeps working.
-        let undone = kill(r, dev, proof, n);
-        if undone.is_ok() {
-            let _ = marker(None);
-        }
+        let undone = kill(r, dev, proof, n)
+            .and_then(|()| marker(None).map_err(|e| error(format!("the change marker: {e}"))));
         let why = match tested {
             Err(e) => e.detail,
             _ => "the new password does not open its slot".into(),
         };
         return Err(error(match undone {
             Ok(()) => format!("{why}; the new slot was removed again"),
-            Err(u) => format!(
-                "{why}; the new slot stays until the next sign-in: {}",
-                u.detail
-            ),
+            Err(u) => format!("{why}; left for the next sign-in: {}", u.detail),
         }));
     }
     let new_proof = Proof::Password(new_password);
     for k in other_password_slots(&keyslots(r, dev)?, n) {
         kill(r, dev, &new_proof, k)?;
     }
-    marker(None).map_err(|e| error(format!("the change marker: {e}")))?;
+    // The new password is the only one now. A marker that stays is no reason
+    // to call that a failure: the person would go back to the old password.
+    // The next sign-in takes it away ([`settle`]).
+    if let Err(e) = marker(None) {
+        eprintln!("ALP-OS: the password is changed; the change marker stays: {e}");
+    }
     Ok(n)
 }
 

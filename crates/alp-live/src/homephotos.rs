@@ -7,8 +7,8 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -70,10 +70,33 @@ fn next(change: u64) -> u64 {
     change.wrapping_add(1) & 0xffff_ffff
 }
 
+/// A longer file is none of ours.
+const LONGEST: u64 = 65536;
+
+fn read_kept(at: &Path) -> std::io::Result<Kept> {
+    let mut text = Vec::new();
+    fs::File::open(at)?.take(LONGEST).read_to_end(&mut text)?;
+    Ok(serde_json::from_slice(&text)?)
+}
+
+/// The folder's own change (a name that came or went) is on the disk too.
+fn folder_kept(at: &Path) -> std::io::Result<()> {
+    match at.parent() {
+        Some(d) => fs::File::open(d)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
 impl Here {
     pub fn kept(&self) -> Option<Kept> {
-        let text = fs::read(&self.at).ok().filter(|t| t.len() <= 65536)?;
-        serde_json::from_slice(&text).ok()
+        match read_kept(&self.at) {
+            Ok(k) => Some(k),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                eprintln!("alpd: home photos: the choice cannot be read: {}", e.kind());
+                None
+            }
+        }
     }
 
     pub fn set(&self, choice: Choice, photos: u64) -> std::io::Result<Kept> {
@@ -91,14 +114,16 @@ impl Here {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(&serde_json::to_vec(k)?)?;
         f.sync_all()?;
-        fs::rename(&tmp, &self.at)
+        fs::rename(&tmp, &self.at)?;
+        folder_kept(&self.at)
     }
 
     /// A colour again.
     pub fn clear(&self) -> std::io::Result<()> {
         match fs::remove_file(&self.at) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+            Err(_) => Ok(()),
+            Ok(()) => folder_kept(&self.at),
         }
     }
 

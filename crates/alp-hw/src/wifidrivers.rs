@@ -72,7 +72,7 @@ pub fn found(sys: &Path, firmware_dir: &Path) -> Vec<Found> {
         .filter(|k| ids.iter().any(|i| i == k.pci_id))
         .map(|k| Found {
             chip: *k,
-            installed: marker(firmware_dir, k.plan).exists(),
+            installed: marker(firmware_dir, k.plan).is_file(),
         })
         .collect()
 }

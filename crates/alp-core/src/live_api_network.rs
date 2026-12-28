@@ -113,6 +113,11 @@ impl Net {
             .map(|p| p.until.saturating_duration_since(Instant::now()).as_secs())
     }
 
+    /// Which change waits: Keep and Undo name it.
+    pub(super) fn pending_change(&self) -> Option<u64> {
+        lock(&self.pending).as_ref().map(|p| p.serial)
+    }
+
     /// `"dhcp"` or `"manual"` (the kept setting), for `state.network`.
     pub(super) fn mode(&self) -> &'static str {
         match lock(&self.confirmed).ipv4 {
@@ -156,15 +161,16 @@ fn load(path: &Path) -> Settings {
     })
 }
 
+/// At most this long: the way back starts only after the answer, and a
+/// networkctl that hangs must not keep it from starting (audit K004-01).
+const RELOAD_SECS: u64 = 20;
+
 fn networkctl_reload() -> Result<(), String> {
-    let out = Command::new("networkctl")
-        .arg("reload")
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
+    // What it says goes to the journal (its errors are alpd's own).
+    if super::bounded("networkctl", &["reload"], RELOAD_SECS) {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        Err(format!("networkctl failed or took over {RELOAD_SECS} s"))
     }
 }
 
@@ -238,6 +244,14 @@ fn current_from_ip(addr: &str, route: &str) -> Value {
     })
 }
 
+/// Is an answer (`change` in it, from `network/settings`) about this change?
+/// One that names none is about whichever waits (audit K004-02).
+fn is_about(b: &Value, p: &Pending) -> bool {
+    b.get("change")
+        .and_then(Value::as_u64)
+        .is_none_or(|c| c == p.serial)
+}
+
 fn no_pending() -> Fail {
     Fail::new("network.no_pending", "There is no network setting waiting.")
 }
@@ -246,21 +260,47 @@ impl Live {
     /// At start: networkd's files from the kept settings. This also takes
     /// back a change that was not kept before alpd or the computer
     /// restarted.
-    pub fn restore_network(&self) {
+    pub fn restore_network(self: &Arc<Self>) {
         let _change = lock(&self.net.change);
         let kept = lock(&self.net.confirmed).clone();
         if let Err(e) = self.net.set(&kept) {
             eprintln!("alpd: network settings not restored: {}", e.message);
+            let me = Arc::clone(self);
+            std::thread::spawn(move || me.net_restore_again());
+        }
+    }
+
+    /// The way back at start failed: again, further apart each time, until
+    /// it worked or somebody made another change (audit K004-08).
+    fn net_restore_again(&self) {
+        let mut wait = Duration::from_secs(5);
+        while wait < Duration::from_secs(600) {
+            std::thread::sleep(wait);
+            wait *= 2;
+            let _change = lock(&self.net.change);
+            if lock(&self.net.pending).is_some() {
+                return;
+            }
+            let kept = lock(&self.net.confirmed).clone();
+            if self.net.set(&kept).is_ok() {
+                eprintln!("alpd: network settings restored after all");
+                return;
+            }
         }
     }
 
     /// `GET network/settings`.
     pub(super) fn net_settings(&self) -> Result<Response, Fail> {
-        let kept = lock(&self.net.confirmed).clone();
+        // Both at one moment, as Keep changes them (audit K004-11).
+        let (waiting, kept) = {
+            let p = lock(&self.net.pending);
+            (p.clone(), lock(&self.net.confirmed).clone())
+        };
         let ports = (self.net.ports)();
         let port = pick_port(&kept, &ports);
-        let pending = lock(&self.net.pending).as_ref().map(|p| {
+        let pending = waiting.as_ref().map(|p| {
             json!({
+                "change": p.serial,
                 "settings": alp_network::to_json(&p.new),
                 "seconds_left": p.until.saturating_duration_since(Instant::now()).as_secs(),
             })
@@ -345,8 +385,12 @@ impl Live {
         drop(change);
         let me = Arc::clone(self);
         std::thread::spawn(move || me.net_timer(serial));
-        applied
-            .map(|()| Response::json(200, &json!({"revert_in": self.net.revert_after.as_secs()})))
+        applied.map(|()| {
+            Response::json(
+                200,
+                &json!({"revert_in": self.net.revert_after.as_secs(), "change": serial}),
+            )
+        })
     }
 
     /// Goes back from change `serial` when its time is up and it was not
@@ -354,7 +398,12 @@ impl Live {
     /// stays waiting (Undo and Keep stay offered, review should-fix 2) and
     /// the next start writes the kept settings anyway.
     fn net_timer(&self, serial: u64) {
-        std::thread::sleep(self.net.revert_after);
+        // Ends with the answer: no thread stays behind for each try.
+        super::sleep_while(self.net.revert_after, || {
+            lock(&self.net.pending)
+                .as_ref()
+                .is_some_and(|p| p.serial == serial)
+        });
         for attempt in 0..12 {
             if attempt > 0 {
                 std::thread::sleep(Duration::from_secs(5));
@@ -381,10 +430,11 @@ impl Live {
     /// `POST network/settings/keep`: keep the new setting, also after a
     /// restart.
     pub(super) fn net_keep(&self, req: &Request) -> Result<Response, Fail> {
-        body(req)?;
+        let b = body(req)?;
         let _change = lock(&self.net.change);
         let new = lock(&self.net.pending)
             .as_ref()
+            .filter(|p| is_about(&b, p))
             .ok_or_else(no_pending)?
             .new
             .clone();
@@ -415,8 +465,11 @@ impl Live {
         // or reload failed on the way).
         self.net.set(&new)?;
         alp_network::save(&self.net.stored, &new).map_err(|e| not_saved(e.to_string()))?;
-        *lock(&self.net.confirmed) = new;
-        *lock(&self.net.pending) = None;
+        {
+            let mut pending = lock(&self.net.pending);
+            *lock(&self.net.confirmed) = new;
+            *pending = None;
+        }
         eprintln!("alpd: network setting kept");
         Ok(Response::json(200, &json!({})))
     }
@@ -431,10 +484,11 @@ impl Live {
 
     /// `POST network/settings/revert`: go back at once.
     pub(super) fn net_revert(&self, req: &Request) -> Result<Response, Fail> {
-        body(req)?;
+        let b = body(req)?;
         let _change = lock(&self.net.change);
         let back = lock(&self.net.pending)
             .as_ref()
+            .filter(|p| is_about(&b, p))
             .ok_or_else(no_pending)?
             .back
             .clone();
@@ -756,6 +810,25 @@ mod tests {
             return Err("networkd is busy".into());
         }
         Ok(())
+    }
+
+    /// Audit K004-02: an answer that comes late is about its own change.
+    #[test]
+    fn an_answer_about_another_change_does_nothing() {
+        let l = api_with("late", Duration::from_secs(60), || Ok(()));
+        let (_, first) = call(&l, "POST", "network/settings", &fixed("right password"));
+        let old = json!({"change": first["change"].as_u64().unwrap()});
+        assert_eq!(call(&l, "POST", "network/settings/revert", &old).0, 200);
+        let (_, now) = call(&l, "POST", "network/settings", &fixed("right password"));
+        for route in ["network/settings/keep", "network/settings/revert"] {
+            assert_eq!(
+                key(&call(&l, "POST", route, &old)),
+                Some("network.no_pending")
+            );
+        }
+        assert_eq!(l.net.pending_change(), now["change"].as_u64());
+        let new = json!({"change": now["change"].as_u64().unwrap()});
+        assert_eq!(call(&l, "POST", "network/settings/revert", &new).0, 200);
     }
 
     /// Review should-fix 1 and 2: a failed reload is never taken for done,

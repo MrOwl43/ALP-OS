@@ -119,14 +119,45 @@ impl std::error::Error for Fail {}
 
 /// The lines a program writes, to its end. Bytes that are not text become
 /// `\u{FFFD}`: a reader that stopped at them would close the pipe, and the
-/// program (an install writing disks) would die at its next message.
+/// program (an install writing disks) would die at its next message. Of a
+/// line without end only the first [`LONGEST_LINE`] are kept; the rest is
+/// read all the same.
 pub fn program_lines(out: impl std::io::Read) -> impl Iterator<Item = String> {
-    std::io::BufRead::split(std::io::BufReader::new(out), b'\n')
-        .map_while(Result::ok)
-        .map(|l| {
-            let l = l.strip_suffix(b"\r").unwrap_or(&l);
-            String::from_utf8_lossy(l).into_owned()
+    let mut out = std::io::BufReader::new(out);
+    std::iter::from_fn(move || {
+        one_line(&mut out).unwrap_or_else(|e| {
+            eprintln!("alpd: the messages of a program could not be read to their end: {e}");
+            None
         })
+    })
+}
+
+const LONGEST_LINE: usize = 64 << 10;
+
+fn one_line(from: &mut impl std::io::BufRead) -> std::io::Result<Option<String>> {
+    let mut l = Vec::new();
+    let mut any = false;
+    loop {
+        let b = match from.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if b.is_empty() {
+            break;
+        }
+        any = true;
+        let end = b.iter().position(|c| *c == b'\n');
+        let part = &b[..end.unwrap_or(b.len())];
+        l.extend_from_slice(&part[..part.len().min(LONGEST_LINE - l.len())]);
+        let used = part.len() + usize::from(end.is_some());
+        from.consume(used);
+        if end.is_some() {
+            break;
+        }
+    }
+    let l = l.strip_suffix(b"\r").unwrap_or(&l);
+    Ok(any.then(|| String::from_utf8_lossy(l).into_owned()))
 }
 
 /// Text from devices or the air (Wi-Fi names, disk models, labels) made

@@ -22,6 +22,11 @@ pub fn pending(w: &Value) -> Option<u64> {
     w["network"]["settings_pending"].as_u64()
 }
 
+/// Which change waits (its number goes with "Keep" and "Undo").
+pub fn pending_change(w: &Value) -> Option<u64> {
+    w["network"]["settings_change"].as_u64()
+}
+
 /// A change asks for the ALP-OS Password only where one exists (not at
 /// first start, not without protection), as alpd does.
 pub fn needs_password(w: &Value) -> bool {

@@ -57,6 +57,13 @@ impl<T> Side<T> {
         Ok(v)
     }
 
+    /// Used until now: the idle time starts when the work ends.
+    fn used(&mut self) {
+        if let Some((_, at)) = self.loaded.as_mut() {
+            *at = Instant::now();
+        }
+    }
+
     fn drop_if_idle(&mut self, idle: Duration) {
         if self
             .loaded
@@ -146,17 +153,23 @@ impl Onnx {
             let dir = self.card.as_ref()?.dir.clone();
             let watch = self.card.as_ref()?.watch.clone();
             let m = self.model(spec.immich_name).ok()?;
-            let _at_work = watch.begin();
-            let r = m
-                .on_card
-                .get(|| card_session(&Onnx::read(&dir, spec, &spec.card)?, threads))
+            // Read before the watch begins: a slow disk is no card that hangs.
+            let file = match m.on_card.loaded {
+                Some(_) => Ok(Vec::new()),
+                None => Onnx::read(&dir, spec, &spec.card),
+            };
+            let at_work = watch.begin();
+            let r = file
+                .and_then(|f| m.on_card.get(|| card_session(&f, threads)))
                 .and_then(|s| {
                     let t = Tensor::from_array(([1usize, 3, spec.side, spec.side], input.to_vec()))
                         .map_err(internal)?;
                     pooled(s, t, spec.dims)
                 });
+            drop(at_work);
             match r {
                 Ok(v) => {
+                    m.on_card.used();
                     self.say(&Status::Card);
                     return Some(v);
                 }
@@ -291,7 +304,9 @@ impl Engine for Onnx {
         let s = m
             .vision
             .get(|| session(&Onnx::read(&dir, &spec, &spec.vision)?, threads))?;
-        Ok((pooled(s, tensor, spec.dims)?, img.height, img.width))
+        let v = pooled(s, tensor, spec.dims);
+        m.vision.used();
+        Ok((v?, img.height, img.width))
     }
 
     fn text(&mut self, model: &str, text: &str) -> Result<Vec<f32>, EngineError> {
@@ -308,7 +323,9 @@ impl Engine for Onnx {
         })?;
         let ids = tok.encode(text, &tokenizer::SIGLIP2);
         let tensor = Tensor::from_array(([1usize, ids.len()], ids)).map_err(internal)?;
-        pooled(s, tensor, spec.dims)
+        let v = pooled(s, tensor, spec.dims);
+        m.text.used();
+        v
     }
 
     fn unload_idle(&mut self) {

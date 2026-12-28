@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use alp_screen::api::Client;
 use alp_screen::i18n::Texts;
@@ -22,7 +23,8 @@ use crate::dialogs::{self, Ctx};
 use crate::style::{self, Tone};
 
 /// Something that shows the layout in use.
-type Shower = Rc<dyn Fn(&Chosen, usize)>;
+/// `false`: its widget is gone.
+type Shower = Rc<dyn Fn(&Chosen, usize) -> bool>;
 
 #[derive(Default)]
 struct Now {
@@ -60,9 +62,8 @@ fn show_all() {
         (Some(n.chosen.clone()), n.showers.clone())
     });
     if let Some(c) = chosen {
-        for s in showers {
-            s(&c, i);
-        }
+        let gone: Vec<Shower> = showers.into_iter().filter(|s| !s(&c, i)).collect();
+        forget(&gone);
     }
 }
 
@@ -96,19 +97,40 @@ pub fn count() -> usize {
 }
 
 fn on_change(s: Shower) {
-    let c = NOW.with(|n| n.borrow().chosen.clone());
-    s(&c, index());
+    // Those of closed dialogs go as new ones come, not only when the layout
+    // changes.
+    let (c, all) = NOW.with(|n| (n.borrow().chosen.clone(), n.borrow().showers.clone()));
+    let i = index();
+    let gone: Vec<Shower> = all.into_iter().filter(|s| !s(&c, i)).collect();
+    forget(&gone);
+    s(&c, i);
     NOW.with(|n| n.borrow_mut().showers.push(s));
+}
+
+fn forget(gone: &[Shower]) {
+    if !gone.is_empty() {
+        NOW.with(|n| {
+            n.borrow_mut()
+                .showers
+                .retain(|s| !gone.iter().any(|g| Rc::ptr_eq(g, s)));
+        });
+    }
 }
 
 /// A click is the next layout, as with the switch keys. alpd takes this
 /// without a sign-in: the lock screen needs it most.
 fn next_on_click(b: &gtk4::Button) {
+    // One press at a time.
+    static BUSY: AtomicBool = AtomicBool::new(false);
     b.connect_clicked(|_| {
+        if BUSY.swap(true, Ordering::AcqRel) {
+            return;
+        }
         std::thread::spawn(|| {
             if let Err(e) = Client::default().post("live/keyboard/next", &json!({})) {
-                eprintln!("alp-screen: keyboard layout: {}", e.message);
+                eprintln!("alp-screen: keyboard layout: {}: {}", e.key, e.message);
             }
+            BUSY.store(false, Ordering::Release);
         });
     });
 }
@@ -124,10 +146,14 @@ pub fn wire_top(b: &gtk4::Button, label: &gtk4::Label, texts: &Texts) {
     next_on_click(b);
     let (b, label, words) = (b.downgrade(), label.downgrade(), texts.t("kb.now"));
     on_change(Rc::new(move |c, i| {
-        if let (Some(b), Some(label), Some(l)) = (b.upgrade(), label.upgrade(), c.active(i)) {
+        let (Some(b), Some(label)) = (b.upgrade(), label.upgrade()) else {
+            return false;
+        };
+        if let Some(l) = c.active(i) {
             label.set_label(&l.short);
             describe(&b, &words, l);
         }
+        true
     }));
 }
 
@@ -148,14 +174,17 @@ pub fn beside_password(texts: &Texts) -> gtk4::Button {
         .visible(false)
         .build();
     next_on_click(&b);
-    let (weak, words) = (b.downgrade(), texts.t("kb.now"));
+    let (weak, label, words) = (b.downgrade(), label.downgrade(), texts.t("kb.now"));
     on_change(Rc::new(move |c, i| {
-        let Some(b) = weak.upgrade() else { return };
+        let (Some(b), Some(label)) = (weak.upgrade(), label.upgrade()) else {
+            return false;
+        };
         b.set_visible(c.layouts.len() > 1);
         if let Some(l) = c.active(i) {
             label.set_label(&l.name);
             describe(&b, &words, l);
         }
+        true
     }));
     b
 }
@@ -311,9 +340,11 @@ impl KeyboardUi {
         // "In use now" follows the keyboard.
         let weak = Rc::downgrade(self);
         on_change(Rc::new(move |_, i| {
-            if let Some(u) = weak.upgrade() {
-                u.mark(i);
-            }
+            let Some(u) = weak.upgrade() else {
+                return false;
+            };
+            u.mark(i);
+            true
         }));
         // The countdown between two state reads.
         let weak = Rc::downgrade(self);
@@ -413,7 +444,11 @@ impl KeyboardUi {
                         u.left.set(n);
                         u.say_left();
                         u.wait_group.set_visible(true);
-                        u.keep();
+                        // The password is asked for at once. Without one the
+                        // row's own button says yes, and nothing else does.
+                        if u.needs_pw.get() {
+                            u.keep();
+                        }
                     }
                 }
                 Err(e) => {

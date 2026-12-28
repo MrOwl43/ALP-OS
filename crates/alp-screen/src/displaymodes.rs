@@ -81,12 +81,7 @@ impl std::error::Error for ModeParseError {}
 pub fn parse(input: &str) -> Result<Vec<Mode>, ModeParseError> {
     let mut modes: Vec<Mode> = Vec::new();
 
-    for line in input.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-
+    for line in input.split_whitespace() {
         // Expect: WIDTHxHEIGHT@HZ
         let parts: Vec<&str> = line.split('@').collect();
         if parts.len() != 2 {
@@ -108,6 +103,10 @@ pub fn parse(input: &str) -> Result<Vec<Mode>, ModeParseError> {
             .map_err(|_| ModeParseError::ParseError)?;
 
         let hz_f: f32 = hz_str.parse().map_err(|_| ModeParseError::ParseError)?;
+        // A mode without a size or a rate is none.
+        if width == 0 || height == 0 || !(hz_f > 0.0 && hz_f <= 10_000.0) {
+            return Err(ModeParseError::ParseError);
+        }
         let hz_milli = (hz_f * 1000.0).round() as u32;
 
         modes.push(Mode {
@@ -165,11 +164,13 @@ pub fn scale_modes(modes: &[Mode]) -> Vec<Mode> {
 
     for m in modes {
         for &f in &FACTORS {
-            let w_scaled = m.width * f / 100;
+            let scaled = |n: u32| u32::try_from(u64::from(n) * u64::from(f) / 100).ok();
+            let (Some(w_scaled), Some(h_scaled)) = (scaled(m.width), scaled(m.height)) else {
+                continue;
+            };
             if w_scaled < 1024 {
                 continue;
             }
-            let h_scaled = m.height * f / 100;
             result.push(Mode {
                 width: w_scaled,
                 height: h_scaled,
@@ -215,6 +216,23 @@ mod tests {
                 hz_milli: 60000
             }
         );
+    }
+
+    #[test]
+    fn two_modes_on_one_line_and_impossible_ones() {
+        assert_eq!(parse("1920x1080@60 1280x720@50").unwrap().len(), 2);
+        for bad in [
+            "0x1080@60",
+            "1920x0@60",
+            "1920x1080@0",
+            "1920x1080@-60",
+            "1920x1080@NaN",
+            "1920x1080@inf",
+        ] {
+            assert_eq!(parse(bad).unwrap_err(), ModeParseError::ParseError, "{bad}");
+        }
+        let big = parse("4000000000x3@60").unwrap();
+        assert_eq!(scale_modes(&big).len(), 1);
     }
 
     #[test]

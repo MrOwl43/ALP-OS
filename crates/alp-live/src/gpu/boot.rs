@@ -112,8 +112,8 @@ pub struct Did {
     pub loaded: Load,
     /// Technical words when NVIDIA's driver was tried and did not start.
     pub trouble: Option<String>,
-    /// Not even `nouveau` could be loaded: the unit fails and tries it once
-    /// more.
+    /// Not even `nouveau` could be loaded, or the screen's card did not get
+    /// it: the unit fails and tries it once more.
     pub dark: bool,
 }
 
@@ -191,29 +191,42 @@ pub fn run(cards: &[Card], modules: Option<&str>, safe: bool, dir: &Path, m: &dy
                 };
             }
             Err((why, e)) => {
+                let mut all = vec![e];
                 for x in ["nvidia-drm", "nvidia-modeset", "nvidia"] {
-                    let _ = m.modprobe(&["-r", x]);
+                    if let Err(e) = m.modprobe(&["-r", x]) {
+                        all.push(e);
+                    }
                 }
                 kept.set_aside = Some(why.into());
                 kept.starts = 0;
-                let _ = kept.save(dir);
-                trouble = Some(e);
+                if let Err(e) = kept.save(dir) {
+                    all.push(e);
+                }
+                trouble = Some(all.join("; "));
             }
         }
     }
     let mut dark = false;
-    if load != Load::Nothing
-        && let Err(e) = m.modprobe(&["nouveau"])
-    {
-        dark = true;
-        trouble = Some(format!(
-            "{}nouveau: {e}",
-            trouble.map_or_else(String::new, |t| t + "; ")
-        ));
+    let mut said = |e: String| {
+        let before = trouble.take().map_or_else(String::new, |t| t + "; ");
+        trouble = Some(format!("{before}nouveau: {e}"));
+    };
+    if load != Load::Nothing {
+        if let Err(e) = m.modprobe(&["nouveau"]) {
+            dark = true;
+            said(e);
+        } else if let Some(card) = gpu::pick(cards)
+            && m.driver_of(&card.slot).as_deref() == Some("nvidia")
+        {
+            // Loading a module says nothing about the card: NVIDIA's driver
+            // could not be taken off it, so nouveau did not get it.
+            dark = card.first_screen;
+            said("NVIDIA's driver still has the card".into());
+        }
     }
     Did {
-        loaded: if load == Load::Nothing {
-            load
+        loaded: if load == Load::Nothing || dark {
+            Load::Nothing
         } else {
             Load::Nouveau
         },
@@ -247,6 +260,21 @@ fn minor(information: &str) -> Option<u32> {
         .lines()
         .find_map(|l| l.strip_prefix("Device Minor:"))
         .and_then(|n| n.trim().parse().ok())
+}
+
+/// Is it the character device with these numbers?
+fn is_device(m: &fs::Metadata, major: u64, minor: u32) -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    // As the C library packs them (makedev(3)), for numbers below 4096/256.
+    m.file_type().is_char_device() && m.rdev() == (major << 8 | u64::from(minor))
+}
+
+/// Whole or not at all, for who reads it meanwhile.
+fn publish(at: &Path, text: &str) -> Result<(), String> {
+    let new = at.with_extension("new");
+    fs::write(&new, text)
+        .and_then(|()| fs::rename(&new, at))
+        .map_err(|e| e.to_string())
 }
 
 impl Machine for Real {
@@ -293,13 +321,22 @@ impl Machine for Real {
             ("/dev/nvidiactl".to_string(), 255),
             ("/dev/nvidia-modeset".to_string(), 254),
         ] {
-            if !Path::new(&name).exists() {
+            // One that is not this very device goes first.
+            let stale = match fs::symlink_metadata(&name) {
+                Ok(m) => !is_device(&m, 195, number),
+                Err(_) => false,
+            };
+            if stale {
+                fs::remove_file(&name).map_err(|e| format!("{name}: {e}"))?;
+            }
+            if fs::symlink_metadata(&name).is_err() {
                 command(
                     "mknod",
                     &["-m", "0660", &name, "c", "195", &number.to_string()],
                 )?;
             }
             command("chown", &["root:alp-ml", &name])?;
+            command("chmod", &["0660", &name])?;
         }
         Ok(())
     }
@@ -317,17 +354,36 @@ pub fn main() -> i32 {
         &Real,
     );
     let report = Path::new(BOOT_REPORT);
+    // Said only: the driver is loaded, and a failed service would load the
+    // other one on top of it.
+    let said = |what: &str, r: Result<(), String>| {
+        if let Err(e) = r {
+            eprintln!("alp-gpu: {what}: {e}");
+        }
+    };
     if let Some(d) = report.parent() {
-        let _ = fs::create_dir_all(d);
+        said(
+            "the folder of the report",
+            fs::create_dir_all(d).map_err(|e| e.to_string()),
+        );
     }
-    let _ = fs::write(report, did.json().to_string());
+    said("the report", publish(report, &did.json().to_string()));
     // Only when the start screen itself came from the card: then it is the
     // one the screen program draws on.
     let first = gpu::pick(&cards).is_some_and(|c| c.first_screen);
     if did.loaded == (Load::Nvidia { screen: true }) && first {
-        let _ = fs::write(SCREEN_ENV, SCREEN_ENV_TEXT);
+        said(
+            "the screen's settings",
+            publish(Path::new(SCREEN_ENV), SCREEN_ENV_TEXT),
+        );
     } else {
-        let _ = fs::remove_file(SCREEN_ENV);
+        said(
+            "the screen's old settings",
+            match fs::remove_file(SCREEN_ENV) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            },
+        );
     }
     println!("alp-gpu: {}", did.json());
     i32::from(did.dark)
@@ -410,7 +466,16 @@ mod tests {
             }
         }
         fn driver_of(&self, _: &str) -> Option<String> {
-            Some("nvidia".into())
+            let log = self.log.borrow();
+            let took = |l: &str| log.iter().any(|x| x == l) && !self.fails.contains(&l);
+            Some(
+                if took("nvidia") && !took("-r nvidia") {
+                    "nvidia"
+                } else {
+                    "nouveau"
+                }
+                .into(),
+            )
         }
         fn has_screen(&self, _: &str, _: Duration) -> bool {
             !self.no_screen
@@ -561,13 +626,26 @@ mod tests {
     }
 
     #[test]
+    fn a_card_that_nvidias_driver_keeps_is_not_told_as_nouveau() {
+        let d = at("stuck", &good());
+        let m = Pretend {
+            fails: vec!["nvidia-drm", "-r nvidia"],
+            ..pretend(&d)
+        };
+        let did = run(&[card(Needs::NvidiaDriver)], V, false, &d, &m);
+        assert_eq!((did.loaded, did.dark), (Load::Nothing, true));
+        assert!(did.trouble.unwrap().contains("-r nvidia failed"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn a_state_that_cannot_be_written_never_risks_the_driver() {
         // The folder is a file: nothing can be saved in it.
         let d = at("ro", &good());
         let k = d.join("state.json");
         let text = fs::read(&k).unwrap();
         fs::remove_dir_all(&d).unwrap();
-        fs::create_dir_all(d.join("state.json.part")).unwrap();
+        fs::create_dir_all(d.join(format!("state.json.{}.part", std::process::id()))).unwrap();
         fs::write(&k, text).unwrap();
         let m = pretend(&d);
         let did = run(&[card(Needs::NvidiaDriver)], V, false, &d, &m);

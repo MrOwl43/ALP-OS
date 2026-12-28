@@ -57,7 +57,9 @@ struct Args {
 }
 
 fn parse() -> Result<Args, String> {
-    let mut it = std::env::args().skip(1);
+    let mut it = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned());
     let command = it.next().ok_or(
         "no command (serve, check, card-check, tokens, embed-text, embed-image, immich-config)",
     )?;
@@ -89,7 +91,10 @@ fn parse() -> Result<Args, String> {
             "--idle-minutes" => {
                 a.idle_minutes = val("--idle-minutes")?
                     .parse()
-                    .map_err(|_| "bad --idle-minutes")?;
+                    .ok()
+                    // A year at most: it is counted in seconds later.
+                    .filter(|m| *m <= 366 * 24 * 60)
+                    .ok_or("bad --idle-minutes")?;
             }
             "--rating" => {
                 let r: u8 = val("--rating")?.parse().map_err(|_| "bad --rating")?;
@@ -127,7 +132,11 @@ fn chosen(a: &Args) -> Result<Option<Spec>, String> {
         return Ok(a.model);
     }
     let Some(r) = a.rating else {
-        return Ok(Some(models::SMALL));
+        // The smallest rating that has a model: only the memory decides.
+        return Ok(match a.memory {
+            Some(m) => models::for_box(4, m),
+            None => Some(models::SMALL),
+        });
     };
     let memory = match a.memory {
         Some(m) => m,
@@ -155,9 +164,17 @@ fn engine(a: &Args, spec: Spec) -> Result<engine::Onnx, String> {
 /// it is written down and the server ends; systemd starts it again, then
 /// on the processor.
 fn use_card(onnx: &mut engine::Onnx, dir: &Path, status: Option<&Path>) {
-    let before = status
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| Status::parse(&t));
+    // What cannot be read may say that the card hung (K052-01).
+    let before = match status.map(std::fs::read_to_string) {
+        Some(Ok(t)) => Some(
+            Status::parse(&t)
+                .unwrap_or_else(|| Status::Processor("its notes are damaged".to_string())),
+        ),
+        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+            Some(Status::Processor(format!("its notes cannot be read: {e}")))
+        }
+        _ => None,
+    };
     if let Some(Status::Processor(why)) = before {
         eprintln!("alp-ml: the graphics card stays unused until it is tried again: {why}");
         return;
@@ -213,6 +230,24 @@ fn get_ready(engine: &server::Shared, health: &Health, vision: &Path, spec: &Spe
     }
 }
 
+/// At most `most` bytes: more is no picture and no settings.
+fn all_of(from: impl std::io::Read, what: &str, most: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    from.take(most as u64 + 1)
+        .read_to_end(&mut b)
+        .map_err(|e| format!("{what}: {e}"))?;
+    if b.len() > most {
+        return Err(format!("{what}: more than {most} bytes"));
+    }
+    Ok(b)
+}
+
+fn photo(at: &str) -> Result<Vec<u8>, String> {
+    let f = std::fs::File::open(at).map_err(|e| format!("{at}: {e}"))?;
+    all_of(f, at, http::LIMITS.body)
+}
+
 fn one_arg(a: &Args, what: &str) -> Result<String, String> {
     match a.rest.as_slice() {
         [x] => Ok(x.clone()),
@@ -234,6 +269,10 @@ fn run(a: &Args) -> Result<(), String> {
             let mut onnx = engine(a, spec)?;
             onnx.keep_text(a.keep_text);
             if let Some(dir) = &a.card_models {
+                // Without it a card that hangs would be used again and again.
+                if a.card_status.is_none() {
+                    return Err("--card-models needs --card-status".into());
+                }
                 use_card(&mut onnx, dir, a.card_status.as_deref());
             }
             let e: server::Shared = Arc::new(Mutex::new(alp_ml::search::Search::new(onnx, spec)));
@@ -305,7 +344,7 @@ fn run(a: &Args) -> Result<(), String> {
             let v = if a.command == "embed-text" {
                 e.text(spec.immich_name, &arg)
             } else {
-                let bytes = std::fs::read(&arg).map_err(|err| format!("{arg}: {err}"))?;
+                let bytes = photo(&arg)?;
                 e.image(spec.immich_name, &bytes).map(|(v, _, _)| v)
             }
             .map_err(|err| format!("{err:?}"))?;
@@ -317,14 +356,14 @@ fn run(a: &Args) -> Result<(), String> {
         }
         "pixels" => {
             // For checking our picture preparation against the reference.
-            let [side, photo, out] = a.rest.as_slice() else {
+            let [side, from, out] = a.rest.as_slice() else {
                 return Err("give SIDE PHOTO.jpg OUT".into());
             };
             let side: usize = side.parse().map_err(|_| "bad SIDE")?;
             if !(1..=1024).contains(&side) {
                 return Err("SIDE is 1 to 1024".into());
             }
-            let bytes = std::fs::read(photo).map_err(|e| format!("{photo}: {e}"))?;
+            let bytes = photo(from)?;
             alp_ml::picture::check_jpeg(&bytes)?;
             let img = alp_faces::image::decode_jpeg(&bytes)?;
             let v = alp_ml::picture::input(&img, side);
@@ -333,11 +372,9 @@ fn run(a: &Args) -> Result<(), String> {
             Ok(())
         }
         "immich-config" => {
-            let mut input = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)
-                .map_err(|e| e.to_string())?;
+            let input = all_of(std::io::stdin(), "the settings", 1 << 20)?;
             let mut cfg: serde_json::Value =
-                serde_json::from_str(&input).map_err(|e| e.to_string())?;
+                serde_json::from_slice(&input).map_err(|e| e.to_string())?;
             immich_config::apply(&mut cfg, chosen(a)?.as_ref(), &a.url)?;
             println!(
                 "{}",

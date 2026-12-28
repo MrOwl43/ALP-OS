@@ -2,6 +2,13 @@
 //! ALP-OS Live (ADR 0006, 0007, 0009, 0010): the logic behind `alpctl live …`
 //! and the console API of `alpd` (`docs/plans/live-alpha-api.md`).
 
+/// The mount table. A path in it need not be UTF-8 (a disk's folder with an
+/// old name): that must never make the whole table unreadable, which looked
+/// like "nothing is mounted" (K033-03).
+pub(crate) fn mountinfo() -> std::io::Result<String> {
+    std::fs::read("/proc/self/mountinfo").map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 pub mod admin;
 pub mod archive;
 pub mod backlight;
@@ -68,6 +75,20 @@ pub mod within;
 pub mod wordcheck;
 pub mod work;
 pub mod writing;
+
+/// A small text file: one that is larger than `most` bytes is not ours and
+/// is not read into memory.
+pub(crate) fn read_small(at: &std::path::Path, most: u64) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(at)?
+        .take(most + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > most {
+        return Err(std::io::Error::other("the file is too large"));
+    }
+    Ok(text)
+}
 
 /// No secret in a log (ADR 0062): for `alpd` and `alpctl` too.
 pub use alp_crypto::hide;

@@ -21,7 +21,6 @@ mod fileman;
 mod files;
 mod files3;
 mod gallery;
-mod health;
 mod home3;
 mod import_page;
 mod install;
@@ -135,7 +134,6 @@ struct Ui {
     /// The Files page, with Import.
     files3: Rc<files3::FilesUi>,
     /// The Health page behind the Health tile.
-    health: Rc<health::HealthUi>,
     inst: Rc<install::InstallUi>,
     power: Rc<power::PowerUi>,
     where_: Rc<where_page::WhereUi>,
@@ -257,7 +255,11 @@ fn main() -> glib::ExitCode {
     alp_crypto::hide::quiet_panics();
     // `alp-screen --web <kind> [--safe]`: Photos or Terminal in their own
     // window process (webproc.rs).
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that is not text is an unknown one, not a crash.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     if args.first().map(String::as_str) == Some(alp_screen::webview::ARG) {
         let Some(kind) = args
             .get(1)
@@ -298,18 +300,8 @@ fn lock_page(texts: &Rc<Texts>) -> (gtk4::Box, LockUi) {
     let status = style::text("", &["title-2", "lock-status"], true);
     status.set_wrap(false);
     let tiles = LockTiles {
-        disks: Tile::new(
-            &texts.t("home3.disks.title"),
-            "drive-harddisk-symbolic",
-            Tone::Ok,
-            false,
-        ),
-        phones: Tile::new(
-            &texts.t("home3.phones.title"),
-            "phone-symbolic",
-            Tone::Blue,
-            false,
-        ),
+        disks: Tile::new(&texts.t("home3.disks.title"), Tone::Ok),
+        phones: Tile::new(&texts.t("home3.phones.title"), Tone::Blue),
         hidden: style::text(&texts.t("lock3.hidden"), &["dim-label"], true),
     };
     // The two tiles in one calm row under the status, centred.
@@ -627,11 +619,6 @@ fn build(app: &adw::Application) {
         ),
     };
     let lock_btn = style::forward_button("alp:lockC", &texts.t("home.lock"));
-    let settings_btn = style::button(
-        "alp-settings-symbolic",
-        &texts.t("home.settings"),
-        &["pill", "glass-btn"],
-    );
     let tiles = home3::Home3::new(&texts);
 
     // Not homogeneous in height: the tallest page (Settings, Home) must
@@ -745,36 +732,9 @@ fn build(app: &adw::Application) {
     stack.add_named(&gallery.page, Some("gallery"));
     let saver = saver::SaverUi::new(&texts);
     stack.add_named(&saver.page, Some("saver"));
-    let health = health::HealthUi::new(&ctx);
-    // The 0.3 delete wizard as a page of its own, for screenshots and the
-    // width check while the 0.3 disk pages are built (no disk is touched:
-    // the end only returns to the waiting page).
-    let delete_preview =
-        delete_page::DeletePage::new(delete_page::preview_wizard(), texts.clone(), {
-            let st = stack.clone();
-            move |_| st.set_visible_child_name(alp_screen::bootpage::WAIT)
-        });
-    stack.add_named(&delete_preview.root, Some("delete-wizard"));
-    // The 0.3 disk cards with a sample list (same purpose; a pick only
-    // returns to the waiting page).
-    let disk_preview = disk_page::DiskPage::new(texts.clone(), {
-        let st = stack.clone();
-        Rc::new(move |_: &str, _: &serde_json::Value| {
-            st.set_visible_child_name(alp_screen::bootpage::WAIT)
-        })
-    });
-    disk_preview.show(
-        &alp_screen::disk_cards::sample(),
-        alp_screen::disk_cards::Page::FullArchive,
-    );
-    stack.add_named(&disk_preview.root, Some("disk-cards"));
     // Start on the neutral page, not the sign-in page: the first answer from
     // alpd decides (first setup, sign-in or home). `bootpage::first(None)`.
     stack.set_visible_child_name(alp_screen::bootpage::WAIT);
-    {
-        let st = stack.clone();
-        settings_btn.connect_clicked(move |_| st.set_visible_child_name("settings"));
-    }
 
     let bar = topbar::TopBar::new(&texts);
     let power = power::PowerUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
@@ -801,7 +761,6 @@ fn build(app: &adw::Application) {
             let s = stack.clone();
             move || s.set_visible_child_name("home")
         }),
-        health,
         inst: inst.clone(),
         power,
         where_: where_.clone(),
@@ -1029,15 +988,13 @@ fn build(app: &adw::Application) {
                 return;
             }
             u.bar.show_theme(&u.texts);
-            let u2 = u.clone();
+            let (u2, c2) = (u.clone(), c.clone());
             c.post(
                 "live/prefs",
                 serde_json::json!({ "ui_dark": on }),
                 move |res| {
-                    if res.is_err() {
-                        style::set_dark(!on);
-                        u2.bar.show_theme(&u2.texts);
-                    }
+                    display::appearance::kept(&c2, on, res);
+                    u2.bar.show_theme(&u2.texts);
                 },
             );
         });
@@ -1134,13 +1091,7 @@ fn build(app: &adw::Application) {
             use alp_screen::home_view::Go;
             match g {
                 Go::Gallery => u.home.photos_btn.emit_clicked(),
-                Go::RestartGallery => {
-                    let (client, tx) = (u.client.clone(), u.tx.clone());
-                    std::thread::spawn(move || {
-                        let _ = client.post("live/gallery/restart", &json!({}));
-                        let _ = tx.send(Msg::Read(client.state()));
-                    });
-                }
+                Go::RestartGallery => restart_gallery(&c, &u),
                 Go::AskGallery => {
                     let t = u.texts.clone();
                     let d = adw::AlertDialog::new(
@@ -1253,13 +1204,11 @@ fn build(app: &adw::Application) {
     {
         // "Restart gallery" (UX strategy 0.2.89): alpd restarts the photo
         // service; the state then shows it starting again.
-        let (client, tx) = (client.clone(), tx.clone());
+        let (c, u) = (ctx.clone(), Rc::downgrade(&ui));
         ui.gallery.set_on_restart(move || {
-            let (client, tx) = (client.clone(), tx.clone());
-            std::thread::spawn(move || {
-                let _ = client.post("live/gallery/restart", &json!({}));
-                let _ = tx.send(Msg::Read(client.state()));
-            });
+            if let Some(u) = u.upgrade() {
+                restart_gallery(&c, &u);
+            }
         });
     }
     {
@@ -1280,6 +1229,10 @@ fn build(app: &adw::Application) {
         let (u, client, tx) = (ui.clone(), client.clone(), tx.clone());
         let send = move || {
             let ui = &u.lock;
+            // Enter while the last try is still asked: an empty password.
+            if !ui.sign_in.is_sensitive() {
+                return;
+            }
             let pw = zeroize::Zeroizing::new(ui.password.text().to_string());
             ui.password.set_text("");
             ui.sign_in.set_sensitive(false);
@@ -1334,13 +1287,22 @@ fn build(app: &adw::Application) {
     {
         let ui = ui.clone();
         glib::timeout_add_local(Duration::from_millis(100), move || {
-            while let Ok(m) = rx.try_recv() {
+            let mut next = rx.try_recv().ok();
+            while let Some(m) = next.take() {
+                next = rx.try_recv().ok();
+                // Two states in a row after a pause: only the newer one.
+                if let (Msg::Read(old), Some(Msg::Read(new))) = (&m, &next)
+                    && old.replaced_by(new)
+                {
+                    continue;
+                }
                 handle(&ui, m);
             }
             glib::ControlFlow::Continue
         });
     }
 
+    let in_use;
     // Any touch, key or movement: the screen is in use (the photo frame
     // ends, alpd is told now and then so its own idle lock waits).
     {
@@ -1374,10 +1336,7 @@ fn build(app: &adw::Application) {
             t();
             glib::Propagation::Proceed
         });
-        stack.add_controller(key);
-        stack.add_controller(motion);
-        stack.add_controller(click);
-        stack.add_controller(scroll);
+        in_use = (key, motion, click, scroll);
         // The photo frame starts when the screen was not used for the lock time.
         let u = ui.clone();
         glib::timeout_add_seconds_local(2, move || {
@@ -1402,6 +1361,11 @@ fn build(app: &adw::Application) {
         .build();
     shell.append(&ui.bar.root);
     shell.append(&stack);
+    // On the bar and the page: using only the bar counts too.
+    shell.add_controller(in_use.0);
+    shell.add_controller(in_use.1);
+    shell.add_controller(in_use.2);
+    shell.add_controller(in_use.3);
     // The terminal windows float over every page (ADR 0047).
     let over = gtk4::Overlay::new();
     over.set_child(Some(&shell));
@@ -1588,6 +1552,21 @@ fn build(app: &adw::Application) {
         });
     }
     win.present();
+}
+
+/// alpd restarts the photo service; a no is told, and the state shows the
+/// rest.
+fn restart_gallery(ctx: &dialogs::Ctx, ui: &Rc<Ui>) {
+    let (c, u) = (ctx.clone(), ui.clone());
+    ctx.post("live/gallery/restart", json!({}), move |r| {
+        u.gallery.restart_answered();
+        if let Err(e) = r {
+            let d = adw::AlertDialog::new(Some(&c.err_text(&e)), None);
+            d.add_responses(&[("ok", &u.texts.t("common.close"))]);
+            d.present(Some(&u.stack));
+        }
+        c.refresh();
+    });
 }
 
 /// The screen is in use.
@@ -1892,12 +1871,11 @@ fn handle(ui: &Ui, m: Msg) {
                 *ui.gallery_why.borrow_mut() = why.clone();
                 let stuck = w["immich"]["stuck"].as_bool() == Some(true);
                 ui.gallery_stuck.set(stuck);
-                ui.health.note_state(&w);
                 let on_photos = ui.stack.visible_child_name().as_deref() == Some("gallery");
                 let had = ui.gallery_url.borrow().clone();
                 match (&url, on_photos) {
                     (None, true) => ui.gallery.show_waiting(&why, stuck),
-                    (Some(u), true) if had.is_none() => {
+                    (Some(u), true) if had.as_ref() != Some(u) => {
                         let c = ui.client.clone();
                         ui.gallery.open(u, &c);
                     }
@@ -1975,20 +1953,20 @@ fn handle(ui: &Ui, m: Msg) {
             redraw_bar(ui);
         }
         Msg::State(Err(e)) => {
-            // Not answering: never the green check, a waiting look.
-            if !ui.seen_state.get() {
-                // Nothing known yet: the neutral page stays; it says why.
-                ui.wait_label.set_label(&ui.texts.t("app.starting"));
-            }
-            ui.lock
-                .badge
-                .set_icon_name(Some("content-loading-symbolic"));
-            Tone::Warn.apply(&ui.lock.badge);
             let line = if e.key == "api.unreachable" {
                 ui.texts.t("app.starting")
             } else {
                 ui.texts.err(&e.key, &e.message)
             };
+            // Not answering: never the green check, a waiting look.
+            if !ui.seen_state.get() {
+                // Nothing known yet: the neutral page stays; it says why.
+                ui.wait_label.set_label(&line);
+            }
+            ui.lock
+                .badge
+                .set_icon_name(Some("content-loading-symbolic"));
+            Tone::Warn.apply(&ui.lock.badge);
             ui.lock.status.set_label(&line);
         }
         Msg::Install(m) => ui.inst.handle(m),
@@ -2428,10 +2406,9 @@ fn show_net(ui: &SettingsUi, t: &Texts, w: &Value) {
     ui.net_wifi.set_visible(wifi.is_some());
 }
 
-/// One home tile: a coloured icon, a small label, a value, a note.
+/// One lock screen tile: a name, a value, a note, a coloured border.
 struct Tile {
     frame: gtk4::Box,
-    chip: gtk4::Image,
     value: gtk4::Label,
     note: gtk4::Label,
     tone: Tone,
@@ -2447,23 +2424,12 @@ fn tile_edge(tone: Tone) -> &'static str {
 }
 
 impl Tile {
-    fn new(key: &str, icon: &str, tone: Tone, big: bool) -> Self {
+    fn new(key: &str, tone: Tone) -> Self {
         let frame = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .css_classes(["glass"])
             .build();
-        if big {
-            frame.add_css_class("tile-photos");
-        }
-        // Big tile: icon above the number. Small tiles: icon beside the
-        // words, so three rows fit a 768-pixel-high screen.
         let inner = gtk4::Box::builder()
-            .orientation(if big {
-                gtk4::Orientation::Vertical
-            } else {
-                gtk4::Orientation::Horizontal
-            })
-            .spacing(if big { 4 } else { 16 })
             .margin_top(style::px(14))
             .margin_bottom(style::px(14))
             .margin_start(style::px(16))
@@ -2471,24 +2437,15 @@ impl Tile {
             .valign(gtk4::Align::Center)
             .vexpand(true)
             .build();
-        let chip = style::chip(icon, tone, if big { 32 } else { 24 });
-        chip.set_valign(if big {
-            gtk4::Align::Center
-        } else {
-            gtk4::Align::Start
-        });
-        chip.set_margin_bottom(if big { 12 } else { 0 });
-        let value = style::text("", &[if big { "big-number" } else { "tile-value" }], false);
+        let value = style::text("", &["tile-value"], false);
         let note = style::text("", &["dim-label", "caption"], false);
         // At most two lines under the name (UX gate 0.2.87): the value and
         // one short note, each on one line, cut with "…" (the full text is
         // in the tooltip and the spoken label).
-        if !big {
-            for l in [&value, &note] {
-                l.set_wrap(false);
-                l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                l.set_single_line_mode(true);
-            }
+        for l in [&value, &note] {
+            l.set_wrap(false);
+            l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            l.set_single_line_mode(true);
         }
         let words = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -2501,16 +2458,13 @@ impl Tile {
         words.append(&name);
         words.append(&value);
         words.append(&note);
-        inner.append(&chip);
         inner.append(&words);
         frame.append(&inner);
         // Demo 0.28 (lock screen): no icon, the name first, the border in
         // the tile's colour.
         frame.add_css_class(tile_edge(tone));
-        chip.set_visible(false);
         Tile {
             frame,
-            chip,
             value,
             note,
             tone,
@@ -2538,10 +2492,8 @@ impl Tile {
         }
         if alarm {
             self.value.add_css_class("warning");
-            Tone::Warn.apply(&self.chip);
         } else {
             self.value.remove_css_class("warning");
-            self.tone.apply(&self.chip);
         }
     }
 }

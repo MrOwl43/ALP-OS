@@ -9,7 +9,7 @@
 //! in view, a few at a time.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -39,6 +39,8 @@ const TYPED: Duration = Duration::from_millis(400);
 #[derive(Clone)]
 pub struct Start {
     pub mode: Mode,
+    /// The look the files are of (Import).
+    pub look: Option<u64>,
     /// The disk's name (Import).
     pub source: Option<String>,
     /// The disk to read from (Import).
@@ -84,8 +86,12 @@ pub struct Picker {
     count: Cell<Option<u64>>,
     /// The count is only so far (the list of photos is still read).
     partial: Cell<bool>,
+    /// The last count failed: its line goes with the next good one.
+    uncounted: Cell<bool>,
     filling: Cell<bool>,
     going: Cell<bool>,
+    /// Counts the openings: an answer to an earlier one changes nothing.
+    opening: Cell<u32>,
     rows: gio::ListStore,
     side: gio::ListStore,
     cells: RefCell<HashMap<String, Shown>>,
@@ -124,6 +130,8 @@ struct Pictures {
     kept: HashMap<String, Option<gdk::Texture>>,
     order: VecDeque<String>,
     waiting: Vec<Item>,
+    /// Being read now.
+    active: HashSet<String>,
     readers: usize,
 }
 
@@ -141,17 +149,25 @@ impl Pictures {
 }
 
 /// Reads a small picture and makes it as small as its cell: it fits a box
-/// of `px` by `px`. On a worker.
+/// of `px` by `px`. On a worker. `Some(None)`: it has none; `None`: alpd did
+/// not answer, so nobody knows yet.
 pub(crate) fn read_small(
     c: &Client,
     from: Option<&str>,
     key: &Value,
     px: i32,
-) -> Option<gdk::Texture> {
+) -> Option<Option<gdk::Texture>> {
+    match c.view_small(from, key, SMALL_MAX) {
+        Ok((kind, bytes)) => Some(small_picture(&kind, bytes, px)),
+        Err(e) if e.status == 0 => None,
+        Err(_) => Some(None),
+    }
+}
+
+fn small_picture(kind: &str, bytes: Vec<u8>, px: i32) -> Option<gdk::Texture> {
     /// Unpacked one at a time: a screenful of whole previews at once would
     /// take the screen's memory.
     static UNPACK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let (kind, bytes) = c.view_small(from, key, SMALL_MAX).ok()?;
     let _one = UNPACK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -499,6 +515,7 @@ impl Picker {
                 ctx: ctx.clone(),
                 page,
                 start: RefCell::new(Start {
+                    look: None,
                     mode: Mode::Finder,
                     source: None,
                     from: None,
@@ -515,8 +532,10 @@ impl Picker {
                 sum_seq: Cell::new(0),
                 count: Cell::new(Some(0)),
                 partial: Cell::new(false),
+                uncounted: Cell::new(false),
                 filling: Cell::new(false),
                 going: Cell::new(false),
+                opening: Cell::new(0),
                 rows,
                 side,
                 cells: RefCell::default(),
@@ -598,6 +617,7 @@ impl Picker {
         }
         *self.start.borrow_mut() = s;
         self.going.set(false);
+        self.opening.set(self.opening.get().wrapping_add(1));
         self.note.set("");
         self.draw_disks();
         self.changed();
@@ -712,6 +732,7 @@ impl Picker {
         let mut ask = self.filters.borrow().ask(mode);
         ask["offset"] = json!(if from_start { 0 } else { self.next.get() });
         ask["dirs"] = json!(from_start && mode != Mode::Import);
+        ask["look"] = json!(self.start.borrow().look);
         ask["groups"] = self.chosen.borrow().group_asks();
         if from_start && self.rows.n_items() == 0 {
             self.looks.set_visible_child_name("wait");
@@ -906,7 +927,15 @@ impl Picker {
         match there {
             Some(t) => self.put_picture(&x.id, t.as_ref()),
             None => {
-                self.pictures.borrow_mut().waiting.push(x);
+                {
+                    // Once each, the newest last.
+                    let mut p = self.pictures.borrow_mut();
+                    p.waiting.retain(|w| w.id != x.id);
+                    if p.active.contains(&x.id) {
+                        return;
+                    }
+                    p.waiting.push(x);
+                }
                 self.read_next();
             }
         }
@@ -932,17 +961,27 @@ impl Picker {
                     continue;
                 }
                 p.readers += 1;
+                p.active.insert(x.id.clone());
                 x
             };
             let (me, id) = (self.clone(), x.id.clone());
+            let opening = self.opening.get();
             let from = self.start.borrow().from.clone();
             let px = style::px(190) * self.grid.scale_factor();
             self.ctx.run(
                 move |c| read_small(c, from.as_deref(), &x.small, px),
                 move |t| {
                     me.pictures.borrow_mut().readers -= 1;
-                    me.put_picture(&id, t.as_ref());
-                    me.pictures.borrow_mut().keep(id, t);
+                    // Not one of the page before, whose ids may be the same.
+                    if me.opening.get() == opening {
+                        me.pictures.borrow_mut().active.remove(&id);
+                        // Not read this time: asked again when it is next
+                        // in view.
+                        if let Some(t) = t {
+                            me.put_picture(&id, t.as_ref());
+                            me.pictures.borrow_mut().keep(id, t);
+                        }
+                    }
                     me.read_next();
                 },
             );
@@ -1073,16 +1112,27 @@ impl Picker {
         if self.sum_seq.get() != my {
             return;
         }
-        let ask = json!({"picked": self.chosen.borrow().picked()});
+        let ask =
+            json!({"picked": self.chosen.borrow().picked(), "look": self.start.borrow().look});
         let me = self.clone();
         self.ctx
             .post(picker_view::sum_path(self.mode()), ask, move |r| {
                 if me.sum_seq.get() != my {
                     return;
                 }
+                let n = r
+                    .as_ref()
+                    .ok()
+                    .and_then(|v| v["chosen"].as_u64().or(v["files"].as_u64()));
+                let r = r.and_then(|v| match n {
+                    Some(_) => Ok(v),
+                    None => Err(alp_screen::api::ApiError::unreachable()),
+                });
                 match r {
                     Ok(v) => {
-                        let n = v["chosen"].as_u64().or(v["files"].as_u64());
+                        if me.uncounted.replace(false) {
+                            me.note.set("");
+                        }
                         me.count.set(n);
                         me.partial.set(v["reading"] == true);
                         me.say_go();
@@ -1093,7 +1143,16 @@ impl Picker {
                             });
                         }
                     }
-                    Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+                    Err(e) => {
+                        me.uncounted.set(true);
+                        me.note.say("bad", &me.ctx.err_text(&e));
+                        // "Finding" stays true: once more while someone waits.
+                        glib::timeout_add_local_once(Duration::from_secs(5), move || {
+                            if me.on_screen() {
+                                me.ask_sum(my);
+                            }
+                        });
+                    }
                 }
             });
     }
@@ -1129,7 +1188,10 @@ impl Picker {
         self.say_go();
         let picked = self.chosen.borrow().picked();
         let (path, ask) = match self.mode() {
-            Mode::Import => ("live/media/import/start", json!({"picked": picked})),
+            Mode::Import => (
+                "live/media/import/start",
+                json!({"picked": picked, "look": self.start.borrow().look}),
+            ),
             Mode::Photo => {
                 let key = self.chosen.borrow().files.first().map(|x| x.key.clone());
                 ("live/home/background", json!({ "photo": key }))
@@ -1139,13 +1201,17 @@ impl Picker {
                 json!({"picked": picked, "media": self.disk()}),
             ),
         };
-        let me = self.clone();
+        let (me, my) = (self.clone(), self.opening.get());
         self.ctx.post(path, ask, move |r| {
-            me.going.set(false);
-            me.say_go();
-            match r {
-                Ok(_) => (me.on_done)(),
-                Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+            if me.opening.get() == my {
+                me.going.set(false);
+                me.say_go();
+                match r {
+                    // The person may be on another page by now.
+                    Ok(_) if me.on_screen() => (me.on_done)(),
+                    Ok(_) => {}
+                    Err(e) => me.note.say("bad", &me.ctx.err_text(&e)),
+                }
             }
             me.ctx.refresh();
         });
@@ -1188,7 +1254,10 @@ fn drag(me: &std::rc::Weak<Picker>, over: &gtk4::Overlay) {
         from: (f64, f64),
         now: (f64, f64),
         on: bool,
+        /// Which drag this is: each has its own timer for the edges.
+        run: u32,
     }
+    let runs = Rc::new(Cell::new(0u32));
     let state: Rc<Cell<Option<Drag>>> = Rc::default();
     let g = gtk4::GestureDrag::builder()
         .button(gdk::BUTTON_PRIMARY)
@@ -1231,6 +1300,10 @@ fn drag(me: &std::rc::Weak<Picker>, over: &gtk4::Overlay) {
                 from: (x, y + up),
                 now: (x, y),
                 on: false,
+                run: {
+                    runs.set(runs.get().wrapping_add(1));
+                    runs.get()
+                },
             }));
         });
     }
@@ -1250,8 +1323,10 @@ fn drag(me: &std::rc::Weak<Picker>, over: &gtk4::Overlay) {
                 g.set_state(gtk4::EventSequenceState::Claimed);
                 // Scroll while the mouse is at an edge.
                 let (me, state, draw) = (me.clone(), state.clone(), draw.clone());
+                let run = d.run;
                 glib::timeout_add_local(Duration::from_millis(16), move || {
-                    let (Some(me), Some(d)) = (me.upgrade(), state.get()) else {
+                    let mine = state.get().filter(|d| d.run == run);
+                    let (Some(me), Some(d)) = (me.upgrade(), mine) else {
                         return glib::ControlFlow::Break;
                     };
                     let a = me.scroll.vadjustment();

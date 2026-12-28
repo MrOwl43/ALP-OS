@@ -324,6 +324,29 @@ impl Disk {
 }
 
 impl Partition {
+    /// The signatures `wipefs --no-act --json` found on this partition;
+    /// `false`: the answer is not a list.
+    fn fill_from_wipefs(&mut self, json: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(json) else {
+            return false;
+        };
+        let Some(list) = v["signatures"].as_array() else {
+            return false;
+        };
+        let kind = |s: &Value| s["type"].as_str().unwrap_or("").trim().to_string();
+        // Encryption, or a part of a group, is never hidden by another one.
+        let sig = list
+            .iter()
+            .find(|s| kind(s) == LUKS || is_group_fstype(&kind(s)))
+            .or_else(|| list.first());
+        if let Some(sig) = sig {
+            let t = kind(sig);
+            self.fstype = if t.is_empty() { UNREAD.into() } else { t };
+            self.fs_label = sig["label"].as_str().unwrap_or("").to_string();
+        }
+        true
+    }
+
     fn is_uuid(&self, uuid: &str) -> bool {
         !self.partuuid.is_empty() && self.partuuid.eq_ignore_ascii_case(uuid)
     }
@@ -438,7 +461,12 @@ fn part_type(raw: &str) -> PartType {
     if let Some(hex) = raw.strip_prefix("0x") {
         return u8::from_str_radix(hex, 16).map_or(PartType::Unknown, PartType::Mbr);
     }
-    if raw.len() == 36 && raw.bytes().filter(|b| *b == b'-').count() == 4 {
+    if raw.len() == 36
+        && raw.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+    {
         return PartType::Gpt(raw.to_ascii_uppercase());
     }
     PartType::Unknown
@@ -513,6 +541,8 @@ pub fn parse_lsblk(json: &str, sd_cards: &[String]) -> Result<Vec<Disk>> {
     Ok(list
         .iter()
         .filter(|d| text(d, "type") == "disk" && !not_a_disk(&text(d, "name")))
+        // Without a name it cannot be used, only confuse.
+        .filter(|d| !text(d, "name").is_empty())
         .map(|d| disk(d, sd_cards))
         .collect())
 }
@@ -1168,11 +1198,19 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
 /// delete the installer would then reject. Such a disk is always internal,
 /// so whether the start stick was found does not matter here.
 pub fn usable_if_os_deleted(d: &Disk, ctx: &Context) -> bool {
+    roles_if_os_deleted(d, ctx).is_some()
+}
+
+/// What [`usable_if_os_deleted`] could then be used for.
+pub fn roles_if_os_deleted(d: &Disk, ctx: &Context) -> Option<Vec<Role>> {
     let ctx = Context {
         delete_os: Some(d.name.as_str()),
         ..*ctx
     };
-    matches!(verdict(d, &ctx, true), Verdict::Usable { .. })
+    match verdict(d, &ctx, true) {
+        Verdict::Usable { roles, .. } => Some(roles),
+        Verdict::NotUsable(_) => None,
+    }
 }
 
 const LUKS: &str = "crypto_LUKS";
@@ -1262,9 +1300,28 @@ pub fn discover_looked(
                 .sys
                 .is_some_and(|sys| super::in_use::busy(sys, &d.name));
     }
-    for d in disks.iter_mut().filter(|d| d.looks_empty()) {
+    // One refused whatever is on it is not asked: a slow reader without a
+    // card would hold up the whole list.
+    let refused = |d: &Disk| {
+        d.mounted || d.read_only || d.size_bytes == 0 || ctx.boot_disk == Some(d.name.as_str())
+    };
+    for d in disks.iter_mut().filter(|d| d.looks_empty() && !refused(d)) {
         if !probe(&d.name).is_some_and(|j| d.fill_from_wipefs(&j)) {
             d.fstype = UNREAD.into();
+        }
+    }
+    // An archive disk is only "unfinished" (free to take again) when its
+    // partitions really carry nothing: lsblk's empty answer may be a read
+    // error or an entry udev did not fill yet, never proof (K018-04).
+    for d in disks
+        .iter_mut()
+        .filter(|d| unfinished_archive(d) || unfinished_install(d))
+    {
+        let empty = |p: &&mut Partition| p.label == "alp-data" && p.fstype.is_empty();
+        for p in d.partitions.iter_mut().filter(empty) {
+            if !probe(&p.name).is_some_and(|j| p.fill_from_wipefs(&j)) {
+                p.fstype = UNREAD.into();
+            }
         }
     }
     for d in disks
@@ -1953,6 +2010,20 @@ mod tests {
         assert!(unfinished_archive(&sdb.disk));
         let (_, contents) = usable(&l, "sdb");
         assert!(contents.will_erase_files(), "strong confirmation");
+        // lsblk's empty answer is not proof: a signature on the partition,
+        // or one that cannot be read, keeps it an archive (K018-04).
+        for answer in [
+            None,
+            Some(
+                r#"{"signatures": [{"type": "btrfs", "label": "alp-pool"}, {"type": "crypto_LUKS"}]}"#,
+            ),
+        ] {
+            let mut probe = |_: &str| answer.map(str::to_string);
+            let l = discover_probed(&empty, &ctx(Some("sdc")), &mut probe).unwrap();
+            let sdb = l.iter().find(|a| a.disk.name == "sdb").unwrap();
+            assert!(!unfinished_archive(&sdb.disk));
+            assert_eq!(sdb.verdict, Verdict::NotUsable(Reason::AlpArchive));
+        }
         // With anything on it, it stays an archive.
         let l = run("alp", Some("sdc"));
         assert_eq!(reason_of(&l, "sdb"), Reason::AlpArchive);

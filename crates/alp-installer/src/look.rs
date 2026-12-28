@@ -446,6 +446,10 @@ mod tests {
         fn free(&mut self, _: &str) -> std::io::Result<()> {
             Ok(())
         }
+
+        fn is_on(&mut self, _: &str, _: &str) -> std::io::Result<bool> {
+            Ok(true)
+        }
     }
 
     fn part(fstype: &str) -> Partition {

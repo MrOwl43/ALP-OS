@@ -22,6 +22,10 @@ pub struct Speed {
     row: adw::ActionRow,
     go: gtk4::Button,
     running: Cell<bool>,
+    /// The start was asked for; alpd has not answered.
+    asked: Cell<bool>,
+    /// The clock that asks for the result goes.
+    watched: Cell<bool>,
 }
 
 /// The line under "Internet speed".
@@ -76,6 +80,8 @@ impl Speed {
             row,
             go,
             running: Cell::new(false),
+            asked: Cell::new(false),
+            watched: Cell::new(false),
         });
         let v = u.clone();
         u.go.connect_clicked(move |_| v.start());
@@ -83,13 +89,22 @@ impl Speed {
     }
 
     fn start(self: &Rc<Self>) {
+        if self.running.get() || self.asked.replace(true) {
+            return;
+        }
         self.set_running(true);
+        let before = self.row.subtitle();
         self.row.set_subtitle(&self.ctx.t("net.speed.running"));
         let u = self.clone();
         self.ctx.post("live/network/speed", json!({}), move |r| {
+            u.asked.set(false);
             if let Err(e) = r {
                 u.set_running(false);
+                u.row.set_subtitle(&before.unwrap_or_default());
                 u.ctx.fail(&e);
+                return;
+            }
+            if u.watched.replace(true) {
                 return;
             }
             // Asked each second while it runs, so the result shows at once.
@@ -101,6 +116,7 @@ impl Speed {
                     u.ctx.refresh();
                     glib::ControlFlow::Continue
                 } else {
+                    u.watched.set(false);
                     glib::ControlFlow::Break
                 }
             });
@@ -114,6 +130,10 @@ impl Speed {
 
     pub fn update(&self, w: &Value) {
         self.group.set_visible(set::has(w, "speed_test"));
+        if self.asked.get() {
+            // From before the start.
+            return;
+        }
         self.set_running(w["speed_test"]["running"] == true);
         self.row.set_subtitle(&line(&self.ctx, w));
     }

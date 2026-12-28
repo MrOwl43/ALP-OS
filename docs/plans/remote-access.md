@@ -17,7 +17,7 @@ the phone's own certificate (ADR 0017).
 
 ## Trial step 1: what was tried and what it showed
 
-`spikes/iroh-tunnel` (iroh 1.4.1, MIT or Apache-2.0; not product code): a
+`spikes/iroh-tunnel` (iroh 1.4.1, MIT or Apache-2.0; not product code; in git history up to 0.3.6): a
 "home" program that accepts iroh connections and forwards each stream to a
 local TCP port, and a "phone" program that offers a local port and sends
 each connection through the tunnel. With the open source relay server

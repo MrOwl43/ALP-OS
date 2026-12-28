@@ -138,12 +138,26 @@ pub trait Sys: Send + Sync {
     fn read(&self, path: &str) -> Option<String>;
     fn write(&self, path: &str, text: &str, mode: u32) -> Result<(), String>;
     fn remove(&self, path: &str);
+    /// Certainly no such file: one that cannot be read is not "never
+    /// written" (audit K008-04).
+    fn absent(&self, path: &str) -> bool {
+        self.read(path).is_none()
+    }
 }
+
+/// The person turned smart search off while it is still being turned on: the
+/// waits of that end (audit K008-05).
+static GIVE_UP: AtomicBool = AtomicBool::new(false);
+/// How long "off" waits for that.
+const GIVE_UP_WITHIN: Duration = Duration::from_secs(12);
 
 /// The box: systemd, the photo service's API, the real files.
 pub struct Real;
 
 impl Sys for Real {
+    fn absent(&self, path: &str) -> bool {
+        std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    }
     /// Not while its gallery is brought back: the restart here would cut that.
     fn photos_running(&self) -> bool {
         unit_active(immich::UNIT) && !immich_restore::pending()
@@ -156,7 +170,7 @@ impl Sys for Real {
     }
     fn wait_photos_ready(&self) -> bool {
         let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(600) {
+        while t.elapsed() < Duration::from_secs(600) && !GIVE_UP.load(Ordering::SeqCst) {
             if immich::answers_after_restart() {
                 return true;
             }
@@ -167,7 +181,7 @@ impl Sys for Real {
     fn wait_quiet(&self) {
         let start = Instant::now();
         let (mut last, mut same) = (self.photos_kept(), 0);
-        while same < 4 {
+        while same < 4 && !GIVE_UP.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_secs(5));
             let now = self.photos_kept();
             same = if now == last { same + 1 } else { 0 };
@@ -202,7 +216,7 @@ impl Sys for Real {
         // It reads all its models first, which takes a while from a hard disk.
         let t = Instant::now();
         let mut wait = Duration::from_secs(60);
-        while t.elapsed() < wait {
+        while t.elapsed() < wait && !GIVE_UP.load(Ordering::SeqCst) {
             match self.health() {
                 Some(r) => match r.files {
                     Files::Ok => return Ok(()),
@@ -592,23 +606,36 @@ impl Ml {
                 if !bin_present {
                     return Err(missing());
                 }
-                let on = route == "on";
-                let (Some(r), Some(m)) = (rating, model) else {
-                    if on {
-                        return Err(unavailable());
-                    }
-                    // Off on a box that cannot run it: nothing runs; keep it off.
-                    self.sys.remove(ENABLED_PATH);
-                    let _ = self.sys.write(CHOSEN_PATH, "off\n", 0o600);
-                    return Ok(Response::json(200, &self.status_json(None)));
+                // Off needs neither: what an earlier "on" left behind goes,
+                // also while the check at start still runs (audit K008-03).
+                let on = match (route == "on", rating, model) {
+                    (false, ..) => None,
+                    (true, Some(r), Some(m)) => Some((r, m)),
+                    (true, ..) => return Err(unavailable()),
                 };
-                self.take()?;
+                if on.is_none() {
+                    self.take_to_turn_off()?;
+                } else {
+                    self.take()?;
+                }
+                // The person decided: the default never applies again. "Off"
+                // that is not kept would come back on by itself.
+                let mut kept = ensure_parent(CHOSEN_PATH)
+                    .and_then(|()| self.sys.write(CHOSEN_PATH, &format!("{route}\n"), 0o600));
+                if on.is_none() && kept.is_ok() {
+                    // Forget first, so the answer and the tick see "off".
+                    self.sys.remove(ENABLED_PATH);
+                    if !self.sys.absent(ENABLED_PATH) {
+                        kept = Err("the switch is still there".into());
+                    }
+                }
+                if let Err(e) = kept {
+                    self.working.store(false, Ordering::SeqCst);
+                    return Err(not_saved(&e));
+                }
                 *lock(&self.failed) = None;
                 *lock(&self.retry) = Retry::default();
-                // The person decided: the default never applies again.
-                let _ = ensure_parent(CHOSEN_PATH)
-                    .and_then(|()| self.sys.write(CHOSEN_PATH, &format!("{route}\n"), 0o600));
-                if on {
+                if let Some((r, m)) = on {
                     eprintln!(
                         "alpd: smart search: turned on from the screen ({})",
                         switch::size_name(&m)
@@ -616,8 +643,6 @@ impl Ml {
                     self.spawn_on(r, m);
                 } else {
                     eprintln!("alpd: smart search: turned off from the screen");
-                    // Forget first, so the answer and the tick see "off".
-                    self.sys.remove(ENABLED_PATH);
                     // Turning off is quick (the server restarts on its
                     // own): no line; a line still waiting for the gate ends.
                     if let Some(w) = lock(&self.held).take() {
@@ -645,6 +670,22 @@ impl Ml {
         Ok(())
     }
 
+    /// [`Ml::take`]; turning on that waits for the photo service or its
+    /// models gives up for it.
+    fn take_to_turn_off(&self) -> Result<(), Fail> {
+        if !self.turning_on.load(Ordering::SeqCst) {
+            return self.take();
+        }
+        GIVE_UP.store(true, Ordering::SeqCst);
+        let t = Instant::now();
+        while self.working.load(Ordering::SeqCst) && t.elapsed() < GIVE_UP_WITHIN {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let taken = self.take();
+        GIVE_UP.store(false, Ordering::SeqCst);
+        taken
+    }
+
     /// The person stops the scan, or lets it go on ("Start the scan", "Scan
     /// again now", "Try again now").
     fn set_scan(&self, stop: bool, rating: Option<u8>, model: Option<Spec>) -> Result<(), Fail> {
@@ -659,10 +700,7 @@ impl Ml {
                 .write(SCAN_PATH, if stop { "stopped\n" } else { "start\n" }, 0o600)
         }) {
             self.working.store(false, Ordering::SeqCst);
-            return Err(Fail::new(
-                "ml.failed",
-                format!("This could not be saved: {e}."),
-            ));
+            return Err(not_saved(&e));
         }
         let on = self.sys.read(ENABLED_PATH).is_some();
         let failed = lock(&self.failed).take().is_some();
@@ -907,6 +945,10 @@ impl Ml {
         // Waits for the graphics card: nothing to do, and nothing to write
         // every time.
         if on && matches!(gate().check(), Gate::Wait { .. }) {
+            // Started just as the card went: not without it (audit K008-06).
+            if self.sys.server_active() {
+                self.sys.stop_server();
+            }
             return;
         }
         // Nothing to look at, or nobody to ask yet: the server stays off.
@@ -944,6 +986,9 @@ impl Ml {
             && self.may_retry()
             && !self.working.swap(true, Ordering::SeqCst)
         {
+            if !self.still_on() {
+                return;
+            }
             eprintln!("alpd: smart search: trying to turn on again");
             return self.spawn_on(r, m);
         }
@@ -983,9 +1028,21 @@ impl Ml {
                     self.working.store(false, Ordering::SeqCst);
                     return;
                 };
-                self.spawn_on(r, m);
+                if self.still_on() {
+                    self.spawn_on(r, m);
+                }
             }
         }
+    }
+
+    /// The tick has the switch now (`working`): was it turned off since the
+    /// tick read it? Then the switch is given back (audit K008-02).
+    fn still_on(&self) -> bool {
+        let on = self.sys.read(ENABLED_PATH).is_some();
+        if !on {
+            self.working.store(false, Ordering::SeqCst);
+        }
+        on
     }
 
     /// The model server is given up for now; the tick tries it again later.
@@ -1031,12 +1088,18 @@ impl Ml {
     /// The owner's default: the first time a box that can run smart search
     /// gets here, the switch goes on. `true` when it did now.
     fn default_on(&self) -> bool {
-        if self.sys.read(CHOSEN_PATH).is_some() {
+        // Looked at with the switch taken: the person may turn it off now.
+        if !self.sys.absent(CHOSEN_PATH) || self.working.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        if !self.sys.absent(CHOSEN_PATH) {
+            self.working.store(false, Ordering::SeqCst);
             return false;
         }
         let r = ensure_parent(CHOSEN_PATH)
             .and_then(|()| self.sys.write(ENABLED_PATH, "on\n", 0o600))
             .and_then(|()| self.sys.write(CHOSEN_PATH, "default\n", 0o600));
+        self.working.store(false, Ordering::SeqCst);
         if let Err(e) = r {
             eprintln!("alpd: smart search: the default could not be kept: {e}");
             return false;
@@ -1254,7 +1317,13 @@ pub fn run_on(
                 ensure_parent(ENABLED_PATH)?;
                 sys.write(ENABLED_PATH, "on\n", 0o600)?;
             }
-            Step::WriteEnv(text) => sys.write(ENV_PATH, &text, 0o644)?,
+            Step::WriteEnv(text) => {
+                // A running one read the old settings when it started.
+                if sys.read(ENV_PATH).is_some_and(|old| old != text) {
+                    sys.stop_server();
+                }
+                sys.write(ENV_PATH, &text, 0o644)?;
+            }
             Step::StartServer => {
                 if !sys.photos_running() {
                     // Ready for the photo service's next start: it reads
@@ -1394,6 +1463,9 @@ fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), String> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p).map_err(io)?;
     }
+    // Two writers would take each other's file away (audit K008-09).
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = lock(&ONE);
     let tmp = path.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
     let mut f = std::fs::OpenOptions::new()
@@ -1404,7 +1476,13 @@ fn write_atomic(path: &Path, text: &str, mode: u32) -> Result<(), String> {
         .map_err(io)?;
     f.write_all(text.as_bytes()).map_err(io)?;
     f.sync_all().map_err(io)?;
-    std::fs::rename(&tmp, path).map_err(io)
+    std::fs::rename(&tmp, path).map_err(io)?;
+    match path.parent() {
+        Some(d) => std::fs::File::open(d)
+            .and_then(|d| d.sync_all())
+            .map_err(io),
+        None => Ok(()),
+    }
 }
 
 fn body_ok(req: &Request) -> Result<(), Fail> {
@@ -1442,6 +1520,10 @@ fn systemctl_ok(args: &[&str]) -> bool {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn not_saved(e: &str) -> Fail {
+    Fail::new("ml.failed", format!("This could not be saved: {e}."))
 }
 
 fn missing() -> Fail {
@@ -1748,7 +1830,10 @@ mod tests {
         // A new model needs all of them, once the scan goes on.
         lock(&f.log).clear();
         run_on(f.as_ref(), 8, &MEDIUM, &NoGate).unwrap();
-        assert_eq!(f.log(), ["start", "quiet", "restart", "pause", "index all"]);
+        assert_eq!(
+            f.log(),
+            ["stop", "start", "quiet", "restart", "pause", "index all"]
+        );
         lock(&f.log).clear();
         press("scan/start");
         assert_eq!(f.log(), ["resume"]);
@@ -1959,7 +2044,7 @@ mod tests {
         // A new model (rating 8, enough memory): everything again.
         lock(&f.log).clear();
         run_on(f.as_ref(), 8, &MEDIUM, &NoGate).unwrap();
-        assert_eq!(f.log(), ["start", "quiet", "restart", "index all"]);
+        assert_eq!(f.log(), ["stop", "start", "quiet", "restart", "index all"]);
     }
 
     /// Field report 0.3.4: the server ended at once, and "on" was a success.
@@ -2130,6 +2215,16 @@ mod tests {
         assert!(!f.has(ENABLED_PATH));
         assert_eq!(f.read(CHOSEN_PATH).unwrap(), "off\n");
         assert!(!ml.default_on() && !f.has(ENABLED_PATH));
+        // Off also with no rating yet: what runs is stopped, its settings go
+        // (audit K008-03). A switch turned off meanwhile is not taken up.
+        f.write(ENABLED_PATH, "on\n", 0o600).unwrap();
+        f.start_server();
+        ml.handle("off", &req("POST", "{}"), None, MEM, true)
+            .unwrap();
+        ml.settle();
+        assert!(!f.server_active() && !f.has(ENABLED_PATH));
+        ml.working.store(true, Ordering::SeqCst);
+        assert!(!ml.still_on() && !ml.working.load(Ordering::SeqCst));
         // A weak box (rating 3) or an unknown rating never gets the default:
         // the tick decides only with a model (checked in `tick`).
         assert!(model_for(Some(3), MEM, true).is_none());

@@ -67,6 +67,10 @@ pub fn shown(folder: &Path) -> Option<PathBuf> {
     }
     let (device, year, month) = (c.next()??, c.next()??, c.next()??);
     let month = month.strip_prefix(year)?.strip_prefix('-')?;
+    if year.len() != 4 || month.len() != 2 {
+        return None;
+    }
+    Day::new(year.parse().ok()?, month.parse().ok()?, 1)?;
     Some([IMPORTED, device, year, month].iter().collect())
 }
 
@@ -344,7 +348,7 @@ struct Resolved {
 
 fn resolve(source: &Source, files: &[FileFacts]) -> Vec<Resolved> {
     // Group by (source folder, name before the extension, lowercased).
-    let mut groups: BTreeMap<(PathBuf, String), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(PathBuf, Vec<u8>), Vec<usize>> = BTreeMap::new();
     for (i, f) in files.iter().enumerate() {
         groups.entry(pair_key(&f.path)).or_default().push(i);
     }
@@ -413,16 +417,56 @@ fn name_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn pair_key(path: &Path) -> (PathBuf, String) {
+fn pair_key(path: &Path) -> (PathBuf, Vec<u8>) {
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let name = name_of(path);
-    // "IMG_0001.CR2.xmp" belongs to "IMG_0001.CR2": cut at the first dot
-    // after a non-empty start, so hidden-style names keep their name.
-    let stem = match name.char_indices().skip(1).find(|&(_, c)| c == '.') {
-        Some((i, _)) => &name[..i],
-        None => name.as_str(),
+    let name = path.file_name().unwrap_or_default();
+    // Two names that are no text must not look the same.
+    let key = match name.to_str() {
+        Some(n) => lead(n).to_lowercase().into_bytes(),
+        None => std::os::unix::ffi::OsStrExt::as_bytes(name).to_vec(),
     };
-    (dir, stem.to_lowercase())
+    (dir, key)
+}
+
+/// The part of a name that a pair shares: without its extension, and
+/// without those before it that are a photo's or a sidecar's too ("IMG_1" of
+/// "IMG_1.CR2.xmp"). Other dots are the person's: "2024.05.01 party.jpg" is
+/// no pair with "2024.06.02 sea.jpg".
+pub(crate) fn lead(name: &str) -> &str {
+    let mut n = name;
+    while let Some(at) = n.rfind('.').filter(|at| *at > 0) {
+        if n.len() < name.len() && Kind::of(n) == Kind::Other && !of_a_camera(&n[at + 1..]) {
+            break;
+        }
+        n = &n[..at];
+    }
+    n
+}
+
+/// What phones put between the name and the extension: "PXL_1.RAW-01.COVER.jpg"
+/// and "PXL_1.RAW-02.ORIGINAL.dng" are one photo, like "PXL_1.MP.jpg" and
+/// "PXL_1.MP".
+fn of_a_camera(part: &str) -> bool {
+    let word = match part.rsplit_once('-') {
+        Some((w, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => w,
+        _ => part,
+    };
+    [
+        "RAW",
+        "COVER",
+        "ORIGINAL",
+        "MP",
+        "MOTION",
+        "PORTRAIT",
+        "NIGHT",
+        "MAIN",
+        "TS",
+        "LS",
+        "LONG_EXPOSURE",
+        "PANO",
+        "VB",
+    ]
+    .contains(&word)
 }
 
 /// Company words cameras put after the brand (`NIKON CORPORATION`).
@@ -470,7 +514,14 @@ pub fn camera_name(make: Option<&str>, model: Option<&str>) -> Option<String> {
 /// collapsed, no leading or trailing dots or spaces, no `.` or `..`, at
 /// most [`NAME_MAX_CHARS`] characters. Empty after cleaning: `fallback`.
 pub fn clean_name(text: &str, fallback: &str) -> String {
-    let short: String = clean(text).chars().take(NAME_MAX_CHARS).collect();
+    // Dots in front go before the cut: 64 of them would leave no name.
+    let mut short: String = clean(text)
+        .trim_start_matches(['.', ' '])
+        .chars()
+        .take(NAME_MAX_CHARS)
+        .collect();
+    // 64 letters can be 256 bytes, one more than a disk takes.
+    short.truncate(short.floor_char_boundary(FILE_MAX_BYTES));
     not_empty(&short, fallback)
 }
 
@@ -578,6 +629,27 @@ pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_pair_shares() {
+        for (n, l) in [
+            ("IMG_1.CR2.xmp", "IMG_1"),
+            ("IMG_1.HEIC", "IMG_1"),
+            ("2024.05.01 party.jpg", "2024.05.01 party"),
+            ("trip.day1.CR2.xmp", "trip.day1"),
+            ("PXL_1.RAW-01.COVER.jpg", "PXL_1"),
+            ("PXL_1.RAW-02.ORIGINAL.dng", "PXL_1"),
+            ("PXL_1.MP.jpg", "PXL_1"),
+            ("PXL_1.MP", "PXL_1"),
+            ("sea.cover.jpg", "sea.cover"),
+            (".hidden.jpg", ".hidden"),
+            (".jpg", ".jpg"),
+            ("no dot", "no dot"),
+        ] {
+            assert_eq!(lead(n), l, "{n}");
+        }
+        assert!(clean_name(&"\u{1F600}".repeat(80), "x").len() <= FILE_MAX_BYTES);
+    }
 
     fn d(y: u16, m: u8, day: u8) -> Day {
         Day::new(y, m, day).unwrap()

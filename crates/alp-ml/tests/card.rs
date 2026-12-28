@@ -89,6 +89,7 @@ fn photos_go_to_the_card_and_a_lost_card_costs_none() {
 
     let mut processor = Onnx::new(dir.clone(), 4, Duration::from_secs(600), vec![spec]);
     let (b, ..) = processor.image("standin", &jpg).unwrap();
+    assert_eq!((a.len(), b.len()), (spec.dims, spec.dims));
     let same: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
     assert!(same >= SAME, "{same}");
 

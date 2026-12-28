@@ -134,7 +134,8 @@ pub fn decode(text: &str) -> Result<Knowledge, StoreError> {
     if k.confirmed.values().any(|p| !k.people.contains_key(p)) {
         return Err(bad(0, "confirmation of a person not in the file"));
     }
-    k.next_person = k.next_person.max(max_id + 1);
+    let next = max_id.checked_add(1).ok_or(bad(0, "bad number"))?;
+    k.next_person = k.next_person.max(next);
     Ok(k)
 }
 
@@ -228,7 +229,7 @@ mod tests {
         let mut k = Knowledge::default();
         let a = k.new_person("σβΓα Rina");
         let b = k.new_person("Dad");
-        k.set_hidden(b, true).unwrap();
+        k.people.get_mut(&b).unwrap().hidden = true;
         k.confirm(10, a).unwrap();
         k.confirm(11, b).unwrap();
         k.reject(12, a);

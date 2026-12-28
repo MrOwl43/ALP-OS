@@ -55,7 +55,7 @@ pub struct Card {
 
 fn percent(v: &Value) -> Option<u64> {
     let (d, a) = (v["done_bytes"].as_u64()?, v["total_bytes"].as_u64()?);
-    (a > 0).then(|| d.min(a) * 100 / a)
+    (a > 0).then(|| (u128::from(d.min(a)) * 100 / u128::from(a)) as u64)
 }
 
 /// Reads `state.gpu`. `None`: no card, nothing is shown.
@@ -96,7 +96,8 @@ pub fn parse(v: &Value) -> Option<Card> {
     let mut bar = None;
     if phase == "installing" {
         let n = percent(v);
-        bar = Some(n.map_or(0.0, |n| n as f64 / 100.0));
+        // 0.0 is "not known" (the bar moves back and forth), never "0 %".
+        bar = Some(n.map_or(0.0, |n| (n as f64 / 100.0).max(0.001)));
         if let Some(n) = n {
             line = match line {
                 "card3.step.driver" => "card3.step.driver.n",
@@ -108,7 +109,7 @@ pub fn parse(v: &Value) -> Option<Card> {
     }
     let error = v["error"]["key"]
         .as_str()
-        .filter(|_| matches!(phase, "offer" | "refit"))
+        .filter(|_| matches!(phase, "offer" | "refit" | "failed"))
         .map(|k| {
             (
                 k.to_string(),
@@ -385,14 +386,17 @@ mod tests {
 
     #[test]
     fn a_failed_install_says_why() {
-        let c = card(
-            "offer",
-            json!({"error": {"key": "card.space", "message": "Too little room."}}),
-        );
-        assert_eq!(
-            c.error,
-            Some(("card.space".into(), "Too little room.".into()))
-        );
+        for phase in ["offer", "refit", "failed"] {
+            let c = card(
+                phase,
+                json!({"error": {"key": "card.space", "message": "Too little room."}}),
+            );
+            assert_eq!(
+                c.error,
+                Some(("card.space".into(), "Too little room.".into())),
+                "{phase}"
+            );
+        }
     }
 
     #[test]

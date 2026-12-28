@@ -50,6 +50,8 @@ pub struct ImportUi {
     ticks: Rc<RefCell<Ticks>>,
     /// Asked alpd for something; its state does not show it yet.
     stopping: Cell<bool>,
+    /// The import was asked for; alpd has not answered.
+    starting: Rc<Cell<bool>>,
     on_back: Hook,
     /// The next look is for the Secret folder.
     secret: Cell<bool>,
@@ -133,6 +135,7 @@ impl ImportUi {
             shown: RefCell::new(None),
             ticks: Rc::default(),
             stopping: Cell::new(false),
+            starting: Rc::default(),
             on_back: Rc::new(on_back),
             secret: Cell::new(false),
             on_folder: Rc::new(on_folder),
@@ -175,7 +178,7 @@ impl ImportUi {
         }
         self.ctx.go(PAGE);
         if let Some(v) = v
-            && (matches!(v.stage, Stage::Choose | Stage::Done { .. })
+            && (matches!(v.stage, Stage::Choose)
                 || (matches!(v.stage, Stage::Found { .. }) && v.secret != secret))
             && let [only] = &v.disks[..]
         {
@@ -199,17 +202,19 @@ impl ImportUi {
         }
         // Another card, or looked through again: every folder is ticked.
         let folders = |v: &ImportView| match &v.stage {
-            Stage::Found { folders, .. } => Some(folders.clone()),
+            Stage::Found { .. } => Some((v.look, v.using.clone())),
             _ => None,
         };
-        if folders(&v) != old.as_ref().and_then(folders) {
+        let another = folders(&v) != old.as_ref().and_then(folders);
+        if another {
             *self.ticks.borrow_mut() = Ticks::default();
         }
         self.stopping.set(false);
+        self.starting.set(false);
         self.draw(&v);
         // The card is gone, or something else is done with it now: there is
         // nothing left to choose from.
-        if self.picker.on_screen() && !matches!(v.stage, Stage::Found { .. }) {
+        if self.picker.on_screen() && (another || !matches!(v.stage, Stage::Found { .. })) {
             self.ctx.go(PAGE);
         }
     }
@@ -237,10 +242,6 @@ impl ImportUi {
         }
     }
 
-    fn ask(self: &Rc<Self>, path: &'static str, body: Value) {
-        self.ask_from(path, body, None);
-    }
-
     /// `b`, which was made grey by the press, can be pressed again when the
     /// answer is no: the page is only drawn anew at the next step, and that
     /// may be hours away.
@@ -250,6 +251,7 @@ impl ImportUi {
         self.ctx.post(path, body, move |r| {
             if let Err(e) = r {
                 me.stopping.set(false);
+                me.starting.set(false);
                 if let Some(b) = b {
                     b.set_sensitive(true);
                 }
@@ -261,9 +263,20 @@ impl ImportUi {
 
     fn look(self: &Rc<Self>, media: &str) {
         let into = self.secret.get().then_some("secret");
-        self.ask(
+        self.note.set("");
+        // The buttons are the old card's until alpd has answered.
+        self.foot.set_sensitive(false);
+        let me = self.clone();
+        self.ctx.post(
             "live/media/import/look",
             json!({"media": media, "into": into}),
+            move |r| {
+                me.foot.set_sensitive(true);
+                if let Err(e) = r {
+                    me.note.say("bad", &me.ctx.err_text(&e));
+                }
+                me.ctx.refresh();
+            },
         );
     }
 
@@ -371,8 +384,10 @@ impl ImportUi {
                         && !folders.is_empty()
                     {
                         let (me, m, f) = (self.clone(), m.clone(), folders.clone());
+                        let look = v.look;
                         r.add_suffix(&self.button(&t.t("picker.open"), false, move || {
                             me.picker.open(Start {
+                                look,
                                 mode: Mode::Import,
                                 source: Some(
                                     m.label.clone().unwrap_or_else(|| me.ctx.t("import3.disk")),
@@ -408,13 +423,14 @@ impl ImportUi {
                     let go = self.button("", true, || {});
                     self.folders(folders, &go);
                     add(sorts.upcast_ref());
-                    let (me, f) = (self.clone(), folders.clone());
+                    let (me, f, seen) = (self.clone(), folders.clone(), v.look);
                     go.connect_clicked(move |b| {
                         b.set_sensitive(false);
+                        me.starting.set(true);
                         let (picked, _) = me.ticks.borrow().picked(&f);
                         me.ask_from(
                             "live/media/import/start",
-                            json!({"folders": picked}),
+                            json!({"folders": picked, "look": seen}),
                             Some(b.clone()),
                         );
                     });
@@ -631,6 +647,7 @@ impl ImportUi {
         let folders = Rc::new(folders.to_vec());
         // The main button says how many files that is.
         let say = {
+            let starting = self.starting.clone();
             let (ticks, folders, go, t) = (
                 self.ticks.clone(),
                 folders.clone(),
@@ -640,11 +657,14 @@ impl ImportUi {
             Rc::new(move || {
                 let (_, n) = ticks.borrow().picked(&folders);
                 style::set_button_text(&go, &count(&t, "import3.go", n));
-                go.set_sensitive(n > 0);
+                go.set_sensitive(n > 0 && !starting.get());
             })
         };
         say();
+        // "All" and "None" count once, not for every folder.
+        let all_at_once = Rc::new(Cell::new(false));
         for (f, (_, c)) in folders.iter().zip(checks.iter()) {
+            let many = all_at_once.clone();
             let (ticks, say, n) = (self.ticks.clone(), say.clone(), f.n);
             c.connect_toggled(move |c| {
                 if c.is_active() {
@@ -652,15 +672,20 @@ impl ImportUi {
                 } else {
                     ticks.borrow_mut().off.insert(n);
                 }
-                say();
+                if !many.get() {
+                    say();
+                }
             });
         }
         for (key, on) in [("import3.all", true), ("import3.none", false)] {
-            let checks = checks.clone();
+            let (checks, many, say) = (checks.clone(), all_at_once.clone(), say.clone());
             tools.append(&self.button(&t.t(key), false, move || {
+                many.set(true);
                 for (_, c) in checks.iter() {
                     c.set_active(on);
                 }
+                many.set(false);
+                say();
             }));
         }
         let see = {
@@ -673,7 +698,8 @@ impl ImportUi {
             );
             move || {
                 let ticks = ticks.borrow();
-                let seen: Vec<usize> = ticks.seen(&folders).iter().map(|f| f.n).collect();
+                let seen: std::collections::HashSet<usize> =
+                    ticks.seen(&folders).iter().map(|f| f.n).collect();
                 for (f, (r, _)) in folders.iter().zip(checks.iter()) {
                     r.set_visible(seen.contains(&f.n));
                 }

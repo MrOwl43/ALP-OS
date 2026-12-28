@@ -30,8 +30,11 @@ use crate::live_media::{
 
 /// The gallery is asked for changes at most this often.
 const FRESH: Duration = Duration::from_secs(30);
+/// And one that does not answer at most this often.
+const AWAY: Duration = Duration::from_secs(5);
 /// Read whole again at most this often when the numbers do not agree.
 const AGAIN: Duration = Duration::from_secs(3600);
+const AGAIN_FAILED: Duration = Duration::from_secs(300);
 /// Changes from a little before the last look come again, so none is lost.
 const OVERLAP: u64 = 300;
 /// A picture straight from the archive is read up to this size.
@@ -46,6 +49,8 @@ struct Reading {
     good: Option<Instant>,
     bad: Option<(Instant, String)>,
     whole: Option<Instant>,
+    /// The photo service did not answer then: not asked at once again.
+    away: Option<Instant>,
     /// Our number and the gallery's differed at the last look too.
     differs: bool,
 }
@@ -56,6 +61,7 @@ static READING: Mutex<Reading> = Mutex::new(Reading {
     good: None,
     bad: None,
     whole: None,
+    away: None,
     differs: false,
 });
 
@@ -178,8 +184,8 @@ pub fn catalog() -> PathBuf {
 }
 
 /// Every file of the archive.
-pub fn each(say: &mut dyn FnMut(filelist::File)) {
-    filelist::each(&catalog(), &gallery(), &notes().load(), say);
+pub fn each(say: &mut dyn FnMut(filelist::File)) -> std::io::Result<()> {
+    filelist::each(&catalog(), &gallery(), &notes().load(), say)
 }
 
 /// Bring the gallery's list up to date, beside. `again`: however new the
@@ -190,10 +196,17 @@ fn refresh(again: bool) -> bool {
         if r.now.is_some() || (!again && r.looked.is_some_and(|t| t.elapsed() < FRESH)) {
             return true;
         }
-        if !immich::ping() {
+        if !again && r.away.is_some_and(|t| t.elapsed() < AWAY) {
             return false;
         }
         r.now = Some(0);
+    }
+    // Not under the lock: every page asks here (audit K007-02).
+    if !immich::ping() {
+        let mut r = reading();
+        r.now = None;
+        r.away = Some(Instant::now());
+        return false;
     }
     std::thread::spawn(|| {
         let began = Instant::now();
@@ -262,7 +275,7 @@ fn read_gallery() -> Result<(), String> {
     if changes {
         // Deleted for good, or moved to the gallery's locked folder: those
         // are in no list of changes, only the numbers tell.
-        let differs = immich::asset_count().is_some_and(|n| n != l.count());
+        let differs = immich::asset_count().is_some_and(|n| l.count().map_or(true, |c| n != c));
         let mut r = reading();
         if differs && r.differs && r.whole.is_none_or(|t| t.elapsed() > AGAIN) {
             changes = false;
@@ -272,16 +285,22 @@ fn read_gallery() -> Result<(), String> {
     if changes {
         return done(whose);
     }
-    reading().whole = Some(Instant::now());
     let mut see = |a: &Asset, at: Option<u64>| whose.see(a, at);
-    l.read_all(&now, &mut ask, &mut see, &mut |n| {
+    let read = l.read_all(&now, &mut ask, &mut see, &mut |n| {
         // Only for a look of `refresh`: who else reads (`fresh`) never
         // ends a count, and a count left over stops every later look.
         if let Some(m) = reading().now.as_mut() {
             *m = n;
         }
         index::is_open() && archive::is_open()
-    })?;
+    });
+    // One that failed is made again much sooner than a good one (K007-07).
+    let now = Instant::now();
+    reading().whole = match &read {
+        Ok(_) => Some(now),
+        Err(_) => now.checked_sub(AGAIN - AGAIN_FAILED),
+    };
+    read?;
     done(whose)
 }
 
@@ -385,10 +404,10 @@ impl Wanted {
         }
     }
 
-    fn each(&self, say: &mut dyn FnMut(filelist::File)) {
+    fn each(&self, say: &mut dyn FnMut(filelist::File)) -> std::io::Result<()> {
         match self {
             Self::Found(a) => filelist::found(a, &mut |s| each(s), say),
-            Self::Picked(p) if p.is_empty() => {}
+            Self::Picked(p) if p.is_empty() => Ok(()),
             Self::Picked(p) => each(&mut |f| {
                 if p.has(f.id(), |g| g.finds(&f)) {
                     say(f);
@@ -399,14 +418,14 @@ impl Wanted {
 
     /// How many files that is, and how much. A live photo is two files;
     /// `shown`: as the page counts them.
-    fn sum(&self) -> (u64, u64, u64) {
+    fn sum(&self) -> std::io::Result<(u64, u64, u64)> {
         let (mut n, mut bytes, mut shown) = (0, 0, 0);
         self.each(&mut |f| {
             n += 1 + u64::from(f.live.is_some());
             shown += 1;
             bytes += f.size;
-        });
-        (n, bytes, shown)
+        })?;
+        Ok((n, bytes, shown))
     }
 }
 
@@ -435,8 +454,15 @@ fn wish(b: &Value) -> Result<import::Wish, Fail> {
 /// page of the photos and videos the last look found, for the picker.
 pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
     let offset = b["offset"].as_u64().unwrap_or(0);
-    let p = importjob::list(&wish(b)?, &groups(&b["groups"], &wish)?, offset, way)?;
-    let zone = importjob::zone_seconds();
+    let p = importjob::list(
+        b["look"].as_u64(),
+        &wish(b)?,
+        &groups(&b["groups"], &wish)?,
+        offset,
+        way,
+    )?;
+    let days = importjob::Days::default();
+    days.learn(p.rows.iter().map(|r| r.date));
     let files: Vec<Value> = p
         .rows
         .iter()
@@ -448,7 +474,7 @@ pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
             json!({"id": pick::hex(r.id), "name": display_safe(name, 200),
                 "folder": dir.iter().map(|n| display_safe(n, 80)).collect::<Vec<_>>(),
                 "kind": Kind::of(name).word(), "size_bytes": r.size,
-                "day": importjob::day_here(r.date, zone).day_folder(),
+                "day": days.day(r.date).day_folder(),
                 "group": r.group, "path": at})
         })
         .collect();
@@ -462,7 +488,7 @@ pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
 
 /// `POST media/import/sum {picked}`: how many photos and videos that is.
 pub fn import_sum(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
-    let (files, bytes) = importjob::sum(&import_picked(&b["picked"])?, way)?;
+    let (files, bytes) = importjob::sum(b["look"].as_u64(), &import_picked(&b["picked"])?, way)?;
     Ok(Response::json(
         200,
         &json!({"files": files, "bytes": bytes}),
@@ -498,7 +524,7 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
     let a = ask(b)?;
     let groups = groups(&b["groups"], &filter)?;
     refresh(false);
-    let p = filelist::page(&a, &mut |say| each(say));
+    let p = filelist::page(&a, &mut |say| each(say)).map_err(filelist::unread)?;
     // The picker shows a small picture of each: which of the archive's own
     // files does the gallery have one of?
     let ids = if a.flat {
@@ -510,7 +536,10 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
                 Key::Gallery(_) => None,
             })
             .collect();
-        gallery().ids_of(&at)
+        gallery().ids_of(&at).unwrap_or_else(|e| {
+            eprintln!("alpd: files: the list of phone photos was not read: {e}");
+            Default::default()
+        })
     } else {
         Default::default()
     };
@@ -551,8 +580,9 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
 }
 
 /// One page of the files `each` gives; those with a place are below `root`.
-pub fn page(a: &Ask, root: &Path, each: filelist::Each) -> Value {
-    shown(a, root, &filelist::page(a, each), &|_, _| {})
+pub fn page(a: &Ask, root: &Path, each: filelist::Each) -> Result<Value, Fail> {
+    let p = filelist::page(a, each).map_err(filelist::unread)?;
+    Ok(shown(a, root, &p, &|_, _| {}))
 }
 
 /// A page as the screen reads it; `more` adds to a file what else it asks.
@@ -567,7 +597,9 @@ fn shown(
         .iter()
         // The person may have deleted it since.
         .filter(|f| match &f.key {
-            Key::Archive(at) => std::fs::symlink_metadata(root.join(at)).is_ok(),
+            // One that only cannot be looked at now is still there.
+            Key::Archive(at) => !std::fs::symlink_metadata(root.join(at))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             Key::Gallery(_) => true,
         })
         .map(|f| {
@@ -591,14 +623,14 @@ fn shown(
 }
 
 /// How many files these find, and how much that is.
-pub fn sum(a: &Ask, each: filelist::Each) -> (u64, u64) {
+pub fn sum(a: &Ask, each: filelist::Each) -> std::io::Result<(u64, u64)> {
     let (mut n, mut bytes) = (0u64, 0u64);
     filelist::found(a, each, &mut |f| {
         // A live photo is two files.
         n += 1 + u64::from(f.live.is_some());
         bytes += f.size;
-    });
-    (n, bytes)
+    })?;
+    Ok((n, bytes))
 }
 
 /// Are phone photos among what may be wanted? Not from these folders and
@@ -628,7 +660,7 @@ pub fn export_find(b: &Value) -> Result<Response, Fail> {
     let w = Wanted::read(b)?;
     refresh(false);
     let reading = needs_gallery(&w) && !gallery().complete();
-    let (files, bytes, chosen) = w.sum();
+    let (files, bytes, chosen) = w.sum().map_err(filelist::unread)?;
     if matches!(w, Wanted::Picked(_)) {
         return Ok(Response::json(
             200,
@@ -640,7 +672,8 @@ pub fn export_find(b: &Value) -> Result<Response, Fail> {
         if devices.len() < 200 && !devices.contains(&f.device) {
             devices.insert(f.device);
         }
-    });
+    })
+    .map_err(filelist::unread)?;
     Ok(Response::json(
         200,
         &json!({"files": files, "bytes": bytes, "devices": devices, "reading": reading}),
@@ -659,11 +692,11 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
         let w = w.clone();
         export::All::Later(Box::new(move |stop| {
             whole_list(stop)?;
-            let (files, bytes, _) = w.sum();
+            let (files, bytes, _) = w.sum().map_err(|e| e.to_string())?;
             Ok((files, bytes))
         }))
     } else {
-        let (files, bytes, _) = w.sum();
+        let (files, bytes, _) = w.sum().map_err(filelist::unread)?;
         export::All::Known(files, bytes)
     };
     export::start(
@@ -673,7 +706,7 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
             let mut go_on = true;
             w.each(&mut |f| {
                 go_on = go_on && copy(f);
-            });
+            })
         }),
         None,
     )?;
@@ -684,11 +717,13 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
 /// the place it has on the disk.
 fn chosen(b: &Value) -> Result<Vec<String>, Fail> {
     let mut ids = Vec::new();
-    Wanted::read(b)?.each(&mut |f| {
-        if let Key::Gallery(id) = f.key {
-            ids.push(id);
-        }
-    });
+    Wanted::read(b)?
+        .each(&mut |f| {
+            if let Key::Gallery(id) = f.key {
+                ids.push(id);
+            }
+        })
+        .map_err(filelist::unread)?;
     if ids.is_empty() {
         return Err(Fail::new("files.none", "No photo was selected."));
     }
@@ -891,7 +926,8 @@ pub fn info(req: &Request) -> Result<Response, Fail> {
                 .and_then(|v| place(&v))?;
             let name = at.file_name().unwrap_or_default().to_string_lossy();
             matches!(Kind::of(&name), Kind::Photo | Kind::Video)
-                .then(|| gallery().id_of(&at))
+                .then(|| gallery().id_of(&at).ok())
+                .flatten()
                 .flatten()
         }
     };
@@ -910,18 +946,23 @@ pub fn picture(k: &Key) -> Result<Response, Fail> {
 
 fn archive_view(at: &Path, small: bool) -> Result<Response, Fail> {
     let name = at.file_name().unwrap_or_default().to_string_lossy();
+    let mut no_answer = None;
     if matches!(Kind::of(&name), Kind::Photo | Kind::Video)
-        && let Some(id) = gallery().id_of(at)
-        && let Ok((ct, body)) = if small {
+        && let Ok(Some(id)) = gallery().id_of(at)
+    {
+        let got = if small {
             immich::asset_small(&id)
         } else {
             immich::asset_preview(&id)
+        };
+        match got {
+            Ok((ct, body)) => return Ok(send(ct, body)),
+            Err(e) => no_answer = Some(e),
         }
-    {
-        return Ok(send(ct, body));
     }
-    // Not in the gallery (yet).
-    show(Path::new(archive::FILES_MNT), at, small)
+    // Not in the gallery (yet). A file that only the gallery can show (a
+    // video) fails for the gallery's reason, not for its kind.
+    show(Path::new(archive::FILES_MNT), at, small).map_err(|e| no_answer.unwrap_or(e))
 }
 
 /// The place of a file from its names: only in the person's own folders,
@@ -960,7 +1001,20 @@ pub fn show(root: &Path, at: &Path, small: bool) -> Result<Response, Fail> {
         ));
     };
     let mut body = Vec::new();
-    f.take(most).read_to_end(&mut body).map_err(unreadable)?;
+    f.take(most + 1)
+        .read_to_end(&mut body)
+        .map_err(unreadable)?;
+    if body.len() as u64 > most {
+        // A text is shown up to there. Half a picture is not: it grew
+        // since its size was asked.
+        if !ct.starts_with("text/") {
+            return Err(Fail::new(
+                "media.too_large",
+                "This file is too large to show here.",
+            ));
+        }
+        body.truncate(most as usize);
+    }
     Ok(send(ct, body))
 }
 

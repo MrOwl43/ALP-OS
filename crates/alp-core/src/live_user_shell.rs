@@ -20,14 +20,15 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use alp_live::fail::Fail;
 use alp_live::userhome;
 use serde_json::{Value, json};
+
+use crate::live_api::{bounded, journal, unit_ended};
 
 const UNIT_FILE: &str = "/usr/lib/systemd/system/alp-user-shell@.service";
 /// The one-time start ticket (root, 0600).
@@ -92,7 +93,10 @@ pub fn start(pts: u32, signed_in: impl Fn() -> bool + Send + 'static) -> Result<
     // S4; a lock shared with alpctl, which closes it): the closing waits
     // for the start, then ends the session with everything else of the
     // user.
-    let _home = userhome::gate();
+    let _home = userhome::gate().map_err(|e| {
+        eprintln!("alpd: terminal: {e}");
+        Fail::new("user_shell.failed", "The Terminal could not start.")
+    })?;
     if !userhome::is_open() {
         return Err(Fail::new(
             "user_shell.no_archive",
@@ -107,9 +111,11 @@ pub fn start(pts: u32, signed_in: impl Fn() -> bool + Send + 'static) -> Result<
     };
     if let Err(e) = write_ticket() {
         eprintln!("alpd: terminal: start ticket: {}", e.kind());
+        // One that was half written does not stay (audit K009-08).
+        let _ = fs::remove_file(TICKET);
         return Err(failed());
     }
-    let started = run_bounded("systemctl", &["start", &unit], START_SECS);
+    let started = bounded("systemctl", &["start", &unit], START_SECS);
     let _ = fs::remove_file(TICKET);
     if !started || !unit_active(&unit) {
         eprintln!("alpd: terminal: the session did not start");
@@ -134,7 +140,7 @@ pub fn stop() {
 fn watch(unit: &str, signed_in: impl Fn() -> bool) {
     loop {
         std::thread::sleep(Duration::from_secs(2));
-        if !unit_active(unit) {
+        if unit_ended(unit) {
             break;
         }
         if !signed_in() {
@@ -144,9 +150,9 @@ fn watch(unit: &str, signed_in: impl Fn() -> bool) {
         }
     }
     // Never leave a session nobody watches.
-    while any_active() {
+    while !unit_ended(userhome::SESSIONS) {
         stop_all();
-        if any_active() {
+        if !unit_ended(userhome::SESSIONS) {
             std::thread::sleep(Duration::from_secs(2));
         }
     }
@@ -166,8 +172,8 @@ fn write_ticket() -> std::io::Result<()> {
 }
 
 fn stop_all() {
-    if !run_bounded("systemctl", &["stop", userhome::SESSIONS], START_SECS) {
-        let _ = run_bounded(
+    if !bounded("systemctl", &["stop", userhome::SESSIONS], START_SECS) {
+        let _ = bounded(
             "systemctl",
             &["kill", "--signal=SIGKILL", userhome::SESSIONS],
             5,
@@ -176,11 +182,11 @@ fn stop_all() {
 }
 
 fn unit_active(unit: &str) -> bool {
-    run_bounded("systemctl", &["is-active", "--quiet", unit], 5)
+    bounded("systemctl", &["is-active", "--quiet", unit], 5)
 }
 
 fn any_active() -> bool {
-    run_bounded(
+    bounded(
         "systemctl",
         &["is-active", "--quiet", userhome::SESSIONS],
         5,
@@ -188,33 +194,7 @@ fn any_active() -> bool {
 }
 
 fn note(msg: &str) {
-    let _ = run_bounded("logger", &["-t", TAG, "--", msg], 5);
-}
-
-/// Run a command for at most `secs`; true when it ended well in time.
-fn run_bounded(cmd: &str, args: &[&str], secs: u64) -> bool {
-    let Ok(mut child) = Command::new(cmd)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let t = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(s)) => return s.success(),
-            Ok(None) if t.elapsed() < Duration::from_secs(secs) => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
+    journal(TAG, msg.into());
 }
 
 #[cfg(test)]

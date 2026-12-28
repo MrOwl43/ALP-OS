@@ -52,6 +52,9 @@ pub struct DisplayUi {
     last: RefCell<Option<(DisplayPrefs, LocalPrefs)>>,
     /// A control is being set from the state, not by the person.
     quiet: Cell<bool>,
+    /// What the lock screen is to hide, while alpd was not told all of it.
+    hide_want: RefCell<Option<Vec<String>>>,
+    hide_sent: Cell<bool>,
 }
 
 /// Sets the text and control size of the whole screen: what was chosen for
@@ -174,6 +177,8 @@ impl DisplayUi {
             own,
             last: RefCell::new(None),
             quiet: Cell::new(false),
+            hide_want: RefCell::new(None),
+            hide_sent: Cell::new(false),
         });
         ui.connect();
         ui
@@ -186,23 +191,9 @@ impl DisplayUi {
                 if u.quiet.get() {
                     return;
                 }
-                let cur = u.last.borrow().as_ref().map(|l| l.0.lock_hide.clone());
-                let next = set::lock_hide_after(&cur.unwrap_or_default(), k, r.is_active());
-                let (u2, r2) = (u.clone(), r.clone());
-                u.ctx.post(
-                    "live/prefs",
-                    json!({"lock_hide": next}),
-                    move |res| match res {
-                        Ok(_) => {
-                            u2.ctx.note.set("");
-                            u2.ctx.refresh();
-                        }
-                        Err(e) => {
-                            u2.set_quiet(|| r2.set_active(!r2.is_active()));
-                            u2.ctx.fail(&e);
-                        }
-                    },
-                );
+                let cur = u.hide_now();
+                *u.hide_want.borrow_mut() = Some(set::lock_hide_after(&cur, k, r.is_active()));
+                u.send_hide();
             });
         }
         let u = self.clone();
@@ -214,8 +205,7 @@ impl DisplayUi {
                 saver: r.is_active(),
                 ..u.ctx.local.get()
             };
-            u.ctx.local.set(p);
-            let _ = p.save(&set::prefs_path());
+            u.keep_local(p);
         });
         let u = self.clone();
         self.activity.connect_active_notify(move |r| {
@@ -226,8 +216,7 @@ impl DisplayUi {
                 activity: r.is_active(),
                 ..u.ctx.local.get()
             };
-            u.ctx.local.set(p);
-            let _ = p.save(&set::prefs_path());
+            u.keep_local(p);
         });
         let u = self.clone();
         self.idle.connect_selected_notify(move |r| {
@@ -263,6 +252,82 @@ impl DisplayUi {
         });
     }
 
+    /// Keeps what this screen remembers by itself (a few bytes). Not
+    /// written: the switches go back, and it is told.
+    fn keep_local(&self, p: LocalPrefs) {
+        if let Err(e) = p.save(&set::prefs_path()) {
+            eprintln!("alp-screen: the screen's settings: {e}");
+            let now = self.ctx.local.get();
+            self.set_quiet(|| {
+                self.saver.set_active(now.saver);
+                self.activity.set_active(now.activity);
+            });
+            self.ctx.fail(&crate::account::local_error("internal"));
+            return;
+        }
+        self.ctx.local.set(p);
+    }
+
+    /// What the lock screen hides, with the changes still on their way.
+    fn hide_now(&self) -> Vec<String> {
+        self.hide_want.borrow().clone().unwrap_or_else(|| {
+            let last = self.last.borrow();
+            last.as_ref()
+                .map(|l| l.0.lock_hide.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    /// alpd has this list now.
+    fn told_hide(&self, list: Vec<String>) {
+        let mut last = self.last.borrow_mut();
+        if let Some(l) = last.as_mut() {
+            l.0.lock_hide = list;
+        }
+    }
+
+    fn draw_hide(&self) {
+        let hide = self.hide_now();
+        self.set_quiet(|| {
+            for (k, r) in &self.lock_rows {
+                r.set_active(!hide.iter().any(|h| h == k));
+            }
+        });
+    }
+
+    /// Sends the whole list, one request at a time; what changed meanwhile
+    /// goes with the next one.
+    fn send_hide(self: &Rc<Self>) {
+        let Some(list) = self.hide_want.borrow().clone() else {
+            return;
+        };
+        if self.hide_sent.replace(true) {
+            return;
+        }
+        let u = self.clone();
+        self.ctx
+            .post("live/prefs", json!({"lock_hide": list}), move |r| {
+                u.hide_sent.set(false);
+                match r {
+                    Ok(_) if u.hide_want.borrow().as_ref() == Some(&list) => {
+                        u.told_hide(list);
+                        u.hide_want.replace(None);
+                        u.ctx.note.set("");
+                        u.ctx.refresh();
+                    }
+                    Ok(_) => {
+                        u.told_hide(list);
+                        u.send_hide();
+                    }
+                    Err(e) => {
+                        u.hide_want.replace(None);
+                        u.draw_hide();
+                        u.ctx.fail(&e);
+                    }
+                }
+            });
+    }
+
     fn set_quiet(&self, f: impl FnOnce()) {
         self.quiet.set(true);
         f();
@@ -281,14 +346,12 @@ impl DisplayUi {
             return;
         }
         *self.last.borrow_mut() = Some((p.clone(), local));
+        self.draw_hide();
         self.set_quiet(|| {
             self.lock_group.set_visible(p.lock_hide_pref);
-            for (k, r) in &self.lock_rows {
-                r.set_active(!p.lock_hide.iter().any(|h| h == k));
-            }
             self.saver.set_active(local.saver);
             self.activity.set_active(local.activity);
-            let mins = (p.idle / 60).max(1);
+            let mins = p.idle.div_ceil(60).max(1);
             self.idle.set_visible(p.idle_pref);
             self.idle_plain.set_visible(!p.idle_pref);
             self.idle_plain.set_subtitle(
@@ -340,6 +403,7 @@ pub struct ScreenRows {
     listed: RefCell<Option<(Vec<f64>, f64)>>,
     modes: RefCell<Vec<Mode>>,
     modes_asked: Cell<bool>,
+    modes_failed: Cell<Option<std::time::Instant>>,
     last: RefCell<Option<DisplayPrefs>>,
     quiet: Cell<bool>,
     compact: bool,
@@ -408,6 +472,7 @@ impl ScreenRows {
             listed: RefCell::default(),
             modes: RefCell::new(Vec::new()),
             modes_asked: Cell::new(false),
+            modes_failed: Cell::new(None),
             last: RefCell::new(None),
             quiet: Cell::new(false),
             compact,
@@ -633,6 +698,19 @@ impl ScreenRows {
             b.update(w);
         }
         let p = DisplayPrefs::from_state(w);
+        // Before the look at what changed: a list that could not be read is
+        // asked for again, and one of a screen that went is not kept.
+        if !p.modes {
+            self.modes_asked.set(false);
+        } else if !self.modes_asked.get()
+            && self
+                .modes_failed
+                .get()
+                .is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(30))
+        {
+            self.modes_asked.set(true);
+            self.load_modes();
+        }
         if self.last.borrow().as_ref() == Some(&p) {
             return;
         }
@@ -641,10 +719,6 @@ impl ScreenRows {
         let hook = self.on_scale.borrow().clone();
         if let Some(f) = hook {
             f(self.scale_now(), self.sizes());
-        }
-        if p.modes && !self.modes_asked.get() {
-            self.modes_asked.set(true);
-            self.load_modes();
         }
         self.res.set_visible(p.modes);
     }
@@ -659,11 +733,15 @@ impl ScreenRows {
         let u = self.clone();
         self.ctx.run(
             |c| c.get("live/display/modes"),
-            move |r| match r {
-                Ok(v) => u.show_modes(set::distinct(set::modes(&v))),
-                Err(e) => {
-                    u.res.set_subtitle(&u.ctx.err_text(&e));
-                    u.modes_asked.set(false);
+            move |r| {
+                u.res.set_sensitive(true);
+                match r {
+                    Ok(v) => u.show_modes(set::distinct(set::modes(&v))),
+                    Err(e) => {
+                        u.res.set_subtitle(&u.ctx.err_text(&e));
+                        u.modes_failed.set(Some(std::time::Instant::now()));
+                        u.modes_asked.set(false);
+                    }
                 }
             },
         );
@@ -699,14 +777,19 @@ impl ScreenRows {
     /// kept.
     fn change_mode(self: &Rc<Self>, m: &Mode) {
         let u = self.clone();
-        self.ctx
-            .post("live/display/mode", json!({"id": m.id}), move |r| match r {
+        // One at a time, until it is kept or gone back and read again.
+        self.res.set_sensitive(false);
+        self.ctx.post(
+            "live/display/mode",
+            json!({"id": m.id, "width": m.width, "height": m.height}),
+            move |r| match r {
                 Err(e) => {
                     u.fail(&e);
                     u.load_modes();
                 }
                 Ok(v) => u.keep_question(set::revert_in(&v)),
-            });
+            },
+        );
     }
 
     fn keep_question(self: &Rc<Self>, secs: u64) {

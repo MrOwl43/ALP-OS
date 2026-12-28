@@ -17,6 +17,12 @@ const UI_DIR: &str = "/usr/share/alp/ui";
 
 fn main() {
     alp_live::hide::quiet_panics();
+    // Before the sockets: a second alpd would take them from the one that
+    // runs (audit K010-06). Held until this one ends.
+    let _only = sockets::only_one(std::path::Path::new(sockets::LOCK)).unwrap_or_else(|e| {
+        eprintln!("alpd: another alpd runs, or its lock cannot be taken: {e}");
+        std::process::exit(1);
+    });
     let bind = |path: &str, group: &str| {
         sockets::bind_group(path, group).unwrap_or_else(|e| {
             eprintln!("alpd: cannot listen on {path}: {e}");
@@ -43,6 +49,7 @@ fn main() {
     alp_core::live_admin_shell::end_leftover();
     // So does a Terminal session of the limited user (ADR 0047).
     alp_core::live_user_shell::end_leftover();
+    alp_core::live_terminal::end_leftover();
     alp_core::live_fileman::end_leftover();
     // Nobody has typed the Secret folder's password to this alpd (ADR 0037).
     // Beside the start: a folder that something still uses can take long, and

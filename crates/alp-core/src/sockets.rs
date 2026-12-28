@@ -14,7 +14,7 @@
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt, chown};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, chown};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 
@@ -23,7 +23,25 @@ pub const CONSOLE_SOCKET: &str = "/run/alp/api/console.sock";
 pub const PHONE_SOCKET: &str = "/run/alp/api/phone.sock";
 pub const CONSOLE_GROUP: &str = "alp-kiosk";
 pub const PHONE_GROUP: &str = "www-data";
+/// Held by the alpd that runs.
+pub const LOCK: &str = "/run/alp/alpd.lock";
 const GROUP_FILE: &str = "/etc/group";
+
+/// Takes the lock file `path`; an error when another alpd holds it. It is
+/// let go when the returned file is dropped (or the program ends).
+pub fn only_one(path: &Path) -> io::Result<fs::File> {
+    if let Some(d) = path.parent() {
+        fs::create_dir_all(d)?;
+    }
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    f.try_lock()?;
+    Ok(f)
+}
 
 /// The numeric id of group `name` in the text of an `/etc/group` file.
 pub fn gid_in(group_file: &str, name: &str) -> Option<u32> {
@@ -112,6 +130,16 @@ mod tests {
         assert_eq!(mode(&p), 0o660);
         assert_eq!(mode(p.parent().unwrap()), 0o711);
         assert!(fs::symlink_metadata(&p).unwrap().file_type().is_socket());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_second_alpd_is_refused_until_the_first_ends() {
+        let d = tmp("lock");
+        let first = only_one(&d.join("l")).unwrap();
+        assert!(only_one(&d.join("l")).is_err());
+        drop(first);
+        assert!(only_one(&d.join("l")).is_ok());
         let _ = fs::remove_dir_all(&d);
     }
 

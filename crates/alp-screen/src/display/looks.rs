@@ -185,8 +185,13 @@ impl Looks {
                 }
             }
             Err(e) => {
-                style::set_colours(old);
-                me.draw(old, me.behind.get());
+                // Only this one, and not when another was chosen since.
+                let now = style::colours();
+                if now.of(k) == n {
+                    let back = now.with(k, old.of(k));
+                    style::set_colours(back);
+                    me.draw(back, me.behind.get());
+                }
                 me.ctx.fail(&e);
             }
         });
@@ -224,6 +229,7 @@ impl Looks {
             })
             .clone();
         picker.open(Start {
+            look: None,
             mode: Mode::Photo,
             source: None,
             from: None,
@@ -280,17 +286,25 @@ impl Looks {
             .build();
         dialog.add_css_class("alp");
         {
-            let s = search.clone();
+            // Weak: the list and the entry are in one window.
+            let s = search.downgrade();
             list.set_filter_func(move |r| {
-                let q = s.text().to_lowercase();
+                let q = s
+                    .upgrade()
+                    .map(|s| s.text().to_lowercase())
+                    .unwrap_or_default();
                 let words = r
                     .downcast_ref::<adw::ActionRow>()
                     .map(|r| r.title().to_lowercase())
                     .unwrap_or_default();
                 q.split_whitespace().all(|w| words.contains(w))
             });
-            let l = list.clone();
-            search.connect_search_changed(move |_| l.invalidate_filter());
+            let l = list.downgrade();
+            search.connect_search_changed(move |_| {
+                if let Some(l) = l.upgrade() {
+                    l.invalidate_filter();
+                }
+            });
         }
         let me = self.clone();
         let (d, n, l) = (dialog.clone(), note.clone(), looks.clone());
@@ -305,9 +319,11 @@ impl Looks {
                     row.set_use_markup(false);
                     row.set_title(&f.words);
                     row.set_activatable(true);
-                    let (me, d, n) = (me.clone(), d.clone(), n.clone());
+                    let (me, d, n) = (me.clone(), d.downgrade(), n.clone());
                     row.connect_activated(move |_| {
-                        me.set_behind(json!({"folder": f.path}), Some((d.clone(), n.clone())));
+                        if let Some(d) = d.upgrade() {
+                            me.set_behind(json!({"folder": f.path}), Some((d, n.clone())));
+                        }
                     });
                     list.append(&row);
                 }

@@ -80,6 +80,9 @@ fn write(path: &Path, name: &str) -> Result<(), String> {
     let said = |e: std::io::Error| format!("{}: {e}", path.display());
     let dir = path.parent().unwrap_or(Path::new("/"));
     let tmp = path.with_extension("tmp");
+    // One at a time: they share the name of the new file.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     remove(&tmp)?;
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -137,7 +140,8 @@ impl Places {
         let own = read(&inside).map_err(|e| format!("{}: {e}", inside.display()))?;
         let name = match own {
             Some(n) => Some(n),
-            None => match read(&waiting).ok().flatten() {
+            // One that cannot be read now is not "none": it would go below.
+            None => match read(&waiting).map_err(|e| format!("{}: {e}", waiting.display()))? {
                 Some(n) => {
                     write(&inside, &n)?;
                     Some(n)
@@ -187,14 +191,29 @@ pub fn of_open() -> Option<String> {
     }
     // No clear answer counts as encrypted.
     let open_to_all = matches!(crate::index::files_encrypted(), Ok(false));
-    let name = Places::here().settle(open_to_all).unwrap_or_else(|e| {
-        // A full or read-only disk: the screens still show the last name.
-        eprintln!("alpd: the archive's name: {e}");
-        last_seen()
-    });
-    *open = Some((mount, name.clone()));
-    name
+    // Asked every few seconds: not tried again at once after a failure.
+    static FAILED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    if failed.is_some_and(|t| t.elapsed() < AGAIN) {
+        return last_seen();
+    }
+    match Places::here().settle(open_to_all) {
+        Ok(name) => {
+            *failed = None;
+            *open = Some((mount, name.clone()));
+            name
+        }
+        Err(e) => {
+            // A full or read-only disk: the screens show the last name until
+            // the disk takes it.
+            eprintln!("alpd: the archive's name: {e}");
+            *failed = Some(std::time::Instant::now());
+            last_seen()
+        }
+    }
 }
+
+const AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The name an archive had when it was last open here.
 pub fn last_seen() -> Option<String> {

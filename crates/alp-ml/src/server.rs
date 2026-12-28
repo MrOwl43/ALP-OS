@@ -99,6 +99,10 @@ impl Drop for Place {
     }
 }
 
+/// So many failures of the listener in a row (half a minute) end it; systemd
+/// starts the program again.
+const MOST_FAILED: u32 = 60;
+
 /// Serves until the listener fails.
 pub fn serve(
     listener: &TcpListener,
@@ -108,8 +112,30 @@ pub fn serve(
     max: usize,
 ) -> std::io::Result<()> {
     let open = Arc::new(AtomicUsize::new(0));
+    let mut failed = 0;
     for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
+        let stream = match stream {
+            Ok(s) => s,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                continue;
+            }
+            // Too many files open, or no memory: others end soon.
+            Err(e) => {
+                eprintln!("alp-ml: a connection was not taken: {e}");
+                failed += 1;
+                if failed >= MOST_FAILED {
+                    return Err(e);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                continue;
+            }
+        };
+        failed = 0;
         if open.fetch_add(1, Ordering::SeqCst) >= max {
             open.fetch_sub(1, Ordering::SeqCst);
             let mut w = stream;
@@ -123,12 +149,17 @@ pub fn serve(
             continue;
         }
         let (engine, health, open) = (engine.clone(), health.clone(), open.clone());
-        std::thread::spawn(move || {
-            // Given back also when the answer falls (a panic): a place that
-            // stays taken would end in "busy" for ever.
-            let _place = Place(open);
+        // Given back also when the answer falls (a panic) or no thread is to
+        // be had: a place that stays taken would end in "busy" for ever.
+        let place = Place(open);
+        let begun = std::thread::Builder::new().spawn(move || {
+            let _place = place;
             one(stream, &engine, &health, limits);
         });
+        if let Err(e) = begun {
+            eprintln!("alp-ml: a connection was not answered: {e}");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
     }
     Ok(())
 }

@@ -17,15 +17,15 @@ use crate::console::{Request, Response};
 use crate::live_files::{self, ask, page, place, show, sum};
 use crate::live_media::{dest_ok, query_param};
 
-fn each(say: &mut dyn FnMut(File)) {
-    filelist::cataloged(&secret::catalog(), say);
+fn each(say: &mut dyn FnMut(File)) -> std::io::Result<()> {
+    filelist::cataloged(&secret::catalog(), say)
 }
 
 /// `POST secret/list`: as `files/list`.
 pub fn list(_in: &Hold, b: &Value) -> Result<Response, Fail> {
     Ok(Response::json(
         200,
-        &page(&ask(b)?, &secret::files(), &mut |say| each(say)),
+        &page(&ask(b)?, &secret::files(), &mut |say| each(say))?,
     ))
 }
 
@@ -82,7 +82,11 @@ fn wanted(b: &Value) -> Result<(Ask, Option<Key>), Fail> {
 /// live photo, its RAW), or its whole name and one more (`.xmp`). One left
 /// behind would tell what was moved. A photo of the gallery has no folder:
 /// there it is one of the same device and day.
-fn with_companions(picked: filelist::Each, all: filelist::Each, say: &mut dyn FnMut(File)) {
+fn with_companions(
+    picked: filelist::Each,
+    all: filelist::Each,
+    say: &mut dyn FnMut(File),
+) -> std::io::Result<()> {
     // Two numbers a file, not its name: there can be a million.
     let short = |f: &File, name: &str| {
         let mut h = std::hash::DefaultHasher::new();
@@ -110,12 +114,12 @@ fn with_companions(picked: filelist::Each, all: filelist::Each, say: &mut dyn Fn
             names.insert(short(&f, &base(&f)));
             names.insert(short(&f, &f.name));
         }
-    });
+    })?;
     all(&mut |f| {
         if these.contains(&one(&f.key)) || names.contains(&short(&f, &base(&f))) {
             say(f);
         }
-    });
+    })
 }
 
 /// `POST secret/move/find`, asked as `secret/move`: how many files that
@@ -126,14 +130,15 @@ pub fn find_move(_in: &Hold, b: &Value) -> Result<Response, Fail> {
     to_move(&a, key.as_ref(), &mut |f| {
         files += 1;
         bytes += f.size;
-    });
+    })
+    .map_err(filelist::unread)?;
     Ok(Response::json(
         200,
         &json!({"files": files, "bytes": bytes}),
     ))
 }
 
-fn to_move(a: &Ask, key: Option<&Key>, say: &mut dyn FnMut(File)) {
+fn to_move(a: &Ask, key: Option<&Key>, say: &mut dyn FnMut(File)) -> std::io::Result<()> {
     with_companions(
         &mut |say| match key {
             Some(k) => live_files::each(&mut |f| {
@@ -145,7 +150,7 @@ fn to_move(a: &Ask, key: Option<&Key>, say: &mut dyn FnMut(File)) {
         },
         &mut |say| live_files::each(say),
         say,
-    );
+    )
 }
 
 /// `POST secret/move {key}` or `{path, search, kind, format, device}`: move
@@ -163,13 +168,14 @@ pub fn start_move(way: Hold, b: &Value) -> Result<Response, Fail> {
 /// `POST secret/find {path, search, kind, device}`: as `files/export/find`.
 pub fn find(_in: &Hold, b: &Value) -> Result<Response, Fail> {
     let a = ask(b)?;
-    let (files, bytes) = sum(&a, &mut |say| each(say));
+    let (files, bytes) = sum(&a, &mut |say| each(say)).map_err(filelist::unread)?;
     let mut devices = std::collections::BTreeSet::new();
     each(&mut |f| {
         if devices.len() < 200 && !devices.contains(&f.device) {
             devices.insert(f.device);
         }
-    });
+    })
+    .map_err(filelist::unread)?;
     Ok(Response::json(
         200,
         &json!({"files": files, "bytes": bytes, "devices": devices}),
@@ -202,13 +208,13 @@ pub fn out(way: Hold, b: &Value) -> Result<Response, Fail> {
         }),
         None => filelist::found(&a, &mut |s| each(s), say),
     };
-    let all = sum(&Ask::default(), &mut |say| files(say));
+    let all = sum(&Ask::default(), &mut |say| files(say)).map_err(filelist::unread)?;
     export::start(
         &media,
         export::All::Known(all.0, all.1),
         Box::new(move |copy| {
             let mut go_on = true;
-            files(&mut |f| go_on = go_on && copy(f));
+            files(&mut |f| go_on = go_on && copy(f))
         }),
         Some(way),
     )?;
@@ -274,10 +280,17 @@ mod tests {
         ];
         let mut got = Vec::new();
         with_companions(
-            &mut |say| say(f(all[0])),
-            &mut |say| all.iter().for_each(|a| say(f(a))),
+            &mut |say| {
+                say(f(all[0]));
+                Ok(())
+            },
+            &mut |say| {
+                all.iter().for_each(|a| say(f(a)));
+                Ok(())
+            },
             &mut |f| got.push(f.key),
-        );
+        )
+        .unwrap();
         let want: Vec<Key> = all[..3].iter().map(|a| Key::Archive((*a).into())).collect();
         assert_eq!(got, want);
         // Names with dots of their own are not all one.
@@ -287,10 +300,17 @@ mod tests {
         ];
         let mut n = 0;
         with_companions(
-            &mut |say| say(f(all[0])),
-            &mut |say| all.iter().for_each(|a| say(f(a))),
+            &mut |say| {
+                say(f(all[0]));
+                Ok(())
+            },
+            &mut |say| {
+                all.iter().for_each(|a| say(f(a)));
+                Ok(())
+            },
             &mut |_| n += 1,
-        );
+        )
+        .unwrap();
         assert_eq!(n, 1);
     }
 

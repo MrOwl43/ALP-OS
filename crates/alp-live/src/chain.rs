@@ -144,6 +144,7 @@ impl Store {
 
     /// Start a new chain with fresh words.
     pub fn create(&self, now: &str) -> Result<Code, Fail> {
+        let _one = changing();
         self.refuse_if_member()?;
         let mut entropy = Zeroizing::new([0u8; ENTROPY_BYTES]);
         fs::File::open("/dev/urandom")
@@ -156,6 +157,7 @@ impl Store {
 
     /// Join a chain with words typed or scanned.
     pub fn join(&self, words: &[String], now: &str) -> Result<Chain, Fail> {
+        let _one = changing();
         self.refuse_if_member()?;
         let m = parse(words)?;
         self.save(&m, "joined", now)?;
@@ -165,35 +167,51 @@ impl Store {
 
     /// The words and QR again ("view the chain code").
     pub fn code(&self) -> Result<Code, Fail> {
-        let phrase = Zeroizing::new(fs::read_to_string(self.words_file()).map_err(|_| none())?);
-        let p = parse(std::slice::from_ref(&*phrase))
-            .map_err(|_| Fail::new("internal", "The saved chain words are damaged."))?;
+        let chain = self.get().ok_or_else(none)?;
+        let phrase = Zeroizing::new(fs::read_to_string(self.words_file()).map_err(|_| damaged())?);
+        let p = parse(std::slice::from_ref(&*phrase)).map_err(|_| damaged())?;
+        // Words that were saved without their record (a stop in between)
+        // are of no chain this computer is in.
+        if chain_id(&p) != chain.chain_id {
+            return Err(damaged());
+        }
         Ok(code(&p))
     }
 
     /// Forget the chain on this computer.
     pub fn leave(&self) -> Result<(), Fail> {
-        if self.get().is_none() {
+        let _one = changing();
+        let gone = |at: PathBuf| match fs::remove_file(at) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(io(e)),
+        };
+        // The words first: they are the secret, and with the record still
+        // there leaving can be asked again.
+        let words = gone(self.words_file())?;
+        let record = gone(self.record_file())?;
+        if !words && !record {
             return Err(none());
         }
-        let _ = fs::remove_file(self.record_file());
-        let _ = fs::remove_file(self.words_file());
-        Ok(())
+        fs::File::open(&self.dir)
+            .and_then(|d| d.sync_all())
+            .map_err(io)
     }
 
     fn refuse_if_member(&self) -> Result<(), Fail> {
-        if self.get().is_some() {
-            return Err(Fail::new(
+        // Any record counts, also one that cannot be read: its words are
+        // never written over.
+        match fs::symlink_metadata(self.record_file()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io(e)),
+            Ok(_) => Err(Fail::new(
                 "chain.exists",
                 "This computer is already in a family chain.",
-            ));
+            )),
         }
-        Ok(())
     }
 
     fn save(&self, m: &Phrase, role: &str, now: &str) -> Result<(), Fail> {
-        let io =
-            |e: std::io::Error| Fail::new("internal", format!("The chain could not be saved: {e}"));
         fs::create_dir_all(&self.dir).map_err(io)?;
         let phrase = Zeroizing::new(m.words().join(" "));
         let tmp = self.dir.join("chain.words.tmp");
@@ -222,6 +240,22 @@ impl Store {
             .and_then(|d| d.sync_all())
             .map_err(io)
     }
+}
+
+/// One change at a time: two requests at once mixed the words of one chain
+/// with the record of the other.
+fn changing() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn io(e: std::io::Error) -> Fail {
+    Fail::new("internal", format!("The chain could not be saved: {e}"))
+}
+
+fn damaged() -> Fail {
+    Fail::new("internal", "The saved chain words are damaged.")
 }
 
 fn none() -> Fail {
@@ -392,6 +426,27 @@ mod tests {
         let mut sw = base.clone();
         sw.swap(1, 2);
         assert_eq!(parse(&sw).unwrap_err().key, "chain.checksum");
+    }
+
+    #[test]
+    fn a_damaged_record_is_never_written_over_and_can_be_left() {
+        let s = Store::new(tmp("damaged"));
+        s.create("x").unwrap();
+        let words = fs::read_to_string(s.words_file()).unwrap();
+        fs::write(s.record_file(), "chain_id = [").unwrap();
+        assert_eq!(s.create("x").unwrap_err().key, "chain.exists");
+        assert_eq!(s.join(&split(SEQ8), "x").unwrap_err().key, "chain.exists");
+        assert_eq!(fs::read_to_string(s.words_file()).unwrap(), words);
+        assert_eq!(s.code().unwrap_err().key, "chain.none");
+        s.leave().unwrap();
+        assert!(!s.words_file().exists() && !s.record_file().exists());
+        // Words without their record: of no chain, and written over.
+        fs::write(s.words_file(), &words).unwrap();
+        assert_eq!(s.code().unwrap_err().key, "chain.none");
+        s.create("x").unwrap();
+        // The words of another chain than the record names.
+        fs::write(s.words_file(), &words).unwrap();
+        assert_eq!(s.code().unwrap_err().key, "internal");
     }
 
     #[test]

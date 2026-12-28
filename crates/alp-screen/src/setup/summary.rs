@@ -66,6 +66,9 @@ pub fn line(t: &Texts, l: &Line) -> gtk4::Button {
     row.set_focusable(l.change);
     let mut spoken = vec![l.title.clone(), l.value.clone()];
     spoken.extend(l.tag.iter().map(|(w, _)| w.clone()));
+    if l.ready {
+        spoken.push(t.t("summary.ready"));
+    }
     if l.change {
         spoken.push(t.t("common.change"));
     }

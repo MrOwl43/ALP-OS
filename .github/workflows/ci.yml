@@ -97,6 +97,8 @@ jobs:
       - run: sudo apt-get install -y -q --no-install-recommends nginx-light openssl mtools
       - run: cargo build -p alp-core -p alpctl --locked
       - run: sudo tests/ci/t-nolog-01.sh
+      # T-PAUSE-01: a pause refuses new photos only, without a reload.
+      - run: tests/ci/t-pause-01.sh
       - run: sudo ALP_BIN="$PWD/target/debug" tests/ci/t-nolog-02.sh
       # T-PHONEPW-01: every phone signs in with a password of its own; the
       # real alpd and nginx, test phones, a stand-in for the photo service.
@@ -156,6 +158,12 @@ jobs:
       - run: cargo install iroh-relay --version =1.4.1 --features server --locked --root "$RUNNER_TEMP/relay"
       - run: cargo build --locked --features alp-tunnel/test-switches
       - run: TUNNEL_BIN="$PWD/target/debug" IROH_RELAY="$RUNNER_TEMP/relay/bin/iroh-relay" ../tests/ci/t-remote-01.sh
+      # T-REMOTE-02: a large upload while the direct path drops big packets,
+      # or dies midway. Root: it sets iptables rules on the loopback.
+      - run: |
+          for s in big midway; do
+            sudo env "PATH=$PATH" SCENARIO=$s TUNNEL_BIN="$PWD/target/debug" IROH_RELAY="$RUNNER_TEMP/relay/bin/iroh-relay" ../tests/ci/t-remote-02.sh
+          done
 
   shell:
     if: ${{ !inputs.only }}
@@ -445,6 +453,10 @@ jobs:
           mkdir -p out/handover
           cp "out/ALP-OS-Live-alpha-${VERSION}.img.xz" "out/ALP-OS-Live-alpha-${VERSION}.img.sha256" out/handover/
           cp out/update/* out/handover/
+          # GitHub takes no release file of 2 GiB or more. Said here, before
+          # the owner is asked to approve and anything is published.
+          big=$(find out/handover -type f -size +2147483647c -printf '%f %s bytes\n')
+          [ -z "$big" ] || { echo "::error::too large for a GitHub release (2 GiB): $big"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files

@@ -8,6 +8,7 @@
 //! screen has its own buttons.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use alp_live::backlight;
@@ -21,6 +22,9 @@ use crate::console::{Request, Response};
 pub(super) struct Panel {
     pub get: fn() -> Option<u8>,
     pub set: fn(u8) -> Result<(), String>,
+    /// The kept value is not on the stick yet: saved with the next change,
+    /// also when that is the same one.
+    pub unsaved: AtomicBool,
 }
 
 impl Panel {
@@ -28,6 +32,7 @@ impl Panel {
         Self {
             get: backlight::get,
             set: backlight::set,
+            unsaved: AtomicBool::new(false),
         }
     }
 }
@@ -52,21 +57,27 @@ impl Live {
                 "This screen has its own buttons for the brightness.",
             ));
         }
+        // One change of the screen and of what is kept at a time, the one at
+        // start included (audit K004-03).
+        let _write = lock(&PREFS_WRITE);
         (self.panel.set)(percent).map_err(|e| {
             eprintln!("alpd: brightness not set: {e}");
             Fail::new("display.failed", "The screen did not take this setting.")
         })?;
-        let _write = lock(&PREFS_WRITE);
         let mut next = lock(&self.prefs).clone();
-        if next.brightness != Some(percent) {
+        if next.brightness != Some(percent) || self.panel.unsaved.load(Ordering::SeqCst) {
             next.brightness = Some(percent);
             // The screen has it already; a stick that cannot be written now
             // only means that the next start does not know it.
+            let mut saved = false;
             if self.require_index && alp_live::archive::state_ready().is_err() {
                 eprintln!("alpd: brightness not kept (the stick's storage is not ready)");
             } else if let Err(e) = next.save_to(&self.prefs_file) {
                 eprintln!("alpd: prefs not saved: {e}");
+            } else {
+                saved = true;
             }
+            self.panel.unsaved.store(!saved, Ordering::SeqCst);
             *lock(&self.prefs) = next;
         }
         Ok(Response::json(200, &json!({ "brightness": percent })))
@@ -83,12 +94,15 @@ impl Live {
             for _ in 0..30 {
                 if (me.panel.get)().is_some() {
                     // Changed on the screen meanwhile: that one stays.
-                    if lock(&me.prefs).brightness == Some(want)
-                        && let Err(e) = (me.panel.set)(want)
-                    {
-                        eprintln!("alpd: brightness not restored: {e}");
+                    let _write = lock(&PREFS_WRITE);
+                    if lock(&me.prefs).brightness != Some(want) {
+                        return;
                     }
-                    return;
+                    match (me.panel.set)(want) {
+                        Ok(_) => return,
+                        // Tried again like a driver that is not there yet.
+                        Err(e) => eprintln!("alpd: brightness not restored: {e}"),
+                    }
                 }
                 std::thread::sleep(Duration::from_secs(2));
             }
@@ -101,7 +115,7 @@ mod tests {
     use super::super::tests::{call, key, live_with};
     use super::*;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::atomic::AtomicU8;
 
     static NOW: AtomicU8 = AtomicU8::new(80);
     /// One test at a time uses the fake screen.
@@ -114,6 +128,7 @@ mod tests {
                 NOW.store(p, Ordering::SeqCst);
                 Ok(())
             },
+            unsaved: AtomicBool::new(false),
         }
     }
 
@@ -167,6 +182,7 @@ mod tests {
             l.panel = Panel {
                 get: || None,
                 set: |_| panic!("nothing to set"),
+                unsaved: AtomicBool::new(false),
             }
         });
         assert_eq!(

@@ -16,7 +16,7 @@ private addresses only). The owner approved remote access on 2026-11-15/16:
 a tunnel hidden inside the ALPArchive app, built on iroh, through a relay we
 run (a family may run its own), off by default. This is a deliberate
 exception to the spec's v1 scope, recorded here. Trial step 1
-(`spikes/iroh-tunnel`, iroh 1.4.1) showed: dialling by public key works
+(`spikes/iroh-tunnel`, iroh 1.4.1; in git history up to 0.3.6) showed: dialling by public key works
 directly and through our own `iroh-relay`; unapproved keys are refused; a
 key removed from the list while connected **stays connected** unless the
 server closes it.

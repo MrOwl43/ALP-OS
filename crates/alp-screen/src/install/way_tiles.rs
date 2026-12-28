@@ -210,9 +210,11 @@ impl WayTiles {
         // best option) opens it.
         for (way, c) in &checks {
             if matches!(way, Way::Internal | Way::Portable) {
-                let m = more.clone();
+                let m = more.downgrade();
                 c.connect_toggled(move |c| {
-                    if c.is_active() {
+                    if let Some(m) = m.upgrade()
+                        && c.is_active()
+                    {
                         m.set_expanded(true);
                     }
                 });
@@ -294,8 +296,13 @@ fn tile(t: &Texts, k: &Kind, check: &gtk4::CheckButton) -> (gtk4::Overlay, gtk4:
         say(".d")
     ))]);
     {
-        let c = check.clone();
-        b.connect_clicked(move |_| c.set_active(true));
+        // Weak: the answer's own handler below keeps the tile.
+        let c = check.downgrade();
+        b.connect_clicked(move |_| {
+            if let Some(c) = c.upgrade() {
+                c.set_active(true);
+            }
+        });
         let b2 = b.clone();
         let show = move |c: &gtk4::CheckButton| {
             chosen.set_visible(c.is_active());

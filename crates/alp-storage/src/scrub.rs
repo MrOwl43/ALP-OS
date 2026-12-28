@@ -152,17 +152,21 @@ pub fn status(mnt: &str, r: &mut dyn Run) -> Option<Status> {
 
 /// Write errors a disk of the pool had, as btrfs counts them (`btrfs device
 /// stats`; kept on the disks): after one, that disk may hold old data. A
-/// disk that dropped out for a while (a loose cable) shows here.
-pub fn missed_writes(text: &str) -> u64 {
-    text.lines()
-        .filter_map(|l| {
-            let (name, n) = l.trim().split_once(char::is_whitespace)?;
-            [".write_io_errs", ".flush_io_errs", ".generation_errs"]
-                .iter()
-                .any(|e| name.ends_with(e))
-                .then(|| n.trim().parse::<u64>().ok())?
-        })
-        .sum()
+/// disk that dropped out for a while (a loose cable) shows here. `None`: no
+/// such line, or one that cannot be read; that is not "no errors".
+pub fn missed_writes(text: &str) -> Option<u64> {
+    let mut all = None;
+    for l in text.lines() {
+        let l = l.trim();
+        let (name, n) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
+        if [".write_io_errs", ".flush_io_errs", ".generation_errs"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        {
+            all = Some(all.unwrap_or(0u64).saturating_add(n.trim().parse().ok()?));
+        }
+    }
+    all
 }
 
 /// What to do now.
@@ -194,7 +198,7 @@ pub struct Facts {
 }
 
 pub fn next(f: Facts) -> Step {
-    let may = f.wanted && f.idle;
+    let may = f.wanted && f.idle && !f.busy;
     match f.status.phase {
         Phase::Running if f.busy => Step::Stop,
         Phase::Running => Step::Wait,
@@ -311,8 +315,11 @@ Rate:             55555555/s\nError summary:    csum=5\n  Corrected:      3\n\
 [/dev/mapper/alp-pool-0].read_io_errs     9\n[/dev/mapper/alp-pool-0].flush_io_errs    0\n\
 [/dev/mapper/alp-pool-1].write_io_errs    12\n[/dev/mapper/alp-pool-1].flush_io_errs    3\n\
 [/dev/mapper/alp-pool-1].corruption_errs  4\n[/dev/mapper/alp-pool-1].generation_errs  1\n";
-        assert_eq!(missed_writes(text), 16);
-        assert_eq!(missed_writes(""), 0);
+        assert_eq!(missed_writes(text), Some(16));
+        assert_eq!(missed_writes(""), None);
+        let odd = text.replacen("    12", "    ?", 1);
+        assert_ne!(odd, text);
+        assert_eq!(missed_writes(&odd), None);
     }
 
     #[test]

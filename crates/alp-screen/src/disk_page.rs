@@ -7,9 +7,8 @@
 
 use std::rc::Rc;
 
-use alp_screen::disk_cards::{Card, Cards, Chip, Page, Tone, cards};
+use alp_screen::disk_cards::{Card, Cards, Chip, Page, Tone};
 use alp_screen::i18n::Texts;
-use alp_screen::model::install::Disk;
 use alp_screen::pictures::{Computer, Ink};
 use gtk4::prelude::*;
 use serde_json::Value;
@@ -23,8 +22,8 @@ pub type OnPick = Rc<dyn Fn(&str, &Value)>;
 
 pub struct DiskPage {
     pub root: gtk4::Overlay,
-    /// Where the delete wizard is drawn: the whole install page when
-    /// embedded ([`DiskPage::set_host`]), else this page.
+    /// Where the delete wizard is drawn: the whole install page
+    /// ([`DiskPage::set_host`]), else this page.
     host: std::cell::RefCell<Option<gtk4::Overlay>>,
     /// What the disks are shown for.
     page: std::cell::Cell<Page>,
@@ -33,7 +32,13 @@ pub struct DiskPage {
     on_pick: OnPick,
     /// Warnings shown right under a disk's card, by disk name.
     warnings: std::cell::RefCell<Vec<(String, String)>>,
+    /// What is drawn now: the same again keeps the page as it is (an open
+    /// list, the keyboard).
+    drawn: std::cell::RefCell<Option<Drawn>>,
 }
+
+/// The cards, the page they are for, and the warnings under them.
+type Drawn = (Cards, Page, Vec<(String, String)>);
 
 fn chip(c: Chip) -> gtk4::Box {
     let (class, icon) = match c {
@@ -313,35 +318,14 @@ pub fn chosen_map(t: &Texts, os: Option<&str>, archive: &str) -> gtk4::Box {
 }
 
 impl DiskPage {
-    pub fn new(texts: Rc<Texts>, on_pick: OnPick) -> Rc<Self> {
-        Self::build(texts, on_pick, false)
-    }
-
-    /// For the real setup's disk page (`install.rs`), which scrolls.
+    /// Part of a page that scrolls (`install.rs`, `add_disk.rs`).
     pub fn embedded(texts: Rc<Texts>, on_pick: OnPick) -> Rc<Self> {
-        Self::build(texts, on_pick, true)
-    }
-
-    fn build(texts: Rc<Texts>, on_pick: OnPick, embedded: bool) -> Rc<Self> {
-        let pad = if embedded { 0 } else { 48 };
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(10))
-            .margin_start(style::px(pad))
-            .margin_end(style::px(pad))
-            .margin_top(style::px(pad / 2))
             .css_classes(["disk-page"])
             .build();
-        let root = if embedded {
-            gtk4::Overlay::builder().child(&list).build()
-        } else {
-            let scroll = gtk4::ScrolledWindow::builder()
-                .child(&list)
-                .hscrollbar_policy(gtk4::PolicyType::Never)
-                .vexpand(true)
-                .build();
-            gtk4::Overlay::builder().child(&scroll).build()
-        };
+        let root = gtk4::Overlay::builder().child(&list).build();
         Rc::new(DiskPage {
             root,
             host: std::cell::RefCell::new(None),
@@ -350,6 +334,7 @@ impl DiskPage {
             texts,
             on_pick,
             warnings: Default::default(),
+            drawn: Default::default(),
         })
     }
 
@@ -358,9 +343,30 @@ impl DiskPage {
         *self.warnings.borrow_mut() = w;
     }
 
-    /// Draws the cards of `page` for `disks`.
-    pub fn show(self: &Rc<Self>, disks: &[Disk], page: Page) {
-        self.show_cards(cards(disks, page), page);
+    /// Whether the card `was` still stands for the very same disk, and still
+    /// offers `action`.
+    fn offers(&self, was: &Card, action: &Value) -> bool {
+        self.drawn.borrow().as_ref().is_some_and(|(c, _, _)| {
+            [&c.old_archives, &c.disks].into_iter().flatten().any(|c| {
+                (&c.disk, &c.which, &c.title) == (&was.disk, &was.which, &was.title)
+                    && c.buttons.iter().any(|b| b.action == *action)
+            })
+        })
+    }
+
+    /// For a page made anew each time: its buttons keep it, so they go once
+    /// it is off the screen.
+    pub fn for_one_use(self: &Rc<Self>) {
+        let me = Rc::downgrade(self);
+        self.root.connect_unrealize(move |_| {
+            let Some(me) = me.upgrade() else { return };
+            gtk4::glib::idle_add_local_once(move || {
+                me.drawn.take();
+                while let Some(c) = me.list.first_child() {
+                    me.list.remove(&c);
+                }
+            });
+        });
     }
 
     /// Draw the delete wizard over `o` (the whole install page).
@@ -398,6 +404,11 @@ impl DiskPage {
     /// Draws `cards` (from [`alp_screen::disk_cards::cards`] or
     /// [`alp_screen::disk_cards::cards_for`]) for `page`.
     pub fn show_cards(self: &Rc<Self>, cards: Cards, page: Page) {
+        let now = (cards.clone(), page, self.warnings.borrow().clone());
+        if self.drawn.borrow().as_ref() == Some(&now) {
+            return;
+        }
+        *self.drawn.borrow_mut() = Some(now);
         self.page.set(page);
         while let Some(c) = self.list.first_child() {
             self.list.remove(&c);
@@ -692,13 +703,13 @@ impl DiskPage {
         btn.set_tooltip_text(Some(b.help));
         let me = self.clone();
         let disk = c.disk.clone();
-        let title = c.title.clone();
+        let card = c.clone();
         let action = b.action.clone();
         let deletes = b.deletes();
         let drive = drive_name(c);
         btn.connect_clicked(move |_| {
             if deletes {
-                me.confirm_delete(&disk, &title, drive, &action);
+                me.confirm_delete(&card, drive, &action);
             } else {
                 (me.on_pick)(&disk, &action);
             }
@@ -797,14 +808,8 @@ impl DiskPage {
     /// Runs the delete wizard over the cards; reports the pick only once
     /// it is confirmed. A list alpd sent without LAST CHANCE! is refused
     /// by the wizard, and nothing is reported.
-    fn confirm_delete(
-        self: &Rc<Self>,
-        disk: &str,
-        title: &str,
-        icon: &'static str,
-        action: &Value,
-    ) {
-        let Some(mut w) = alp_screen::delete_wizard::Wizard::from_offer(action, title) else {
+    fn confirm_delete(self: &Rc<Self>, card: &Card, icon: &'static str, action: &Value) {
+        let Some(mut w) = alp_screen::delete_wizard::Wizard::from_offer(action, &card.title) else {
             return;
         };
         w.icon = icon;
@@ -812,7 +817,7 @@ impl DiskPage {
         w.whole_disk = self.page.get() != Page::FullSystem;
         let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
         let me = self.clone();
-        let disk = disk.to_string();
+        let card = card.clone();
         let action = action.clone();
         let shade2 = shade.clone();
         let host = self
@@ -832,8 +837,9 @@ impl DiskPage {
             if let Some(w) = &window {
                 w.set_focus(before.as_ref().filter(|b| b.is_mapped()));
             }
-            if ok {
-                (me.on_pick)(&disk, &action);
+            // Not for a disk that went, or changed, behind the wizard.
+            if ok && me.offers(&card, &action) {
+                (me.on_pick)(&card.disk, &action);
             }
         });
         page.root.set_hexpand(true);

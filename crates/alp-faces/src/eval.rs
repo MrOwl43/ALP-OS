@@ -25,9 +25,9 @@ pub struct Labelled {
 pub struct PairRow {
     pub threshold: f32,
     /// Share of same-person pairs at or above the threshold.
-    pub same_accepted: f32,
+    pub same_accepted: Option<f32>,
     /// Share of different-people pairs at or above the threshold.
-    pub different_accepted: f32,
+    pub different_accepted: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -41,6 +41,23 @@ pub struct Report {
     pub named_wrong: usize,
     pub asked: usize,
     pub unnamed: usize,
+}
+
+/// How many pairs there were, and how many at or above each threshold.
+#[derive(Default)]
+struct Tally {
+    all: u64,
+    over: [u64; 6],
+}
+
+impl Tally {
+    fn share(&self, n: usize) -> Option<f32> {
+        if self.all == 0 {
+            None
+        } else {
+            Some(self.over[n] as f32 / self.all as f32)
+        }
+    }
 }
 
 /// Builds the report. `confirm` faces per person are given to the family
@@ -58,31 +75,29 @@ pub fn evaluate(faces: &[Labelled], confirm: usize, settings: &Settings) -> Repo
     }
     r.people = by_label.len();
 
-    // 1. Pairs.
-    let (mut same, mut diff) = (Vec::new(), Vec::new());
+    // 1. Pairs, counted as they come: there are half as many as the square
+    // of the faces, too many to keep (audit K011-03).
+    let steps: [f32; 6] = std::array::from_fn(|n| (n + 2) as f32 / 10.0);
+    let (mut same, mut diff) = (Tally::default(), Tally::default());
     for (i, a) in faces.iter().enumerate() {
         for b in &faces[i + 1..] {
             let s = dot(&a.face.embedding, &b.face.embedding);
-            if a.label == b.label {
-                same.push(s)
+            let t = if a.label == b.label {
+                &mut same
             } else {
-                diff.push(s)
+                &mut diff
+            };
+            t.all += 1;
+            for (n, step) in t.over.iter_mut().zip(steps) {
+                *n += u64::from(s >= step);
             }
         }
     }
-    let share = |v: &[f32], t: f32| {
-        if v.is_empty() {
-            0.0
-        } else {
-            v.iter().filter(|&&s| s >= t).count() as f32 / v.len() as f32
-        }
-    };
-    for step in 2..=7 {
-        let t = step as f32 / 10.0;
+    for (n, t) in steps.into_iter().enumerate() {
         r.pairs.push(PairRow {
             threshold: t,
-            same_accepted: share(&same, t),
-            different_accepted: share(&diff, t),
+            same_accepted: same.share(n),
+            different_accepted: diff.share(n),
         });
     }
 
@@ -94,13 +109,11 @@ pub fn evaluate(faces: &[Labelled], confirm: usize, settings: &Settings) -> Repo
         for f in list.iter() {
             truth.insert(f.face.id, label);
         }
-        if list.len() > confirm && confirm > 0 {
+        if confirm > 0 && list.len() >= confirm {
             let p = k.new_person(label);
             person_of.insert(label, p);
             for f in list.iter().take(confirm) {
-                // `new_person` just made `p`, so this cannot fail.
-                let _ = k.confirm(f.face.id, p);
-                r.confirmed += 1;
+                r.confirmed += usize::from(k.confirm(f.face.id, p).is_ok());
             }
         }
     }
@@ -122,6 +135,14 @@ pub fn evaluate(faces: &[Labelled], confirm: usize, settings: &Settings) -> Repo
     r
 }
 
+/// A share in percent; nothing was measured without pairs.
+fn share(s: Option<f32>, places: usize) -> String {
+    s.map_or_else(
+        || "no pairs".to_owned(),
+        |s| format!("{:.places$}%", s * 100.0),
+    )
+}
+
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
@@ -136,21 +157,20 @@ impl fmt::Display for Report {
         for p in &self.pairs {
             writeln!(
                 f,
-                "{:>9.2}  {:>26.1}%  {:>31.2}%",
+                "{:>9.2}  {:>27}  {:>32}",
                 p.threshold,
-                p.same_accepted * 100.0,
-                p.different_accepted * 100.0
+                share(p.same_accepted, 1),
+                share(p.different_accepted, 2)
             )?;
         }
         let named = self.named_right + self.named_wrong;
-        let precision = if named == 0 {
-            0.0
-        } else {
-            self.named_right as f32 * 100.0 / named as f32
+        let right = match named {
+            0 => "no names".to_owned(),
+            n => format!("{:.1}% right", self.named_right as f32 * 100.0 / n as f32),
         };
         writeln!(
             f,
-            "family run: confirmed {}  named right {}  named wrong {}  ({precision:.1}% right)  questions {}  unnamed {}",
+            "family run: confirmed {}  named right {}  named wrong {}  ({right})  questions {}  unnamed {}",
             self.confirmed, self.named_right, self.named_wrong, self.asked, self.unnamed
         )
     }
@@ -196,7 +216,7 @@ mod tests {
             .iter()
             .find(|p| (p.threshold - 0.5).abs() < 1e-6)
             .unwrap();
-        assert!(p5.same_accepted > 0.5 && p5.different_accepted < 0.01);
+        assert!(p5.same_accepted > Some(0.5) && p5.different_accepted < Some(0.01));
         assert!(rep.to_string().contains("family run"));
     }
 }

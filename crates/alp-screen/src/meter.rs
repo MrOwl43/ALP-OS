@@ -8,10 +8,17 @@
 /// The kernel counters at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Sample {
-    /// Bytes received and sent on the network (physical ports only).
+    /// Physical ports only.
+    pub net: Vec<PortCount>,
+    pub disks: Vec<DiskCount>,
+}
+
+/// One network port's bytes since it is there.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PortCount {
+    pub name: String,
     pub rx: u64,
     pub tx: u64,
-    pub disks: Vec<DiskCount>,
 }
 
 /// One whole disk's counters (`/proc/diskstats`).
@@ -24,11 +31,11 @@ pub struct DiskCount {
     pub busy_ms: u64,
 }
 
-/// Bytes received and sent, summed over the ports `keep` accepts (the
+/// Bytes received and sent on each port `keep` accepts (the
 /// caller passes "has a hardware device", so the loopback and the photo
 /// service's internal links are not counted).
-pub fn net(proc_net_dev: &str, keep: impl Fn(&str) -> bool) -> (u64, u64) {
-    let (mut rx, mut tx) = (0u64, 0u64);
+pub fn net(proc_net_dev: &str, keep: impl Fn(&str) -> bool) -> Vec<PortCount> {
+    let mut ports = Vec::new();
     for line in proc_net_dev.lines().skip(2) {
         let Some((name, rest)) = line.split_once(':') else {
             continue;
@@ -37,16 +44,16 @@ pub fn net(proc_net_dev: &str, keep: impl Fn(&str) -> bool) -> (u64, u64) {
         if name == "lo" || !keep(name) {
             continue;
         }
-        let f: Vec<u64> = rest
-            .split_whitespace()
-            .filter_map(|x| x.parse().ok())
-            .collect();
-        if f.len() >= 9 {
-            rx = rx.saturating_add(f[0]);
-            tx = tx.saturating_add(f[8]);
+        let n = |i: usize| rest.split_whitespace().nth(i)?.parse::<u64>().ok();
+        if let (Some(rx), Some(tx)) = (n(0), n(8)) {
+            ports.push(PortCount {
+                name: name.to_string(),
+                rx,
+                tx,
+            });
         }
     }
-    (rx, tx)
+    ports
 }
 
 /// A whole disk (not a partition, loop, RAM or mapped device).
@@ -83,13 +90,15 @@ pub fn disks(diskstats: &str) -> Vec<DiskCount> {
             if f.len() < 13 || !whole_disk(f[2]) {
                 return None;
             }
-            let n = |i: usize| f[i].parse::<u64>().unwrap_or(0);
+            // A counter that cannot be read is no 0: the next one would
+            // look like everything since the start in one second.
+            let n = |i: usize| f[i].parse::<u64>().ok();
             Some(DiskCount {
                 name: f[2].to_string(),
                 // Sectors are always 512 bytes in this file.
-                read: n(5).saturating_mul(512),
-                written: n(9).saturating_mul(512),
-                busy_ms: n(12),
+                read: n(5)?.saturating_mul(512),
+                written: n(9)?.saturating_mul(512),
+                busy_ms: n(12)?,
             })
         })
         .collect()
@@ -116,9 +125,18 @@ pub struct DiskRate {
 pub fn rate(a: &Sample, b: &Sample, secs: f64) -> Rate {
     let secs = secs.max(0.001);
     let per = |x: u64, y: u64| (y.saturating_sub(x) as f64 / secs) as u64;
+    // A port that came or went counts nothing: its number is of all the
+    // time before, not of this second.
+    let (mut rx, mut tx) = (0u64, 0u64);
+    for p in &b.net {
+        if let Some(o) = a.net.iter().find(|o| o.name == p.name) {
+            rx = rx.saturating_add(p.rx.saturating_sub(o.rx));
+            tx = tx.saturating_add(p.tx.saturating_sub(o.tx));
+        }
+    }
     Rate {
-        rx_bps: per(a.rx, b.rx),
-        tx_bps: per(a.tx, b.tx),
+        rx_bps: per(0, rx),
+        tx_bps: per(0, tx),
         disks: b
             .disks
             .iter()
@@ -226,12 +244,23 @@ podman0: 9999 1 0 0 0 0 0 0 9999 1 0 0 0 0 0 0
 
     #[test]
     fn network_counts_physical_ports_only() {
+        let p = |name: &str, rx, tx| PortCount {
+            name: name.into(),
+            rx,
+            tx,
+        };
         assert_eq!(
             net(NET, |n| n.starts_with("eth") || n.starts_with("wlan")),
-            (5100, 730)
+            [p("eth0", 5000, 700), p("wlan0", 100, 30)]
         );
-        assert_eq!(net(NET, |_| true), (15099, 10729), "lo is never counted");
-        assert_eq!(net("", |_| true), (0, 0));
+        assert_eq!(net(NET, |_| true).len(), 3, "lo is never counted");
+        assert_eq!(net("", |_| true), []);
+        // One port came and one went: only what was there both times.
+        let at = |net| Sample { net, disks: vec![] };
+        let a = at(vec![p("eth0", 5000, 700), p("wlan0", 100, 30)]);
+        let b = at(vec![p("eth0", 5010, 703), p("usb0", 9999, 9999)]);
+        let r = rate(&a, &b, 1.0);
+        assert_eq!((r.rx_bps, r.tx_bps), (10, 3));
     }
 
     #[test]
@@ -278,10 +307,20 @@ podman0: 9999 1 0 0 0 0 0 0 9999 1 0 0 0 0 0 0
         // Counters that went back (a disk replugged) never give a negative speed.
         let back = rate(
             &Sample {
-                rx: 10,
+                net: vec![PortCount {
+                    name: "eth0".into(),
+                    rx: 10,
+                    tx: 0,
+                }],
                 ..Sample::default()
             },
-            &Sample::default(),
+            &Sample {
+                net: vec![PortCount {
+                    name: "eth0".into(),
+                    ..PortCount::default()
+                }],
+                ..Sample::default()
+            },
             1.0,
         );
         assert_eq!(back.rx_bps, 0);

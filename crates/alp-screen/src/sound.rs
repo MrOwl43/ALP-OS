@@ -47,13 +47,12 @@ impl Sound {
             .filter_map(|o| Some((o["id"].as_str()?.to_string(), name(texts, o))))
             .collect();
         // Two that say the same get a number, so each can be told apart.
-        for i in 1..outputs.len() {
-            let same = outputs[..i]
-                .iter()
-                .filter(|(_, n)| *n == outputs[i].1)
-                .count();
-            if same > 0 {
-                outputs[i].1 = format!("{} {}", outputs[i].1, same + 1);
+        let mut seen = std::collections::HashMap::<String, usize>::new();
+        for (_, name) in &mut outputs {
+            let n = seen.entry(name.clone()).or_default();
+            *n += 1;
+            if *n > 1 {
+                *name = format!("{name} {n}");
             }
         }
         let now = s["output"]
@@ -73,7 +72,8 @@ pub fn after_key(now: i32, step: Option<i32>, last: i32) -> i32 {
     match step {
         Some(s) => (now + s).clamp(0, 100),
         None if now > 0 => 0,
-        None => last.clamp(STEP, 100),
+        None if last > 0 => last.min(100),
+        None => STEP,
     }
 }
 

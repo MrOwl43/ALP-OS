@@ -112,9 +112,10 @@ impl Pick {
 }
 
 pub enum WhereMsg {
-    Places(Result<Value, ApiError>),
+    /// With the number of the look they belong to.
+    Places(u64, Result<Value, ApiError>),
     /// `install/disks`: the whole disks, for the single list.
-    Disks(Result<Value, ApiError>),
+    Disks(u64, Result<Value, ApiError>),
     Created(Result<Value, ApiError>),
     Skipped(Result<Value, ApiError>),
 }
@@ -133,6 +134,11 @@ pub struct WhereUi {
     /// disks; the list is drawn when both are in.
     places: RefCell<Option<Vec<Place>>>,
     disks: RefCell<Option<Vec<Disk>>>,
+    /// The look that is under way, how many of its answers are missing, and
+    /// whether another one was asked for meanwhile.
+    look: Cell<u64>,
+    waits: Cell<u32>,
+    again: Cell<bool>,
     /// Why there is no Back (the password is saved already).
     noback: style::Note,
     /// The first setup's "Keep a second copy on another disk" (off by
@@ -189,6 +195,9 @@ pub struct WhereUi {
     /// The answer picked before the password is being applied
     /// ([`Self::create_picked`], [`Self::skip_picked`]).
     applying: Cell<bool>,
+    /// The place that was picked went (its disk was unplugged): nothing is
+    /// picked until the person does it, or opens the page anew.
+    went: Cell<bool>,
     /// Told whether that worked (wired in main.rs to setup.rs, which
     /// shows "please wait" until then).
     pub on_applied: RefCell<Option<AppliedHook>>,
@@ -267,6 +276,11 @@ impl WhereUi {
             .visible(false)
             .build();
         let later_note = style::Note::new("", &t.t("where.later.note"));
+        // About the Later button: there only with it.
+        later
+            .bind_property("visible", &later_note.root, "visible")
+            .sync_create()
+            .build();
         // Where Back is not possible (the password is saved already), the
         // reason in plain words instead of a missing button.
         let noback = style::Note::new("", &t.t("setup.noback.where"));
@@ -355,6 +369,9 @@ impl WhereUi {
             rows: RefCell::new(Vec::new()),
             places: RefCell::new(None),
             disks: RefCell::new(None),
+            look: Cell::new(0),
+            waits: Cell::new(0),
+            again: Cell::new(false),
             noback,
             copy: RefCell::new(SecondCopy::default()),
             copy_box,
@@ -387,6 +404,7 @@ impl WhereUi {
             portable: Cell::new(false),
             on_pick: RefCell::new(None),
             applying: Cell::new(false),
+            went: Cell::new(false),
             on_applied: RefCell::new(None),
             on_done: RefCell::new(None),
         });
@@ -409,7 +427,11 @@ impl WhereUi {
                     u.leave();
                     return;
                 }
+                if u.busy.replace(true) {
+                    return;
+                }
                 b.set_sensitive(false);
+                u.create.set_sensitive(false);
                 let skipped = place::skip_where(&u.skipped.borrow());
                 u.call(move |c| {
                     WhereMsg::Skipped(c.post("live/setup/progress", &json!({"skipped": skipped})))
@@ -473,11 +495,39 @@ impl WhereUi {
     }
 
     fn scan(&self) {
-        self.call(|c| WhereMsg::Places(c.get("live/archive/candidates")));
+        if self.waits.get() > 0 {
+            // One look at a time: once more after this one.
+            self.again.set(true);
+            return;
+        }
+        let n = self.look.get().wrapping_add(1);
+        self.look.set(n);
+        self.waits.set(1 + u32::from(self.pre.get()));
+        self.call(move |c| WhereMsg::Places(n, c.get("live/archive/candidates")));
         // The first setup's single list also knows the whole disks.
         if self.pre.get() {
-            self.call(|c| WhereMsg::Disks(c.get("live/install/disks")));
+            self.call(move |c| WhereMsg::Disks(n, c.get("live/install/disks")));
         }
+    }
+
+    /// An answer of look `n` came: whether it is of the look now, and
+    /// whether that one is over.
+    fn answered(&self, n: u64) -> (bool, bool) {
+        if n != self.look.get() || self.waits.get() == 0 {
+            return (false, false);
+        }
+        self.waits.set(self.waits.get() - 1);
+        let over = self.waits.get() == 0;
+        if over && self.again.replace(false) && self.showing() {
+            self.scan();
+        }
+        (true, over)
+    }
+
+    /// The look that is under way.
+    #[cfg(test)]
+    pub fn look_now(&self) -> u64 {
+        self.look.get()
     }
 
     /// The first setup's step (alpd's state): show the page, unless the
@@ -498,7 +548,7 @@ impl WhereUi {
             && !self.busy.get()
         {
             self.note.say("bad", why);
-            self.create.set_sensitive(!self.picks.borrow().is_empty());
+            self.create.set_sensitive(self.picked().is_some());
         }
         if visible.as_deref() != Some(PAGE) {
             self.enter();
@@ -529,7 +579,7 @@ impl WhereUi {
         self.pool_btn.set_sensitive(true);
         self.pool_reason.root.set_visible(false);
         self.set_pre(true);
-        self.later.set_sensitive(true);
+        self.later.set_sensitive(!self.busy.get());
         if self.stack.visible_child_name().as_deref() != Some(PAGE) {
             self.note.set("");
             self.enter();
@@ -552,6 +602,8 @@ impl WhereUi {
     pub fn skip_picked(&self) {
         self.set_pre(false);
         self.applying.set(true);
+        self.busy.set(true);
+        self.create.set_sensitive(false);
         self.later.set_sensitive(false);
         let skipped = place::skip_where(&self.skipped.borrow());
         self.call(move |c| {
@@ -647,7 +699,12 @@ impl WhereUi {
 
     fn enter(&self) {
         self.later.set_visible(!self.standalone.get());
-        self.later.set_sensitive(true);
+        self.later.set_sensitive(!self.busy.get());
+        // Nothing of the last visit can be chosen: its disks may be gone.
+        self.went.set(false);
+        self.rows.borrow_mut().clear();
+        self.create.set_sensitive(false);
+        self.confirm.set("");
         self.back
             .set_visible(self.standalone.get() || self.pre.get());
         self.noback
@@ -657,6 +714,10 @@ impl WhereUi {
         // Both answers are asked again on every visit.
         self.places.borrow_mut().take();
         self.disks.borrow_mut().take();
+        // Answers of the visit before do not count.
+        self.look.set(self.look.get().wrapping_add(1));
+        self.waits.set(0);
+        self.again.set(false);
         self.stack.set_visible_child_name(PAGE);
         self.scan();
     }
@@ -909,8 +970,12 @@ impl WhereUi {
     }
 
     fn make_on(&self, partuuid: String) {
-        self.busy.set(true);
+        // One answer at a time: this, or "Later" (K089-01).
+        if self.busy.replace(true) {
+            return;
+        }
         self.create.set_sensitive(false);
+        self.later.set_sensitive(false);
         self.note.wait(&self.texts.t("progress.step.preparing"));
         let mut body = json!({"partuuid": partuuid});
         let pw = if self.locked.get() {
@@ -1116,6 +1181,7 @@ impl WhereUi {
                 let u = self.clone();
                 c.connect_toggled(move |c| {
                     if c.is_active() {
+                        u.went.set(false);
                         u.explain();
                     }
                 });
@@ -1129,6 +1195,7 @@ impl WhereUi {
         *self.rows.borrow_mut() = rows;
         // Keep the place picked before; else the recommended one.
         let picks = self.picks.borrow();
+        let had = was.is_some();
         let keep = was.and_then(|(disk, part)| {
             let rs = self.rows.borrow();
             picks
@@ -1140,7 +1207,22 @@ impl WhereUi {
                 })
                 .cloned()
         });
-        if let Some((_, c)) = keep.or_else(|| picks.first().cloned()) {
+        let first = || {
+            let rs = self.rows.borrow();
+            let said = |(i, _): &&(usize, gtk4::CheckButton)| rs[*i].recommended;
+            picks.iter().find(said).or(picks.first()).cloned()
+        };
+        // The disk that was picked is gone: another one is the person's to
+        // pick, never by itself under a button that goes on.
+        if had && keep.is_none() {
+            self.went.set(true);
+        }
+        let pick = if had || self.went.get() {
+            keep
+        } else {
+            first()
+        };
+        if let Some((_, c)) = pick {
             c.set_active(true);
         }
         self.list.set_visible(!none);
@@ -1176,17 +1258,25 @@ impl WhereUi {
             }
         };
         match m {
-            WhereMsg::Places(Ok(v)) => {
+            WhereMsg::Places(n, _) | WhereMsg::Disks(n, _) if !self.answered(n).0 => {}
+            WhereMsg::Places(_, Ok(v)) => {
                 *self.places.borrow_mut() = Some(place::list(&v));
                 self.redraw();
             }
             // Without the disk list the places stand alone: setup never
-            // waits on it.
-            WhereMsg::Disks(r) => {
-                *self.disks.borrow_mut() = Some(r.map(|v| install::disks(&v)).unwrap_or_default());
+            // waits on it. What was read before stays.
+            WhereMsg::Disks(_, r) => {
+                let mut disks = self.disks.borrow_mut();
+                match r {
+                    Ok(v) => *disks = Some(install::disks(&v)),
+                    Err(_) => {
+                        disks.get_or_insert_default();
+                    }
+                }
+                drop(disks);
                 self.redraw();
             }
-            WhereMsg::Places(Err(e)) => {
+            WhereMsg::Places(_, Err(e)) => {
                 // archive.busy: it is being made; the state shows it.
                 if e.key != "archive.busy" && self.sig.borrow().is_none() {
                     self.looking.say("bad", &err(&e));
@@ -1194,6 +1284,7 @@ impl WhereUi {
             }
             WhereMsg::Created(r) => {
                 self.busy.set(false);
+                self.later.set_sensitive(true);
                 match r {
                     // The job runs: setup shows its progress; from Settings
                     // the disk row says it is being made.
@@ -1212,7 +1303,9 @@ impl WhereUi {
                 }
             }
             WhereMsg::Skipped(r) => {
+                self.busy.set(false);
                 self.later.set_sensitive(true);
+                self.explain();
                 self.applied(r.is_ok());
                 if let Err(e) = r {
                     self.note.say("bad", &err(&e));

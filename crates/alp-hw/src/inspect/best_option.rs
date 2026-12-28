@@ -15,7 +15,7 @@
 //! - A is offered small, under the main options.
 
 use super::blockdev::{
-    Assessed, Context, Reason, Role, System, Verdict, find_system, usable_if_os_deleted,
+    Assessed, Context, Reason, Role, System, Verdict, find_system, roles_if_os_deleted,
 };
 
 /// Where a disk is.
@@ -35,8 +35,10 @@ pub struct Seen {
     pub ssd: bool,
     /// Another operating system on it (Windows, macOS, Linux, ...).
     pub has_os: bool,
-    /// An external disk that can hold an archive.
-    pub available: bool,
+    /// ALP-OS can be installed on it (once its system is deleted).
+    pub system: bool,
+    /// It can hold an archive (once its system is deleted).
+    pub data: bool,
 }
 
 /// One way to set up, as the demo names them.
@@ -89,29 +91,28 @@ pub fn seen(list: &[Assessed], ctx: &Context) -> Vec<Seen> {
     list.iter()
         .filter_map(|a| {
             let d = &a.disk;
-            let place = match &a.verdict {
-                Verdict::NotUsable(Reason::BootStick) => Place::StartStick,
-                Verdict::NotUsable(Reason::HoldsSystem(System::Windows | System::MacOs))
-                    if usable_if_os_deleted(d, ctx) =>
-                {
-                    Place::Internal
+            let (place, roles) = match &a.verdict {
+                Verdict::NotUsable(Reason::BootStick) => (Place::StartStick, Vec::new()),
+                Verdict::NotUsable(Reason::HoldsSystem(System::Windows | System::MacOs)) => {
+                    (Place::Internal, roles_if_os_deleted(d, ctx)?)
                 }
                 Verdict::NotUsable(_) => return None,
-                Verdict::Usable { .. } if d.is_internal() => Place::Internal,
-                Verdict::Usable { .. } => Place::External,
+                Verdict::Usable { roles, .. } if d.is_internal() => {
+                    (Place::Internal, roles.clone())
+                }
+                Verdict::Usable { roles, .. } => (Place::External, roles.clone()),
             };
             let has_os = !matches!(
                 find_system(d),
                 None | Some(System::AlpOs | System::StartMedia)
             );
-            let available = place == Place::External
-                && matches!(&a.verdict, Verdict::Usable { roles, .. } if roles.contains(&Role::Data));
             Some(Seen {
                 name: d.name.clone(),
                 place,
                 ssd: !d.rotational,
                 has_os,
-                available,
+                system: roles.contains(&Role::System) || roles.contains(&Role::SystemAndData),
+                data: roles.contains(&Role::Data),
             })
         })
         .collect()
@@ -129,43 +130,55 @@ pub fn advise(disks: &[Seen], keep_os: Option<bool>) -> Advice {
         .filter(|d| d.place == Place::Internal)
         .collect();
     inside.sort_by_key(|d| (!d.has_os, !d.ssd));
+    let ext = disks.iter().find(|d| d.place == Place::External && d.data);
     let int = inside.first().copied();
-    let int2 = inside.get(1).copied();
-    let ext = disks.iter().find(|d| d.available);
-    let free2 = int2.filter(|d| !d.has_os);
+    // An empty disk inside for the archive, beside `not`.
+    let free = |not: Option<&Seen>| {
+        inside
+            .iter()
+            .copied()
+            .find(|d| !d.has_os && d.data && not.is_none_or(|n| n.name != d.name))
+    };
+    // The one to install on: large enough for ALP-OS.
+    let home = inside.iter().copied().find(|d| d.system);
     let deletes = |d: &Seen| d.has_os.then(|| d.name.clone());
 
     let a = stick.and_then(|s| {
-        ext.or(free2).map(|arch| Choice {
+        ext.or_else(|| free(int)).map(|arch| Choice {
             way: Way::Live,
             system: s.name.clone(),
             archive: arch.name.clone(),
             deletes: None,
         })
     });
-    let b = int.and_then(|i| {
+    let b = home.and_then(|i| {
         // Never a second disk with a system on it: that delete would not
         // be named here.
-        free2.or(ext).map(|arch| Choice {
+        free(Some(i)).or(ext).map(|arch| Choice {
             way: Way::Full,
             system: i.name.clone(),
             archive: arch.name.clone(),
             deletes: deletes(i),
         })
     });
-    let c = int.zip(stick).map(|(i, s)| Choice {
-        way: Way::LiveInternal,
-        system: s.name.clone(),
-        archive: i.name.clone(),
-        deletes: deletes(i),
-    });
+    let c = inside
+        .iter()
+        .copied()
+        .find(|d| d.data)
+        .zip(stick)
+        .map(|(i, s)| Choice {
+            way: Way::LiveInternal,
+            system: s.name.clone(),
+            archive: i.name.clone(),
+            deletes: deletes(i),
+        });
     if keep_os == Some(true) {
         return Advice {
             main: a.into_iter().collect(),
             small: None,
         };
     }
-    let ssd_alone = int.is_some_and(|i| i.ssd) && int2.is_none();
+    let ssd_alone = int.is_some_and(|i| i.ssd) && inside.len() == 1;
     let main: Vec<Choice> = if ssd_alone { [c, b] } else { [b, c] }
         .into_iter()
         .flatten()
@@ -189,7 +202,8 @@ mod tests {
             place,
             ssd,
             has_os,
-            available: place == Place::External,
+            system: place == Place::Internal,
+            data: place != Place::StartStick,
         }
     }
 
@@ -198,6 +212,29 @@ mod tests {
             a.main.iter().map(|c| c.way).collect(),
             a.small.as_ref().map(|c| c.way),
         )
+    }
+
+    #[test]
+    fn the_third_disk_inside_counts_and_a_small_one_is_no_system_disk() {
+        let mut l = vec![
+            d("sdz", Place::StartStick, false, false),
+            d("sda", Place::Internal, true, true),
+            d("sdb", Place::Internal, false, true),
+            d("sdc", Place::Internal, false, false),
+        ];
+        let a = advise(&l, Some(true));
+        assert_eq!(a.main[0].archive, "sdc", "Windows on two disks is kept");
+        // A small SSD takes photos, but not ALP-OS.
+        l.truncate(1);
+        l.push(d("sda", Place::Internal, true, false));
+        l[1].system = false;
+        l.push(d("sdb", Place::Internal, false, false));
+        let a = advise(&l, None);
+        assert_eq!(
+            (a.main[0].system.as_str(), a.main[0].way),
+            ("sdb", Way::Full)
+        );
+        assert_eq!(a.main[0].archive, "sda");
     }
 
     #[test]

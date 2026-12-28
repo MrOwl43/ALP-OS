@@ -1563,7 +1563,8 @@ mod tests {
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
-            c.stdin.take().unwrap().write_all(PW.as_bytes()).unwrap();
+            // fusermount3 reads nothing and may be gone by now: the exit code tells.
+            let _ = c.stdin.take().unwrap().write_all(PW.as_bytes());
             c.wait().unwrap().success()
         };
         if !mounted(true) {

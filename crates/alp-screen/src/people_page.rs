@@ -48,13 +48,21 @@ pub struct PeoplePage {
     drawn: RefCell<Vec<(adw::PreferencesGroup, gtk4::Widget)>>,
     state: RefCell<Option<State>>,
     all_groups: Cell<bool>,
+    /// Names typed and not saved yet, by group: the rows are drawn anew.
+    typed: RefCell<HashMap<String, String>>,
     /// The switch is being set by the page, not by a person.
     quiet: Cell<bool>,
     /// Faces already cut, by photo, place in it and size.
     pictures: RefCell<HashMap<String, gdk::Texture>>,
+    /// Pictures asked for, with the rows that wait for them.
+    reading: RefCell<HashMap<String, Vec<ShowFace>>>,
+    /// The last question for the lists.
+    read: Cell<u32>,
     /// The row in Settings > Gallery, its line kept up to date.
     entry: adw::ActionRow,
 }
+
+type ShowFace = Box<dyn Fn(&gdk::Texture)>;
 
 impl PeoplePage {
     /// `back` returns to Settings > Gallery.
@@ -125,8 +133,11 @@ impl PeoplePage {
             drawn: RefCell::new(Vec::new()),
             state: RefCell::new(None),
             all_groups: Cell::new(false),
+            typed: RefCell::default(),
             quiet: Cell::new(false),
             pictures: RefCell::new(HashMap::new()),
+            reading: RefCell::default(),
+            read: Cell::new(0),
             entry,
         });
         let m = Rc::downgrade(&me);
@@ -160,9 +171,13 @@ impl PeoplePage {
     /// Reads the lists from alpd and draws them.
     pub fn reload(self: &Rc<Self>) {
         let me = self.clone();
+        let my = self.read.get().wrapping_add(1);
+        self.read.set(my);
         self.ctx.run(
-            |c| c.get("live/faces/review"),
-            move |r| match r.map(|v| people_view::parse(&v)) {
+            |c| c.get("live/faces/review").map(|v| people_view::parse(&v)),
+            move |r| match r {
+                // Asked again since: that answer counts.
+                _ if me.read.get() != my => {}
                 Ok(Ok(s)) => me.draw(s),
                 Ok(Err(_)) => {
                     me.set_switch(false);
@@ -178,7 +193,13 @@ impl PeoplePage {
 
     fn act(self: &Rc<Self>, a: Action) {
         let me = self.clone();
+        // One answer to a question: the other buttons wait too.
+        let hold = |on: bool| [&self.question, &self.groups].map(|g| g.set_sensitive(on));
+        hold(false);
         self.ctx.post(a.path(), a.body(), move |r| {
+            for g in [&me.question, &me.groups] {
+                g.set_sensitive(true);
+            }
             if let Err(e) = r {
                 me.ctx.fail(&e);
             }
@@ -388,7 +409,7 @@ impl PeoplePage {
     }
 
     fn draw_groups(self: &Rc<Self>, r: &Review) {
-        if r.groups.is_empty() {
+        if r.groups.is_empty() && r.more_groups == 0 {
             return;
         }
         self.groups.set_visible(true);
@@ -440,10 +461,23 @@ impl PeoplePage {
             .valign(gtk4::Align::Center)
             .build();
         style::name(&name, &self.ctx.t("people3.group.name"));
+        let typed = self.typed.borrow().get(&g.id).cloned();
+        if let Some(t) = typed {
+            name.set_text(&t);
+        }
+        let (w, id) = (Rc::downgrade(self), g.id.clone());
+        name.connect_changed(move |e| {
+            if let Some(me) = w.upgrade() {
+                me.typed
+                    .borrow_mut()
+                    .insert(id.clone(), e.text().to_string());
+            }
+        });
         let save = Self::small(&self.ctx.t("people3.group.save"), &[]);
         let (me, id, field) = (self.clone(), g.id.clone(), name.clone());
-        let send = Rc::new(move || match people_view::clean_name(&field.text()) {
+        save.connect_clicked(move |_| match people_view::clean_name(&field.text()) {
             Ok(n) => {
+                me.typed.borrow_mut().remove(&id);
                 field.set_sensitive(false);
                 me.act(Action::NameGroup {
                     group: id.clone(),
@@ -452,9 +486,13 @@ impl PeoplePage {
             }
             Err(k) => me.ctx.note.say("bad", &me.ctx.t(k)),
         });
-        let s = send.clone();
-        save.connect_clicked(move |_| s());
-        name.connect_activate(move |_| send());
+        // Weak: the button holds the entry.
+        let press = save.downgrade();
+        name.connect_activate(move |_| {
+            if let Some(b) = press.upgrade() {
+                b.emit_clicked();
+            }
+        });
         row.add_suffix(&name);
         row.add_suffix(&save);
         self.add(&self.groups, &row);
@@ -580,8 +618,10 @@ impl PeoplePage {
         let px = style::px(size) * self.groups.scale_factor();
         let key = format!("{face:?} {px}");
         let show = {
-            let frame = frame.clone();
+            // Weak: the row may be drawn anew before the photo is read.
+            let frame = frame.downgrade();
             move |t: &gdk::Texture| {
+                let Some(frame) = frame.upgrade() else { return };
                 // A fixed square: the picture never stretches the row.
                 let img = gtk4::Image::from_paintable(Some(t));
                 img.set_pixel_size(style::px(size));
@@ -594,6 +634,14 @@ impl PeoplePage {
             show(&t);
             return frame.upcast();
         }
+        // The same photo is read once for all rows that show it.
+        let mut reading = self.reading.borrow_mut();
+        let waiting = reading.entry(key.clone()).or_default();
+        waiting.push(Box::new(show));
+        if waiting.len() > 1 {
+            return frame.upcast();
+        }
+        drop(reading);
         let me = self.clone();
         self.ctx.run(
             move |c| {
@@ -601,8 +649,11 @@ impl PeoplePage {
                 cut(bytes, &face, px)
             },
             move |t| {
+                let waiting = me.reading.borrow_mut().remove(&key).unwrap_or_default();
                 let Some(t) = t else { return };
-                show(&t);
+                for show in waiting {
+                    show(&t);
+                }
                 let mut kept = me.pictures.borrow_mut();
                 if kept.len() >= KEPT {
                     kept.clear();

@@ -32,11 +32,12 @@ pub enum PairMsg {
     /// The request with this id was approved (`true`) or refused.
     Answered(String, bool, Result<Value, ApiError>),
     /// `phone/pair`: what the free photo app (Immich) needs to connect.
-    Immich(Result<Value, ApiError>),
+    Immich(u32, Result<Value, ApiError>),
     /// After an approval: this phone's own password to type in the app.
-    PhonePassword(Result<Value, ApiError>),
+    /// With the count of locks when it was asked for.
+    PhonePassword(u32, Result<Value, ApiError>),
     /// "Check connection": what a phone meets on this network.
-    Checked(Result<Value, ApiError>),
+    Checked(u32, Result<Value, ApiError>),
 }
 
 /// A drawing area that paints the QR code held in `cells` (black on white,
@@ -107,6 +108,12 @@ pub struct PairUi {
     /// close never overtakes the open before it.
     window: mpsc::Sender<bool>,
     pw_code: gtk4::Label,
+    /// Counts the locks: a password asked for before one never shows after it.
+    locks: Cell<u32>,
+    /// Which visit of the free app's pages this is.
+    visit: Cell<u32>,
+    /// Its last question about the sign-in.
+    immich_asked: Cell<u32>,
     /// On the "Phone connected" page: the password box, and the line that
     /// replaces it when the photo service cannot give a password yet.
     pw_box: gtk4::Box,
@@ -366,6 +373,9 @@ impl PairUi {
             open,
             window,
             pw_code,
+            locks: Cell::new(0),
+            visit: Cell::new(0),
+            immich_asked: Cell::new(0),
             pw_box,
             pw_wait,
             pw_title,
@@ -490,11 +500,15 @@ impl PairUi {
                 }
                 *self.cells.borrow_mut() = cells;
                 self.qr.queue_draw();
-                self.secs.set(w["expires_in"].as_u64().unwrap_or(300));
+                let lasts = w["expires_in"].as_u64().unwrap_or(300);
+                self.secs.set(lasts);
+                // By the clock: a screen that was busy for a while must not
+                // show a code that has ended.
+                let begun = std::time::Instant::now();
                 self.show_left();
                 let u = self.clone();
                 let id = glib::timeout_add_seconds_local(1, move || {
-                    let n = u.secs.get().saturating_sub(1);
+                    let n = lasts.saturating_sub(begun.elapsed().as_secs());
                     u.secs.set(n);
                     u.show_left();
                     if n == 0 {
@@ -537,14 +551,15 @@ impl PairUi {
                 // Nobody is there to read the phone's password.
                 if approved && self.open.get() {
                     let body = json!({ "serial": v["device"]["serial"] });
+                    let locks = self.locks.get();
                     self.call(move |c| {
-                        PairMsg::PhonePassword(c.post_slow("live/phone/pair", &body))
+                        PairMsg::PhonePassword(locks, c.post_slow("live/phone/pair", &body))
                     });
                 }
             }
             // It came after the lock: never over the lock page.
-            PairMsg::PhonePassword(_) if !self.open.get() => {}
-            PairMsg::PhonePassword(r) => {
+            PairMsg::PhonePassword(n, _) if !self.open.get() || n != self.locks.get() => {}
+            PairMsg::PhonePassword(_, r) => {
                 // The password shows only when alpd has the phone
                 // password. Without it the page says why (the photo service
                 // is down or still starting), never a silent return to the
@@ -589,8 +604,11 @@ impl PairUi {
                 self.approve_note.set_label(&self.err(e));
                 self.slide.rearm();
             }
-            PairMsg::Immich(r) => self.immich_answer(r),
-            PairMsg::Checked(r) => self.show_check(r),
+            // Of an earlier visit, or asked before the last question.
+            PairMsg::Immich(n, _) if n != self.immich_asked.get() => {}
+            PairMsg::Immich(_, r) => self.immich_answer(r),
+            PairMsg::Checked(n, _) if n != self.visit.get() => {}
+            PairMsg::Checked(_, r) => self.show_check(r),
         }
     }
 
@@ -667,11 +685,15 @@ impl PairUi {
 
     /// The screen locked: no approval page and no open window behind it.
     pub fn locked(&self) {
+        self.locks.set(self.locks.get().wrapping_add(1));
         if self.stack.visible_child_name().as_deref() == Some("pair-qr") {
             self.close_qr();
         }
         self.im.stop();
         self.im.wipe();
+        self.visit.set(self.visit.get().wrapping_add(1));
+        self.immich_asked
+            .set(self.immich_asked.get().wrapping_add(1));
         self.pw_code.set_label("");
         *self.current.borrow_mut() = None;
     }
@@ -685,6 +707,10 @@ impl PairUi {
     pub fn open_immich(self: &Rc<Self>) {
         self.close_qr();
         self.im.wipe();
+        self.visit.set(self.visit.get().wrapping_add(1));
+        self.im.check.set_sensitive(true);
+        // Which page comes next (the certificate or not) is in the answer.
+        self.im.have.set_sensitive(false);
         self.im.stages.set_visible_child_name("app");
         self.stack.set_visible_child_name("pair-immich");
         self.ask_immich(None);
@@ -696,7 +722,9 @@ impl PairUi {
             Some(p) => json!({ "password": p }),
             None => json!({}),
         };
-        self.call(move |c| PairMsg::Immich(c.post_slow("live/phone/pair", &body)));
+        let n = self.immich_asked.get().wrapping_add(1);
+        self.immich_asked.set(n);
+        self.call(move |c| PairMsg::Immich(n, c.post_slow("live/phone/pair", &body)));
     }
 
     fn immich_answer(self: &Rc<Self>, r: Result<Value, ApiError>) {
@@ -704,6 +732,7 @@ impl PairUi {
             return;
         }
         let im = &self.im;
+        im.have.set_sensitive(true);
         let v = match r {
             Ok(v) => v,
             Err(e) => {
@@ -787,7 +816,8 @@ impl PairUi {
             self.im.check_lines.remove(&c);
         }
         self.im.check.set_sensitive(false);
-        self.call(|c| PairMsg::Checked(c.get("live/phone/connection")));
+        let n = self.visit.get();
+        self.call(move |c| PairMsg::Checked(n, c.get("live/phone/connection")));
     }
 
     fn show_check(&self, r: Result<Value, ApiError>) {
@@ -1212,6 +1242,8 @@ impl ImmichPage {
         self.addrs.set_label("");
         *self.cells.borrow_mut() = None;
         *self.cert_cells.borrow_mut() = None;
+        self.cert_url.set_label("");
+        self.has_cert.set(false);
         self.status.set("");
         self.check_note.set("");
         while let Some(c) = self.check_lines.first_child() {

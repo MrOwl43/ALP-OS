@@ -21,6 +21,8 @@ use crate::{live_files, live_install};
 /// a signed-in screen asked for the state in the last [`WATCHED`].
 const QUEUES_EVERY: Duration = Duration::from_secs(5);
 const WATCHED: Duration = Duration::from_secs(20);
+/// Older answers say nothing about now.
+const QUEUES_OLD: Duration = Duration::from_secs(30);
 /// A queue must be busy for this many looks to be shown and idle for as many
 /// to be over: the photo service has many small jobs that take a moment.
 const LOOKS: u8 = 2;
@@ -36,6 +38,8 @@ static UNITS_SINCE: Mutex<BTreeMap<&'static str, Instant>> = Mutex::new(BTreeMap
 static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
 static QUEUES: Mutex<Queues> = Mutex::new(Queues {
     kinds: BTreeMap::new(),
+    at: None,
+    missed: 0,
 });
 static ARRIVALS: Mutex<Arrivals> = Mutex::new(Arrivals {
     count: None,
@@ -181,17 +185,29 @@ struct Queue {
 #[derive(Debug, Default)]
 struct Queues {
     kinds: BTreeMap<Kind, Queue>,
+    /// The last answer, and how many questions had none since.
+    at: Option<Instant>,
+    missed: u8,
 }
 
 impl Queues {
     /// One answer of `GET /queues`.
     fn look(&mut self, answer: &Value) {
+        // An error is not "nothing to do" (audit K005-01).
+        if !answer.is_array() {
+            return self.no_answer();
+        }
+        if self.at.is_some_and(|t| t.elapsed() > QUEUES_OLD) {
+            // Nobody looked for a while: counted from here (K005-02).
+            self.kinds.clear();
+        }
+        (self.at, self.missed) = (Some(Instant::now()), 0);
         let mut now: BTreeMap<Kind, State> = BTreeMap::new();
         for q in answer.as_array().into_iter().flatten() {
             let n = |k: &str| q["statistics"][k].as_u64().unwrap_or(0);
             let state = if n("active") > 0 {
                 State::Running
-            } else if n("waiting") + n("paused") == 0 {
+            } else if n("waiting") == 0 && n("paused") == 0 {
                 continue;
             } else if q["isPaused"] == true {
                 State::Paused
@@ -211,9 +227,14 @@ impl Queues {
                 idle: 0,
                 shown: false,
             });
+            q.busy = q.busy.saturating_add(1);
+            // One that is told as over begins like a new one: a short job
+            // meanwhile does not turn it back.
+            if q.idle >= LOOKS && q.busy < LOOKS {
+                continue;
+            }
             q.state = *state;
             q.idle = 0;
-            q.busy = q.busy.saturating_add(1);
             q.shown |= q.busy >= LOOKS;
         }
         self.kinds.retain(|kind, q| {
@@ -227,7 +248,18 @@ impl Queues {
         });
     }
 
+    /// What it did is still told for a moment (audit K005-04).
+    fn no_answer(&mut self) {
+        self.missed = self.missed.saturating_add(1);
+        if self.missed > LOOKS {
+            self.kinds.clear();
+        }
+    }
+
     fn lines(&self) -> Vec<Line> {
+        if self.at.is_none_or(|t| t.elapsed() > QUEUES_OLD) {
+            return Vec::new();
+        }
         self.kinds
             .iter()
             .filter(|(_, q)| q.shown)
@@ -287,7 +319,8 @@ pub(super) fn photos(count: Option<u64>) {
         || lock(&QUEUES)
             .lines()
             .iter()
-            .any(|l| l.kind == Kind::GalleryImports);
+            // Not its "done", which stays for a while (audit K005-03).
+            .any(|l| l.kind == Kind::GalleryImports && l.state == State::Running);
     lock(&ARRIVALS).look(count, importing, Instant::now());
 }
 
@@ -300,10 +333,14 @@ pub(super) fn watch(ready: impl Fn() -> bool + Send + 'static) {
             if !watched {
                 continue;
             }
-            match ready().then(immich::queues).flatten() {
+            // Off or starting: nothing is known.
+            if !ready() {
+                lock(&QUEUES).kinds.clear();
+                continue;
+            }
+            match immich::queues() {
                 Some(v) => lock(&QUEUES).look(&v),
-                // Off, starting or no answer: nothing is known.
-                None => lock(&QUEUES).kinds.clear(),
+                None => lock(&QUEUES).no_answer(),
             }
         }
     });
@@ -313,7 +350,11 @@ impl Live {
     /// `state.work`, for a signed-in screen only.
     pub(super) fn work_json(&self, immich: &Value) -> Value {
         let now = Instant::now();
-        *lock(&ASKED) = Some(now);
+        let before = lock(&ASKED).replace(now);
+        if before.is_none_or(|t| now.saturating_duration_since(t) > WATCHED) {
+            // Nobody looked: a service may have ended and begun since.
+            lock(&UNITS_SINCE).clear();
+        }
         let mut found = lock(&QUEUES).lines();
         for slot in [&self.archive_job, &self.driver_job] {
             found.extend(lock(slot).as_ref().and_then(of_job));
@@ -343,8 +384,10 @@ impl Live {
             found.extend(lock(&ARRIVALS).line(now));
         }
         for (kind, unit) in work::UNITS {
+            // Asked first: systemd can take a while, and others ask too.
+            let runs = work::unit_runs(unit);
             let mut since = lock(&UNITS_SINCE);
-            if !work::unit_runs(unit) {
+            if !runs {
                 since.remove(unit);
             } else if since.entry(unit).or_insert(now).elapsed() >= UNIT_AFTER {
                 found.push(Line::running(*kind));
@@ -491,9 +534,12 @@ mod tests {
             q("smartSearch", 0, 500, true)
         ]));
         assert_eq!(s.lines(), [Line::running(Kind::SmartSearch)]);
-        // Not an answer: nothing breaks.
+        // Not an answer: it did not end by that, and is not told for ever.
         s.look(&json!({"message": "Forbidden"}));
         s.look(&Value::Null);
+        assert_eq!(s.lines(), [Line::running(Kind::SmartSearch)]);
+        s.look(&Value::Null);
+        assert!(s.lines().is_empty());
     }
 
     #[test]

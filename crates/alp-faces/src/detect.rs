@@ -30,20 +30,31 @@ pub struct Detection {
 }
 
 impl Detection {
-    /// The same face with every coordinate multiplied by `factor`, for a
-    /// photo that was shrunk before detection.
+    /// Only numbers, and a size.
+    fn is_a_box(&self) -> bool {
+        let edges = [self.x, self.y, self.x + self.w, self.y + self.h];
+        self.w > 0.0
+            && self.h > 0.0
+            && (self.w * self.h).is_finite()
+            && edges.iter().all(|v| v.is_finite())
+            && self.landmarks.iter().flatten().all(|v| v.is_finite())
+    }
+
+    /// The same face with every coordinate multiplied by the factor of its
+    /// direction (across, down), for a photo that was shrunk before
+    /// detection.
     #[must_use]
-    pub fn scaled(&self, factor: f32) -> Self {
+    pub fn scaled(&self, (fx, fy): (f32, f32)) -> Self {
         let mut landmarks = self.landmarks;
         for p in &mut landmarks {
-            p[0] *= factor;
-            p[1] *= factor;
+            p[0] *= fx;
+            p[1] *= fy;
         }
         Self {
-            x: self.x * factor,
-            y: self.y * factor,
-            w: self.w * factor,
-            h: self.h * factor,
+            x: self.x * fx,
+            y: self.y * fy,
+            w: self.w * fx,
+            h: self.h * fy,
             landmarks,
             score: self.score,
         }
@@ -126,14 +137,17 @@ pub fn decode_yunet(
                     p[0] = (k[2 * n] + c as f32) * s;
                     p[1] = (k[2 * n + 1] + r as f32) * s;
                 }
-                found.push(Detection {
+                let d = Detection {
                     x: cx - w / 2.0,
                     y: cy - h / 2.0,
                     w,
                     h,
                     landmarks,
                     score,
-                });
+                };
+                if d.is_a_box() {
+                    found.push(d);
+                }
             }
         }
     }
@@ -371,7 +385,7 @@ mod tests {
 
     #[test]
     fn scaling_moves_box_and_points() {
-        let d = face(60.0, 100.0, 0.9).scaled(2.0);
+        let d = face(60.0, 100.0, 0.9).scaled((2.0, 2.0));
         assert_eq!(d.w, 200.0);
         assert_eq!(d.landmarks[2], [120.0, 140.0]);
         assert_eq!(d.score, 0.9);

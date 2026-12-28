@@ -21,6 +21,7 @@ pub struct DiskHealth {
     tables: gtk4::Box,
     shown: RefCell<Vec<DiskItem>>,
     asked: Cell<bool>,
+    page: glib::WeakRef<adw::PreferencesPage>,
 }
 
 /// "Good", "Showing wear" or "Failing", with its colour.
@@ -56,13 +57,15 @@ impl DiskHealth {
             tables,
             shown: RefCell::new(Vec::new()),
             asked: Cell::new(false),
+            page: glib::WeakRef::new(),
         });
         let weak = Rc::downgrade(&u);
         glib::timeout_add_seconds_local(60, move || {
             let Some(u) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if u.root.is_mapped() {
+            // The page, not the group: that one is hidden while it is empty.
+            if u.page.upgrade().is_some_and(|p| p.is_mapped()) {
                 u.load();
             }
             glib::ControlFlow::Continue
@@ -73,6 +76,7 @@ impl DiskHealth {
     /// Follows the page: hidden groups are never mapped, so the page says
     /// when it opens.
     pub fn follow(self: &Rc<Self>, page: &adw::PreferencesPage) {
+        self.page.set(Some(page));
         let u = self.clone();
         page.connect_map(move |_| u.load());
     }

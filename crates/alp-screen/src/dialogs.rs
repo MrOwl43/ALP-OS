@@ -50,6 +50,29 @@ pub struct Ctx {
     pub open: Rc<Cell<bool>>,
 }
 
+/// What a page is told when the work itself ended badly.
+pub trait Unanswered {
+    fn unanswered() -> Self;
+}
+
+impl<T> Unanswered for Result<T, ApiError> {
+    fn unanswered() -> Self {
+        Err(ApiError::unreachable())
+    }
+}
+
+impl<T> Unanswered for Option<T> {
+    fn unanswered() -> Self {
+        None
+    }
+}
+
+impl<A: Unanswered, B: Unanswered> Unanswered for (A, B) {
+    fn unanswered() -> Self {
+        (A::unanswered(), B::unanswered())
+    }
+}
+
 impl Ctx {
     pub fn t(&self, key: &str) -> String {
         self.texts.t(key)
@@ -66,17 +89,17 @@ impl Ctx {
     }
 
     /// Runs `work` on a worker thread; `then` gets its answer on the main
-    /// loop.
-    pub fn run<T: Send + 'static>(
+    /// loop. A worker that ends badly is an answer too: the page would say
+    /// "One moment" for ever.
+    pub fn run<T: Unanswered + Send + 'static>(
         &self,
         work: impl FnOnce(&Client) -> T + Send + 'static,
         then: impl FnOnce(T) + 'static,
     ) {
         let c = self.client.clone();
         glib::spawn_future_local(async move {
-            if let Ok(v) = gio::spawn_blocking(move || work(&c)).await {
-                then(v);
-            }
+            let r = gio::spawn_blocking(move || work(&c)).await;
+            then(r.unwrap_or_else(|_| T::unanswered()));
         });
     }
 
@@ -87,13 +110,7 @@ impl Ctx {
         body: Value,
         then: impl FnOnce(Result<Value, ApiError>) + 'static,
     ) {
-        // A worker that ends badly is an answer too: the page would say
-        // "One moment" for ever.
-        let guarded = move |c: &Client| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.post(path, &body)))
-                .unwrap_or_else(|_| Err(ApiError::unreachable()))
-        };
-        self.run(guarded, then);
+        self.run(move |c| c.post(path, &body), then);
     }
 
     /// [`Ctx::post`] for a step that a busy disk or a slow computer can make
@@ -272,7 +289,11 @@ fn ask_password_with(
     let note = Rc::new(note);
     let then = Rc::new(then);
     let busy = Rc::new(Cell::new(false));
+    // Closed (Cancel, Escape, a lock) ends the question, also when the answer
+    // to a password already sent comes later.
+    let closed = Rc::new(Cell::new(false));
     let send = {
+        let closed = closed.clone();
         let (ctx, dialog, entry, go, note, busy) = (
             ctx.clone(),
             dialog.clone(),
@@ -282,7 +303,8 @@ fn ask_password_with(
             busy.clone(),
         );
         move || {
-            if busy.get() {
+            // Not while the waiting time after wrong tries runs either.
+            if busy.get() || !go.is_sensitive() {
                 return;
             }
             let pw = Zeroizing::new(entry.text().to_string());
@@ -302,11 +324,14 @@ fn ask_password_with(
                 busy.clone(),
                 then.clone(),
             );
-            let typed = pw.clone();
+            let (typed, closed) = (pw.clone(), closed.clone());
             ctx.run(
                 move |c| c.post(path, &json!({"password": typed.as_str()})),
                 move |r| {
                     busy.set(false);
+                    if closed.get() {
+                        return;
+                    }
                     match r {
                         Ok(_) => {
                             dialog.close();
@@ -343,7 +368,10 @@ fn ask_password_with(
         let p = press.clone();
         go.connect_clicked(move |_| p());
         entry.connect_activate(move |_| press());
-        dialog.connect_closed(move |_| drop(send.take()));
+        dialog.connect_closed(move |_| {
+            closed.set(true);
+            drop(send.take());
+        });
         let d = dialog.downgrade();
         cancel.connect_clicked(move |_| {
             if let Some(d) = d.upgrade() {

@@ -43,6 +43,10 @@ static TOKEN: OnceLock<Zeroizing<String>> = OnceLock::new();
 /// At alpd's start: make [`ROOT_TOKEN`] (a new value each start). An error
 /// leaves no token: the timer's restarts then ask for the password.
 pub fn root_token_init() -> Result<(), String> {
+    // Once: the file must hold what this alpd knows.
+    if TOKEN.get().is_some() {
+        return Ok(());
+    }
     let t = root_token_write(Path::new(ROOT_TOKEN))?;
     let _ = TOKEN.set(t);
     Ok(())
@@ -202,7 +206,7 @@ impl Schedule {
         match &self.every {
             Every::Day => json!({"every": "day", "time": time}),
             Every::Week(w) => {
-                json!({"every": "week", "time": time, "weekday": WEEKDAYS[usize::from(*w)]})
+                json!({"every": "week", "time": time, "weekday": WEEKDAYS[usize::from(*w) % WEEKDAYS.len()]})
             }
             Every::Month(d) => json!({"every": "month", "time": time, "day": d}),
             Every::Once { year, month, day } => json!({"every": "once", "time": time,
@@ -217,7 +221,7 @@ impl Schedule {
         let day = match &self.every {
             Every::Day => "*-*-*".to_string(),
             Every::Week(w) => {
-                let name = WEEKDAYS[usize::from(*w)];
+                let name = WEEKDAYS[usize::from(*w) % WEEKDAYS.len()];
                 let mut c = name.chars();
                 let cap: String = c
                     .next()
@@ -242,12 +246,17 @@ pub fn json_of(s: Option<&Schedule>) -> Value {
 /// The zone for the timer: the screen's time zone if this system has it
 /// (systemd refuses a name tzdata does not know), else UTC.
 fn zone_for_timer(zone: Option<&str>) -> Option<&str> {
-    zone.filter(|z| {
+    let known = |z: &&str| {
         crate::clock::zone_shape(z)
             && std::path::Path::new("/usr/share/zoneinfo")
                 .join(z)
                 .is_file()
-    })
+    };
+    let there = zone.filter(known);
+    if let (Some(z), None) = (zone, there) {
+        eprintln!("alpd: the time zone {z:?} is not in this system; UTC counts");
+    }
+    there
 }
 
 /// The `systemd-run` arguments that make the timer.
@@ -271,11 +280,10 @@ pub fn run_args(s: &Schedule, zone: Option<&str>) -> Vec<String> {
 /// when the setting is on. Called at alpd's start and after a change.
 pub fn apply(s: Option<&Schedule>, zone: Option<&str>) -> Result<(), String> {
     let quiet = |args: &[&str]| {
-        let _ = std::process::Command::new("systemctl")
-            .args(args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        let _ = crate::within::output(
+            std::process::Command::new("systemctl").args(args),
+            SYSTEMD_WITHIN,
+        );
     };
     // One change at a time: an older retry must never stop a newer timer.
     static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -312,10 +320,11 @@ pub fn apply(s: Option<&Schedule>, zone: Option<&str>) -> Result<(), String> {
             std::thread::sleep(std::time::Duration::from_millis(500));
             clear();
         }
-        let o = std::process::Command::new("systemd-run")
-            .args(&args)
-            .output()
-            .map_err(|e| format!("systemd-run: {e}"))?;
+        let o = crate::within::output(
+            std::process::Command::new("systemd-run").args(&args),
+            SYSTEMD_WITHIN,
+        )
+        .map_err(|e| format!("systemd-run: {e}"))?;
         if o.status.success() {
             return Ok(());
         }
@@ -326,6 +335,7 @@ pub fn apply(s: Option<&Schedule>, zone: Option<&str>) -> Result<(), String> {
 
 /// How often [`apply`] tries `systemd-run`.
 const APPLY_TRIES: u32 = 4;
+const SYSTEMD_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Why a scheduled restart must wait, from what alpd knows now (the first
 /// reason found), or None when it may restart.
@@ -467,7 +477,9 @@ pub fn cli(args: &[&str]) -> i32 {
     let ask = || -> Result<String, String> {
         let mut s = std::os::unix::net::UnixStream::connect("/run/alp/api/console.sock")
             .map_err(|e| e.to_string())?;
-        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+        s.set_read_timeout(Some(std::time::Duration::from_secs(30)))
+            .and_then(|()| s.set_write_timeout(Some(std::time::Duration::from_secs(30))))
+            .map_err(|e| e.to_string())?;
         let token = std::fs::read_to_string(ROOT_TOKEN).ok().map(Zeroizing::new);
         if token.is_none() {
             eprintln!("scheduled restart: no {ROOT_TOKEN}; the archive will ask for the password");
@@ -475,7 +487,13 @@ pub fn cli(args: &[&str]) -> i32 {
         s.write_all(request(token.as_ref().map(|t| t.trim())).as_bytes())
             .map_err(|e| e.to_string())?;
         let mut answer = String::new();
-        s.read_to_string(&mut answer).map_err(|e| e.to_string())?;
+        // alpd's answer is one line; it closes the connection after it.
+        s.take(64 << 10)
+            .read_to_string(&mut answer)
+            .map_err(|e| e.to_string())?;
+        if !answer.starts_with("HTTP/1.") {
+            return Err("it said nothing".into());
+        }
         Ok(answer)
     };
     match ask() {

@@ -18,6 +18,10 @@ pids=()
 cleanup() {
     for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
     [[ -s $w/run/nginx.pid ]] && kill "$(cat "$w/run/nginx.pid")" 2>/dev/null || true
+    # Both scenarios' rules, so the next run and the runner's own DNS (over
+    # the loopback) are not cut.
+    iptables -D OUTPUT -o lo -p udp -m length --length "${BLACKHOLE_LEN:-1300}:65535" -j DROP 2>/dev/null || true
+    iptables -D OUTPUT -o lo -p udp -m length --length 100:65535 -j DROP 2>/dev/null || true
     rm -rf "$w"
 }
 trap cleanup EXIT
@@ -64,6 +68,7 @@ sed -e '/^user /d' -e '/listen \[::\]/d' \
     "$root/image/extra/etc/nginx/nginx.conf" >nginx.conf
 sed "s#/run/#$w/run/#g" "$root/image/extra/etc/nginx/alp-phone-login.conf" >alp-phone-login.conf
 sed "s#/run/#$w/run/#g" "$root/image/extra/etc/nginx/alp-phone-sent.conf" >alp-phone-sent.conf
+sed "s#/run/#$w/run/#g" "$root/image/extra/etc/nginx/alp-phone-starting.conf" >alp-phone-starting.conf
 grep -q 'listen 127.0.0.1:18414 ssl;' nginx.conf || { echo "FAIL: the tunnel door is not in nginx.conf" >&2; exit 1; }
 nginx -t -p "$w" -c "$w/nginx.conf" -g "error_log $w/nginx.err warn;" 2>"$w/nginx-t.log" ||
     { cat "$w/nginx-t.log" >&2; echo "FAIL: nginx -t" >&2; exit 1; }

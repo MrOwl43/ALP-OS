@@ -179,7 +179,13 @@ impl Live {
     fn show(self: Rc<Self>, s: Shown) {
         // Something is there before the first second is over.
         if let Some(l) = s.label.as_ref().and_then(|l| l.upgrade()) {
-            match self.points.borrow().back() {
+            // An old point (nothing was looked at since) is not "now".
+            let fresh = self
+                .last
+                .borrow()
+                .as_ref()
+                .is_some_and(|(at, ..)| at.elapsed() < FRESH);
+            match self.points.borrow().back().filter(|_| fresh) {
                 Some(p) => l.set_label(&(s.words)(&s.what.number(p))),
                 None => l.set_label(&(s.words)("…")),
             }
@@ -230,11 +236,11 @@ impl Live {
         if on_screen.is_empty() {
             return true;
         }
-        let now = (
-            Instant::now(),
-            super::read(),
-            meter::cpu(&std::fs::read_to_string("/proc/stat").unwrap_or_default()),
-        );
+        let (Some(sample), Ok(stat)) = (super::read(), std::fs::read_to_string("/proc/stat"))
+        else {
+            return true;
+        };
+        let now = (Instant::now(), sample, meter::cpu(&stat));
         let Some(old) = self.last.replace(Some(now.clone())) else {
             return true;
         };

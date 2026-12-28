@@ -5,6 +5,8 @@
 - **Date:** 2026-11-08
 - **Proposed change:** ADR 0046 (proposed 2026-12-15) lets the archive and "Prepare this disk" use an Internal disk
   on a computer whose own disks show no other system. Until the owner accepts it, this ADR stands.
+- **Changed since:** the owner decided on 2026-12-12 that Settings > Advanced > Disks formats a computer's own disk
+  like a USB disk, after its warnings; never the disk ALP-OS runs from or the archive's (`not_system_disk`, T-LIVE-05).
 - **Spec reference:**
   - owner decision 2026-10-19: Live never writes the computer's own disks;
   - Owner decision, 2026-11-08 (T58): the internal disk is shown greyed out, locked and offline, with a plain reason, and can never be chosen or formatted in Live;

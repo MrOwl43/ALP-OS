@@ -220,7 +220,8 @@ impl PowerUi {
 
     /// alpd stopped answering: the last step is under way.
     pub fn gone(&self) {
-        if self.refused.get() {
+        // Not answered yet: whether it goes down is not known.
+        if self.refused.get() || self.asking.get() {
             return;
         }
         self.bar.set_fraction(1.0);

@@ -337,7 +337,10 @@ pub fn two_colours(svg: &str, ink: &str, paper: &str) -> String {
 pub fn tinted(svg: &str, color: &str, px: u32) -> String {
     let color: String = color
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '#' | '(' | ')' | ',' | '.' | ' '))
+        .filter(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '#' | '(' | ')' | ',' | '.' | ' ' | '%' | '/' | '-')
+        })
         .collect();
     let mut s = svg.replace("currentColor", &color);
     if let Some(end) = s.find('>') {

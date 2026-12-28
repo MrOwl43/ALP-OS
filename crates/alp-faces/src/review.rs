@@ -149,6 +149,9 @@ pub fn review(k: &Knowledge, map: &Map, photos: &Photos, questions: &[Question])
         let asset = *asset_of.get(&f)?;
         let p = photos.get(asset)?;
         let s = p.faces.iter().find(|x| x.id == f)?;
+        if ![s.x, s.y, s.w, s.h].iter().all(|v| v.is_finite()) {
+            return None;
+        }
         let (w, h) = (p.width.max(1) as f32, p.height.max(1) as f32);
         let x = (s.x / w).clamp(0.0, 1.0);
         let y = (s.y / h).clamp(0.0, 1.0);
@@ -195,19 +198,18 @@ pub fn review(k: &Knowledge, map: &Map, photos: &Photos, questions: &[Question])
             .then(a.id.cmp(&b.id))
     });
 
-    let mut groups: Vec<GroupRow> = map
-        .groups
-        .iter()
-        .filter(|(_, faces)| !faces.is_empty())
+    let mut groups: Vec<_> = map.groups.iter().filter(|(_, f)| !f.is_empty()).collect();
+    groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
+    let more_groups = groups.len().saturating_sub(MAX_GROUPS);
+    let groups = groups
+        .into_iter()
+        .take(MAX_GROUPS)
         .map(|(id, faces)| GroupRow {
             id: id.clone(),
             faces: faces.len(),
             face: faces.iter().find_map(|f| face_ref(*f)),
         })
         .collect();
-    groups.sort_by(|a, b| b.faces.cmp(&a.faces).then(a.id.cmp(&b.id)));
-    let more_groups = groups.len().saturating_sub(MAX_GROUPS);
-    groups.truncate(MAX_GROUPS);
 
     let questions = questions
         .iter()
@@ -333,6 +335,10 @@ pub fn answer(
         .iter()
         .position(|q| q.faces.first() == Some(&key))
         .ok_or(ReviewError::NoSuchQuestion(key))?;
+    // The question stays when it could not be answered.
+    if a == Answer::Yes && !k.people.contains_key(&questions[i].person) {
+        return Err(ReviewError::NoSuchPerson(questions[i].person));
+    }
     let q = questions.remove(i);
     for f in &q.faces {
         match a {

@@ -123,10 +123,13 @@ fn screen_in(drm: &Path) -> Option<Screen> {
                 .is_some_and(|n| n.starts_with("card") && n.contains('-'))
         })
         .collect();
-    names.sort();
-    let c = names
-        .into_iter()
-        .find(|p| fs::read_to_string(p.join("status")).is_ok_and(|s| s.trim() == "connected"))?;
+    let says = |p: &Path, file: &str, word: &str| {
+        fs::read_to_string(p.join(file)).is_ok_and(|s| s.trim() == word)
+    };
+    names.retain(|p| says(p, "status", "connected"));
+    // The one that shows a picture before one that is only plugged in.
+    names.sort_by_cached_key(|p| (!says(p, "enabled", "enabled"), p.clone()));
+    let c = names.into_iter().next()?;
     let edid = fs::read(c.join("edid"))
         .ok()
         .filter(|b| b.len() <= 32 * 1024)
@@ -364,7 +367,8 @@ fn socket_in(dir: &str) -> Option<(String, String, (u64, i64))> {
                 .then(|| (name, (md.ino(), md.mtime())))
         })
         .collect();
-    found.sort();
+    // The newest: one of a cage that is gone can still lie there.
+    found.sort_by_key(|(name, (_, made))| (std::cmp::Reverse(*made), name.clone()));
     let (name, stamp) = found.into_iter().next()?;
     Some((dir.to_string(), name, stamp))
 }

@@ -16,7 +16,7 @@
 //! do for anyone at the keyboard.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,9 @@ pub(super) struct Keyboard {
     /// Presses the switch keys (replaced in unit tests).
     next: fn(&Settings) -> Result<(), String>,
     wait: Duration,
+    /// The rules were written but cage has not read them yet (a reload
+    /// failed): the next [`Keyboard::apply`] reloads even when they match.
+    owed: AtomicBool,
 }
 
 impl Keyboard {
@@ -60,6 +63,7 @@ impl Keyboard {
             reload: keyboard::reload,
             next: keyboard::next,
             wait: TRY,
+            owed: AtomicBool::new(false),
         }
     }
 
@@ -73,6 +77,7 @@ impl Keyboard {
             reload: || Ok(()),
             next: |_| Ok(()),
             wait: Duration::from_millis(300),
+            owed: AtomicBool::new(false),
         }
     }
 
@@ -85,8 +90,15 @@ impl Keyboard {
                 "The keyboard layouts could not be changed. Please try again.",
             )
         };
-        if keyboard::write(&self.dir, s).map_err(|e| failed(e.to_string()))? {
+        let changed = keyboard::write(&self.dir, s).map_err(|e| {
+            // Part of it may be new already.
+            self.owed.store(true, Ordering::SeqCst);
+            failed(e.to_string())
+        })?;
+        if changed || self.owed.load(Ordering::SeqCst) {
+            self.owed.store(true, Ordering::SeqCst);
             (self.reload)().map_err(failed)?;
+            self.owed.store(false, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -193,11 +205,28 @@ impl Live {
         eprintln!("alpd: keyboard layouts tried; waiting for the password");
         let me = Arc::clone(self);
         std::thread::spawn(move || {
-            std::thread::sleep(me.keyboard.wait);
-            let mut p = lock(&me.keyboard.pending);
-            if p.as_ref().is_some_and(|p| p.serial == serial) {
-                eprintln!("alpd: keyboard layouts not kept; going back");
-                me.keyboard_back(&mut p);
+            // Ends with the answer: no thread stays behind for each try.
+            super::sleep_while(me.keyboard.wait, || {
+                lock(&me.keyboard.pending)
+                    .as_ref()
+                    .is_some_and(|p| p.serial == serial)
+            });
+            // A failed way back is tried again for a minute; after that the
+            // change stays waiting (Undo stays offered), as for the network.
+            for attempt in 0..12 {
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+                let mut p = lock(&me.keyboard.pending);
+                if p.as_ref().is_none_or(|p| p.serial != serial) {
+                    return;
+                }
+                if attempt == 0 {
+                    eprintln!("alpd: keyboard layouts not kept; going back");
+                }
+                if me.keyboard_back(&mut p).is_ok() {
+                    return;
+                }
             }
         });
         Ok(Response::json(
@@ -206,23 +235,25 @@ impl Live {
         ))
     }
 
-    /// Back to the kept layouts. A failed way back is tried again with the
-    /// next change and at the next start: the file is written first.
-    fn keyboard_back(&self, pending: &mut Option<Pending>) {
-        *pending = None;
+    /// Back to the kept layouts. The change is over only when cage has them:
+    /// "undone" is never said while the tried layouts still are in use
+    /// (audit K003-02).
+    fn keyboard_back(&self, pending: &mut Option<Pending>) -> Result<(), Fail> {
         let kept = lock(&self.prefs).keyboard.clone();
-        if self.keyboard.apply(&kept).is_err() {
-            let _ = (self.keyboard.reload)();
-        }
+        self.keyboard.apply(&kept)?;
+        *pending = None;
+        Ok(())
     }
 
     /// `POST keyboard/keep {password}`: the password, typed on the new
     /// layouts, shows that it still can be typed.
     pub(super) fn keyboard_keep(&self, req: &Request) -> Result<Response, Fail> {
         body(req)?;
-        if lock(&self.keyboard.pending).is_none() {
-            return Err(no_pending());
-        }
+        // The trial this answer is about: a later one is not confirmed by it.
+        let serial = lock(&self.keyboard.pending)
+            .as_ref()
+            .ok_or_else(no_pending)?
+            .serial;
         // As for the network settings: nothing to ask where there is none.
         if !self.require_index || (index::lock_state() != "setup" && index::protection() != "none")
         {
@@ -232,7 +263,10 @@ impl Live {
             self.check_password(&pw)?;
         }
         let mut pending = lock(&self.keyboard.pending);
-        let new = pending.as_ref().ok_or_else(no_pending)?.new.clone();
+        let Some(trial) = pending.as_ref().filter(|p| p.serial == serial) else {
+            return Err(no_pending());
+        };
+        let new = trial.new.clone();
         self.keyboard_save(&new)?;
         *pending = None;
         eprintln!("alpd: keyboard layouts kept");
@@ -246,7 +280,7 @@ impl Live {
         if pending.is_none() {
             return Err(no_pending());
         }
-        self.keyboard_back(&mut pending);
+        self.keyboard_back(&mut pending)?;
         Ok(Response::json(200, &json!({})))
     }
 
@@ -342,6 +376,40 @@ mod tests {
         assert_eq!(ok.0, 200);
         assert_eq!(on_disk(&l), ["de"]);
         assert_eq!(l.state(true)["keyboard"]["pending"], Value::Null);
+        let _ = std::fs::remove_file(&l.prefs_file);
+    }
+
+    /// Audit K003-02 and K003-03: a reload that failed is never "done".
+    #[test]
+    fn a_failed_reload_is_not_said_to_be_done() {
+        static FAIL: AtomicBool = AtomicBool::new(false);
+        let l = live_with("kb-flaky", |l| {
+            l.keyboard.wait = Duration::from_secs(60);
+            l.keyboard.reload = || match FAIL.load(Ordering::SeqCst) {
+                true => Err("no cage".into()),
+                false => Ok(()),
+            };
+        });
+        FAIL.store(true, Ordering::SeqCst);
+        for _ in 0..2 {
+            assert_eq!(
+                key(&call(&l, "POST", "keyboard", TWO)).1,
+                Some("keyboard.failed")
+            );
+        }
+        FAIL.store(false, Ordering::SeqCst);
+        assert_eq!(call(&l, "POST", "keyboard", TWO).0, 200);
+        let one = r#"{"layouts": ["de"], "switch": "alt_shift"}"#;
+        assert_eq!(call(&l, "POST", "keyboard", one).0, 200);
+        FAIL.store(true, Ordering::SeqCst);
+        assert_eq!(
+            key(&call(&l, "POST", "keyboard/revert", "{}")).1,
+            Some("keyboard.failed")
+        );
+        assert_ne!(l.state(true)["keyboard"]["pending"], Value::Null);
+        FAIL.store(false, Ordering::SeqCst);
+        assert_eq!(call(&l, "POST", "keyboard/revert", "{}").0, 200);
+        assert_eq!(l.state(true)["keyboard"]["layouts"], json!(["us", "il"]));
         let _ = std::fs::remove_file(&l.prefs_file);
     }
 

@@ -312,7 +312,8 @@ pub fn test_status_path(press: &std::path::Path) -> std::path::PathBuf {
 }
 
 pub fn parse_test_press(line: &str) -> Option<TestPress> {
-    let line = line.trim();
+    // Only the line's end: a password may begin or end with a space.
+    let line = line.trim_end_matches(['\r', '\n']);
     let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
     match (word, rest.is_empty()) {
         ("photos", true) => Some(TestPress::Photos),
@@ -412,10 +413,13 @@ mod tests {
 
     #[test]
     fn safe_mode_names_only_known_webkit_switches() {
-        for (k, v) in SAFE_ENV {
-            assert!(k.starts_with("WEBKIT_"), "{k}");
-            assert_eq!(v, "1");
-        }
+        assert_eq!(
+            SAFE_ENV,
+            [
+                ("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1"),
+                ("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1"),
+            ]
+        );
     }
 
     #[test]

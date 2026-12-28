@@ -333,7 +333,10 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
     page("time zone", &mut bad);
 
     inst.open_setup();
-    inst.handle(crate::install::InstallMsg::Disks(Ok(disks())));
+    inst.handle(crate::install::InstallMsg::Disks(
+        inst.asked_disks(),
+        Ok(disks()),
+    ));
     page("where ALP-OS lives", &mut bad);
 
     inst.handle(crate::install::InstallMsg::Plan(Ok(json!({
@@ -344,14 +347,18 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
     page("erase confirmation", &mut bad);
 
     where_.show_pre(false);
-    where_.handle(crate::where_page::WhereMsg::Disks(Ok(disks())));
-    where_.handle(crate::where_page::WhereMsg::Places(Ok(
-        json!({"candidates": [
+    where_.handle(crate::where_page::WhereMsg::Disks(
+        where_.look_now(),
+        Ok(disks()),
+    ));
+    where_.handle(crate::where_page::WhereMsg::Places(
+        where_.look_now(),
+        Ok(json!({"candidates": [
             {"partuuid": "p1", "disk": "sdb", "label": "Photos", "disk_model": "USB disk",
              "fs": "ext4", "size_bytes": 2_000_000_000_000_u64, "free_bytes": 1_000_000_000_000_u64,
              "usable": true},
-        ]}),
-    )));
+        ]})),
+    ));
     page("photo disk", &mut bad);
 
     for (label, p) in [
@@ -394,12 +401,19 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
 
     // The delete wizard over the real disk cards: every step, and the
     // cards behind it never take the keyboard.
-    let cards = crate::disk_page::DiskPage::new(texts.clone(), Rc::new(|_: &str, _: &Value| {}));
-    stack.add_named(&cards.root, Some("cards"));
+    let cards =
+        crate::disk_page::DiskPage::embedded(texts.clone(), Rc::new(|_: &str, _: &Value| {}));
+    // In a page that scrolls, as in `install.rs`.
+    let scroll = gtk4::ScrolledWindow::builder()
+        .child(&cards.root)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .build();
+    stack.add_named(&scroll, Some("cards"));
     cards.set_host(&over);
-    cards.show(
-        &alp_screen::disk_cards::sample(),
-        alp_screen::disk_cards::Page::FullArchive,
+    let of = alp_screen::disk_cards::Page::FullArchive;
+    cards.show_cards(
+        alp_screen::disk_cards::cards(&alp_screen::disk_cards::sample(), of),
+        of,
     );
     stack.set_visible_child_name("cards");
     page("disk cards", &mut bad);

@@ -209,6 +209,7 @@ impl TimeUi {
         self.ctx.run(
             |c| c.get("live/state"),
             move |r| {
+                let failed = r.as_ref().err().cloned();
                 if let Ok(w) = r {
                     let synced = w["clock"]["synced"].as_bool() == Some(true);
                     let at = w["clock"]["synced_at"].as_u64();
@@ -231,6 +232,9 @@ impl TimeUi {
                     }
                 } else if tries >= 9 {
                     u.say("");
+                    if let Some(e) = failed {
+                        u.ctx.fail(&e);
+                    }
                     u.done();
                     return;
                 }
@@ -382,6 +386,9 @@ pub struct AboutUi {
     update_btn: gtk4::Button,
     update_spin: gtk4::Spinner,
     action: Cell<Option<UpdateAction>>,
+    /// Pressed, and alpd has not answered: a state from before says
+    /// nothing about it.
+    asking: Cell<bool>,
     specs: adw::PreferencesGroup,
     spec_rows: RefCell<Vec<adw::ActionRow>>,
     last_specs: RefCell<Vec<about::Spec>>,
@@ -484,6 +491,7 @@ impl AboutUi {
             update_btn,
             update_spin,
             action: Cell::new(None),
+            asking: Cell::new(false),
             specs,
             spec_rows: RefCell::new(Vec::new()),
             last_specs: RefCell::new(Vec::new()),
@@ -495,6 +503,9 @@ impl AboutUi {
 
     fn press(self: &Rc<Self>, b: &gtk4::Button) {
         let Some(a) = self.action.get() else { return };
+        if self.asking.get() {
+            return;
+        }
         match a {
             UpdateAction::Restart => {
                 let c = self.ctx.clone();
@@ -514,6 +525,7 @@ impl AboutUi {
                     "live/update/apply"
                 };
                 b.set_sensitive(false);
+                self.asking.set(true);
                 self.update
                     .set_subtitle(&self.ctx.t(if a == UpdateAction::Check {
                         "upd.checking"
@@ -524,6 +536,7 @@ impl AboutUi {
                 self.update_spin.start();
                 let u = self.clone();
                 self.ctx.post(path, json!({}), move |r| {
+                    u.asking.set(false);
                     if let Err(e) = r {
                         u.ctx.fail(&e);
                         u.update_btn.set_sensitive(true);
@@ -582,6 +595,7 @@ impl AboutUi {
             None => self.build.set_visible(false),
         }
         match about::update_view(w, t).filter(|_| set::has(w, "update")) {
+            Some(_) if self.asking.get() => {}
             Some(v) => {
                 self.update.set_visible(true);
                 self.update.set_subtitle(&v.text);

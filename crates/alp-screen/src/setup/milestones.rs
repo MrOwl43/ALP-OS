@@ -124,8 +124,8 @@ impl Milestones {
     pub fn percent(&self, p: Option<u8>) {
         self.bar.set_visible(p.is_some());
         self.percent.set_visible(p.is_some());
-        if let Some(p) = p {
-            self.bar.set_fraction(f64::from(p.min(100)) / 100.0);
+        if let Some(p) = p.map(|p| p.min(100)) {
+            self.bar.set_fraction(f64::from(p) / 100.0);
             self.percent.set_label(&format!("{p}%"));
         }
     }

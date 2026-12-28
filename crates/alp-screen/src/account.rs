@@ -349,32 +349,40 @@ impl AccountUi {
         // the words, or the current password.
         let me = self.clone();
         let from = from.clone();
+        from.set_sensitive(false);
         self.ctx.run(
             |c| c.get("live/password/change"),
-            move |r| match r {
-                Ok(v) => match v["mode"].as_str() {
-                    Some("words") => {
-                        let pos: Vec<usize> = v["positions"]
-                            .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_u64)
-                                    .filter_map(|p| usize::try_from(p).ok())
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        if pos.len() == 3 {
-                            me.words_page(&pos);
-                        } else {
-                            me.ctx.fail(&local_error("password.change_again"));
+            move |r| {
+                from.set_sensitive(true);
+                // The person went on to another page meanwhile.
+                if !from.is_mapped() {
+                    return;
+                }
+                match r {
+                    Ok(v) => match v["mode"].as_str() {
+                        Some("words") => {
+                            let pos: Vec<usize> = v["positions"]
+                                .as_array()
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(Value::as_u64)
+                                        .filter_map(|p| usize::try_from(p).ok())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if pos.len() == 3 {
+                                me.words_page(&pos);
+                            } else {
+                                me.ctx.fail(&local_error("password.change_again"));
+                            }
                         }
-                    }
-                    Some("words_all") => {
-                        me.all_words_page(&from, v["passphrase"].as_bool().unwrap_or(false))
-                    }
-                    _ => me.password_proof(&from),
-                },
-                Err(e) => me.ctx.fail(&e),
+                        Some("words_all") => {
+                            me.all_words_page(&from, v["passphrase"].as_bool().unwrap_or(false))
+                        }
+                        _ => me.password_proof(&from),
+                    },
+                    Err(e) => me.ctx.fail(&e),
+                }
             },
         );
     }
@@ -547,8 +555,14 @@ impl AccountUi {
         let (p1b, p2b) = (p1.clone(), p2.clone());
         let c = ctx.clone();
         let f = forget.clone();
+        let (e1, e2) = (p1.downgrade(), p2.downgrade());
         cancel.connect_clicked(move |_| {
             f();
+            for e in [&e1, &e2] {
+                if let Some(e) = e.upgrade() {
+                    e.set_text("");
+                }
+            }
             c.back_to("password");
         });
         clear_on_typing(&note, &[&p1, &p2]);
@@ -585,11 +599,21 @@ impl AccountUi {
                 me.change_danger(text);
             }
         };
-        let submit = Rc::new(submit);
-        let s = submit.clone();
-        go.connect_clicked(move |_| s());
-        p2.connect_activate(move |_| submit());
-        p1b.connect_activate(move |_| style::focus_next(&p2b));
+        go.connect_clicked(move |_| submit());
+        // Weak: `submit` holds the entries, and one that held them back would
+        // keep them, and what was typed, for ever.
+        let press = go.downgrade();
+        p2.connect_activate(move |_| {
+            if let Some(b) = press.upgrade() {
+                b.emit_clicked();
+            }
+        });
+        let p2b = p2b.downgrade();
+        p1b.connect_activate(move |_| {
+            if let Some(p) = p2b.upgrade() {
+                style::focus_next(&p);
+            }
+        });
     }
 
     /// The warning and the slide; then alpd changes the password everywhere
@@ -699,8 +723,8 @@ impl AccountUi {
             }
             pp2.set_text("");
         });
-        let (ctx2, go2) = (ctx.clone(), go.clone());
-        go.connect_clicked(move |_| {
+        let ctx2 = ctx.clone();
+        go.connect_clicked(move |go2| {
             // Only the shown entries (12, or 15 for a paper made before
             // 0.3): words left in hidden ones are never sent.
             let typed: Vec<Zeroizing<String>> = words

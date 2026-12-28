@@ -207,6 +207,11 @@ pub fn write(dir: &Path, s: &Settings) -> io::Result<bool> {
     if fs::read_to_string(&file).is_ok_and(|t| t == text) {
         return Ok(false);
     }
+    // One at a time: they share the name of the new file.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     fs::create_dir_all(&rules)?;
     let tmp = rules.join("alp.new");
     fs::write(&tmp, text)?;
@@ -216,11 +221,10 @@ pub fn write(dir: &Path, s: &Settings) -> io::Result<bool> {
 
 /// The event devices udev calls keyboards, by their folder in sysfs and
 /// their device number.
-fn keyboards_in(sys: &Path, udev: &Path) -> Vec<PathBuf> {
-    let Ok(d) = fs::read_dir(sys) else {
-        return Vec::new();
-    };
-    let mut v: Vec<PathBuf> = d
+/// An error: the folder cannot be read. One device that goes away meanwhile
+/// is only left out.
+fn keyboards_in(sys: &Path, udev: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut v: Vec<PathBuf> = fs::read_dir(sys)?
         .filter_map(Result::ok)
         .filter(|e| {
             e.file_name()
@@ -237,7 +241,7 @@ fn keyboards_in(sys: &Path, udev: &Path) -> Vec<PathBuf> {
         })
         .collect();
     v.sort();
-    v
+    Ok(v)
 }
 
 const SYS_INPUT: &str = "/sys/class/input";
@@ -252,10 +256,11 @@ fn settle() {
 /// Lets cage read the rules file again: every keyboard goes and comes back.
 /// What was taken away is given back even when something fails on the way.
 pub fn reload() -> Result<(), String> {
-    let all = keyboards_in(Path::new(SYS_INPUT), Path::new(UDEV_DATA));
-    let send = |what: &str| {
+    let now = || keyboards_in(Path::new(SYS_INPUT), Path::new(UDEV_DATA));
+    let all = now().map_err(|e| format!("{SYS_INPUT}: {e}"))?;
+    let send = |what: &str, to: &[&PathBuf]| {
         let mut bad = None;
-        for k in &all {
+        for k in to {
             if let Err(e) = fs::write(k.join("uevent"), what) {
                 bad = Some(format!("{}: {e}", k.display()));
             }
@@ -263,18 +268,29 @@ pub fn reload() -> Result<(), String> {
         settle();
         bad
     };
-    let gone = send("remove");
-    let mut back = send("add");
+    let every: Vec<&PathBuf> = all.iter().collect();
+    let gone = send("remove", &every);
+    let mut back = send("add", &every);
     // udev must know every one again, or that keyboard would stay silent.
+    let silent = || -> Vec<&PathBuf> {
+        let now = now().unwrap_or_default();
+        all.iter()
+            .filter(|k| k.exists() && !now.contains(k))
+            .collect()
+    };
     for _ in 0..3 {
-        let now = keyboards_in(Path::new(SYS_INPUT), Path::new(UDEV_DATA));
-        if all.iter().filter(|k| k.exists()).all(|k| now.contains(k)) {
+        // Only those: the others work already.
+        let left = silent();
+        if left.is_empty() {
             break;
         }
         std::thread::sleep(Duration::from_millis(300));
-        back = send("add");
+        back = send("add", &left);
     }
-    match back.or(gone) {
+    let still = silent()
+        .first()
+        .map(|k| format!("{}: did not come back", k.display()));
+    match still.or(back).or(gone) {
         None => Ok(()),
         Some(e) => Err(e),
     }
@@ -306,24 +322,60 @@ pub fn next(s: &Settings) -> Result<(), String> {
     if s.layouts.len() < 2 {
         return Ok(());
     }
-    let first = keyboards_in(Path::new(SYS_INPUT), Path::new(UDEV_DATA))
-        .into_iter()
-        .next()
+    let keys = s.switch_keys();
+    let all = keyboards_in(Path::new(SYS_INPUT), Path::new(UDEV_DATA))
+        .map_err(|e| format!("{SYS_INPUT}: {e}"))?;
+    // Some that call themselves a keyboard have only a few keys, and the
+    // kernel drops the others from them.
+    let first = all
+        .iter()
+        .find(|k| {
+            fs::read_to_string(k.join("device/capabilities/key"))
+                .is_ok_and(|t| keys.iter().all(|c| has_key(&t, *c)))
+        })
+        .or(all.first())
         .ok_or("no keyboard")?;
     let name = first.file_name().ok_or("no keyboard")?;
     let mut f = fs::OpenOptions::new()
         .write(true)
         .open(Path::new("/dev/input").join(name))
         .map_err(|e| e.to_string())?;
-    for e in press(s.switch_keys()) {
-        f.write_all(&e).map_err(|e| e.to_string())?;
+    for e in press(keys) {
+        if let Err(e) = f.write_all(&e) {
+            // No key stays pressed.
+            for k in keys {
+                let _ = f.write_all(&event(1, k, 0));
+            }
+            let _ = f.write_all(&event(0, 0, 0));
+            return Err(e.to_string());
+        }
     }
     Ok(())
+}
+
+/// Is `code` in the kernel's list of a device's keys? Words of 64 keys in
+/// hex, the last keys first (`capabilities/key`).
+fn has_key(text: &str, code: u16) -> bool {
+    text.split_whitespace()
+        .rev()
+        .nth(usize::from(code / 64))
+        .and_then(|w| u64::from_str_radix(w, 16).ok())
+        .is_some_and(|w| w >> (code % 64) & 1 == 1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kernels_list_of_keys() {
+        // A laptop's keyboard: left Alt is 56, left Shift 42, 125 the logo.
+        let t = "402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe\n";
+        assert!(has_key(t, 56) && has_key(t, 42) && has_key(t, 125));
+        assert!(!has_key(t, 0) && !has_key(t, 1000));
+        // A power button.
+        assert!(!has_key("10000000000000 0\n", 42) && has_key("10000000000000 0\n", 116));
+    }
 
     fn of(layouts: &[&str], switch: &str) -> Result<Settings, Refusal> {
         Settings::from_json(&json!({"layouts": layouts, "switch": switch}))
@@ -442,9 +494,9 @@ mod tests {
                 fs::write(udev.join(format!("c{dev}")), props).unwrap();
             }
         }
-        assert_eq!(keyboards_in(&sys, &udev), [sys.join("event1")]);
+        assert_eq!(keyboards_in(&sys, &udev).unwrap(), [sys.join("event1")]);
         let _ = fs::remove_dir_all(&d);
-        assert!(keyboards_in(&sys, &udev).is_empty());
+        assert!(keyboards_in(&sys, &udev).is_err());
     }
 
     #[test]

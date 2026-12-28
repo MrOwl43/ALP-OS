@@ -44,18 +44,20 @@ fn words(e: &EngineError) -> String {
     }
 }
 
+/// One answer.
+fn once(s: &mut Session, spec: &Spec, input: &[f32]) -> Result<Vec<f32>, EngineError> {
+    let t = Tensor::from_array(([1usize, 3, spec.side, spec.side], input.to_vec()))
+        .map_err(|e| EngineError::Internal(e.to_string()))?;
+    pooled(s, t, spec.dims)
+}
+
 /// One answer and the best time of [`RUNS`] runs after a first one.
 fn timed(s: &mut Session, spec: &Spec, input: &[f32]) -> Result<(Vec<f32>, Duration), EngineError> {
-    let run = |s: &mut Session| {
-        let t = Tensor::from_array(([1usize, 3, spec.side, spec.side], input.to_vec()))
-            .map_err(|e| EngineError::Internal(e.to_string()))?;
-        pooled(s, t, spec.dims)
-    };
-    let mut out = run(s)?;
+    let mut out = once(s, spec, input)?;
     let mut best = Duration::MAX;
     for _ in 0..RUNS {
         let t = Instant::now();
-        out = run(s)?;
+        out = once(s, spec, input)?;
         best = best.min(t.elapsed());
     }
     Ok((out, best))
@@ -81,19 +83,23 @@ pub fn check(models: &Path, card: &Path, spec: &Spec, threads: usize) -> Check {
     };
     drop(on_card);
     // The same file on the processor: the right answer.
-    let right = session(&half, threads).and_then(|mut s| timed(&mut s, spec, &input));
+    let right = session(&half, threads).and_then(|mut s| once(&mut s, spec, &input));
     drop(half);
+    let right = match right {
+        Ok(r) => r,
+        Err(e) => return Check::failed("failed", words(&e)),
+    };
     // The processor's own file: the time to beat.
     let own = read(models, &spec.vision)
         .map_err(|e| EngineError::Internal(e.0))
         .and_then(|b| session(&b, threads))
         .and_then(|mut s| timed(&mut s, spec, &input));
-    match (right, own) {
-        (Ok((right, _)), Ok((_, own_time))) => {
+    match own {
+        Ok((_, own_time)) => {
             let same = seen.iter().zip(&right).map(|(a, b)| a * b).sum();
             Check::judge(same, card_time, own_time)
         }
-        (Err(e), _) | (_, Err(e)) => Check::failed("failed", words(&e)),
+        Err(e) => Check::failed("failed", words(&e)),
     }
 }
 

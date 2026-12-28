@@ -354,7 +354,8 @@ impl Record {
             (0, 0 | 1) => "one_disk",
             (0, _) => "all_space",
         };
-        (place, self.data_profile != "single" && !self.replacing())
+        let copies = ["dup", "raid1", "raid1c3", "raid10"].contains(&self.data_profile.as_str());
+        (place, copies && !self.replacing())
     }
 
     /// Its disk is unplugged and plugged in again: it opens by itself then.
@@ -541,7 +542,7 @@ pub fn look_only() -> bool {
 /// is missing from it.
 pub fn is_degraded() -> bool {
     record().is_some_and(|r| {
-        fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| {
+        crate::mountinfo().is_ok_and(|m| {
             let m = match r.adding {
                 Some(a) if matches!(a.step, AddStep::Leave | AddStep::Replace | AddStep::Alone) => {
                     m.replace(",degraded", "")
@@ -556,7 +557,7 @@ pub fn is_degraded() -> bool {
 /// Was the pool opened with every disk there (and is still mounted)? Then
 /// writes go on when a mirror's disk drops out.
 pub fn opened_full() -> bool {
-    fs::read_to_string("/proc/self/mountinfo")
+    crate::mountinfo()
         .is_ok_and(|m| mount_words(&m, TOP_MNT).is_some_and(|w| !w.contains(&"degraded")))
 }
 
@@ -602,12 +603,20 @@ pub fn disk_name(by_id: &str, size_bytes: u64) -> String {
     }
 }
 
+/// Write a file so that a power cut leaves the old or the new one: temporary
+/// name, fsync, rename, fsync of the folder. `mode` holds from the start: a
+/// temporary file left behind is not used again.
 pub(crate) fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), String> {
+    // One at a time: two for one file share the name of the new one.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let tmp = path.with_extension("tmp");
+    let _ = fs::remove_file(&tmp);
     let mut f = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(mode)
         .open(&tmp)
         .map_err(|e| e.to_string())?;
@@ -615,12 +624,7 @@ pub(crate) fn write_atomic(path: &Path, body: &[u8], mode: u32) -> Result<(), St
         .and_then(|()| f.sync_all())
         .map_err(|e| e.to_string())?;
     fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    sync_parent(path)
 }
 
 /// The pool key from the unlocked index. Only the first start (`make`,
@@ -677,22 +681,19 @@ pub(crate) fn by_partuuid(uuid: &str) -> Option<String> {
 }
 
 pub(crate) fn run(cmd: &str, args: &[&str]) -> Result<(), String> {
-    let out = std::process::Command::new(cmd)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{cmd}: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{cmd}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
+    output(cmd, args).map(drop)
 }
 
+/// Not known counts as mounted: then closing says that it could not, and
+/// not that all is closed.
 fn is_mounted(at: &str) -> bool {
-    run("mountpoint", &["-q", at]).is_ok()
+    match crate::mountinfo() {
+        Ok(m) => mount_words(&m, at).is_some(),
+        Err(e) => {
+            eprintln!("alp-live: what is mounted cannot be read: {e}");
+            true
+        }
+    }
 }
 
 /// Is the pool's top level mounted ([`TOP_MNT`])?
@@ -741,7 +742,7 @@ fn show_immich() -> Result<(), String> {
 /// Is the pool's folder `src` what is mounted `at` already? Something else
 /// there (the same folder of a disk that was unplugged since) is taken away
 /// first: new files would go to a disk that is gone.
-fn shown_already(src: &str, at: &str) -> Result<bool, String> {
+pub(crate) fn shown_already(src: &str, at: &str) -> Result<bool, String> {
     if !is_mounted(at) {
         return Ok(false);
     }
@@ -774,6 +775,7 @@ fn fail(detail: String) -> HwError {
 /// is lost ([`look`]).
 pub fn create(without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), HwError> {
     if record().is_some() {
+        seed_done();
         return open().map(drop).map_err(fail);
     }
     // A repair noted for an earlier archive (an older version's Start over
@@ -789,7 +791,7 @@ pub fn create(without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), HwErr
         ));
     }
     if seed.reopen {
-        return match seed_members(&text, &seed) {
+        return match seed_members(&text, &seed, true) {
             // An unencrypted archive opens without words: mounted as it is.
             SeedMembers::Plain => reopen_plain(&seed, without_lost, say).map_err(fail),
             // These disks hold an archive: they are opened with the
@@ -859,8 +861,22 @@ pub fn create(without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), HwErr
     }
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644).map_err(fail)?;
     // Contract rule 4: the seed goes only once the pool exists.
-    fs::remove_file(SEED).map_err(|e| fail(e.to_string()))?;
+    seed_done();
     Ok(())
+}
+
+/// The seed goes once the record is there. With a record nothing reads it
+/// any more, so one that stays fails nothing: it goes with the next try.
+fn seed_done() {
+    match fs::remove_file(SEED) {
+        Ok(()) => {
+            if let Err(e) = sync_parent(Path::new(SEED)) {
+                eprintln!("alp-live: the first-boot seed: {e}");
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("alp-live: the first-boot seed stayed: {e}"),
+    }
 }
 
 /// An encrypted archive whose disks have no key slot for the ALP-OS
@@ -876,7 +892,9 @@ pub const CODE_REOPEN: &str = "ALP-STO-126";
 /// members hold our Btrfs directly) is opened by [`create`] like a new pool.
 /// While a member is not there yet the answer is no: the pool state stays
 /// `waiting` and [`create`] asks to try again.
-pub fn seed_reopen() -> bool {
+/// `wait`: for a slow disk that somebody else is asking (not at a state
+/// poll).
+pub fn seed_reopen(wait: bool) -> bool {
     if !seed_waiting() {
         return false;
     }
@@ -886,7 +904,7 @@ pub fn seed_reopen() -> bool {
     let Some(seed) = FirstbootSeed::from_toml(&text).ok().filter(|s| s.reopen) else {
         return false;
     };
-    seed_members(&text, &seed) == SeedMembers::Encrypted
+    seed_members(&text, &seed, wait) == SeedMembers::Encrypted
 }
 
 /// The seed opens an unencrypted archive again (every member found and
@@ -897,7 +915,7 @@ pub fn seed_plain_reopen() -> bool {
             FirstbootSeed::from_toml(&text)
                 .ok()
                 .filter(|s| s.reopen)
-                .is_some_and(|seed| seed_members(&text, &seed) == SeedMembers::Plain)
+                .is_some_and(|seed| seed_members(&text, &seed, true) == SeedMembers::Plain)
         })
 }
 
@@ -944,10 +962,11 @@ fn export_tags(out: &str) -> (String, String) {
 /// cache). Nothing found (exit 2, no output) is an empty answer; any other
 /// failure (an I/O error, two signatures) is `None`.
 fn member_tags(dev: &str) -> Option<(String, String)> {
-    let out = std::process::Command::new("blkid")
-        .args(["-p", "-o", "export", dev])
-        .output()
-        .ok()?;
+    let out = crate::within::output(
+        std::process::Command::new("blkid").args(["-p", "-o", "export", dev]),
+        std::time::Duration::from_secs(20),
+    )
+    .ok()?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     match out.status.code() {
         Some(0) => Some(export_tags(&stdout)),
@@ -959,23 +978,47 @@ fn member_tags(dev: &str) -> Option<(String, String)> {
 }
 
 /// What the seed's members hold. Asked on every state poll: the answer is
-/// kept per seed text once every member answered.
-fn seed_members(text: &str, seed: &FirstbootSeed) -> SeedMembers {
-    static SEEN: std::sync::Mutex<Option<(String, SeedMembers)>> = std::sync::Mutex::new(None);
-    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((t, v)) = g.as_ref()
+/// kept per seed text and disks as plugged in, once every member answered.
+/// `wait`: also while somebody else is asking a slow disk.
+fn seed_members(text: &str, seed: &FirstbootSeed, wait: bool) -> SeedMembers {
+    type Seen = Option<(String, Vec<String>, SeedMembers)>;
+    static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(None);
+    // One asks the disks; the others do not wait for a slow one.
+    static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let seen = || SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(devs) = seed
+        .members
+        .iter()
+        .map(|m| by_partuuid(&m.partition_uuid.to_ascii_lowercase()))
+        .collect::<Option<Vec<String>>>()
+    else {
+        return SeedMembers::Waiting;
+    };
+    let plugged: Vec<String> = devs
+        .iter()
+        .map(|d| {
+            let disk = d.strip_prefix("/dev/").and_then(disk_of_part);
+            crate::archive::disk_key(&disk.unwrap_or_default())
+        })
+        .collect();
+    if let Some((t, p, v)) = seen().as_ref()
         && t == text
+        && *p == plugged
     {
         return *v;
     }
-    let tags: Vec<Option<(String, String)>> = seed
-        .members
-        .iter()
-        .map(|m| by_partuuid(&m.partition_uuid.to_ascii_lowercase()).and_then(|d| member_tags(&d)))
-        .collect();
+    let _one = match ASKING.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::WouldBlock) if wait => {
+            ASKING.lock().unwrap_or_else(|e| e.into_inner())
+        }
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return SeedMembers::Waiting,
+    };
+    let tags: Vec<Option<(String, String)>> = devs.iter().map(|d| member_tags(d)).collect();
     let kind = classify_members(&tags);
     if kind != SeedMembers::Waiting {
-        *g = Some((text.to_string(), kind));
+        *seen() = Some((text.to_string(), plugged, kind));
     }
     kind
 }
@@ -1020,18 +1063,23 @@ fn output(cmd: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// `btrfs filesystem df`: the data profile as the record names it.
+/// With files of more than one kind (a copy to a second disk that did not
+/// end): the one that protects least. A kind with no file in it says
+/// nothing.
 fn data_profile_of(df: &str) -> Option<String> {
-    let line = df.lines().find(|l| l.trim_start().starts_with("Data,"))?;
-    let p = line
-        .split(',')
-        .nth(1)?
-        .split(':')
-        .next()?
-        .trim()
-        .to_ascii_lowercase();
-    ["single", "dup", "raid1", "raid1c3", "raid10"]
-        .contains(&p.as_str())
-        .then_some(p)
+    let mut rows = Vec::new();
+    for l in df.lines().filter(|l| l.trim_start().starts_with("Data,")) {
+        let p = l.split(',').nth(1)?.split(':').next()?.trim();
+        // The least protection first.
+        let rank = ["single", "dup", "raid1", "raid10", "raid1c3"]
+            .iter()
+            .position(|k| p.eq_ignore_ascii_case(k))?;
+        let empty = l
+            .split_once("used=")
+            .is_some_and(|(_, u)| u.trim_end_matches(['B', 'b']).parse() == Ok(0.0));
+        rows.push((empty, rank, p.to_ascii_lowercase()));
+    }
+    rows.into_iter().min().map(|(_, _, p)| p)
 }
 
 /// `btrfs filesystem show`: "Total devices N".
@@ -1320,7 +1368,8 @@ fn open_left(
         look::release(&left, &mut System);
         return Err(e);
     }
-    fs::remove_file(SEED).map_err(|e| e.to_string())
+    seed_done();
+    Ok(())
 }
 
 /// The files, and the gallery's small pictures where there are any.
@@ -1376,6 +1425,7 @@ fn reopen_with(
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     if record().is_some() {
+        seed_done();
         return open().map(drop);
     }
     let text = fs::read_to_string(SEED).map_err(|e| format!("no first-boot seed: {e}"))?;
@@ -1537,7 +1587,7 @@ fn adopt(seed: &FirstbootSeed, devs: &[String], encrypted: bool) -> Result<(), S
         crate::poolcheck::in_use();
     }
     write_atomic(Path::new(RECORD), rec.to_toml().as_bytes(), 0o644)?;
-    fs::remove_file(SEED).map_err(|e| e.to_string())?;
+    seed_done();
     Ok(())
 }
 
@@ -2464,11 +2514,11 @@ pub fn reset_plan(
         .map(|(i, m)| (m, rec.name(i)))
         .collect();
     // A disk that is leaving is no member any more, but it still holds the
-    // photos until that is done.
+    // photos until that is done. So does one that is out for good.
     let leaves = rec
         .adding
         .as_ref()
-        .filter(|a| a.step == AddStep::Leave)
+        .filter(|a| matches!(a.step, AddStep::Leave | AddStep::Alone))
         .filter(|a| !members.iter().any(|(m, _)| m.eq_ignore_ascii_case(&a.part)));
     if let Some(a) = leaves {
         members.push((&a.part, a.name.clone()));
@@ -2676,7 +2726,8 @@ pub fn start_over(
     }
     let (mut erased, mut missing) = (Vec::new(), Vec::new());
     let never = std::sync::atomic::AtomicBool::new(false);
-    for m in plan {
+    let disks = plan.len().max(1) as u64;
+    for (nth, m) in (0u64..).zip(plan) {
         match m {
             MemberAt::Missing { name } => missing.push(name),
             MemberAt::Erase {
@@ -2696,9 +2747,13 @@ pub fn start_over(
                     rec.encrypted,
                     &never,
                     &mut |u| {
-                        // The disk's own steps, under this job's one step.
-                        let _ = u;
-                        say(&crate::job::Update::step("deleting", text.clone(), 5));
+                        // The disk's own steps, as this disk's share.
+                        let at = (nth * 90 + u64::from(u.percent.min(100)) * 90 / 100) / disks;
+                        say(&crate::job::Update::step(
+                            "deleting",
+                            text.clone(),
+                            5 + at.min(90) as u8,
+                        ));
                     },
                 )
                 .map_err(|e| {
@@ -2723,8 +2778,9 @@ pub fn start_over(
 
 /// Is any part of the pool still open (mounted, or a LUKS mapping)?
 fn still_open(rec: &Record) -> bool {
-    is_mounted(TOP_MNT)
-        || is_mounted(FILES_MNT)
+    [TOP_MNT, FILES_MNT, crate::immich::DATA]
+        .iter()
+        .any(|at| is_mounted(at))
         || (0..rec.members.len().max(pool::MAPPINGS))
             .any(|i| Path::new(&format!("/dev/mapper/alp-pool-{i}")).exists())
 }
@@ -3031,15 +3087,20 @@ mod tests {
             }),
             ..mirror()
         };
-        let both = reset_plan(&going, &parts, &key, &none).unwrap();
-        assert!(matches!(&both[1], MemberAt::Erase { disk, .. } if disk == "sdc"));
-        let one = reset_plan(&going, &parts[..2], &key, &none).unwrap();
-        assert_eq!(
-            one[1],
-            MemberAt::Missing {
-                name: "SanDisk (31 GB)".into()
-            }
-        );
+        // So does the one the person went on without.
+        let mut without = going.clone();
+        without.adding.as_mut().unwrap().step = AddStep::Alone;
+        for rec in [going, without] {
+            let both = reset_plan(&rec, &parts, &key, &none).unwrap();
+            assert!(matches!(&both[1], MemberAt::Erase { disk, .. } if disk == "sdc"));
+            let one = reset_plan(&rec, &parts[..2], &key, &none).unwrap();
+            assert_eq!(
+                one[1],
+                MemberAt::Missing {
+                    name: "SanDisk (31 GB)".into()
+                }
+            );
+        }
         // Refused before anything is erased: a copied disk, a partition
         // ALP-OS did not make, another partition on the disk, the system's
         // disk.
@@ -3637,6 +3698,18 @@ mod tests {
             Some("dup")
         );
         assert_eq!(data_profile_of("Data, RAID5: total=1GiB\n"), None);
+        let two = |single: &str| {
+            let df = format!(
+                "Data, RAID1: total=2.00GiB, used=1.50GiB\nData, single: total=1.00GiB, used={single}\n"
+            );
+            data_profile_of(&df)
+        };
+        assert_eq!(
+            two("512.00MiB").as_deref(),
+            Some("single"),
+            "not all copied"
+        );
+        assert_eq!(two("0.00B").as_deref(), Some("raid1"), "nothing in it");
         let show = "Label: 'alp-pool'  uuid: 1234\n\tTotal devices 2 FS bytes used 200MiB\n\tdevid 1 size 40GiB used 2GiB path /dev/mapper/alp-pool-0\n";
         assert_eq!(total_devices(show), Some(2));
         assert_eq!(total_devices("nothing"), None);

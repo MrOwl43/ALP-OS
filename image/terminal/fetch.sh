@@ -14,10 +14,11 @@ while read -r sum dest url; do
     f="$cache/$sum"
     # Not cached yet: download (sha256sum would print "FAILED open or read").
     if ! { [[ -f $f ]] && echo "$sum  $f" | sha256sum -c --status - >/dev/null 2>&1; }; then
-        rm -f "$f.part"
-        curl -fsSL --retry 4 --retry-delay 2 -o "$f.part" "$url"
-        echo "$sum  $f.part" | sha256sum -c --quiet - || { echo "fetch.sh: checksum mismatch for $url" >&2; rm -f "$f.part"; exit 1; }
-        mv "$f.part" "$f"
+        # A name of its own for each run: two builds may fill one folder.
+        part=$(mktemp "$f.XXXXXX.part")
+        curl -fsSL --retry 4 --retry-delay 2 -o "$part" "$url" || { rm -f "$part"; exit 1; }
+        echo "$sum  $part" | sha256sum -c --quiet - || { echo "fetch.sh: checksum mismatch for $url" >&2; rm -f "$part"; exit 1; }
+        mv "$part" "$f"
     fi
     mode=0644
     [[ $dest == usr/bin/* ]] && mode=0755

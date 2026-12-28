@@ -11,6 +11,7 @@
 //! when the kept output is plugged in again. What is plugged in new plays at
 //! once, as people expect; the kept output does not take it back.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,6 +28,9 @@ pub(super) struct Speakers {
     now: Mutex<Option<Sound>>,
     /// One change at a time.
     turn: Mutex<()>,
+    /// What is kept is not on the stick yet: saved with the next change,
+    /// also when that is the same one.
+    unsaved: AtomicBool,
     set: fn(u8) -> Result<(), String>,
     choose: fn(&Output) -> Result<(), String>,
     test: fn() -> Result<(), String>,
@@ -37,6 +41,7 @@ impl Speakers {
         Self {
             now: Mutex::new(None),
             turn: Mutex::new(()),
+            unsaved: AtomicBool::new(false),
             set: sound::set_volume,
             choose: sound::choose,
             test: sound::test,
@@ -121,11 +126,14 @@ impl Live {
         if let Some(o) = output {
             (self.speakers.choose)(o).map_err(|e| failed(&e))?;
         }
-        if let Some(v) = volume {
-            (self.speakers.set)(v).map_err(|e| failed(&e))?;
-            if let Some(s) = lock(&self.speakers.now).as_mut() {
-                s.volume = Some(v);
-            }
+        // The output plays already when the volume is refused: it is kept
+        // like that, and the refusal told after it (audit K004-06).
+        let refused = volume.and_then(|v| (self.speakers.set)(v).err());
+        let volume = volume.filter(|_| refused.is_none());
+        if let Some(v) = volume
+            && let Some(s) = lock(&self.speakers.now).as_mut()
+        {
+            s.volume = Some(v);
         }
         let _write = lock(&PREFS_WRITE);
         let now = lock(&self.prefs).clone();
@@ -136,25 +144,32 @@ impl Live {
         if let Some(v) = volume {
             next.volume = v;
         }
-        if next != now {
+        if next != now || self.speakers.unsaved.load(Ordering::SeqCst) {
             // It plays so already; a stick that cannot be written now only
             // means that the next start does not know it.
+            let mut saved = false;
             if self.require_index && archive::state_ready().is_err() {
                 eprintln!("alpd: sound not kept (the stick's storage is not ready)");
             } else if let Err(e) = next.save_to(&self.prefs_file) {
                 eprintln!("alpd: prefs not saved: {e}");
+            } else {
+                saved = true;
             }
+            self.speakers.unsaved.store(!saved, Ordering::SeqCst);
             *lock(&self.prefs) = next;
         }
-        Ok(Response::json(200, &json!({})))
+        match refused {
+            Some(e) => Err(failed(&e)),
+            None => Ok(Response::json(200, &json!({}))),
+        }
     }
 
     /// `POST sound/test`: answers when the sound has ended.
     pub(super) fn sound_test(&self, req: &Request) -> Result<Response, Fail> {
         body(req)?;
-        let Ok(_turn) = self.speakers.turn.try_lock() else {
-            return Ok(Response::json(200, &json!({})));
-        };
+        // After a change that is being made, never instead of it (audit
+        // K004-10). The button waits for the answer, so none pile up.
+        let _turn = lock(&self.speakers.turn);
         if lock(&self.speakers.now)
             .as_ref()
             .is_none_or(|s| s.outputs.is_empty())
@@ -170,17 +185,31 @@ impl Live {
         if before.as_ref() == Some(&s) {
             return;
         }
-        let (volume, output) = {
-            let p = lock(&self.prefs);
-            (p.volume, p.sound_output.clone())
-        };
-        let r = match again(before.as_ref(), &s, volume, output.as_deref()) {
-            Again::Nothing => return,
-            Again::Output(o) => (self.speakers.choose)(o),
-            Again::Volume => (self.speakers.set)(volume),
-        };
-        if let Err(e) = r {
-            eprintln!("alpd: sound not set again: {e}");
+        // A device that was just plugged in may not take it yet (audit
+        // K004-07).
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            // Never against a change somebody makes now, and with what is
+            // kept after it (audit K004-04).
+            let _turn = lock(&self.speakers.turn);
+            let Some(now) = lock(&self.speakers.now).clone() else {
+                return;
+            };
+            let (volume, output) = {
+                let p = lock(&self.prefs);
+                (p.volume, p.sound_output.clone())
+            };
+            let r = match again(before.as_ref(), &now, volume, output.as_deref()) {
+                Again::Nothing => return,
+                Again::Output(o) => (self.speakers.choose)(o),
+                Again::Volume => (self.speakers.set)(volume),
+            };
+            match r {
+                Ok(()) => return,
+                Err(e) => eprintln!("alpd: sound not set again: {e}"),
+            }
         }
     }
 
@@ -209,7 +238,7 @@ impl Live {
 mod tests {
     use super::super::tests::{call, live_with};
     use super::*;
-    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::atomic::AtomicU8;
 
     const LAPTOP: &str = include_str!("../../alp-live/tests/data/sound-laptop.json");
     const SPEAKER: &str = "alsa_card.pci|speaker-out";
@@ -223,6 +252,7 @@ mod tests {
         Speakers {
             now: Mutex::new(Some(sound::parse(LAPTOP).unwrap())),
             turn: Mutex::new(()),
+            unsaved: AtomicBool::new(false),
             set: |v| {
                 SET.store(v, Ordering::SeqCst);
                 Ok(())

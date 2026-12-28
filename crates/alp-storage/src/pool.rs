@@ -130,6 +130,22 @@ fn mapped(r: &mut dyn Run, name: &str) -> bool {
     .ok
 }
 
+/// Is `name` open on another partition than `dev`? The names go by the
+/// member's place: one left open by an open that failed could be another
+/// disk's (K092-05). Only a clear answer counts.
+fn mapped_elsewhere(r: &mut dyn Run, name: &str, dev: &str) -> bool {
+    let out = r.run("cryptsetup", &owned(&["status", name]), None);
+    backing(&out.stdout).is_some_and(|d| !grow::same_dev(d, dev))
+}
+
+/// The `device:` line of `cryptsetup status` ("(null)": it is gone).
+fn backing(status: &str) -> Option<&str> {
+    status
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("device:"))
+        .map(str::trim)
+}
+
 fn luks_open(r: &mut dyn Run, dev: &str, name: &str, key: &[u8]) -> Out {
     r.run(
         "cryptsetup",
@@ -142,7 +158,10 @@ fn luks_open(r: &mut dyn Run, dev: &str, name: &str, key: &[u8]) -> Out {
 /// is ours) and open it as `name`.
 fn format_and_unlock(r: &mut dyn Run, dev: &str, name: &str, key: &[u8]) -> Result<()> {
     if mapped(r, name) {
-        return Ok(());
+        if !mapped_elsewhere(r, name, dev) {
+            return Ok(());
+        }
+        close_name(r, name)?;
     }
     let code = CODE_CREATE;
     let kind = probe_sure(r, dev, "TYPE", code)?;
@@ -223,7 +242,11 @@ fn not_ours(dev: &str) -> HwError {
 /// the key or this computer, and never a reason to go on without a disk.
 fn unlock(r: &mut dyn Run, dev: &str, name: &str, key: &[u8]) -> Result<Option<HwError>> {
     if mapped(r, name) {
-        return Ok(None);
+        // One that cannot be closed is in use: the archive is open on it.
+        if !mapped_elsewhere(r, name, dev) || close_name(r, name).is_err() {
+            return Ok(None);
+        }
+        eprintln!("ALP-OS: {name} was still open on another disk; opened anew");
     }
     if !holds_ours(r, dev, "crypto_LUKS") {
         return Ok(Some(not_ours(dev)));
@@ -327,7 +350,13 @@ fn make_fs(plan: &PoolPlan, maps: &[String], mnt: &str, r: &mut dyn Run) -> Resu
     mount(r, maps, mnt, false, CODE_CREATE)?;
     for sv in SUBVOLUMES {
         let path = format!("{mnt}/{sv}");
-        if !r.run("test", &owned(&["-d", &path]), None).ok {
+        if r.run("test", &owned(&["-e", &path]), None).ok {
+            // A plain folder of that name cannot be a snapshot's source.
+            let out = r.run("btrfs", &owned(&["subvolume", "show", &path]), None);
+            if !out.ok {
+                return Err(err(CODE_CREATE, &format!("{sv} is not a subvolume"), &out));
+            }
+        } else {
             let out = r.run("btrfs", &owned(&["subvolume", "create", &path]), None);
             if !out.ok {
                 return Err(err(CODE_CREATE, &format!("subvolume {sv}"), &out));
@@ -937,11 +966,23 @@ fn unmount(r: &mut dyn Run, mnt: &str) -> Result<()> {
     }
 }
 
+/// Whether a question (`mountpoint`, `test`) was answered with yes. One that
+/// could not even be asked is an error, never a no.
+fn asked(out: &Out, what: &str) -> Result<bool> {
+    if !out.ok && out.code.is_none() && !out.stderr.is_empty() {
+        return Err(err(CODE_OPEN, what, out));
+    }
+    Ok(out.ok)
+}
+
 /// Close the pool mounted at `mnt` with `members` containers: unmount,
 /// then close every mapping that exists. Stops at the first failure, so
 /// a container is never closed under a mounted filesystem.
 pub fn close(members: usize, mnt: &str, r: &mut dyn Run) -> Result<()> {
-    if r.run("mountpoint", &owned(&["-q", mnt]), None).ok {
+    if asked(
+        &r.run("mountpoint", &owned(&["-q", mnt]), None),
+        "mountpoint",
+    )? {
         unmount(r, mnt)?;
     }
     for i in 0..members {
@@ -958,13 +999,19 @@ fn close_mapping(r: &mut dyn Run, i: usize) -> Result<()> {
         &owned(&["-e", &format!("/dev/mapper/{name}")]),
         None,
     );
-    if there.ok {
-        let out = r.run("cryptsetup", &owned(&["close", &name]), None);
-        if !out.ok {
-            return Err(err(CODE_OPEN, &format!("close {name}"), &out));
-        }
+    if asked(&there, "test")? {
+        close_name(r, &name)?;
     }
     Ok(())
+}
+
+fn close_name(r: &mut dyn Run, name: &str) -> Result<()> {
+    let out = r.run("cryptsetup", &owned(&["close", name]), None);
+    if out.ok {
+        Ok(())
+    } else {
+        Err(err(CODE_OPEN, &format!("close {name}"), &out))
+    }
 }
 
 /// LUKS2 key slots that hold a recovery code (ADR 0013 on the pool): two,
@@ -1183,14 +1230,22 @@ fn wrong_secret(out: &Out) -> bool {
     out.stderr.contains("No key available") || (out.code == Some(2) && out.stderr.contains(HIDDEN))
 }
 
+/// `secret` and a newline, in a buffer that never grows: growing would leave
+/// an unwiped copy in freed memory.
+fn one_line(secret: &str) -> Zeroizing<Vec<u8>> {
+    let mut b = Zeroizing::new(Vec::with_capacity(secret.len() + 1));
+    b.extend_from_slice(secret.as_bytes());
+    b.push(b'\n');
+    b
+}
+
 fn test_slot(r: &mut dyn Run, dev: &str, secret: &str, n: &str) -> Result<bool> {
     // cryptsetup reads up to the first newline: "ab\ncd" would be tested
     // as "ab". Such a secret opens nothing.
     if secret.is_empty() || secret.contains('\n') {
         return Ok(false);
     }
-    let mut input = Zeroizing::new(secret.as_bytes().to_vec());
-    input.push(b'\n');
+    let input = one_line(secret);
     let out = r.run(
         "cryptsetup",
         &owned(&["open", "--test-passphrase", &format!("--key-slot={n}"), dev]),
@@ -1356,8 +1411,7 @@ fn rekey_with(
             .and_then(|mut f| f.write_all(&key).and_then(|_| f.sync_all()))
     };
     let out = written.map(|_| {
-        let mut input = Zeroizing::new(secret.as_bytes().to_vec());
-        input.push(b'\n');
+        let input = one_line(secret);
         r.run(
             "cryptsetup",
             &owned(&[
@@ -1988,7 +2042,11 @@ mod tests {
         };
         // Whatever happens: no disk is written to by opening.
         assert!(m.ran("mkfs.btrfs").is_empty());
-        assert!(m.ran("cryptsetup").iter().all(|a| a[0] == "open"));
+        assert!(
+            m.ran("cryptsetup")
+                .iter()
+                .all(|a| ["open", "status"].contains(&a[0].as_str()))
+        );
         r
     }
 
@@ -2219,6 +2277,14 @@ mod tests {
         let gone = "Label: 'alp-pool'  uuid: u\n\tTotal devices 2 FS bytes used 1MiB\n\tdevid    1 size 1GiB used 0 path /dev/vdb1\n\t*** Some devices missing\n";
         assert!(!whole_fs(gone, 2));
         assert!(!whole_fs("", 2));
+    }
+
+    #[test]
+    fn what_a_mapping_is_open_on() {
+        let s = "/dev/mapper/alp-pool-0 is active and is in use.\n  type:    LUKS2\n  \
+                 cipher:  aes-xts-plain64\n  device:  /dev/sdb1\n  mode:    read/write\n";
+        assert_eq!(backing(s), Some("/dev/sdb1"));
+        assert_eq!(backing("/dev/mapper/alp-pool-0 is inactive.\n"), None);
     }
 
     const DUMP: &str = "LUKS header information\nVersion:       \t2\n\nData segments:\n  0: crypt\n\toffset: 16777216 [bytes]\nKeyslots:\n  0: luks2\n\tKey:        512 bits\n  2: luks2\n\tKey:        512 bits\nTokens:\n  0: systemd-tpm2\n\tKeyslot:    3\nDigests:\n  0: pbkdf2\n";

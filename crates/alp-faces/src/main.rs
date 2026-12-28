@@ -31,10 +31,10 @@
 //! the accuracy report of `alp_faces::eval`. The runtime library defaults to
 //! `ORT_DYLIB_PATH`, else Debian's `libonnxruntime.so.1.21`.
 
-use alp_faces::detect::QualityLimits;
+use alp_faces::detect::{self, QualityLimits};
 use alp_faces::eval::{self, Labelled};
 use alp_faces::family::{Face, Settings};
-use alp_faces::model::{self, AURAFACE, MODEL_DIR, YUNET};
+use alp_faces::model::{self, AURAFACE, FaceDetector, MODEL_DIR, YUNET};
 use alp_faces::{image, immich, onnx, photos, review, store};
 use serde_json::json;
 use std::fs::{self, File};
@@ -52,7 +52,7 @@ struct Args {
     rest: Vec<String>,
 }
 
-fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
+fn parse(cmd: &str, mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = Args {
         models: PathBuf::from(MODEL_DIR),
         runtime: std::env::var("ORT_DYLIB_PATH")
@@ -64,6 +64,11 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         forget_faces: false,
         rest: Vec::new(),
     };
+    if matches!(cmd, "rename" | "name-group") {
+        // A name may look like an option.
+        a.rest = it.collect();
+        return Ok(a);
+    }
     while let Some(x) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match x.as_str() {
@@ -74,8 +79,18 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--limit" => a.limit = val("--limit")?.parse().map_err(|_| "bad --limit")?,
             "--minutes" => a.minutes = val("--minutes")?.parse().map_err(|_| "bad --minutes")?,
             "--forget-faces" => a.forget_faces = true,
+            _ if x.starts_with("--") => return Err(format!("unknown option {x}")),
             _ => a.rest.push(x),
         }
+    }
+    // Nothing that is done at once (`off`) is done for a call it would not
+    // understand.
+    if matches!(
+        cmd,
+        "check-models" | "on" | "off" | "status" | "sync" | "review"
+    ) && let Some(x) = a.rest.first()
+    {
+        return Err(format!("{cmd} takes no {x}"));
     }
     Ok(a)
 }
@@ -85,9 +100,11 @@ const USAGE: &str =
 
 fn main() -> ExitCode {
     alp_live::hide::quiet_panics();
-    let mut argv = std::env::args().skip(1);
+    let mut argv = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned());
     let cmd = argv.next().unwrap_or_default();
-    let args = match parse(argv) {
+    let args = match parse(&cmd, argv) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
@@ -128,33 +145,61 @@ struct Models {
     emb: onnx::AuraFace,
 }
 
+fn start_runtime(a: &Args) -> Result<(), String> {
+    onnx::init(&a.runtime).map_err(|e| format!("{e} (runtime {})", a.runtime))
+}
+
 fn load(a: &Args) -> Result<Models, String> {
-    onnx::init(&a.runtime).map_err(|e| format!("{e} (runtime {})", a.runtime))?;
+    start_runtime(a)?;
     Ok(Models {
         det: onnx::Yunet::load(&a.models, a.threads).map_err(|e| e.to_string())?,
         emb: onnx::AuraFace::load(&a.models, a.threads).map_err(|e| e.to_string())?,
     })
 }
 
-fn analyse(m: &mut Models, path: &Path) -> Result<Vec<model::Observation>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let img = image::decode_jpeg(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    model::analyse(&mut m.det, &mut m.emb, &img, &QualityLimits::default())
-        .map_err(|e| format!("{}: {e}", path.display()))
+/// The largest photo `scan` and `eval` read.
+const PHOTO_MOST: u64 = 256 << 20;
+
+/// The photo and every face found in it.
+fn find(
+    det: &mut onnx::Yunet,
+    path: &Path,
+) -> Result<(model::RgbImage, Vec<detect::Detection>), String> {
+    let bad = |e: String| format!("{}: {e}", path.display());
+    let bytes = image::read_up_to(path, PHOTO_MOST)?;
+    let img = image::decode_jpeg(&bytes).map_err(bad)?;
+    let found = det.detect(&img).map_err(|e| bad(e.to_string()))?;
+    Ok((img, found))
+}
+
+/// What is in a folder, in order. One that cannot be read is an error: a
+/// report over a part of the photos would look complete.
+fn entries(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let bad = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let mut all = fs::read_dir(dir)
+        .map_err(bad)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(bad)?;
+    all.sort();
+    Ok(all)
 }
 
 fn scan(a: &Args) -> Result<(), String> {
     if a.rest.is_empty() {
         return Err("scan needs at least one JPEG".into());
     }
-    let mut m = load(a)?;
+    // Only the boxes: the large model is not needed.
+    start_runtime(a)?;
+    let mut det = onnx::Yunet::load(&a.models, a.threads).map_err(|e| e.to_string())?;
     for p in &a.rest {
-        let obs = analyse(&mut m, Path::new(p))?;
-        let faces: Vec<_> = obs
+        let (_, found) = find(&mut det, Path::new(p))?;
+        let faces: Vec<_> = found
             .iter()
-            .map(|o| {
-                let d = &o.detection;
-                json!({"box": [d.x, d.y, d.w, d.h], "score": d.score, "good": o.good, "turn": o.quality.turn})
+            .map(|d| {
+                let q = detect::Quality::of(d);
+                let good = q.is_good(&QualityLimits::default());
+                json!({"box": [d.x, d.y, d.w, d.h], "score": d.score, "good": good, "turn": q.turn})
             })
             .collect();
         println!("{}", json!({"file": p, "faces": faces}));
@@ -166,13 +211,13 @@ fn run_eval(a: &Args) -> Result<(), String> {
     let [dir] = a.rest.as_slice() else {
         return Err("eval needs one folder with a subfolder per person".into());
     };
-    let mut people: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| format!("{dir}: {e}"))?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    people.sort();
+    let mut people = Vec::new();
+    for p in entries(Path::new(dir))? {
+        let m = fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if m.is_dir() {
+            people.push(p);
+        }
+    }
     let mut m = load(a)?;
     let mut faces = Vec::new();
     let (mut photos, mut skipped) = (0u64, 0u64);
@@ -181,20 +226,21 @@ fn run_eval(a: &Args) -> Result<(), String> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut files: Vec<PathBuf> = std::fs::read_dir(person)
-            .map_err(|e| format!("{}: {e}", person.display()))?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension().is_some_and(|x| {
-                    x.eq_ignore_ascii_case("jpg") || x.eq_ignore_ascii_case("jpeg")
-                })
-            })
-            .collect();
-        files.sort();
+        let files = entries(person)?.into_iter().filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("jpg") || x.eq_ignore_ascii_case("jpeg"))
+        });
         for f in files {
             photos += 1;
-            let obs = match analyse(&mut m, &f) {
+            // A labelled photo may show other people too: keep only photos
+            // with exactly one face found, usable or not, so every label is
+            // right.
+            let one = find(&mut m.det, &f).and_then(|(img, found)| match found[..] {
+                [d] => model::describe(&mut m.emb, &img, d, &QualityLimits::default())
+                    .map_err(|e| format!("{}: {e}", f.display())),
+                _ => Ok(None),
+            });
+            let one = match one {
                 Ok(o) => o,
                 Err(e) => {
                     eprintln!("skipped: {e}");
@@ -202,9 +248,7 @@ fn run_eval(a: &Args) -> Result<(), String> {
                     continue;
                 }
             };
-            // A labelled photo may show other people too: keep only photos
-            // with exactly one face, so every label is right.
-            let [o] = obs.as_slice() else {
+            let Some(o) = one else {
                 skipped += 1;
                 continue;
             };
@@ -324,7 +368,11 @@ fn save_text(name: &str, text: &str) -> Result<(), String> {
             .and_then(|()| f.sync_all())
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
     }
-    fs::rename(&tmp, at(name)).map_err(|e| format!("{name}: {e}"))
+    fs::rename(&tmp, at(name))
+        .and_then(|()| File::open(dir())?.sync_all())
+        .map_err(|e| format!("{name}: {e}"))?;
+    // Written as root, the timer's user could not read it (audit K014-05).
+    give_to_folder_owner()
 }
 
 fn load_questions() -> Result<Vec<alp_faces::family::Question>, String> {
@@ -338,7 +386,7 @@ fn load_questions() -> Result<Vec<alp_faces::family::Question>, String> {
 /// Marks that the family answered on the screen: the next sync decides again.
 fn mark_answered() -> Result<(), String> {
     File::create(at("answered")).map_err(|e| format!("answered: {e}"))?;
-    Ok(())
+    give_to_folder_owner()
 }
 
 /// How often the map is written while a run writes to the photo service.
@@ -412,7 +460,7 @@ fn turn_off() -> Result<(), String> {
     }
     // Stop first, so the screen shows it at once and no new run starts; a
     // running sync finishes its part before the lock is free.
-    let _ = fs::remove_file(at("enabled"));
+    remove(&at("enabled"))?;
     let _l = lock()?;
     // First what was learned about the family: it goes whatever the photo
     // service says. The map stays until everything made there is gone too.
@@ -429,19 +477,29 @@ fn turn_off() -> Result<(), String> {
         // Nothing can be found with it any more, today or later.
         Err(e) => eprintln!("alp-faces: {e}; people made in the gallery may stay there"),
     }
+    // No answer comes into the inbox behind this (audit K014-02).
+    let _inbox = inbox_lock()?;
     erase_files(true)?;
     println!("face recognition is off; face data erased");
     Ok(())
+}
+
+/// Removes a file; one that is not there is fine.
+fn remove(p: &Path) -> Result<(), String> {
+    match fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", p.display())),
+        _ => Ok(()),
+    }
 }
 
 /// Removes the face files and any half-written copy of them; the map of what
 /// was made in the photo service only `with_map`.
 fn erase_files(with_map: bool) -> Result<(), String> {
     // The face files and any half-written copy of them.
-    for e in fs::read_dir(dir())
-        .map_err(|e| format!("{}: {e}", dir().display()))?
-        .flatten()
-    {
+    let unread = |e: std::io::Error| format!("{}: {e}", dir().display());
+    for e in fs::read_dir(dir()).map_err(unread)? {
+        // One that cannot be read is not "erased" (audit K014-03).
+        let e = e.map_err(unread)?;
         let name = e.file_name();
         let name = name.to_string_lossy();
         if name.ends_with(".tmp")
@@ -450,13 +508,15 @@ fn erase_files(with_map: bool) -> Result<(), String> {
                 "photos.log",
                 "photos.bin",
                 "last-full",
+                "settled",
                 "questions.txt",
                 "answered",
                 "inbox.txt",
+                INBOX_TAKEN,
             ]
             .contains(&name.as_ref())
         {
-            fs::remove_file(e.path()).map_err(|err| format!("{}: {err}", e.path().display()))?;
+            remove(&e.path())?;
         }
     }
     Ok(())
@@ -478,10 +538,21 @@ fn status() -> Result<(), String> {
 }
 
 fn sync(a: &Args) -> Result<(), String> {
+    // From the first moment: waiting and starting are part of the time.
+    let until = std::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(a.minutes.saturating_mul(60)));
     if !enabled() {
         return Ok(());
     }
     let _l = lock()?;
+    // Turned off while this waited: `off` has erased everything (audit K014-02).
+    if !enabled() {
+        return Ok(());
+    }
+    // Written again when nothing is left to do: a run that was cut off
+    // decides at the next one.
+    let settled = at("settled").exists();
+    remove(&at("settled"))?;
     let mut s = load_state()?;
     let mut m = load(a)?;
     let mut api = api()?;
@@ -489,14 +560,13 @@ fn sync(a: &Args) -> Result<(), String> {
     let mut qs = load_questions()?;
     let before = inbox_take()?;
     let mut answered = at("answered").exists() || !before.is_empty();
-    for (p, _) in apply_pending(&mut s, &mut qs, Some(&mut api), before) {
-        inbox_add(&p)?;
-    }
+    inbox_back(&apply_pending(&mut s, &mut qs, Some(&mut api), before))?;
     // On the disk before the long part: they were taken out of the inbox.
     if answered {
         save_state(&mut s)?;
         save_text("questions.txt", &review::encode_questions(&qs))?;
         mark_answered()?;
+        inbox_done()?;
     }
     let mut analyse = |bytes: &[u8]| -> Result<(u32, u32, Vec<model::Observation>), String> {
         let img = image::decode_jpeg(bytes)?;
@@ -509,7 +579,7 @@ fn sync(a: &Args) -> Result<(), String> {
     };
     let limits = immich::Limits {
         photos: a.limit,
-        until: Some(std::time::Instant::now() + std::time::Duration::from_secs(a.minutes * 60)),
+        until,
     };
     // Once a day: decide again over everything and re-read every person.
     let full = fs::metadata(at("last-full"))
@@ -526,6 +596,7 @@ fn sync(a: &Args) -> Result<(), String> {
         limits,
         full,
         answered,
+        !settled,
         &mut progress,
     );
     if let Ok(r) = &result
@@ -533,7 +604,6 @@ fn sync(a: &Args) -> Result<(), String> {
     {
         qs.clone_from(&r.questions);
         // The answers given before this run are now in the decision.
-        let _ = fs::remove_file(at("answered"));
         answered = false;
     }
     // Answers given on the screen while this run worked: kept now, decided
@@ -542,14 +612,21 @@ fn sync(a: &Args) -> Result<(), String> {
     if !during.is_empty() {
         answered = true;
     }
-    for (p, _) in apply_pending(&mut s, &mut qs, Some(&mut api), during) {
-        inbox_add(&p)?;
-    }
+    inbox_back(&apply_pending(&mut s, &mut qs, Some(&mut api), during))?;
     // Saved even after an error: the map must match what the photo service has.
     save_state(&mut s)?;
     save_text("questions.txt", &review::encode_questions(&qs))?;
+    // Only after the rest is saved: without it nothing would be decided
+    // again when a save fails (audit K014-04).
     if answered {
         mark_answered()?;
+    } else {
+        remove(&at("answered"))?;
+    }
+    inbox_done()?;
+    if !answered && result.as_ref().is_ok_and(|r| r.settled) {
+        File::create(at("settled")).map_err(|e| format!("settled: {e}"))?;
+        give_to_folder_owner()?;
     }
     if full && result.is_ok() {
         File::create(at("last-full")).map_err(|e| format!("last-full: {e}"))?;
@@ -588,7 +665,7 @@ fn show_review() -> Result<(), String> {
     }
     let s = load_state()?;
     let mut r = review::review(&s.k, &s.m, &s.p, &load_questions()?);
-    let pending = inbox_peek();
+    let pending = inbox_peek()?;
     review::hide_pending(&mut r, &pending);
     let people: Vec<_> = r
         .people
@@ -645,10 +722,14 @@ fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
     };
     need_on()?;
     let Some(_l) = try_lock()? else {
-        inbox_add(&p)?;
+        let l = inbox_lock()?;
+        need_on()?;
+        inbox_write(&p)?;
+        drop(l);
         println!("{}", json!({"queued": true}));
         return Ok(());
     };
+    need_on()?;
     let mut s = load_state()?;
     let mut qs = load_questions()?;
     let mut api = api().ok();
@@ -659,9 +740,8 @@ fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
     save_state(&mut s)?;
     save_text("questions.txt", &review::encode_questions(&qs))?;
     mark_answered()?;
-    for (x, _) in &left {
-        inbox_add(x)?;
-    }
+    inbox_back(&left)?;
+    inbox_done()?;
     give_to_folder_owner()?;
     if let Some((_, e)) = left.iter().find(|(x, _)| *x == p) {
         // Kept for the next run (the photo service did not answer).
@@ -670,6 +750,16 @@ fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
         println!("{}", json!({"done": true}));
     }
     Ok(())
+}
+
+/// The person, the group or the question an answer is about.
+fn about(p: &review::Pending) -> (Option<u64>, Option<u64>, Option<&str>) {
+    use review::Pending;
+    match p {
+        Pending::Rename(id, _) | Pending::Delete(id, _) => (Some(*id), None, None),
+        Pending::Answer(key, _) => (None, Some(*key), None),
+        Pending::NameGroup(g, _) => (None, None, Some(g)),
+    }
 }
 
 /// Applies answers; returns those to try again later (the photo service
@@ -682,8 +772,14 @@ fn apply_pending(
     all: Vec<review::Pending>,
 ) -> Vec<(review::Pending, String)> {
     use review::{Pending, ReviewError};
-    let mut left = Vec::new();
+    let mut left: Vec<(Pending, String)> = Vec::new();
     for p in all {
+        // Behind one about the same person or group that has to wait.
+        let waits = left.iter().find(|(x, _)| about(x) == about(&p));
+        if let Some(why) = waits.map(|(_, e)| e.clone()) {
+            left.push((p, why));
+            continue;
+        }
         let r: Result<(), String> = match &p {
             Pending::Answer(k, w) => match review::answer(&mut s.k, qs, *k, *w) {
                 Ok(()) | Err(ReviewError::NoSuchQuestion(_)) => Ok(()),
@@ -745,10 +841,32 @@ fn inbox_lock() -> Result<File, String> {
     Ok(f)
 }
 
-fn inbox_add(p: &review::Pending) -> Result<(), String> {
+/// Puts back what could not be done, before anything that came since: the
+/// order the family gave it in stays.
+fn inbox_back(left: &[(review::Pending, String)]) -> Result<(), String> {
+    if left.is_empty() {
+        return Ok(());
+    }
+    let _l = inbox_lock()?;
+    let mut text: String = left
+        .iter()
+        .map(|(p, _)| format!("{}\n", p.encode()))
+        .collect();
+    text.push_str(&read_or_empty("inbox.txt")?);
+    save_text("inbox.txt", &text)
+}
+
+fn read_or_empty(name: &str) -> Result<String, String> {
+    match fs::read_to_string(at(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        r => r.map_err(|e| format!("{name}: {e}")),
+    }
+}
+
+/// Adds a line; the caller holds the inbox's lock.
+fn inbox_write(p: &review::Pending) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let _l = inbox_lock()?;
     let mut f = fs::OpenOptions::new()
         .append(true)
         .create(true)
@@ -762,23 +880,35 @@ fn inbox_add(p: &review::Pending) -> Result<(), String> {
     give_to_folder_owner()
 }
 
-/// Everything in the inbox, which is emptied.
+/// Answers taken out of the inbox and not saved yet: they stay on the disk
+/// until [`inbox_done`], so a run that is cut off loses none (audit K014-01).
+/// Doing one twice changes nothing.
+const INBOX_TAKEN: &str = "inbox-taken.txt";
+
+/// Everything in the inbox, which is emptied, after what an earlier run took
+/// and did not finish.
 fn inbox_take() -> Result<Vec<review::Pending>, String> {
     let _l = inbox_lock()?;
-    let text = match fs::read_to_string(at("inbox.txt")) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("inbox.txt: {e}")),
-    };
-    fs::remove_file(at("inbox.txt")).map_err(|e| format!("inbox.txt: {e}"))?;
+    let new = read_or_empty("inbox.txt")?;
+    let mut text = read_or_empty(INBOX_TAKEN)?;
+    if !new.is_empty() {
+        text.push_str(&new);
+        save_text(INBOX_TAKEN, &text)?;
+        remove(&at("inbox.txt"))?;
+    }
     Ok(review::Pending::decode_all(&text))
 }
 
+/// What [`inbox_take`] gave is saved, or back in the inbox.
+fn inbox_done() -> Result<(), String> {
+    remove(&at(INBOX_TAKEN))
+}
+
 /// The inbox as it is, for the page (nothing is taken).
-fn inbox_peek() -> Vec<review::Pending> {
-    fs::read_to_string(at("inbox.txt"))
-        .map(|t| review::Pending::decode_all(&t))
-        .unwrap_or_default()
+fn inbox_peek() -> Result<Vec<review::Pending>, String> {
+    let mut text = read_or_empty(INBOX_TAKEN)?;
+    text.push_str(&read_or_empty("inbox.txt")?);
+    Ok(review::Pending::decode_all(&text))
 }
 
 /// The user and group ids of `name` from /etc/passwd, if it exists.

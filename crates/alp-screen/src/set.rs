@@ -324,7 +324,11 @@ impl ArchiveDisk {
         ArchiveDisk {
             state: s(&a["state"]).unwrap_or_else(|| "none".into()),
             place: t.place,
-            size: a["size_bytes"].as_u64().unwrap_or(0),
+            // Without the free room nothing is known of how full it is.
+            size: a["size_bytes"]
+                .as_u64()
+                .filter(|_| a["free_bytes"].is_u64())
+                .unwrap_or(0),
             free: a["free_bytes"].as_u64().unwrap_or(0),
             health: t.health,
             // While a second disk is joining, its own lines say how many
@@ -461,6 +465,13 @@ pub fn lock_hide_after(current: &[String], item: &str, shown: bool) -> Vec<Strin
             }
         })
         .map(|x| x.to_string())
+        // What only a newer service knows stays as it is.
+        .chain(
+            current
+                .iter()
+                .filter(|c| *c != item && !LOCK_ITEMS.contains(&c.as_str()))
+                .cloned(),
+        )
         .collect()
 }
 
@@ -1127,6 +1138,9 @@ pub struct ErrLog {
     dismissed: Vec<String>,
 }
 
+/// Messages kept at most.
+const MOST: usize = 200;
+
 impl ErrLog {
     /// Adds a message (or renews the one with the same id); returns whether
     /// anything changed.
@@ -1136,15 +1150,42 @@ impl ErrLog {
             m.id = format!("c{}", self.seq);
         }
         m.time = if m.time == 0 { now } else { m.time };
-        if let Some(old) = self.list.iter_mut().find(|e| e.id == m.id) {
+        if let Some(i) = self.list.iter().position(|e| e.id == m.id) {
+            let old = &mut self.list[i];
             if old.resolved || old.text != m.text {
+                // It is new again: on top, like every new one.
+                self.list.remove(i);
+                self.list.insert(0, m);
+                return true;
+            }
+            // The same message with other details: they are shown as they
+            // are now, and the message is as old as it was.
+            m.time = old.time;
+            if *old != m {
                 *old = m;
                 return true;
             }
             return false;
         }
+        if self.list.len() >= MOST {
+            // The oldest that is over goes; an event older than all of
+            // them does not come in (it would push out the next one, at
+            // every read).
+            let over = |e: &Msg| e.resolved || !e.id.starts_with("st:");
+            let old = (0..self.list.len())
+                .filter(|&i| over(&self.list[i]))
+                .min_by_key(|&i| self.list[i].time);
+            match old {
+                Some(i) if self.list[i].time <= m.time || !over(&m) => {
+                    self.list.remove(i);
+                }
+                Some(_) => return false,
+                None => {
+                    self.list.pop();
+                }
+            }
+        }
         self.list.insert(0, m);
-        self.list.truncate(200);
         true
     }
 
@@ -1598,9 +1639,13 @@ impl LocalPrefs {
     }
 
     pub fn load(path: &std::path::Path) -> Self {
-        std::fs::read_to_string(path)
+        use std::io::Read;
+        let mut t = String::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(4097).read_to_string(&mut t))
             .ok()
-            .filter(|t| t.len() <= 4096)
+            .filter(|n| *n <= 4096)
+            .map(|_| t)
             .map(|t| Self::parse(&t))
             .unwrap_or_default()
     }
@@ -1611,7 +1656,16 @@ impl LocalPrefs {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        std::fs::write(path, self.to_text())
+        // Beside it first: a power cut must not leave half a file, which
+        // reads as "everything off".
+        let new = path.with_extension("new");
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&new)?;
+            f.write_all(self.to_text().as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&new, path)
     }
 }
 
@@ -2370,8 +2424,13 @@ mod tests {
         let ok = json!({"network": {"online": true}, "archive": {"state": "open"}});
         assert!(log.sync(&ok, 400, &word));
         assert!(log.list[0].resolved);
-        // It comes back: shown again as new.
+        // It comes back: shown again as new, above what came meanwhile.
+        let mut other = log.list[0].clone();
+        other.id = "x".into();
+        log.add(other, 450);
         assert!(log.sync(&w, 500, &word));
+        assert_eq!(log.list.len(), 2);
+        assert_ne!(log.list[0].id, "x");
         assert!(!log.list[0].resolved);
         assert_eq!(log.list[0].time, 500);
     }

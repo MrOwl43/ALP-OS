@@ -63,6 +63,8 @@ pub enum Stop {
     Archive,
     /// The list of phone photos could not be read: nothing was copied.
     List(String),
+    /// A list of files ended early: there are more than were copied.
+    Cut(String),
     /// The list is read and nothing in it is wanted.
     Nothing,
 }
@@ -191,7 +193,7 @@ pub struct Target<'a> {
     pub root: &'a Path,
     pub fat32: bool,
     /// Free room now.
-    pub free: &'a dyn Fn() -> u64,
+    pub free: &'a dyn Fn() -> Result<u64, String>,
     /// Everything written is really on the disk.
     pub keep: &'a dyn Fn() -> Result<(), String>,
     /// Our list of what is safely on it.
@@ -267,7 +269,7 @@ struct Work<'a> {
 }
 
 /// Gives every item to what it is called with, until that says `false`.
-type Each<'a> = &'a mut dyn FnMut(&mut dyn FnMut(Item) -> bool);
+type Each<'a> = &'a mut dyn FnMut(&mut dyn FnMut(Item) -> bool) -> std::io::Result<()>;
 
 /// Copy every file `each` gives. `all`: how many and how much that is.
 pub fn run(
@@ -302,9 +304,12 @@ pub fn run(
         },
     };
     say(w.at);
+    if let Err(e) = no_links(t.root, &Path::new(FOLDER).join(PARTS)) {
+        return Err((disk(e), w.at));
+    }
     clear_parts(&t.root.join(FOLDER).join(PARTS));
     let mut stop = None;
-    each(&mut |i: Item| match w.one(&i, say) {
+    let read = each(&mut |i: Item| match w.one(&i, say) {
         Ok(c) => {
             w.at.files += 1;
             match c {
@@ -321,12 +326,38 @@ pub fn run(
             false
         }
     });
+    if let (None, Err(e)) = (&stop, read) {
+        stop = Some(Stop::Cut(e.to_string()));
+    }
     let kept = w.keep();
     clear_parts(&t.root.join(FOLDER).join(PARTS));
-    match (stop, kept) {
-        (Some(s), _) | (None, Err(s)) => Err((s, w.at)),
-        (None, Ok(())) => Ok(w.at),
+    // That the last copies did not get safely onto the disk is told first:
+    // "Stopped. The files copied so far are on the disk" would be untrue.
+    match (kept, stop) {
+        (Err(s), _) | (Ok(()), Some(s)) => Err((s, w.at)),
+        (Ok(()), None) => Ok(w.at),
     }
+}
+
+/// No folder on the way to `rel` below `root` may be a link: on a disk that
+/// knows links it would lead the copies, and what is cleaned up, somewhere
+/// else (K028-03). Folders that are not there yet are fine.
+fn no_links(root: &Path, rel: &Path) -> std::io::Result<()> {
+    let mut at = root.to_path_buf();
+    for c in rel.components() {
+        at.push(c);
+        match fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => {
+                return Err(std::io::Error::other(
+                    "a folder of the export is a link or a file",
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Removes our unfinished copies, and their folder when nothing else is in
@@ -424,6 +455,7 @@ impl Work<'_> {
             return Err(Stop::Asked);
         }
         let folder = self.t.root.join(FOLDER).join(&i.folder);
+        no_links(self.t.root, &Path::new(FOLDER).join(&i.folder)).map_err(disk)?;
         let Ok(mut src) = open_file(&i.root, &i.at) else {
             if fs::read_dir(&i.root).is_err() {
                 return Err(Stop::Archive);
@@ -483,13 +515,6 @@ impl Work<'_> {
             self.at.bytes = before + size;
             return Ok(Copied::Large);
         }
-        let free = (self.t.free)();
-        if free < size + KEEP_FREE {
-            let rest = self.at.all_bytes.saturating_sub(before) + KEEP_FREE;
-            return Err(Stop::Full {
-                more: rest.saturating_sub(free),
-            });
-        }
         // One of this name waits for its own: it goes first, so that the
         // look below sees it.
         let key = i.folder.join(&i.name).to_string_lossy().to_lowercase();
@@ -522,6 +547,14 @@ impl Work<'_> {
                 }
                 Ok(_) => {}
             }
+        }
+        // Only now: what is there already needs no room.
+        let free = (self.t.free)().map_err(Stop::Disk)?;
+        if free < size + KEEP_FREE {
+            let rest = self.at.all_bytes.saturating_sub(before) + KEEP_FREE;
+            return Err(Stop::Full {
+                more: rest.saturating_sub(free),
+            });
         }
         let (part, mut out) = self.part()?;
         let mut buf = vec![0u8; BLOCK];
@@ -594,14 +627,17 @@ impl Work<'_> {
         use std::io::Seek;
         let mut other = fs::File::open(there).map_err(disk)?;
         let (mut a, mut b) = (vec![0u8; BLOCK], vec![0u8; BLOCK]);
+        // Whole only: a photo that ends early while it is read is no proof.
+        let mut left = other.metadata().map_err(disk)?.len();
         let same = loop {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(Stop::Asked);
             }
             let Ok(n) = src.read(&mut a) else { break false };
             if n == 0 {
-                break true;
+                break left == 0;
             }
+            left = left.saturating_sub(n as u64);
             if other.read_exact(&mut b[..n]).is_err() || a[..n] != b[..n] {
                 break false;
             }
@@ -722,13 +758,20 @@ fn why(s: &Stop) -> (&'static str, String) {
                 "The list of your phone photos could not be read, so nothing was copied. Wait until the gallery is running and export again. The Imported, Documents and Other folders can be exported without it.".into(),
             )
         }
+        Stop::Cut(e) => {
+            eprintln!("alpd: export: the list was not read to its end: {e}");
+            (
+                "export.cut",
+                "The list of your files could not be read to its end, so some files may be missing on the disk. Export once more; nothing is copied twice.".into(),
+            )
+        }
         Stop::Nothing => ("export.nothing", "No files were found to export.".into()),
     }
 }
 
 /// Gives every file wanted to what it is called with, which says `false`
 /// when no more are needed.
-pub type Files = Box<dyn FnMut(&mut dyn FnMut(File) -> bool) + Send>;
+pub type Files = Box<dyn FnMut(&mut dyn FnMut(File) -> bool) -> std::io::Result<()> + Send>;
 
 /// How many files and how much that is, for who only knows it after a wait
 /// (the list of phone photos). `true` to the call: the person said stop.
@@ -810,7 +853,7 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
             return Err(f);
         }
     };
-    std::thread::spawn(move || {
+    let work = move || {
         let _fell = crate::job::if_it_falls(|| {
             update(|j| {
                 j.phase = Phase::Stopped;
@@ -837,7 +880,11 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
         let t = Target {
             root: &root,
             fat32: w.fat32,
-            free: &|| index::usage(&at_text).map_or(0, |(_, free)| free),
+            free: &|| {
+                index::usage(&at_text)
+                    .map(|(_, free)| free)
+                    .ok_or_else(|| "its free room could not be read".into())
+            },
             keep: &|| keep(&at_text),
             done: &done,
         };
@@ -863,6 +910,9 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
         let ended = w.finish();
         let (at, stopped) = match res {
             Ok(at) => (at, ended.err().map(Stop::Disk)),
+            // A disk that did not end well is told before the person's own
+            // stop, which says that the copies are on it.
+            Err((Stop::Asked, at)) => (at, Some(ended.err().map_or(Stop::Asked, Stop::Disk))),
             Err((s, at)) => (at, Some(s)),
         };
         eprintln!(
@@ -885,7 +935,16 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
             j.why = stopped.as_ref().map(why);
         });
         drop(secret);
-    });
+    };
+    if let Err(e) = std::thread::Builder::new().spawn(work) {
+        // The disk was let go with the work.
+        eprintln!("alpd: export: it could not be started: {e}");
+        *job() = None;
+        return Err(Fail::new(
+            "export.failed",
+            "Copying stopped because of an error. The files copied so far are on the disk; export once more, nothing is copied twice.",
+        ));
+    }
     Ok(())
 }
 
@@ -979,7 +1038,7 @@ mod tests {
             let t = Target {
                 root: &disk,
                 fat32: false,
-                free: &|| free,
+                free: &|| Ok(free),
                 keep,
                 done: &done,
             };
@@ -989,6 +1048,7 @@ mod tests {
                 (items.len() as u64, bytes),
                 &mut |copy| {
                     let _ = items.iter().cloned().all(copy);
+                    Ok(())
                 },
                 &AtomicBool::new(false),
                 &mut |_| {},
@@ -1156,6 +1216,26 @@ mod tests {
         let done = t.run(&items, ROOM, &|| Ok(())).unwrap();
         assert_eq!(done.same, 0);
         assert_eq!(t.has()[0], ("a (2).jpg".into(), "one".into()));
+    }
+
+    #[test]
+    fn a_folder_that_is_a_link_is_never_followed() {
+        for link in [
+            FOLDER.to_string(),
+            format!("{FOLDER}/Pixel"),
+            format!("{FOLDER}/{PARTS}"),
+        ] {
+            let t = Two::new("linked");
+            let away = t.d.join("away");
+            fs::create_dir_all(&away).unwrap();
+            fs::write(away.join("1.alp-part"), "theirs").unwrap();
+            let at = t.d.join("disk").join(&link);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&away, &at).unwrap();
+            let r = t.run(&[t.item("a.jpg", Some("one"))], ROOM, &|| Ok(()));
+            assert!(matches!(r, Err((Stop::Disk(_), _))), "{link}");
+            assert_eq!(fs::read_dir(&away).unwrap().count(), 1, "{link}");
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub struct AllDisks {
     list: gtk4::ListBox,
     note: style::Note,
     asked: Cell<bool>,
+    again: Cell<bool>,
 }
 
 impl AllDisks {
@@ -43,6 +44,7 @@ impl AllDisks {
             list,
             note,
             asked: Cell::new(false),
+            again: Cell::new(false),
         });
         // The page keeps it: it lives as long as Settings.
         let v = u.clone();
@@ -51,7 +53,9 @@ impl AllDisks {
     }
 
     fn load(self: &Rc<Self>) {
+        // Opened again meanwhile: a disk may have come or gone.
         if self.asked.replace(true) {
+            self.again.set(true);
             return;
         }
         let u = self.clone();
@@ -61,7 +65,14 @@ impl AllDisks {
                 u.asked.set(false);
                 match r {
                     Ok(v) => u.show(&set::disks(&v)),
-                    Err(e) => u.note.say("bad", &u.ctx.texts.err(&e.key, &e.message)),
+                    Err(e) => {
+                        // No old list beside "it did not work".
+                        u.show(&[]);
+                        u.note.say("bad", &u.ctx.texts.err(&e.key, &e.message));
+                    }
+                }
+                if u.again.take() {
+                    u.load();
                 }
             },
         );

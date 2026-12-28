@@ -11,7 +11,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -30,7 +30,11 @@ pub struct Network {
 
 /// Signal bars from iwd's `rssi-dbms` value (hundredths of a dBm).
 pub fn bars(raw: i32) -> u8 {
-    let dbm = if raw.abs() > 200 { raw / 100 } else { raw };
+    let dbm = if raw.unsigned_abs() > 200 {
+        raw / 100
+    } else {
+        raw
+    };
     match dbm {
         d if d >= -60 => 4,
         d if d >= -67 => 3,
@@ -147,7 +151,7 @@ impl Iwd {
     }
 
     /// The networks of `ordered`, iwd's list of `[path, signal]`, the best
-    /// first; of one name the first counts.
+    /// first; of one name and security the first counts.
     fn networks(&self, ordered: &Value) -> Vec<Network> {
         let mut nets: Vec<Network> = Vec::new();
         for n in ordered.as_array().into_iter().flatten() {
@@ -158,7 +162,8 @@ impl Iwd {
             ) else {
                 continue;
             };
-            if ssid.is_empty() || nets.iter().any(|n| n.ssid == ssid) {
+            let there = |n: &Network| n.ssid == ssid && n.security == security;
+            if ssid.is_empty() || nets.iter().any(there) {
                 continue;
             }
             nets.push(Network {
@@ -196,8 +201,19 @@ pub fn iwd_file_name(ssid: &str, security: &str) -> String {
 
 /// The first wireless interface, if any.
 pub fn device() -> Option<String> {
+    devices().into_iter().next()
+}
+
+/// The hardware behind an interface: iwd may make the interface again under
+/// another name.
+fn hardware(dev: &str) -> Option<std::path::PathBuf> {
+    fs::canonicalize(Path::new("/sys/class/net").join(dev).join("device")).ok()
+}
+
+fn devices() -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir("/sys/class/net")
-        .ok()?
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| {
@@ -206,26 +222,43 @@ pub fn device() -> Option<String> {
         })
         .collect();
     v.sort();
-    v.into_iter().next()
+    v
 }
 
 /// `iwctl` waits for iwd without a limit; the console state asks it on
 /// every poll, so a busy iwd must not hold the state up (T28).
 fn iwctl(args: &[&str]) -> String {
-    Command::new("timeout")
+    let out = Command::new("timeout")
         .args(["10", "iwctl"])
         .args(args)
         .stdin(Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+        .output();
+    match out {
+        Ok(o) => {
+            // Only what was asked: no name of a network and no password.
+            if !o.status.success() {
+                eprintln!(
+                    "alp: Wi-Fi: iwctl {} did not work ({})",
+                    args.get(2).unwrap_or(&""),
+                    o.status
+                );
+            }
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        }
+        Err(e) => {
+            eprintln!("alp: Wi-Fi: iwctl: {e}");
+            String::new()
+        }
+    }
 }
 
-fn set_echo(on: bool) {
-    let _ = Command::new("stty")
+/// `false`: it did not work.
+fn set_echo(on: bool) -> bool {
+    Command::new("stty")
         .arg(if on { "echo" } else { "-echo" })
         .stdin(Stdio::inherit())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Scan and list networks, strongest first (takes about 5 seconds).
@@ -511,7 +544,9 @@ fn try_join(dev: &str, net: &Network, how: &str) -> Result<(), Why> {
         return Err(Why::NotFound);
     }
     let mut refused = 0;
-    for _ in 0..20 {
+    // By the clock: an iwd that does not answer takes its time every time.
+    let by = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < by {
         match join_state(Iwd::look().state(dev), &net.ssid) {
             Join::Joined => {
                 eprintln!("alp: Wi-Fi joined ({how})");
@@ -630,6 +665,20 @@ fn mode_now() -> Mode {
     fs::read_to_string(IWD_QUIRKS).map_or(Mode::Normal, |t| mode_of(&t))
 }
 
+/// The mode a settings file sets for `driver`: one written on another
+/// computer names another driver, and says nothing about this one (K050-05).
+fn mode_for(text: Option<&[u8]>, driver: &str) -> Mode {
+    let Some(text) = text.map(String::from_utf8_lossy) else {
+        return Mode::Normal;
+    };
+    let named = |l: &str| l.trim().strip_prefix("SaeDisable=") == Some(driver);
+    if text.lines().any(named) {
+        mode_of(&text)
+    } else {
+        Mode::Normal
+    }
+}
+
 /// WPA3 is switched off for this computer's Wi-Fi.
 pub fn wpa3_off() -> bool {
     fs::read_to_string(IWD_QUIRKS).is_ok_and(|t| quirks_say_wpa3_off(&t))
@@ -645,11 +694,19 @@ pub fn quirks_say_wpa3_off(text: &str) -> bool {
 fn set_mode(driver: &str, mode: Mode) -> std::io::Result<()> {
     crate::archive::state_ready().map_err(std::io::Error::other)?;
     if mode == Mode::Normal {
-        return match fs::remove_file(IWD_QUIRKS) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => fs::File::open(IWD_DIR)?.sync_all(),
-        };
+        return no_settings();
     }
+    write_settings(quirks_text(driver, mode).as_bytes())
+}
+
+fn no_settings() -> std::io::Result<()> {
+    match fs::remove_file(IWD_QUIRKS) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => fs::File::open(IWD_DIR)?.sync_all(),
+    }
+}
+
+fn write_settings(text: &[u8]) -> std::io::Result<()> {
     let tmp = Path::new(IWD_DIR).join(".alp-main.tmp");
     // A file left by an earlier, broken write keeps its mode: start anew.
     let _ = fs::remove_file(&tmp);
@@ -659,7 +716,7 @@ fn set_mode(driver: &str, mode: Mode) -> std::io::Result<()> {
         .truncate(true)
         .mode(0o644)
         .open(&tmp)?;
-    f.write_all(quirks_text(driver, mode).as_bytes())?;
+    f.write_all(text)?;
     f.sync_all()?;
     fs::rename(&tmp, IWD_QUIRKS)?;
     fs::File::open(IWD_DIR)?.sync_all()
@@ -691,20 +748,34 @@ fn old_quirks(text: &str) -> Option<(String, Mode)> {
 /// a station again; then scan so the network is known. Returns the
 /// wireless interface, which iwd may have made again.
 fn restart_iwd(dev: &str) -> String {
-    let _ = Command::new("systemctl")
-        .args(["restart", "iwd.service"])
+    // With two adapters: the one that was chosen, not the first.
+    let mine = hardware(dev);
+    let again = || {
+        devices()
+            .into_iter()
+            .find(|d| mine.is_none() || hardware(d) == mine)
+            .unwrap_or_else(|| dev.to_string())
+    };
+    let restarted = Command::new("timeout")
+        .args(["30", "systemctl", "restart", "iwd.service"])
         .stdin(Stdio::null())
-        .status();
-    for _ in 0..15 {
+        .status()
+        .is_ok_and(|s| s.success());
+    if !restarted {
+        eprintln!("alp: Wi-Fi: iwd did not start again");
+    }
+    let by = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < by {
         sleep(Duration::from_secs(1));
-        let d = device().unwrap_or_else(|| dev.to_string());
+        let d = again();
         if Iwd::look().station(&d).is_some() {
             iwctl(&["station", &d, "scan"]);
             sleep(Duration::from_secs(4));
             return d;
         }
     }
-    device().unwrap_or_else(|| dev.to_string())
+    eprintln!("alp: Wi-Fi: iwd is not ready yet");
+    again()
 }
 
 /// The ways still to try when the first one, `now`, did not join. A WPA3-only
@@ -764,18 +835,46 @@ pub fn connect(
     password: &str,
     progress: &dyn Fn(&str),
 ) -> Result<Option<String>, crate::fail::Fail> {
+    // One at a time: they share the network's file and iwd's settings.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let file = iwd_file_name(&net.ssid, "psk");
+    let at = Path::new(IWD_DIR).join(&file);
     // It holds the password: wiped from memory afterwards.
-    let kept = (net.security == "psk")
-        .then(|| fs::read(Path::new(IWD_DIR).join(&file)).ok())
-        .flatten()
-        .map(zeroize::Zeroizing::new);
+    let kept = match (net.security == "psk").then(|| fs::read(&at)) {
+        Some(Ok(b)) => Some(zeroize::Zeroizing::new(b)),
+        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+            // It would be written over, and could not be put back.
+            return Err(crate::fail::Fail::new(
+                "wifi.failed",
+                format!("The password could not be stored ({e})."),
+            ));
+        }
+        _ => None,
+    };
     let joined = join(dev, net, password, progress);
-    if joined.is_err()
-        && let Some(kept) = kept
-        && let Err(e) = put_network(Path::new(IWD_DIR), &file, &kept)
-    {
-        eprintln!("alp: Wi-Fi: the earlier password could not be put back ({e})");
+    // It may have come through after the last look: then it is right.
+    if joined.is_ok() || net.security != "psk" {
+        return joined;
+    }
+    if connected_ssid(&device().unwrap_or_else(|| dev.to_string())).as_ref() == Some(&net.ssid) {
+        return Ok(None);
+    }
+    match kept {
+        Some(kept) => {
+            if let Err(e) = put_network(Path::new(IWD_DIR), &file, &kept) {
+                eprintln!("alp: Wi-Fi: the earlier password could not be put back ({e})");
+            }
+        }
+        // One that never worked is not remembered.
+        None => match fs::remove_file(&at) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("alp: Wi-Fi: the password that did not work stays ({e})");
+            }
+            _ => {}
+        },
     }
     joined
 }
@@ -798,7 +897,11 @@ fn join(
     if net.security == "psk" {
         write_psk(&net.ssid, password).map_err(stored)?;
     }
-    let was = mode_now();
+    let settings = fs::read(IWD_QUIRKS);
+    let driver = driver_name(dev);
+    let was = driver.as_deref().map_or_else(mode_now, |d| {
+        mode_for(settings.as_ref().ok().map(Vec::as_slice), d)
+    });
     let mut whys = match try_join(dev, net, &format!("{was:?}")) {
         Ok(()) => return Ok(None),
         Err(w) => vec![w],
@@ -810,8 +913,17 @@ fn join(
     if net.security != "psk" {
         return Err(Fail::new("wifi.failed", FAILED));
     }
-    let Some(driver) = driver_name(dev) else {
+    let Some(driver) = driver else {
         return Err(told(&whys));
+    };
+    // What cannot be put back is not changed.
+    let settings = match settings {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            eprintln!("alp: Wi-Fi: the settings cannot be read ({e})");
+            return Err(told(&whys));
+        }
     };
     progress("Trying again in another way…");
     let mut dev = dev.to_string();
@@ -823,7 +935,7 @@ fn join(
         dev = restart_iwd(&dev);
         // iwd may have rewritten the network file after the failed try.
         if let Err(e) = write_psk(&net.ssid, password) {
-            put_mode_back(&driver, was);
+            put_settings_back(settings.as_deref());
             restart_iwd(&dev);
             return Err(stored(e));
         }
@@ -842,13 +954,18 @@ fn join(
         }
     }
     eprintln!("alp: Wi-Fi did not join in any way; the earlier setting is put back");
-    put_mode_back(&driver, was);
+    put_settings_back(settings.as_deref());
     restart_iwd(&dev);
     Err(told(&whys))
 }
 
-fn put_mode_back(driver: &str, was: Mode) {
-    if let Err(e) = set_mode(driver, was) {
+/// iwd's settings exactly as they were before the tries.
+fn put_settings_back(was: Option<&[u8]>) {
+    let done = match was {
+        Some(text) => write_settings(text),
+        None => no_settings(),
+    };
+    if let Err(e) = done {
         eprintln!(
             "alp: Wi-Fi: the earlier setting could not be put back ({e}); it stays {:?}",
             mode_now()
@@ -870,7 +987,7 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
         return;
     };
     say(" Looking for networks…\n");
-    let nets: Vec<Network> = scan(&dev).into_iter().take(9).collect();
+    let nets: Vec<Network> = scan(&dev);
     if nets.is_empty() {
         say(" No networks found. Press Enter to go back.\n");
         next();
@@ -898,39 +1015,35 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
     else {
         return;
     };
+    let mut pass = zeroize::Zeroizing::new(String::new());
     if net.security == "psk" {
         say(&format!(
             " Password for {}: ",
             crate::fail::display_safe(&net.ssid, 40)
         ));
-        set_echo(false);
-        let pass = next();
-        set_echo(true);
+        // Never typed where everyone can read it.
+        if !set_echo(false) {
+            eprintln!("alp: Wi-Fi: the keyboard's echo could not be switched off");
+            return;
+        }
+        *pass = next();
+        if !set_echo(true) && !set_echo(true) {
+            eprintln!("alp: Wi-Fi: the keyboard's echo could not be switched on again");
+        }
         say("\n");
-        if !(8..=63).contains(&pass.len()) {
-            say(" A Wi-Fi password has 8 to 63 characters. Press Enter to go back.\n");
-            next();
-            return;
-        }
-        if let Err(e) = write_psk(&net.ssid, &pass) {
-            say(&format!(
-                " Could not store the password ({e}). Press Enter to go back.\n"
-            ));
-            next();
-            return;
-        }
-    } else if net.security != "open" {
-        say(
-            " This network needs a company login, which ALP-OS does not support. Press Enter to go back.\n",
-        );
-        next();
-        return;
     }
     say(&format!(
         " Connecting to {}…\n",
         crate::fail::display_safe(&net.ssid, 40)
     ));
-    connect_once(&dev, net);
+    // The same way as the screens' own Wi-Fi page.
+    match connect(&dev, net, &pass, &|m| say(&format!(" {m}\n"))) {
+        Ok(note) => say(&note.map_or(String::new(), |n| format!(" {n}\n"))),
+        Err(f) => {
+            say(&format!(" {}\n Press Enter to go back.\n", f.message));
+            next();
+        }
+    }
 }
 
 /// Escape a value for an iwd settings file (iwd.network(5)): backslash,
@@ -990,6 +1103,14 @@ mod tests {
         assert_eq!(answer_of(br#"{"type":"","data":[]}"#), Value::Null);
         assert_eq!(answer_of(br#"{"type":"s","data":["x"]}"#), "x");
         assert_eq!(why("iwd does not answer", ""), Why::Unknown);
+    }
+
+    #[test]
+    fn a_setting_for_another_adapter_says_nothing_about_this_one() {
+        let t = quirks_text("ath10k_pci", Mode::Oldest);
+        assert_eq!(mode_for(Some(t.as_bytes()), "ath10k_pci"), Mode::Oldest);
+        assert_eq!(mode_for(Some(t.as_bytes()), "iwlwifi"), Mode::Normal);
+        assert_eq!(mode_for(None, "iwlwifi"), Mode::Normal);
     }
 
     #[test]
@@ -1055,7 +1176,9 @@ mod tests {
                 ("Home WiFi 5G", "psk", 4, true),
                 ("Home ", "psk", 2, false),
                 ("Cafe", "open", 1, false),
-                ("Office", "8021x", 0, false)
+                ("Office", "8021x", 0, false),
+                // The same name with a password is another network.
+                ("Cafe", "psk", 0, false)
             ]
         );
         assert_eq!(i.network("wlan0", "Home ", "psk"), Some("/b"));

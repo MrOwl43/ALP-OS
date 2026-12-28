@@ -22,7 +22,6 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -89,7 +88,7 @@ pub fn path(rel: &str) -> PathBuf {
     Path::new(MNT).join(rel)
 }
 
-fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
     let o = Command::new(cmd)
         .args(args)
         .output()
@@ -148,11 +147,16 @@ fn run_stdin_at(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{cmd}: {e}"))?;
-    if let Some(mut i) = c.stdin.take() {
-        i.write_all(secret.as_bytes())
-            .map_err(|e| format!("{cmd}: {e}"))?;
-    }
+    // Waited for also when it did not take its input: a program that ended
+    // is said by its own words, and none stays behind.
+    let wrote = c
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut i| i.write_all(secret.as_bytes()));
     let o = c.wait_with_output().map_err(|e| format!("{cmd}: {e}"))?;
+    if o.status.success() {
+        wrote.map_err(|e| format!("{cmd}: {e}"))?;
+    }
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
     } else {
@@ -423,17 +427,16 @@ pub fn abort_unstarted_encrypt() -> Result<(), String> {
         return Ok(());
     }
     let (name, _) = index_partition()?;
-    let dev = format!("/dev/{name}");
-    let luks = Command::new("cryptsetup")
-        .args(["isLuks", &dev])
-        .status()
-        .is_ok_and(|s| s.success());
-    if luks {
-        return Ok(()); // started: it resumes after the password
+    match is_luks_code(&name) {
+        Some(0) => return Ok(()), // started: it resumes after the password
+        Some(1) => {}
+        // Never forgotten on a guess: the next start looks again.
+        _ => return Err("the stick did not say whether it is encrypted".into()),
     }
-    if is_open() {
-        let _ = run("btrfs", &["filesystem", "resize", "max", MNT]);
+    if !is_open() {
+        return Err("the index is not open, so its room stays as it is".into());
     }
+    run("btrfs", &["filesystem", "resize", "max", MNT])?;
     set_encrypt_step(None)
 }
 
@@ -844,8 +847,7 @@ fn wrong_or(e: String, key: &'static str) -> Fail {
 }
 
 pub fn is_open() -> bool {
-    fs::read_to_string("/proc/self/mountinfo")
-        .is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(MNT)))
+    crate::mountinfo().is_ok_and(|m| m.lines().any(|l| l.split_whitespace().nth(4) == Some(MNT)))
 }
 
 /// `setup` (no password chosen yet), `locked` or `open`.
@@ -938,7 +940,7 @@ pub fn setup(password: &str, say: &mut dyn FnMut(&str)) -> Result<(), Fail> {
     t.insert("mount".into(), MNT.into());
     t.insert("tpm".into(), false.into());
     write_atomic(&config_path(), &t.to_string()).map_err(internal)?;
-    let _ = fs::remove_file(setup_marker());
+    forget_setup();
     if tpm_present() {
         // tpm_refresh only removes an old chip slot (ADR 0038); the 0.2.92
         // laptop log showed the old words, which said the opposite.
@@ -997,7 +999,7 @@ fn plain_format(dev: &str, partuuid: &str, password: Option<&str>) -> Result<(),
     };
     t.insert("protection".into(), level.into());
     write_atomic(&config_path(), &t.to_string())?;
-    let _ = fs::remove_file(setup_marker());
+    forget_setup();
     Ok(())
 }
 
@@ -1062,7 +1064,8 @@ fn new_partition(say: &mut dyn FnMut(&str)) -> Result<(String, String), Fail> {
     let (name, partuuid, _) = part;
     if existing_was_found {
         let h = holds(&format!("/dev/{name}"));
-        if !reuse_allowed(setup_marker().exists(), wipe_pending().is_some(), h) {
+        let began = setup_began_on(fs::read_to_string(setup_marker()), &partuuid);
+        if !reuse_allowed(began, wipe_pending().is_some(), h) {
             eprintln!(
                 "alpd: the index partition holds a volume but no config names it ({h:?}); not formatting it"
             );
@@ -1109,6 +1112,16 @@ fn limit_unwritten(sys: &Path, dev: &str) -> Result<(), String> {
     set("max_bytes", MAX_UNWRITTEN.to_string())
 }
 
+/// Gives `at` this mode, only when it has another: a full or read-only disk
+/// refuses even a change to the same one.
+pub(crate) fn mode_is(at: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if fs::metadata(at)?.permissions().mode() & 0o7777 == mode {
+        return Ok(());
+    }
+    fs::set_permissions(at, fs::Permissions::from_mode(mode))
+}
+
 /// Mount the index filesystem on `dev` (the opened LUKS volume, or the plain
 /// partition of an unprotected stick) and make its folders.
 fn mount_dev(dev: &str) -> Result<(), String> {
@@ -1127,14 +1140,17 @@ fn mount_dev(dev: &str) -> Result<(), String> {
     if let Err(e) = limit_unwritten(Path::new("/sys/fs/btrfs"), dev) {
         eprintln!("alp-live: saves to the index can be slow: {e}");
     }
-    for d in ["keys", "immich", "alp"] {
-        fs::create_dir_all(path(d)).map_err(|e| e.to_string())?;
-    }
-    fs::set_permissions(
-        path("keys"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .map_err(|e| e.to_string())
+    let ready = ["keys", "immich", "alp"]
+        .iter()
+        .try_for_each(|d| fs::create_dir_all(path(d)))
+        .and_then(|()| mode_is(Path::new(&path("keys")), 0o700));
+    ready.map_err(|e| {
+        // Mounted means ready for everybody else: so not left half ready.
+        match run("umount", &[MNT]) {
+            Ok(_) => e.to_string(),
+            Err(u) => format!("{e}; and {u}"),
+        }
+    })
 }
 
 /// Unlock with the password. A wrong password is `password.wrong`.
@@ -1278,6 +1294,9 @@ pub fn reset(progress: crate::wipe::Progress) -> Result<String, String> {
         write_atomic(&wipe_marker(), &format!("{partuuid}\n"))?;
         fs::remove_file(config_path()).map_err(|e| e.to_string())?;
         clear_plain_cache();
+        // Really gone before the long wipe: a config that came back after a
+        // power cut would hide that the wipe is not finished (K037-05).
+        sync_state_dir()?;
         finish_wipe(&partuuid, progress)?.describe().to_string()
     } else {
         // Same order as above (owner's 0.2.89 report, review B1): the
@@ -1330,6 +1349,25 @@ fn setup_marker() -> PathBuf {
     Path::new(STATE_DIR).join("live/index-setup-started")
 }
 
+/// The setup is done and its config is on the stick: from now on nothing may
+/// format the partition because of the marker.
+fn forget_setup() {
+    match fs::remove_file(setup_marker()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("ALP-OS Live: the note of the first setup stays: {e}");
+        }
+        _ => {
+            let _ = sync_state_dir();
+        }
+    }
+}
+
+/// Did a setup that was cut off begin on this very partition? A marker about
+/// another one says nothing about it (K037-02).
+fn setup_began_on(marker: std::io::Result<String>, partuuid: &str) -> bool {
+    !partuuid.is_empty() && marker.is_ok_and(|m| m.trim().eq_ignore_ascii_case(partuuid))
+}
+
 /// What the index partition holds, as far as reusing it is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Holds {
@@ -1350,10 +1388,12 @@ fn reuse_allowed(marker: bool, wipe_pending: bool, holds: Holds) -> bool {
 }
 
 /// Active key slots in `cryptsetup luksDump` text (LUKS2 `  0: luks2` lines
-/// under "Keyslots:").
-fn luks_active_slots(dump: &str) -> usize {
+/// under "Keyslots:"). `None`: the text has no such part, so it is not the
+/// listing this knows, and nothing follows from it (K037-03).
+fn luks_active_slots(dump: &str) -> Option<usize> {
     let mut in_slots = false;
     let mut n = 0;
+    dump.lines().find(|l| l.starts_with("Keyslots:"))?;
     for l in dump.lines() {
         if l.starts_with("Keyslots:") {
             in_slots = true;
@@ -1372,7 +1412,7 @@ fn luks_active_slots(dump: &str) -> usize {
             }
         }
     }
-    n
+    Some(n)
 }
 
 fn holds(dev: &str) -> Holds {
@@ -1387,8 +1427,11 @@ fn holds(dev: &str) -> Holds {
                 Holds::Nothing
             } else if t == "crypto_LUKS" {
                 match run("cryptsetup", &["luksDump", dev]) {
-                    Ok(d) if luks_active_slots(&d) == 0 => Holds::Nothing,
-                    Ok(_) => Holds::Volume,
+                    Ok(d) => match luks_active_slots(&d) {
+                        Some(0) => Holds::Nothing,
+                        Some(_) => Holds::Volume,
+                        None => Holds::Unknown,
+                    },
                     Err(_) => Holds::Unknown,
                 }
             } else {
@@ -1450,8 +1493,9 @@ fn finish_wipe(uuid: &str, progress: crate::wipe::Progress) -> Result<crate::wip
 pub fn usage(at: &str) -> Option<(u64, u64)> {
     let s = run("df", &["-B1", "--output=size,avail", at]).ok()?;
     let l = s.lines().last()?.to_string();
-    let mut it = l.split_whitespace().map(|v| v.parse::<u64>().unwrap_or(0));
-    Some((it.next()?, it.next()?))
+    // What is not a number is not known, never a full disk.
+    let mut it = l.split_whitespace().map(|v| v.parse::<u64>().ok());
+    Some((it.next()??, it.next()??))
 }
 
 /// Room that stays free: with less, no new photos are taken. 2 %, at
@@ -1843,13 +1887,18 @@ pub fn words_check() -> Option<crate::wordcheck::Check> {
     Some(check)
 }
 
-fn marker_read() -> Option<u8> {
-    let text = fs::read_to_string(path(CHANGE_MARKER_REL)).ok()?;
+/// `Ok(None)`: none, or one that names nothing. An error is neither: the
+/// marker may be there, and must not be taken for a damaged one.
+fn marker_read() -> Result<Option<u8>, String> {
+    let text = match fs::read(path(CHANGE_MARKER_REL)) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("the note about the password change: {e}")),
+    };
     let mut l = text.lines();
-    if l.next()? != CHANGE_MARKER_MAGIC {
-        return None;
-    }
-    l.next()?.strip_prefix("slot ")?.trim().parse().ok()
+    Ok((l.next() == Some(CHANGE_MARKER_MAGIC))
+        .then(|| l.next()?.strip_prefix("slot ")?.trim().parse().ok())
+        .flatten())
 }
 
 fn marker_write(slot: Option<u8>) -> Result<(), String> {
@@ -1892,7 +1941,7 @@ pub fn password_change_settle(typed: &str) -> Result<Option<ChangeSettled>, Stri
     if !encrypted_open() {
         return Ok(None);
     }
-    let Some(n) = marker_read() else {
+    let Some(n) = marker_read()? else {
         // A damaged marker names nothing: it goes (the slots stay as they
         // are; both passwords may open until the next change).
         if path(CHANGE_MARKER_REL).exists() {
@@ -2048,7 +2097,7 @@ pub fn change_password(new: &str, current: Option<&str>) -> Result<(), Fail> {
         &dev,
         &proof,
         new,
-        marker_read(),
+        marker_read().map_err(change_failed)?,
         &mut marker_write,
     )
     .map(drop)
@@ -2060,22 +2109,8 @@ pub(crate) fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let tmp = path.with_extension("tmp");
     // 0600: also the console hash and the phone password (review of T35).
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| e.to_string())?;
-    f.write_all(body.as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| e.to_string())?;
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    fs::File::open(path.parent().unwrap_or(Path::new("/")))
-        .and_then(|d| d.sync_all())
-        .map_err(|e| e.to_string())
+    crate::pool::write_atomic(path, body.as_bytes(), 0o600)
 }
 
 /// The ESP that still carries the installer's "not finished" mark on a disk
@@ -2289,10 +2324,10 @@ mod tests {
     #[test]
     fn key_slots_are_counted_from_the_dump() {
         let with = "LUKS header information\nKeyslots:\n  0: luks2\n\tKey:        512 bits\n  1: luks2\n\tKey: x\nTokens:\n  0: systemd-tpm2\nDigests:\n  0: pbkdf2\n";
-        assert_eq!(super::luks_active_slots(with), 2);
+        assert_eq!(super::luks_active_slots(with), Some(2));
         let none = "LUKS header information\nKeyslots:\nTokens:\nDigests:\n  0: pbkdf2\n";
-        assert_eq!(super::luks_active_slots(none), 0);
-        assert_eq!(super::luks_active_slots(""), 0);
+        assert_eq!(super::luks_active_slots(none), Some(0));
+        assert_eq!(super::luks_active_slots(""), None);
     }
 
     #[test]

@@ -81,14 +81,21 @@ impl RgbImage {
     /// The pixel at whole-number coordinates, `None` outside.
     #[must_use]
     pub fn pixel(&self, x: f32, y: f32) -> Option<[u8; 3]> {
-        if x < 0.0 || y < 0.0 || x >= self.width as f32 || y >= self.height as f32 {
+        // What is not a number is outside too.
+        let inside =
+            (0.0..self.width as f32).contains(&x) && (0.0..self.height as f32).contains(&y);
+        if !inside {
             return None;
         }
         let o = (y as usize * self.width + x as usize) * 3;
-        Some([self.data[o], self.data[o + 1], self.data[o + 2]])
+        self.data.get(o..)?.first_chunk().copied()
     }
 
+    /// A place outside the picture is left alone.
     pub fn set(&mut self, x: usize, y: usize, rgb: [u8; 3]) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
         let o = (y * self.width + x) * 3;
         self.data[o..o + 3].copy_from_slice(&rgb);
     }
@@ -124,6 +131,12 @@ pub trait FaceEmbedder {
 #[must_use]
 pub fn yunet_input(image: &RgbImage) -> (Vec<f32>, usize, usize) {
     let (pw, ph) = detect::padded_size(image.width, image.height);
+    (bgr_planes(image, pw, ph), pw, ph)
+}
+
+/// [`yunet_input`] on a canvas of `pw` times `ph`, no smaller than the image.
+#[must_use]
+pub fn bgr_planes(image: &RgbImage, pw: usize, ph: usize) -> Vec<f32> {
     let plane = pw * ph;
     let mut t = vec![0.0f32; plane * 3];
     for y in 0..image.height {
@@ -135,7 +148,7 @@ pub fn yunet_input(image: &RgbImage) -> (Vec<f32>, usize, usize) {
             t[2 * plane + i] = f32::from(image.data[o]);
         }
     }
-    (t, pw, ph)
+    t
 }
 
 /// ArcFace-style input: RGB, channels first, (value - 127.5) / 127.5.
@@ -173,22 +186,31 @@ pub fn analyse(
 ) -> Result<Vec<Observation>, ModelError> {
     let mut out = Vec::new();
     for d in detector.detect(image)? {
-        let Some(crop) = align::align(image, &d.landmarks) else {
-            continue;
-        };
-        let raw = embedder.embed(&crop)?;
-        let Some(embedding) = normalise(&raw) else {
-            continue;
-        };
-        let quality = Quality::of(&d);
-        out.push(Observation {
-            detection: d,
-            quality,
-            good: quality.is_good(limits),
-            embedding,
-        });
+        out.extend(describe(embedder, image, d, limits)?);
     }
     Ok(out)
+}
+
+/// Aligns and describes one found face; `None`: it is not usable.
+pub fn describe(
+    embedder: &mut dyn FaceEmbedder,
+    image: &RgbImage,
+    d: Detection,
+    limits: &QualityLimits,
+) -> Result<Option<Observation>, ModelError> {
+    let Some(crop) = align::align(image, &d.landmarks) else {
+        return Ok(None);
+    };
+    let Some(embedding) = normalise(&embedder.embed(&crop)?) else {
+        return Ok(None);
+    };
+    let quality = Quality::of(&d);
+    Ok(Some(Observation {
+        detection: d,
+        quality,
+        good: quality.is_good(limits),
+        embedding,
+    }))
 }
 
 /// Unit-length copy, or `None` for a wrong length, a zero vector or
@@ -198,11 +220,13 @@ pub fn normalise(v: &[f32]) -> Option<Vec<f32>> {
     if v.len() != EMBEDDING_DIM || v.iter().any(|x| !x.is_finite()) {
         return None;
     }
-    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if n <= f32::EPSILON {
+    // In f64: the square of a large number is more than f32 can hold.
+    let n = v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+    if n <= f64::from(f32::EPSILON) {
         return None;
     }
-    Some(v.iter().map(|x| x / n).collect())
+    #[allow(clippy::cast_possible_truncation)] // at most 1
+    Some(v.iter().map(|x| (f64::from(*x) / n) as f32).collect())
 }
 
 #[cfg(test)]

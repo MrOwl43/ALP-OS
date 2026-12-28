@@ -203,7 +203,10 @@ impl FirstbootSeed {
                 let m = m.as_table().ok_or("a member is not a table")?;
                 Ok(SeedMember {
                     by_id: str_of(m, "by_id")?,
-                    serial: m.get("serial").and_then(Value::as_str).map(str::to_string),
+                    serial: match m.get("serial") {
+                        None => None,
+                        Some(_) => Some(str_of(m, "serial")?),
+                    },
                     size_bytes: u64_of(m, "size_bytes")?,
                     partition_uuid: str_of(m, "partition_uuid")?,
                 })

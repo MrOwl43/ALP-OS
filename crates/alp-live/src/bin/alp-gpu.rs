@@ -5,7 +5,11 @@
 //! start needs nothing else of ALP-OS for a picture.
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that is not text is an unknown one, not a crash.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     if args == ["boot"] {
         std::process::exit(alp_live::gpu::boot::main());
     }

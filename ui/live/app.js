@@ -1659,12 +1659,14 @@
     knob.addEventListener("pointerdown", (ev) => {
       if (done) return; ev.preventDefault(); knob.focus();
       const pad = 0.15 * parseFloat(getComputedStyle(document.documentElement).fontSize);
-      drag = { x: ev.clientX, v, range: Math.max(1, track.getBoundingClientRect().width - knob.getBoundingClientRect().width - 2 * pad - 4) };
+      drag = { id: ev.pointerId, x: ev.clientX, v, range: Math.max(1, track.getBoundingClientRect().width - knob.getBoundingClientRect().width - 2 * pad - 4) };
       track.classList.add("drag"); track.classList.remove("back"); knob.setPointerCapture(ev.pointerId);
     });
-    knob.addEventListener("pointermove", (ev) => { if (drag) set(drag.v + ((ev.clientX - drag.x) * sign()) / drag.range); });
-    const up = () => { if (!drag) return; drag = null; track.classList.remove("drag"); v >= 0.97 ? finish() : back(); };
-    knob.addEventListener("pointerup", up); knob.addEventListener("pointercancel", up);
+    knob.addEventListener("pointermove", (ev) => { if (drag && ev.pointerId === drag.id) set(drag.v + ((ev.clientX - drag.x) * sign()) / drag.range); });
+    const up = (ev) => { if (!drag || ev.pointerId !== drag.id) return; drag = null; track.classList.remove("drag"); v >= 0.97 ? finish() : back(); };
+    knob.addEventListener("pointerup", up); 
+    // Taken away by the system is not let go: never a yes (K097-01).
+    knob.addEventListener("pointercancel", (ev) => { if (!drag || ev.pointerId !== drag.id) return; drag = null; track.classList.remove("drag"); back(); });
     knob.addEventListener("keydown", (ev) => {
       if (done) return;
       const fwd = ev.key === "ArrowUp" || ev.key === "PageUp" || ev.key === (sign() > 0 ? "ArrowRight" : "ArrowLeft");

@@ -24,7 +24,9 @@ fn the_image_carries_what_draws_the_icons() {
 fn the_image_carries_what_turns_the_screen_off() {
     for want in ["swayidle", "wlr-randr"] {
         assert!(
-            INSTALLED.lines().any(|l| l.trim() == want),
+            INSTALLED
+                .lines()
+                .any(|l| l.trim().trim_start_matches("Packages=").trim() == want),
             "{want} is not in the image"
         );
     }
@@ -40,7 +42,9 @@ fn the_image_carries_what_turns_the_screen_off() {
 fn the_image_carries_the_sound_system() {
     for want in ["pipewire", "pipewire-bin", "pipewire-pulse", "wireplumber"] {
         assert!(
-            INSTALLED.lines().any(|l| l.trim() == want),
+            INSTALLED
+                .lines()
+                .any(|l| l.trim().trim_start_matches("Packages=").trim() == want),
             "{want} is not in the image"
         );
     }
@@ -71,7 +75,9 @@ fn the_image_plays_video_and_restarts_a_frozen_screen() {
         "libgtk-4-media-gstreamer",
     ] {
         assert!(
-            INSTALLED.lines().any(|l| l.trim() == want),
+            INSTALLED
+                .lines()
+                .any(|l| l.trim().trim_start_matches("Packages=").trim() == want),
             "{want} is not in the image"
         );
     }
