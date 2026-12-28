@@ -398,10 +398,10 @@ impl PeoplePage {
                 &[]
             };
             let b = Self::small(&self.ctx.t(reply.label_key()), classes);
-            let (me, key) = (self.clone(), q.key);
+            let (me, key, person) = (self.clone(), q.key, q.person);
             b.connect_clicked(move |b| {
                 b.set_sensitive(false);
-                me.act(Action::Answer { key, reply });
+                me.act(Action::Answer { key, person, reply });
             });
             row.add_suffix(&b);
         }

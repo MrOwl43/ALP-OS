@@ -184,6 +184,12 @@ impl Faces {
                     return Err(Fail::new("faces.off", "People in photos is off."));
                 }
                 let v = self.run(&args, ANSWER_SECS)?;
+                if v["changed"] == true {
+                    return Err(Fail::new(
+                        "faces.changed",
+                        "This question changed. Please answer it again.",
+                    ));
+                }
                 Ok(Response::json(200, &v))
             }
         }
@@ -623,7 +629,14 @@ pub fn parse_call(route: &str, req: &Request) -> Result<Call, Fail> {
                 .as_str()
                 .filter(|w| ["yes", "no", "not-a-face"].contains(w))
                 .ok_or_else(|| bad("\"answer\" must be yes, no or not-a-face."))?;
-            Call::Answer(vec![s("answer"), key.to_string(), s(word)])
+            // Who the question shown was about: another one is never answered.
+            let person = number(&b, "person")?;
+            Call::Answer(vec![
+                s("answer"),
+                key.to_string(),
+                s(word),
+                person.to_string(),
+            ])
         }
         "name-group" if post => {
             let b = body()?;
@@ -930,8 +943,12 @@ mod tests {
     #[test]
     fn answers_are_checked_and_become_one_argument_each() {
         assert_eq!(
-            post("answer", r#"{"key": 7, "answer": "not-a-face"}"#).unwrap(),
-            args(&["answer", "7", "not-a-face"])
+            post(
+                "answer",
+                r#"{"key": 7, "person": 2, "answer": "not-a-face"}"#
+            )
+            .unwrap(),
+            args(&["answer", "7", "not-a-face", "2"])
         );
         for bad in [
             r#"{"key": 7, "answer": "maybe"}"#,
@@ -940,6 +957,7 @@ mod tests {
             r#"{"key": "7", "answer": "yes"}"#,
             r#"{"key": 1.5, "answer": "yes"}"#,
             r#"{"answer": "yes"}"#,
+            r#"{"key": 7, "answer": "yes"}"#,
             r#"[]"#,
             "not json",
         ] {
@@ -1091,6 +1109,14 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_to_a_question_that_changed_is_an_error() {
+        let (f, _) = fake("changed", r#"echo '{"changed": true}'"#);
+        let body = r#"{"key": 7, "person": 2, "answer": "yes"}"#;
+        let e = f.call("answer", &req("POST", "", body)).unwrap_err();
+        assert_eq!(e.key, "faces.changed");
+    }
+
+    #[test]
     fn the_program_gets_one_argument_each_and_its_json_is_read() {
         let (f, calls) = fake("args", r#"echo '{"done": true}'"#);
         let r = f
@@ -1120,7 +1146,10 @@ mod tests {
         ] {
             let (f, _) = fake(name, script);
             let e = f
-                .call("answer", &req("POST", "", r#"{"key": 1, "answer": "yes"}"#))
+                .call(
+                    "answer",
+                    &req("POST", "", r#"{"key": 1, "person": 1, "answer": "yes"}"#),
+                )
                 .unwrap_err();
             assert_eq!(
                 (e.key, e.code),
@@ -1193,9 +1222,12 @@ mod tests {
             "faces.busy"
         );
         assert_eq!(
-            f.call("answer", &req("POST", "", r#"{"key": 1, "answer": "yes"}"#))
-                .unwrap_err()
-                .key,
+            f.call(
+                "answer",
+                &req("POST", "", r#"{"key": 1, "person": 1, "answer": "yes"}"#)
+            )
+            .unwrap_err()
+            .key,
             "faces.busy"
         );
         f.wait_off();

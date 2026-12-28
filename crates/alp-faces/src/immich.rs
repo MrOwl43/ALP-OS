@@ -131,8 +131,10 @@ pub trait Keep {
     /// Progress in the photos ([`CHECKPOINT_EVERY`]).
     fn photos(&mut self, _: &mut Photos) {}
     /// Everything: after the family's changes were read, and before the
-    /// photo service is written to.
-    fn all(&mut self, _: &Knowledge, _: &mut Photos, _: &Map) {}
+    /// photo service is written to. `false`: the face numbers are not saved.
+    fn all(&mut self, _: &Knowledge, _: &mut Photos, _: &Map) -> bool {
+        true
+    }
     /// What was made in the photo service so far. Asked for often: the
     /// saver decides how often it writes, unless `now`.
     fn map(&mut self, _: &Map, _now: bool) {}
@@ -364,17 +366,7 @@ pub fn pull(
         let Some((rf, rp)) = map.faces.get(&f).cloned() else {
             continue;
         };
-        let now = match asset_of.get(&f) {
-            Some(a) => if_there(api.faces(a))?,
-            None => None,
-        };
-        let there = now
-            .into_iter()
-            .flatten()
-            .find(|x| x.id == rf)
-            .and_then(|x| x.person)
-            .filter(|p| *p != rp);
-        if let Some(np) = there {
+        if let Some(np) = given_away(api, asset_of.get(&f).copied(), &rf, &rp)? {
             moved(map, k, f, rf, Some(np));
             r.family_changes += 1;
         } else {
@@ -438,6 +430,26 @@ pub fn pull(
         }
     }
     Ok(())
+}
+
+/// Who the family gave ALP's face `rf` to in the app, if it is no longer
+/// with `rp`.
+fn given_away(
+    api: &mut dyn Api,
+    asset: Option<&str>,
+    rf: &str,
+    rp: &str,
+) -> Result<Option<String>, ApiError> {
+    let now = match asset {
+        Some(a) => if_there(api.faces(a))?,
+        None => None,
+    };
+    Ok(now
+        .into_iter()
+        .flatten()
+        .find(|x| x.id == rf)
+        .and_then(|x| x.person)
+        .filter(|p| p != rp))
 }
 
 /// The family gave face `f` (`rf` in the photo service) to `np`.
@@ -538,8 +550,8 @@ pub fn analyse_new(
             Err(_) => {
                 r.unreadable += 1;
                 if before.is_some_and(|p| !p.faces.is_empty()) {
-                    // An edited photo: what was found in it before stays.
-                    r.analysed += 1;
+                    // An edited photo: what was found in it before stays. Not
+                    // "analysed": that would decide everything again each run.
                     continue;
                 }
                 // Kept as analysed with no faces (and no size), so it is not
@@ -727,6 +739,10 @@ pub fn push(
     // Groups that no longer form, once nothing is in them: their Immich person goes.
     for rid in map.groups.keys().cloned().collect::<Vec<_>>() {
         if !kept.contains(&rid) {
+            // Named in the app during this run: the next one reads the name.
+            if if_there(api.person_name(&rid))?.is_some_and(|n| !n.is_empty()) {
+                continue;
+            }
             if_there(api.delete_person(&rid))?;
             map.groups.remove(&rid);
         }
@@ -868,7 +884,9 @@ pub fn sync_once(
         let out = family::organise(&faces, k, settings);
         drop(faces);
         // Face numbers must be on the disk before anything points to them.
-        keep.all(k, photos, map);
+        if !keep.all(k, photos, map) {
+            return Err(ApiError::new("the face files could not be saved"));
+        }
         r.organised = push(api, map, k, photos, &out, keep, &mut r)?;
         r.settled &= r.organised;
         r.questions = out.questions;
@@ -894,19 +912,26 @@ pub fn delete_person(
         .map(|(f, _)| *f)
         .collect();
     if let Some(rid) = map.people.get(&person).cloned() {
-        // Those ALP found by itself are theirs too.
-        let drawn = map.faces.iter().filter(|(_, (_, rp))| *rp == rid);
-        mine.extend(drawn.map(|(f, _)| *f));
+        let asset_of = photos.asset_of_faces();
         for (f, (rf, _)) in map
             .faces
             .clone()
             .into_iter()
             .filter(|(_, (_, rp))| *rp == rid)
         {
-            if_there(api.delete_face(&rf))?;
-            map.faces.remove(&f);
+            // The map may be a day old: ask who has the face now.
+            if let Some(np) = given_away(api, asset_of.get(&f).copied(), &rf, &rid)? {
+                mine.retain(|x| *x != f);
+                moved(map, k, f, rf, Some(np));
+            } else {
+                // Those ALP found by itself are theirs too.
+                mine.push(f);
+                if_there(api.delete_face(&rf))?;
+                map.faces.remove(&f);
+            }
         }
         if_there(api.delete_person(&rid))?;
+        // Last: a try that failed half way must find them again.
         map.people.remove(&person);
     }
     let _ = k.delete_person(person);
@@ -934,6 +959,42 @@ pub fn remove_everything(api: &mut dyn Api, map: &mut Map) -> Result<(), ApiErro
     }
     *map = Map::default();
     Ok(())
+}
+
+/// `off` could not reach the gallery: what was learned is gone, the map of
+/// what was made there is not. Finishes that before anything else.
+pub fn finish_off(
+    api: Option<&mut dyn Api>,
+    map: &mut Map,
+    dir: &std::path::Path,
+) -> Result<(), ApiError> {
+    // A file that cannot be looked at counts as there: nothing is removed.
+    let gone = |name| matches!(dir.join(name).try_exists(), Ok(false));
+    if *map == Map::default() || !gone("knowledge.txt") || !gone("photos.log") {
+        return Ok(());
+    }
+    // Face numbers start at 1 again: the old map would link them to the wrong
+    // people.
+    match api {
+        Some(api) => remove_everything(api, map),
+        None => Err(ApiError::new("no key to finish turning off")),
+    }
+}
+
+/// New face numbers start above every one that anything still points to.
+pub fn reserve_face_ids(photos: &mut Photos, k: &Knowledge, map: &Map) {
+    // The photos file may have lost its last records, and with them its count.
+    let used = k
+        .confirmed
+        .keys()
+        .chain(k.rejected.iter().map(|(f, _)| f))
+        .chain(&k.not_faces)
+        .chain(map.faces.keys())
+        .chain(&map.released)
+        .chain(map.groups.values().flatten());
+    if let Some(max) = used.max() {
+        photos.reserve(*max);
+    }
 }
 
 #[cfg(feature = "onnx")]
@@ -1320,6 +1381,7 @@ mod tests {
             Ok(id)
         }
         fn delete_person(&mut self, id: &str) -> Result<(), ApiError> {
+            self.wrote()?;
             self.people.remove(id).ok_or(gone())?;
             for f in self.faces.values_mut() {
                 if f.1.as_deref() == Some(id) {
@@ -1453,8 +1515,9 @@ mod tests {
         fn photos(&mut self, _: &mut Photos) {
             self.photos += 1;
         }
-        fn all(&mut self, _: &Knowledge, _: &mut Photos, m: &Map) {
+        fn all(&mut self, _: &Knowledge, _: &mut Photos, m: &Map) -> bool {
             self.map = m.clone();
+            true
         }
         fn map(&mut self, m: &Map, now: bool) {
             self.maps += 1;
@@ -1668,6 +1731,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!((r.unreadable, p.get(&id).unwrap().faces.len()), (1, 1));
+        // Not analysed: its new checksum is not stored.
+        assert_eq!(r.analysed, 0);
         // A new one is asked for again once a day, not at every run.
         let mut p = Photos::default();
         analyse_new(
@@ -1899,6 +1964,101 @@ mod tests {
         api.assets.truncate(2);
         run(&mut api, &embs, &mut map, &mut k, &mut p);
         assert_eq!(p.len(), 2);
+    }
+
+    #[test]
+    fn an_off_that_could_not_reach_the_gallery_is_finished_first() {
+        let (mut api, embs, mut map, _, _) = with_dana();
+        let old = map.people.values().next().unwrap().clone();
+        // Off and on again: knowledge and photos are gone, the map is left.
+        let dir = std::env::temp_dir().join(format!("alp-faces-off-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        finish_off(Some(&mut api), &mut map, &dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(map, Map::default());
+        assert!(api.people.is_empty() && api.faces.is_empty());
+        let (mut k, mut p) = (Knowledge::default(), Photos::default());
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert!(!api.people.contains_key(&old));
+    }
+
+    #[test]
+    fn removing_a_person_keeps_a_face_the_family_moved_away() {
+        let (mut api, _, mut map, mut k, mut p) = with_dana();
+        let pid = *k.people.keys().next().unwrap();
+        let noa = api.create_person("Noa").unwrap();
+        let (f0, (rf0, _)) = map
+            .faces
+            .iter()
+            .next()
+            .map(|(f, v)| (*f, v.clone()))
+            .unwrap();
+        api.reassign_face(&rf0, &noa).unwrap();
+        delete_person(&mut api, &mut map, &mut k, &mut p, pid, true).unwrap();
+        assert_eq!(api.faces[&rf0].1.as_deref(), Some(noa.as_str()));
+        assert_eq!(api.faces.len(), 1);
+        // Theirs from now on, and not forgotten with Dana.
+        assert!(map.released.contains(&f0) && p.find(f0).is_some());
+    }
+
+    #[test]
+    fn removing_a_person_that_failed_half_way_works_the_next_time() {
+        let (mut api, _, mut map, mut k, mut p) = with_dana();
+        let pid = *k.people.keys().next().unwrap();
+        let rid = map.people[&pid].clone();
+        api.dies_after = Some(0);
+        assert!(delete_person(&mut api, &mut map, &mut k, &mut p, pid, false).is_err());
+        api.dies_after = None;
+        delete_person(&mut api, &mut map, &mut k, &mut p, pid, false).unwrap();
+        assert!(!api.people.contains_key(&rid) && !map.people.contains_key(&pid));
+    }
+
+    #[test]
+    fn a_name_given_during_a_long_run_is_not_lost() {
+        let (mut api, embs) = setup();
+        let (mut map, mut k, mut p) = (Map::default(), Knowledge::default(), Photos::default());
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        let gid = map.groups.keys().next().unwrap().clone();
+        // Named after `pull`, and this decision no longer forms the group.
+        api.people.insert(gid.clone(), "Dana".into());
+        let out = Outcome::default();
+        let mut r = Report::default();
+        push(&mut api, &mut map, &k, &p, &out, &mut Nothing, &mut r).unwrap();
+        assert_eq!(api.people.get(&gid).map(String::as_str), Some("Dana"));
+        again(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert_eq!(k.people.values().next().unwrap().name, "Dana");
+        assert_eq!(map.people.values().next(), Some(&gid));
+    }
+
+    #[test]
+    fn nothing_points_to_face_numbers_that_were_not_saved() {
+        struct Full;
+        impl Keep for Full {
+            fn all(&mut self, _: &Knowledge, _: &mut Photos, _: &Map) -> bool {
+                false
+            }
+        }
+        let (mut api, embs) = setup();
+        let (mut map, mut k, mut p) = (Map::default(), Knowledge::default(), Photos::default());
+        assert!(try_run(&mut api, &embs, &mut map, &mut k, &mut p, &mut Full).is_err());
+        assert!(api.people.is_empty() && api.faces.is_empty() && map == Map::default());
+    }
+
+    #[test]
+    fn face_numbers_in_use_are_never_given_again() {
+        let mut p = Photos::default();
+        let mut k = Knowledge::default();
+        let mut map = Map::default();
+        k.mark_not_a_face(7);
+        map.released.insert(9);
+        reserve_face_ids(&mut p, &k, &map);
+        assert_eq!(p.new_face_id(), 10);
+        k.reject(20, 1);
+        reserve_face_ids(&mut p, &k, &map);
+        assert_eq!(p.new_face_id(), 21);
+        map.groups.insert("g".into(), [30].into());
+        reserve_face_ids(&mut p, &k, &map);
+        assert_eq!(p.new_face_id(), 31);
     }
 
     #[test]
