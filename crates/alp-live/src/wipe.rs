@@ -5,9 +5,12 @@
 //! - **Quick:** `blkdiscard -f` where the device supports it, then
 //!   `wipefs --all`. Fast, but the old data can often still be recovered
 //!   with special tools.
-//! - **Secure:** `blkdiscard -f` where supported, then every byte is
-//!   overwritten with zeros (discard alone does not promise zeros on USB
-//!   sticks). If a full overwrite fails part-way, at least the first and
+//! - **Secure:** every byte that is not zero is overwritten with zeros, then
+//!   `blkdiscard -f` where supported. Only a block that was read and is all
+//!   zeros already is left as it is: reading is much faster than writing on a
+//!   USB stick, and most of a big one was never used (owner, 2026-12-28: it
+//!   took an hour). The discard comes last on purpose: after it an SSD says
+//!   "zeros" about blocks whose old data it still holds. If a full overwrite fails part-way, at least the first and
 //!   last 16 MiB are overwritten (where file-system headers and journals
 //!   live) and the result says so. The method used is always logged. On
 //!   USB flash and SSDs, wear-levelling can keep old copies in spare
@@ -19,6 +22,7 @@
 
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,7 +65,7 @@ impl Method {
         match self {
             Method::Quick { discarded: true } => "quick: discarded, signatures removed",
             Method::Quick { discarded: false } => "quick: signatures removed",
-            Method::Full { discarded: true } => "secure: discarded, then overwritten with zeros",
+            Method::Full { discarded: true } => "secure: overwritten with zeros, then discarded",
             Method::Full { discarded: false } => "secure: overwritten with zeros",
             Method::Edges { .. } => {
                 "partial: a full overwrite failed; the first and last 16 MiB were overwritten"
@@ -101,9 +105,9 @@ pub fn wipe(
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
-    let discarded = discard(dev);
     let m = match mode {
         Mode::Quick => {
+            let discarded = discard(dev);
             let o = Command::new("wipefs")
                 .args(["--all", "--quiet"])
                 .arg(dev)
@@ -118,7 +122,9 @@ pub fn wipe(
             Method::Quick { discarded }
         }
         Mode::Secure => match zero_fill(dev, cancel, progress) {
-            Ok(()) => Method::Full { discarded },
+            Ok(()) => Method::Full {
+                discarded: discard(dev),
+            },
             Err(e) if e == CANCELLED => return Err(e),
             Err(full) => {
                 eprintln!(
@@ -128,6 +134,7 @@ pub fn wipe(
                 zero_edges(dev).map_err(|e| {
                     format!("the stick could not be overwritten ({full}; edges: {e})")
                 })?;
+                let discarded = discard(dev);
                 if edges(size_of(dev)?).len() == 1 {
                     // So small that the edges are all of it.
                     Method::Full { discarded }
@@ -141,14 +148,22 @@ pub fn wipe(
     Ok(m)
 }
 
-/// Overwrite every byte with zeros, with progress.
+/// Does the block at `at` hold nothing but zeros? One that cannot be read
+/// does not: it is written.
+fn is_empty(f: &fs::File, at: u64, block: &mut [u8]) -> bool {
+    f.read_exact_at(block, at).is_ok() && block.iter().all(|b| *b == 0)
+}
+
+/// Every byte is zero afterwards, with progress: what is not is overwritten.
 pub fn zero_fill(dev: &Path, cancel: &AtomicBool, progress: Progress) -> Result<(), String> {
     let total = size_of(dev)?;
-    let mut f = fs::OpenOptions::new()
+    let f = fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .open(dev)
         .map_err(|e| e.to_string())?;
     let zeros = vec![0u8; BLOCK];
+    let mut there = vec![0u8; BLOCK];
     let started = Instant::now();
     let (mut done, mut since_sync) = (0u64, 0u64);
     while done < total {
@@ -157,8 +172,10 @@ pub fn zero_fill(dev: &Path, cancel: &AtomicBool, progress: Progress) -> Result<
             return Err(CANCELLED.into());
         }
         let n = BLOCK.min(usize::try_from(total - done).unwrap_or(BLOCK));
-        f.write_all(&zeros[..n])
-            .map_err(|e| format!("at byte {done}: {e}"))?;
+        if !is_empty(&f, done, &mut there[..n]) {
+            f.write_all_at(&zeros[..n], done)
+                .map_err(|e| format!("at byte {done}: {e}"))?;
+        }
         done += n as u64;
         since_sync += n as u64;
         if since_sync >= SYNC_EVERY || done == total {
@@ -269,6 +286,27 @@ mod tests {
         assert!(all_zero(&p));
         assert_eq!(last.0, last.1, "progress reaches the end");
         assert_eq!(size_of(&p).unwrap(), 9 * (1 << 20) + 123, "size unchanged");
+        let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn what_is_empty_already_is_not_written_again() {
+        use std::os::unix::fs::MetadataExt;
+        let p = std::env::temp_dir().join(format!("alp-wipe-skip-{}", std::process::id()));
+        let block = BLOCK as u64;
+        let f = fs::File::create(&p).unwrap();
+        f.set_len(20 * block + 5).unwrap();
+        // One byte at the end of a block, and the very last one.
+        for at in [3 * block - 1, 20 * block + 4] {
+            f.write_all_at(b"x", at).unwrap();
+        }
+        f.sync_all().unwrap();
+        let mut last = 0;
+        zero_fill(&p, &AtomicBool::new(false), &mut |d, _, _| last = d).unwrap();
+        assert!(all_zero(&p));
+        assert_eq!(last, 20 * block + 5);
+        // Two blocks were written; the rest of the file has no room on disk.
+        assert!(f.metadata().unwrap().blocks() * 512 < 3 * block);
         let _ = fs::remove_file(p);
     }
 

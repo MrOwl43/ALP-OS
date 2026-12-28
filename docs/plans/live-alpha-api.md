@@ -1011,7 +1011,7 @@ zeros… N% (about M min left)", `bytes_done`, `bytes_total`,
 then): the job ends `cancelled` with "Stopped. The disk is only partly
 erased and has no file system now; format it again to use it." A done job's
 message names the method, e.g. "Done: the disk is formatted (secure:
-discarded, then overwritten with zeros)." If only the first and last
+overwritten with zeros, then discarded)." If only the first and last
 16 MiB could be overwritten, the job **fails** (never "Done") with a message
 that says the disk was only partly erased.
 Errors: `400 request.json` (mode, label), `403 password.wrong`,
@@ -1306,7 +1306,7 @@ the archive. The index on the stick:
   key slots are gone already).
 - **Unprotected (levels 1, 2):** the gallery database and thumbnails are
   plain on it, so the partition is erased for real (owner, 2026-11-03):
-  `blkdiscard` where supported, then every byte is overwritten with zeros;
+  every byte that is not zero yet is overwritten with zeros, then `blkdiscard` where supported;
   if that fails part-way, at least the first and last 16 MiB are, and the
   log says which. A power cut during it lands at setup, which finishes the
   erase first. On USB flash, wear-levelling can keep old copies in spare
