@@ -62,4 +62,4 @@ when it fails.
 **2026-12-28, the logs say which way it was.** `alp-start.efi` leaves a variable for the one start
 (`AlpStartWay`), and the boot log and the saved report have a part "The way this start took": the
 way, whether the ALP-OS icon chose it, and the entry systemd-boot started. Before, a log of an older
-Mac did not tell the icon's choice from the entry picked by hand.
+Mac did not tell the icon's choice from the entry picked by hand. Without the variable the log says "not known".

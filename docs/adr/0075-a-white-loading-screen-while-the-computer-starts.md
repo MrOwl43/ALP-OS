@@ -53,8 +53,8 @@ Now:
   display that exists only in memory, and end. The seconds that the first page took were spent
   reading programs from the stick; the second time they are in memory. Plymouth goes after that.
   In a container: 7.4 seconds the first time, 0.4 the second.
-- The screen's own unit is unchanged. When the warm-up fails, or after its 25 seconds, the screen
-  starts as before.
+- The screen's own unit is unchanged. When the warm-up fails, or after half a minute at
+  most, the screen starts as before.
 
 Not chosen: to let cage take over from Plymouth without a gap. systemd resets tty1 before the
 screen starts, the kernel then puts its text console back on the display whoever owns it, and

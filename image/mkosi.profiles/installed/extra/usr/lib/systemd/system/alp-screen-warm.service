@@ -14,7 +14,9 @@ ConditionKernelCommandLine=!plymouth.enable=0
 [Service]
 Type=oneshot
 User=alp-kiosk
-SupplementaryGroups=render video
+# Not "video": with it cage could take the display itself from Plymouth on a
+# card that has no separate way in for drawing.
+SupplementaryGroups=render
 # Not alp-screen.service's own folder: that one goes when this ends.
 RuntimeDirectory=alp-screen-warm
 RuntimeDirectoryMode=0700
@@ -22,10 +24,11 @@ Environment=HOME=/run/alp-screen-warm XDG_RUNTIME_DIR=/run/alp-screen-warm XDG_S
 Environment=WLR_BACKENDS=headless WLR_RENDERER_ALLOW_SOFTWARE=1
 # The same choice of drawing as the screen's (50-gpu.conf there, ADR 0060).
 EnvironmentFile=-/run/alp/gpu/screen.env
-# The card's driver may still be loading; without one there is nothing to wait for.
-ExecStartPre=/bin/sh -c 'for i in $(seq 50); do for c in /dev/dri/card*; do [ -e "$c" ] && exit 0; done; sleep 0.2; done'
+# The card's driver may still be loading. When the way in for drawing is open
+# or, after 5 seconds, a card without one is there: go. No card: skipped.
+ExecCondition=/bin/sh -c 'for i in $(seq 25); do for c in /dev/dri/renderD*; do [ -w "$c" ] && exit 0; done; sleep 0.2; done; for c in /dev/dri/card*; do [ -e "$c" ] && exit 0; done; exit 1'
 ExecStart=/usr/bin/cage -- /usr/lib/alp/alp-screen --warm
-TimeoutStartSec=25s
+TimeoutStartSec=20s
 TimeoutStopSec=2s
 KillMode=control-group
 LimitCORE=0

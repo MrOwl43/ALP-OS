@@ -29,7 +29,10 @@ pub fn text(root: &Path) -> String {
         Some(b"older-mac") => "the ALP-OS icon, which chose the older Macs' way by itself",
         Some(b"usual") => "the ALP-OS icon, which chose the usual way by itself",
         Some(_) => "the ALP-OS icon, with an answer that is not known here",
-        None => "another entry, picked by hand or by the computer (the ALP-OS icon left no word)",
+        None => {
+            "not known: the ALP-OS icon left no word (another entry was picked, its program is from \
+             before 0.3.7, or the firmware kept nothing)"
+        }
     };
     let entry = variable(root, ENTRY).map_or_else(
         || "(not told)".to_owned(),
@@ -91,7 +94,7 @@ mod tests {
         assert!(t.contains("entry: alp-os-older-macs.conf\n"), "{t}");
         let t = computer(mac, &[entry]);
         assert!(t.contains("way: older Macs\n"), "{t}");
-        assert!(t.contains("another entry"), "{t}");
+        assert!(t.contains("not known"), "{t}");
     }
 
     #[test]
@@ -103,10 +106,7 @@ mod tests {
         );
         assert!(t.contains("entry: (not told)"), "{t}");
         let t = text(Path::new("/nowhere"));
-        assert!(
-            t.contains("way: usual\n") && t.contains("another entry"),
-            "{t}"
-        );
+        assert!(t.contains("way: usual\n") && t.contains("not known"), "{t}");
     }
 
     /// The other two places that these names come from.
