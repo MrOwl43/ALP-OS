@@ -130,6 +130,18 @@ if [[ $mdns == "$expected_mdns" ]]; then
 else
     bad "firewall: the mDNS/IGMP rules differ from the reviewed three (ADR 0031): ${mdns:-none}"
 fi
+# One device may not take all of the web server's connections: the limits
+# come before the rules that let 80 and 443 in.
+web=$(grep -E 'dport (443|80|\{ 80, 443 \}) ' <<<"$active" || true)
+# shellcheck disable=SC2016  # nft's variables, compared literally
+expected_web='tcp dport { 80, 443 } ip saddr $LAN4 ct state new add @web4 { ip saddr ct count over 128 } drop
+tcp dport { 80, 443 } ip6 saddr $LAN6 ct state new add @web6 { ip6 saddr and ffff:ffff:ffff:ffff:: ct count over 128 } drop
+tcp dport 443 ip saddr $LAN4 ct state new accept
+tcp dport 443 ip6 saddr $LAN6 ct state new accept
+tcp dport 80 ip saddr $LAN4 ct state new accept
+tcp dport 80 ip6 saddr $LAN6 ct state new accept'
+check "firewall: 80 and 443 from private ranges, at most 128 connections per device" "firewall: the web rules differ from the reviewed six: ${web:-none}" \
+    is "$web" "$expected_web"
 # Remote access (ADR 0033 §6, §9): the tunnel door is local only, and the
 # tunnel's UDP port is open from the home network only, nothing broader.
 # Port 8415 as a number of its own (not inside 58415, the Terminal user's uid).
