@@ -2,6 +2,11 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+**Audit of 0.3.65 (2026-12-29, `M/0.3.65-audited`, no new version):** all 20 findings and the 12 points of its code review are
+fixed: setup and erase survive a power cut (ADR 0098), one address may hold 128 web connections, a photo's edit file goes beside it,
+removing a person with very many faces is finished by the next run, a damaged gallery backup is not read again and again.
+CI: pending. Open: no end-to-end test for a damaged gallery backup; a `data` folder that lost its id before this (ADR 0098).
+
 **Audit of 0.3.6 (2026-12-27, `M/0.3.6-audited`):** a list of files that could not be read to its end now says so instead of
 looking complete; a revoked phone is cut off at once by a restart of the web server, other settings let a running upload finish;
 unused code is out (Health screen, sample pages, `spikes/`). An installed computer still takes no new version (`docs/plans/installed-updates.md`);
