@@ -609,16 +609,15 @@ impl Live {
         }
         self.disk_add_free()?;
         self.to_one_disk(ALONE, "Going on with one hard disk…", move || {
-            let writable = || archive::is_open() && !pool::is_degraded();
             if accept {
                 let before = diskadd::lose(&lost)?;
+                diskadd::lost(&before, diskadd::reopen())?;
+            } else {
+                diskadd::alone(&lost)?;
                 diskadd::reopen();
-                return diskadd::lost(&before, writable());
+                diskadd::left()?;
             }
-            diskadd::alone(&lost)?;
-            diskadd::reopen();
-            diskadd::left()?;
-            if writable() {
+            if archive::is_open() && !pool::is_degraded() {
                 Ok(())
             } else {
                 Err(NOT_OPEN.into())

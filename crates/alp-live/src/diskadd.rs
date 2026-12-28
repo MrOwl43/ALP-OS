@@ -1088,11 +1088,17 @@ pub fn lose(part: &str) -> Result<Record, String> {
     Ok(rec)
 }
 
-/// After the opening that follows [`lose`]: did the first disk open writable?
+/// After the opening that follows [`lose`] (`reopened`: there was one): did
+/// the first disk open writable? What was mounted before says nothing.
 /// A disk that missed writes may open only to look. Then the new one is still
 /// needed, and `before` says so again: it is asked when it comes back.
-pub fn lost(before: &Record, writable: bool) -> Result<(), String> {
-    if writable {
+pub fn lost(before: &Record, reopened: bool) -> Result<(), String> {
+    if !reopened {
+        pool::save_record(before)?;
+        return Err("the archive is in use; nothing was changed".into());
+    }
+    // Its folders may be missing still: it was written to alone all the same.
+    if pool::top_is_there() && !pool::is_degraded() {
         // Nothing to repair from any more. [`finish`] does it again.
         if let Err(e) = repair::forget() {
             eprintln!("alpd: second disk: {e}");
@@ -1726,8 +1732,8 @@ fn finish(rec: &Record, way: Way, list: &[grow::Device], missed: bool) -> Result
 }
 
 /// Close the archive and open it again: btrfs takes a disk back only then.
-/// The gallery is away for a minute.
-pub fn reopen() {
+/// The gallery is away for a minute. `false`: it was in use and is as it was.
+pub fn reopen() -> bool {
     // The Secret folder keeps the archive open, and alpd is the one that is
     // in it: it closes here, and stays closed until the archive is back.
     // Whoever is still in there gets a minute.
@@ -1735,7 +1741,7 @@ pub fn reopen() {
     if !(0..3).any(|_| secret::shut().is_ok()) {
         eprintln!("alpd: second disk: the archive is in use; it opens again later");
         retry();
-        return;
+        return false;
     }
     eprintln!("alpd: second disk: opening the archive again");
     systemctl(&["stop", crate::immich::UNIT]);
@@ -1744,6 +1750,7 @@ pub fn reopen() {
         eprintln!("alpd: second disk: the archive did not open again");
     }
     systemctl(&["start", "--no-block", crate::immich::UNIT]);
+    true
 }
 
 /// For the state: `null` when no disk is being added or leaves.
