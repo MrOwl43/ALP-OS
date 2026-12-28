@@ -1814,9 +1814,13 @@ fn finish_data(dir: &Path) -> Result<(), String> {
     if data_name(dir) == DATA {
         return Ok(());
     }
-    if !partial.join("gocryptfs.conf").is_file() {
-        return Err("it was being erased; choose Start over again to finish that".into());
-    }
+    let conf = partial.join("gocryptfs.conf");
+    fs::symlink_metadata(&conf).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            "it was being erased; choose Start over again to finish that".into()
+        }
+        _ => format!("{}: {e}", conf.display()),
+    })?;
     fs::rename(&partial, dir.join(DATA)).map_err(|e| e.to_string())?;
     sync_dir(dir)
 }
@@ -3483,6 +3487,32 @@ pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
             names.push(name.into_owned());
         }
     }
+    // Our own folders, with everything in them: all of it is ours, encrypted.
+    // The archive's config goes before the recovery files: an erase that is
+    // cut off never leaves an archive that opens without its recovery words.
+    let (data, partial) = (dir.join(DATA), dir.join(DATA_PARTIAL));
+    let mut folder = None;
+    if kind(&partial)?.is_some_and(|t| t.is_dir()) {
+        folder = Some(&partial);
+    }
+    if kind(&data)?.is_some_and(|t| t.is_dir()) {
+        if let Some(unfinished) = folder {
+            erase_data(unfinished)?;
+        }
+        // What an erase that is cut off leaves has the unfinished name, so
+        // it is never in the way of a new archive.
+        folder = if kind(&partial)?.is_none() {
+            fs::rename(&data, &partial).map_err(|e| format!("{}: {e}", data.display()))?;
+            sync_dir(dir)?;
+            Some(&partial)
+        } else {
+            Some(&data)
+        };
+    }
+    if let Some(d) = folder {
+        erase_config(d)?;
+        archive = true;
+    }
     for name in &names {
         let f = dir.join(name);
         if kind(&f)?.is_some_and(|t| t.is_file()) {
@@ -3490,24 +3520,8 @@ pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
             archive |= name == FILE || name == "archive.alp.partial";
         }
     }
-    // Our own folders, with everything in them: all of it is ours, encrypted.
-    let (data, partial) = (dir.join(DATA), dir.join(DATA_PARTIAL));
-    if kind(&partial)?.is_some_and(|t| t.is_dir()) {
-        erase_data(&partial)?;
-        archive = true;
-    }
-    if kind(&data)?.is_some_and(|t| t.is_dir()) {
-        // What an erase that is cut off leaves has the unfinished name, so
-        // it is never in the way of a new archive.
-        let at = if kind(&partial)?.is_none() {
-            fs::rename(&data, &partial).map_err(|e| format!("{}: {e}", data.display()))?;
-            sync_dir(dir)?;
-            &partial
-        } else {
-            &data
-        };
-        erase_data(at)?;
-        archive = true;
+    if let Some(d) = folder {
+        erase_data(d)?;
     }
     // Fails (and is left) when other files are in it.
     let _ = fs::remove_dir(dir);
@@ -3517,15 +3531,20 @@ pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
     Ok(archive)
 }
 
+/// Without its config an encrypted folder never opens again.
+fn erase_config(d: &Path) -> Result<(), String> {
+    match fs::remove_file(d.join("gocryptfs.conf")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", d.display())),
+        _ => sync_dir(d),
+    }
+}
+
 /// Deletes an encrypted folder so that a try that is cut off can be finished:
 /// its config first (it never opens half deleted), its id last (it is known
 /// as ours until nothing is left). Symbolic links are never followed.
 fn erase_data(d: &Path) -> Result<(), String> {
     let no = |e: std::io::Error| format!("{}: {e}", d.display());
-    match fs::remove_file(d.join("gocryptfs.conf")) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(no(e)),
-        _ => sync_dir(d)?,
-    }
+    erase_config(d)?;
     let all: Vec<_> = fs::read_dir(d).and_then(Iterator::collect).map_err(no)?;
     for e in all.iter().filter(|e| e.file_name() != "gocryptfs.diriv") {
         if e.file_type().map_err(no)?.is_dir() {
@@ -5393,6 +5412,27 @@ mod tests {
         assert_eq!(remove_own_files(&dir), Ok(false));
         assert!(!dir.exists());
         assert!(root.join("letter.docx").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// An erase that stops at the config (here a folder, so it cannot be
+    /// removed) has not touched the recovery words.
+    #[test]
+    fn an_erase_takes_the_config_before_the_recovery_words() {
+        let root = tmp("erase-order");
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join(DIR);
+        let conf = dir.join(DATA).join("gocryptfs.conf");
+        fs::create_dir_all(&conf).unwrap();
+        fs::write(dir.join(RECOVERY_CONF), "words").unwrap();
+        assert!(remove_own_files(&dir).is_err());
+        assert!(dir.join(RECOVERY_CONF).exists());
+        // The next try finishes it, from the unfinished name.
+        let conf = dir.join(DATA_PARTIAL).join("gocryptfs.conf");
+        fs::remove_dir(&conf).unwrap();
+        fs::write(&conf, "x").unwrap();
+        assert_eq!(remove_own_files(&dir), Ok(true));
+        assert!(!dir.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
