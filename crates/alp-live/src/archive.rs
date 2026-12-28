@@ -1759,28 +1759,75 @@ fn create_on(p: &Part, cancel: &AtomicBool, say: Progress) -> Result<(), End> {
     check(cancel)?;
     tell(say, "formatting", "Creating the archive…", 80);
     let id = crate::vault::archive_id(&partial).map_err(fmt)?;
-    let data = dir.join(DATA);
-    // From here on the archive exists: no more cancelling.
-    fs::rename(&partial, &data).map_err(|e| fmt(e.to_string()))?;
     if crate::index::serious() {
         let mut f = write_new(&dir.join(STRONG_MARK), b"strong protection\r\n")
             .map_err(|e| fmt(e.to_string()))?;
         std::io::Write::flush(&mut f).map_err(|e| fmt(e.to_string()))?;
+    } else {
+        // Left by a setup with strong protection that was cut off.
+        match fs::remove_file(dir.join(STRONG_MARK)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(fmt(e.to_string()));
+            }
+            _ => {}
+        }
     }
     sync_dir(&dir).map_err(fmt)?;
-    backup_conf(&data).map_err(fmt)?;
+    backup_conf(&partial).map_err(fmt)?;
     let rec = Record {
         partuuid: p.partuuid.clone(),
         fs_uuid: p.fs_uuid.clone(),
         format: Format::Gocryptfs,
         id,
     };
-    write_atomic(RECORD, &rec.to_toml()).map_err(fmt)?;
+    // All of it is on the disk before anything says there is an archive.
+    run("sync", &["-f", HOST_MNT]).map_err(fmt)?;
+    // From here on the archive exists: no more cancelling.
+    put_in_place(&dir, &rec, RECORD).map_err(fmt)?;
     // The new archive is on the disk before "ready" (journal committed).
     run("sync", &["-f", HOST_MNT]).map_err(fmt)?;
-    mount_files(&data).map_err(fmt)?;
+    mount_files(&dir.join(DATA)).map_err(fmt)?;
     tell(say, "done", "The archive is ready.", 100);
     Ok(())
+}
+
+/// A new archive goes on record, and only then gets its final name: when the
+/// power goes between the two, [`open`] ends it ([`finish_data`]). The other
+/// way round it was an archive that nobody could open and that blocked a new
+/// setup.
+fn put_in_place(dir: &Path, rec: &Record, record: &str) -> Result<(), String> {
+    let named = write_atomic(record, &rec.to_toml()).and_then(|()| {
+        fs::rename(dir.join(DATA_PARTIAL), dir.join(DATA)).map_err(|e| e.to_string())
+    });
+    if named.is_err() {
+        // [`create`] deletes the unfinished folder: no record of nothing.
+        let _ = fs::remove_file(record);
+        return named;
+    }
+    sync_dir(dir)
+}
+
+/// Gives the encrypted folder its final name, when the power went before it
+/// had it. One without its config is being erased and never comes back.
+fn finish_data(dir: &Path) -> Result<(), String> {
+    let partial = dir.join(DATA_PARTIAL);
+    if data_name(dir) == DATA {
+        return Ok(());
+    }
+    if !partial.join("gocryptfs.conf").is_file() {
+        return Err("it was being erased; choose Start over again to finish that".into());
+    }
+    fs::rename(&partial, dir.join(DATA)).map_err(|e| e.to_string())?;
+    sync_dir(dir)
+}
+
+/// The name of the encrypted folder now: the unfinished one's when it is
+/// half made or half erased.
+fn data_name(dir: &Path) -> &'static str {
+    let gone = fs::symlink_metadata(dir.join(DATA))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let partial = fs::symlink_metadata(dir.join(DATA_PARTIAL)).is_ok_and(|m| m.is_dir());
+    if gone && partial { DATA_PARTIAL } else { DATA }
 }
 
 /// The rest of [`create_on`] for an unprotected archive (ADR 0016): the
@@ -2900,7 +2947,7 @@ fn archive_id_at(dir: &Path, format: Format) -> Result<String, String> {
                 Err("no archive file".into())
             }
         }
-        Format::Gocryptfs => crate::vault::archive_id(&dir.join(DATA)),
+        Format::Gocryptfs => crate::vault::archive_id(&dir.join(data_name(dir))),
         Format::Plain => fs::read_to_string(dir.join(PLAIN_ID))
             .map(|s| s.trim().to_string())
             .map_err(|e| e.to_string()),
@@ -2948,7 +2995,9 @@ fn open_on(p: &Part, rec: &Record) -> Result<(), String> {
         Format::Gocryptfs => {
             // alpd just started or reopened: no words wait for this file.
             drop_pending_recovery();
-            mount_files(&Path::new(HOST_MNT).join(DIR).join(DATA))
+            let dir = Path::new(HOST_MNT).join(DIR);
+            finish_data(&dir)?;
+            mount_files(&dir.join(DATA))
         }
         Format::Plain => bind_plain(&Path::new(HOST_MNT).join(DIR).join(PLAIN)),
         Format::Luks => {
@@ -3405,10 +3454,6 @@ const OWN_FILES: [&str; 15] = [
     "gocryptfs.conf.recovered.new",
     TEST_FILE,
 ];
-/// Our own folders: the encrypted folder of a new archive and its
-/// unfinished form (deleted with everything in them: all of it is ours,
-/// encrypted).
-const OWN_DIRS: [&str; 2] = [DATA, DATA_PARTIAL];
 /// Kept configs of a recovered archive (`gocryptfs.conf.replaced-<time>`).
 const REPLACED_PREFIX: &str = "gocryptfs.conf.replaced-";
 
@@ -3445,13 +3490,24 @@ pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
             archive |= name == FILE || name == "archive.alp.partial";
         }
     }
-    for name in OWN_DIRS {
-        let d = dir.join(name);
-        if kind(&d)?.is_some_and(|t| t.is_dir()) {
-            // Never follows symbolic links (std's remove_dir_all).
-            fs::remove_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-            archive |= name == DATA;
-        }
+    // Our own folders, with everything in them: all of it is ours, encrypted.
+    let (data, partial) = (dir.join(DATA), dir.join(DATA_PARTIAL));
+    if kind(&partial)?.is_some_and(|t| t.is_dir()) {
+        erase_data(&partial)?;
+        archive = true;
+    }
+    if kind(&data)?.is_some_and(|t| t.is_dir()) {
+        // What an erase that is cut off leaves has the unfinished name, so
+        // it is never in the way of a new archive.
+        let at = if kind(&partial)?.is_none() {
+            fs::rename(&data, &partial).map_err(|e| format!("{}: {e}", data.display()))?;
+            sync_dir(dir)?;
+            &partial
+        } else {
+            &data
+        };
+        erase_data(at)?;
+        archive = true;
     }
     // Fails (and is left) when other files are in it.
     let _ = fs::remove_dir(dir);
@@ -3461,13 +3517,35 @@ pub fn remove_own_files(dir: &Path) -> Result<bool, String> {
     Ok(archive)
 }
 
+/// Deletes an encrypted folder so that a try that is cut off can be finished:
+/// its config first (it never opens half deleted), its id last (it is known
+/// as ours until nothing is left). Symbolic links are never followed.
+fn erase_data(d: &Path) -> Result<(), String> {
+    let no = |e: std::io::Error| format!("{}: {e}", d.display());
+    match fs::remove_file(d.join("gocryptfs.conf")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(no(e)),
+        _ => sync_dir(d)?,
+    }
+    let all: Vec<_> = fs::read_dir(d).and_then(Iterator::collect).map_err(no)?;
+    for e in all.iter().filter(|e| e.file_name() != "gocryptfs.diriv") {
+        if e.file_type().map_err(no)?.is_dir() {
+            fs::remove_dir_all(e.path()).map_err(no)?;
+        } else {
+            fs::remove_file(e.path()).map_err(no)?;
+        }
+    }
+    sync_dir(d)?;
+    fs::remove_dir_all(d).map_err(no)
+}
+
 /// "Delete everything and start over" (owner 2026-10-24), the archive part:
 /// delete the archive this stick knows from its disk (our own files in the
 /// `ALPArchive` folder only, see [`remove_own_files`]) and forget it. It is
 /// deleted only after its id (LUKS UUID or the folder's id) showed it is
 /// the archive made with this stick. When the disk is not here, not safe to
-/// write, or holds another archive, nothing is deleted on it. Returns what
-/// happened, in plain words. Immich must be stopped first.
+/// write, or holds another archive, nothing is deleted on it. An id that
+/// cannot be read is an error: the archive stays on record, so it can be
+/// tried again. Returns what happened, in plain words. Immich must be stopped first.
 ///
 /// `erase`: the person chose to erase the archive too (owner decision
 /// 2026-12-21: Start over keeps the photos unless asked). Without it the
@@ -3513,40 +3591,71 @@ fn delete_archive(rec: &Record) -> Result<String, String> {
                 "the backup disk cannot be written now ({e}); its archive was left"
             ));
         }
-        if check_read_only(&p, rec).is_err() {
-            return Ok("the archive on the backup disk is not the one made with this stick; nothing was deleted on it".into());
+        // Looked at before anything is written.
+        let at = format!("{PROBE_MNT}/{}", p.name);
+        mount(&p, &at, false)?;
+        let seen = not_ours(&Path::new(&at).join(DIR), rec);
+        unmount(&at)?;
+        if let Some(why) = seen? {
+            return Ok(why.into());
         }
         allow_write(&p)?;
         mount(&p, HOST_MNT, true)?;
     }
-    // Whoever mounted it, and whenever: what is there now must be the
-    // recorded archive before anything of it is deleted (K024-01).
-    if is_ours(
-        archive_id_at(&Path::new(HOST_MNT).join(DIR), rec.format),
-        rec,
-    )
-    .is_err()
+    delete_ours(&Path::new(HOST_MNT).join(DIR), rec)
+}
+
+/// Why nothing in `dir` is deleted for [`reset`]: the recorded archive is not
+/// there. An id that cannot be read is an error, it may well be ours.
+fn not_ours(dir: &Path, rec: &Record) -> Result<Option<&'static str>, String> {
+    const GONE: &str = "the archive made with this stick was not found on the backup disk; nothing was deleted on it";
+    let name = match rec.format {
+        Format::Luks => FILE,
+        Format::Plain => PLAIN_ID,
+        Format::Gocryptfs => data_name(dir),
+    };
+    let at = dir.join(name);
+    match fs::symlink_metadata(&at) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Some(GONE)),
+        r => r.map_err(|e| format!("{}: {e}", at.display()))?,
+    };
+    // An erase that was cut off right before its last step.
+    if name == DATA_PARTIAL
+        && fs::read_dir(&at)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_none()
     {
-        return Ok("the archive on the backup disk is not the one made with this stick; nothing was deleted on it".into());
+        return Ok(Some(GONE));
+    }
+    Ok((archive_id_at(dir, rec.format)? != rec.id).then_some(
+        "the archive on the backup disk is not the one made with this stick; nothing was deleted on it",
+    ))
+}
+
+/// The recorded archive is deleted from its folder `dir`, and nothing else.
+fn delete_ours(dir: &Path, rec: &Record) -> Result<String, String> {
+    // Whoever mounted the disk, and whenever: what is there now must be the
+    // recorded archive before anything of it is deleted (K024-01).
+    if let Some(why) = not_ours(dir, rec)? {
+        return Ok(why.into());
     }
     if rec.format == Format::Plain {
         // Unprotected: the photos are normal files of the user now; they
         // stay (ADR 0016). Only our id file goes, so it is not reopened.
-        let dir = Path::new(HOST_MNT).join(DIR);
         match fs::remove_file(dir.join(PLAIN_ID)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!("{PLAIN_ID}: {e}"));
             }
-            _ => sync_dir(&dir)?,
+            _ => sync_dir(dir)?,
         }
         return Ok(
             "the archive was forgotten; its photos stay on the backup disk in ALPArchive/files"
                 .into(),
         );
     }
-    let dir = Path::new(HOST_MNT).join(DIR);
     let open_copy = dir.join(PLAIN).is_dir() && dir.join(PLAIN_ID).is_file();
-    if remove_own_files(&dir)? {
+    if remove_own_files(dir)? {
         // Encrypt later was not finished: the open copy is a folder of
         // normal photos and stays, as any open archive does (ADR 0016), but
         // never without saying so.
@@ -5122,6 +5231,110 @@ mod tests {
         assert_eq!(args[6], "gpt");
         assert_eq!(script, "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n");
         assert_eq!(args[..6], sfdisk_plan("/dev/sdb", MBR_MAX + 1).0[..6]);
+    }
+
+    /// An encrypted folder `name` in `dir`, as gocryptfs makes it.
+    fn made(dir: &Path, name: &str, id: u8) -> Record {
+        let d = dir.join(name);
+        fs::create_dir_all(d.join("ab")).unwrap();
+        fs::write(d.join("ab").join("cd"), "enc").unwrap();
+        fs::write(d.join("gocryptfs.conf"), "{}").unwrap();
+        fs::write(d.join("gocryptfs.diriv"), [id; 16]).unwrap();
+        Record {
+            partuuid: "p".into(),
+            fs_uuid: "f".into(),
+            format: Format::Gocryptfs,
+            id: format!("{id:02x}").repeat(16),
+        }
+    }
+
+    /// The power goes while the archive is erased: the next try knows it
+    /// and ends it, and it never opens half deleted.
+    #[test]
+    fn an_erase_that_was_cut_off_is_finished_by_the_next_try() {
+        let dir = tmp("erase-cut");
+        let clean = || {
+            let _ = fs::remove_dir_all(&dir);
+        };
+        let deleted = "the archive was deleted";
+        // The steps of the erase, one more done each time.
+        for steps in 0..4 {
+            clean();
+            let rec = made(&dir, if steps == 0 { DATA } else { DATA_PARTIAL }, 7);
+            let half = dir.join(DATA_PARTIAL);
+            if steps > 1 {
+                fs::remove_file(half.join("gocryptfs.conf")).unwrap();
+                assert!(finish_data(&dir).is_err(), "opened half deleted");
+            }
+            if steps > 2 {
+                fs::remove_dir_all(half.join("ab")).unwrap();
+            }
+            assert_eq!(delete_ours(&dir, &rec).as_deref(), Ok(deleted), "{steps}");
+            assert!(!dir.exists(), "{steps}");
+        }
+        // Cut off when nothing was left but the empty folder, or the record.
+        for empty in [true, false] {
+            clean();
+            fs::create_dir_all(dir.join(if empty { DATA_PARTIAL } else { "" })).unwrap();
+            let rec = made(&tmp("erase-cut-other"), DATA, 7);
+            assert!(delete_ours(&dir, &rec).unwrap().contains("not found"));
+        }
+        // Its id cannot be read (an older version was cut off): an error, so
+        // the record stays, and nothing is deleted.
+        clean();
+        let rec = made(&dir, DATA, 7);
+        fs::remove_file(dir.join(DATA).join("gocryptfs.diriv")).unwrap();
+        assert!(delete_ours(&dir, &rec).is_err());
+        assert!(dir.join(DATA).join("ab").join("cd").exists());
+        // Another stick's archive stays, finished or not.
+        for name in [DATA, DATA_PARTIAL] {
+            clean();
+            made(&dir, name, 8);
+            assert!(delete_ours(&dir, &rec).unwrap().contains("nothing was"));
+            assert!(dir.join(name).join("ab").join("cd").exists());
+            assert!(dir.join(name).join("gocryptfs.conf").exists());
+        }
+        clean();
+        let _ = fs::remove_dir_all(tmp("erase-cut-other"));
+    }
+
+    /// The power goes at the end of the setup: either the archive is on
+    /// record and opens, or only an unfinished folder is there.
+    #[test]
+    fn a_new_archive_is_on_record_before_it_has_its_name() {
+        let root = tmp("create-cut");
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join(DIR);
+        let rec = made(&dir, DATA_PARTIAL, 7);
+        // Cut off, or an error, before the record: no archive, and the next
+        // setup starts again.
+        assert!(put_in_place(&dir, &rec, "/proc/no/record").is_err());
+        assert_eq!(kind_at(&root), None);
+        assert!(dir.join(DATA_PARTIAL).is_dir());
+        // Cut off after it: known as ours, and opening gives it its name.
+        assert_eq!(archive_id_at(&dir, rec.format).as_ref(), Ok(&rec.id));
+        finish_data(&dir).unwrap();
+        assert_eq!(kind_at(&root), Some(Format::Gocryptfs));
+        assert!(!dir.join(DATA_PARTIAL).exists());
+        // Finished: opening again changes nothing.
+        finish_data(&dir).unwrap();
+        assert!(dir.join(DATA).join("ab").join("cd").exists());
+        // The whole way; and no record of an archive that got no name.
+        fs::rename(dir.join(DATA), dir.join(DATA_PARTIAL)).unwrap();
+        let at = root.join("archive.toml");
+        put_in_place(&dir, &rec, &at.to_string_lossy()).unwrap();
+        assert_eq!(kind_at(&root), Some(Format::Gocryptfs));
+        assert!(at.exists());
+        fs::remove_dir_all(dir.join(DATA)).unwrap();
+        assert!(put_in_place(&dir, &rec, &at.to_string_lossy()).is_err());
+        assert!(!at.exists());
+        // What an old erase left is in the way: no record of that one, and
+        // it stays.
+        made(&dir, DATA_PARTIAL, 7);
+        fs::create_dir_all(dir.join(DATA).join("old")).unwrap();
+        assert!(put_in_place(&dir, &rec, &at.to_string_lossy()).is_err());
+        assert!(!at.exists() && dir.join(DATA).join("old").is_dir());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
