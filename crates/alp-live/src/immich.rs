@@ -1282,6 +1282,23 @@ pub fn asset_file(id: &str) -> Option<(String, PathBuf)> {
     ))
 }
 
+/// Is this photo or video in the gallery now, not in its bin and not hidden?
+/// `None`: the photo service gives no answer.
+pub fn asset_shown(id: &str) -> Option<bool> {
+    let id = safe_id(&json!(id))?;
+    let k = family_key()?;
+    let r = call("GET", &format!("/assets/{id}"), &api_key_header(&k), None).ok()?;
+    match r.status {
+        200 => r.json().map(|v| {
+            v["isTrashed"] == false
+                && matches!(v["visibility"].as_str(), Some("timeline" | "archive"))
+        }),
+        // Deleted since the list was made.
+        400 | 404 => Some(false),
+        _ => None,
+    }
+}
+
 /// What the large preview's information panel shows of one photo or video
 /// (demo 0.35): its size in pixels, how long a video is, the camera and
 /// the place, as the photo service read them. Text anyone could have
@@ -2799,6 +2816,8 @@ pub fn let_go() -> Result<(), String> {
     let quiet = |cmd: &str, args: &[&str]| {
         let _ = Command::new(cmd).args(args).output();
     };
+    // One that stands still cannot end.
+    crate::breather::let_go_of_old();
     // Without this systemd starts the manager again.
     quiet("loginctl", &["disable-linger", "immich"]);
     quiet("systemctl", &["stop", MANAGER]);

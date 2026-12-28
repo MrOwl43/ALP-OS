@@ -54,6 +54,9 @@ pub const MIN_PASSWORD: usize = 9;
 /// The longest wait for readers when it must close now.
 const LET_GO: Duration = Duration::from_secs(20);
 
+/// Backups stand still so long at most while the folder is made.
+const STILL: Duration = Duration::from_secs(60);
+
 type Settle = fn() -> std::io::Result<()>;
 
 /// [`archive::settle_synced`] for [`Settle`].
@@ -975,6 +978,8 @@ pub fn create(password: &str, by: Option<String>) -> Result<(), Fail> {
         eprintln!("alpd: secret folder: not made: {e}");
         Fail::new("secret.not_made", "The Secret folder could not be made.")
     };
+    // Behind a running backup it would wait for minutes (owner, 2026-12-28).
+    let _still = crate::breather::hold(STILL);
     let root = Path::new(archive::FILES_MNT);
     let f = Folder::make(root, password, settle_synced).map_err(not_made)?;
     // It took long, and meanwhile it had to stay closed: it is there, locked.

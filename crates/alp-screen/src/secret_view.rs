@@ -50,6 +50,7 @@ impl Taking {
         match self {
             Taking::Seconds if making => "secret.seconds",
             Taking::Seconds => "secret.opening",
+            Taking::Long if making => "secret.slow.making",
             Taking::Long => "secret.slow",
             Taking::Stuck => "secret.stuck",
         }
@@ -254,6 +255,7 @@ pub const KEYS: &[&str] = &[
     "secret.opening",
     "secret.seconds",
     "secret.slow",
+    "secret.slow.making",
     "secret.stuck",
     "secret.forgot",
     "secret.forgot.sub",
@@ -326,7 +328,7 @@ mod tests {
         };
         assert_eq!(v("creating", 14).taking.words(true), "secret.seconds");
         assert_eq!(v("opening", 0).taking.words(false), "secret.opening");
-        assert_eq!(v("creating", 15).taking.words(true), "secret.slow");
+        assert_eq!(v("creating", 15).taking.words(true), "secret.slow.making");
         assert_eq!(v("creating", 600).taking, Taking::Stuck);
         // A page with typed words is not drawn again for it.
         assert_eq!(v("closing", 600).taking, Taking::Seconds);

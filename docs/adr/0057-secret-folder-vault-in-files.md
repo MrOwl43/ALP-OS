@@ -96,3 +96,15 @@ only. The gallery's window on this computer has a button that opens the same fol
 - Making the folder wrote out the whole disk, which takes minutes while the gallery is busy with it. On an archive without
   encryption each new file and folder is synced by itself instead. With a layer in between (gocryptfs) the whole disk is
   still written out: only that is certain there.
+
+## Backups pause while it is made (2026-12-28, the owner's decision)
+
+- Making the folder waited behind a running backup. Now what writes stands still meanwhile: the photo service's server, the
+  full file manager and the face search are frozen by the kernel (`cgroup.freeze`), alpd's own copies wait (`breather.rs`).
+  Nothing is ended or lost; an upload goes on where it was. The gallery's database is not frozen.
+- After 60 seconds at most everything goes on, whatever happens to the folder, and also when alpd starts again. The page then
+  says that the disk is busy, for example with a large backup, and that the folder will be made by itself.
+- An alpd that ends in between, in any way, lets them go on (`ExecStopPost`), and so does whatever stops the photo service.
+- What was already taken from the phone still has to reach the disk. At most 256 MB of it wait in memory now
+  (`vm.dirty_bytes`), not a fifth of the memory. Measured with a disk of 20 MB/s: 105 s with 1.7 GB waiting, 8 s with
+  the limit; at 80 MB/s 3 s. Such a limit on a real, slow USB disk still has to be seen.

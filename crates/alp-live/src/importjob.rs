@@ -204,6 +204,8 @@ fn places(root: &Path, same: &str, secret: bool) -> Places {
             catalog: secret::catalog(),
             owner: None,
             settle,
+            // Not even that it is in the gallery is told in there.
+            sent: import::Sent::NONE,
         };
     }
     Places {
@@ -213,7 +215,33 @@ fn places(root: &Path, same: &str, secret: bool) -> Places {
         catalog: index::path("alp/files.catalog"),
         owner: Some(archive::ARCHIVE_UID),
         settle,
+        sent: import::Sent {
+            list: sent,
+            shown: immich::asset_shown,
+        },
     }
+}
+
+/// The photos that phones sent, as the gallery's list has them.
+fn sent(sizes: &std::collections::HashSet<u64>) -> std::io::Result<Vec<import::SentPhoto>> {
+    if sizes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = Path::new(immich::ORIGINALS)
+        .strip_prefix(archive::FILES_MNT)
+        .map_err(std::io::Error::other)?;
+    let mut v = Vec::new();
+    crate::gallerylist::List::new(&index::path("alp")).each(&mut |a| {
+        if let (Some(at), true) = (a.store, sizes.contains(&a.size)) {
+            v.push(import::SentPhoto {
+                id: a.id,
+                size: a.size,
+                at: root.join(at),
+                sha: None,
+            });
+        }
+    })?;
+    Ok(v)
 }
 
 /// Files that an import left on no list when the power went, or alpd ended,

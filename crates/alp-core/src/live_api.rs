@@ -1526,6 +1526,7 @@ impl Live {
         // No format job survives a restart (review G1).
         format::clear_stale();
         alp_live::writing::clear_stale();
+        alp_live::breather::let_go_of_old();
         Arc::new(Self {
             hardware: Arc::new(Mutex::new(hardware_pending())),
             battery: Arc::new(Mutex::new(Value::Null)),

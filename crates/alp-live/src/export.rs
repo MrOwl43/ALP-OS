@@ -565,6 +565,7 @@ impl Work<'_> {
             if self.cancel.load(Ordering::Relaxed) {
                 break Err(Stop::Asked);
             }
+            crate::breather::gate();
             let n = match src.read(&mut buf) {
                 Ok(0) => break Ok(()),
                 Ok(n) => n,

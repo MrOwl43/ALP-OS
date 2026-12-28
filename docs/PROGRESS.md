@@ -8,6 +8,9 @@ disk of a mirror does not open writable; two of tests). Not in, as before: the s
 "Replace a hard disk", use without a mouse and the gallery question stay hidden. More changes to the screens may come first.
 The loading screen is made to come at once and to stay until the first page can start quickly (ADR 0075, change of 2026-12-28), and the
 boot log says which way the computer started (ADR 0090). Neither has run on a real computer.
+Backups pause while the Secret folder is made (ADR 0057), and an import skips what a phone sent already (ADR 0077).
+**Open: on the owner's computer making the Secret folder still never ends, also with an idle disk. Cause not known.**
+Next, a demo first: import from a phone by cable, no "Unknown camera", editing a photo's details, merging people.
 
 **Audit of 0.3.6 (2026-12-27, `M/0.3.6-audited`):** a list of files that could not be read to its end now says so instead of
 looking complete; a revoked phone is cut off at once by a restart of the web server, other settings let a running upload finish;

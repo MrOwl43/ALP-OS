@@ -17,6 +17,10 @@ const UI_DIR: &str = "/usr/share/alp/ui";
 
 fn main() {
     alp_live::hide::quiet_panics();
+    // The unit's last word, after an alpd that ended in any way.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "go-on") {
+        return alp_live::breather::let_go_of_old();
+    }
     // Before the sockets: a second alpd would take them from the one that
     // runs (audit K010-06). Held until this one ends.
     let _only = sockets::only_one(std::path::Path::new(sockets::LOCK)).unwrap_or_else(|e| {

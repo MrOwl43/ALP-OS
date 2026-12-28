@@ -22,6 +22,8 @@ LimitCORE=0
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ProtectHostname=yes
 ExecStart=/usr/bin/alpd
+# Backups that it stopped for a moment go on, however it ended.
+ExecStopPost=-/usr/bin/alpd go-on
 Restart=always
 RestartSec=2
 # The last one to end when the memory is used up (with systemd and udev): it

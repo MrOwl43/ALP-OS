@@ -26,3 +26,11 @@ stood in "Other phones". The photo service does not keep who sent a photo.
   (ADR 0041): on a new system disk the photos are all there, but places and tags have to be given again.
 - Tags are those of the Files page; the gallery does not show them.
 - Nothing of it is in a log: neither a file name nor who sent it.
+
+## The same photo from a disk and from the phone (2026-12-28)
+
+An import does not copy a photo again that a phone sent before: the very same bytes, read from the disk, and shown in the
+gallery now (one in its bin does not count, one in its archive does). It is safe on the disk before the import counts it as
+there. A photo service that does not answer is asked no more in that import, and the photos are copied. Left as they are: a phone that sends a photo after it was imported (the photo
+service knows imported files only by their place, so it takes the photo), the moving half of a live photo, and another version
+of a photo, such as JPEG instead of HEIC.

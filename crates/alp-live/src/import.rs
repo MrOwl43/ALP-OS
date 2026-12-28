@@ -129,6 +129,35 @@ pub struct Places {
     /// and never syncs it: only this makes a new folder safe
     /// ([`crate::archive::settle`]).
     pub settle: fn() -> std::io::Result<()>,
+    /// Photos that a phone sent with the app: not copied a second time.
+    pub sent: Sent,
+}
+
+/// What phones sent, for [`Places`]: the photo service keeps it, not our
+/// catalog.
+#[derive(Debug, Clone, Copy)]
+pub struct Sent {
+    /// Those of these sizes: a gallery may have millions.
+    pub list: fn(&HashSet<u64>) -> std::io::Result<Vec<SentPhoto>>,
+    /// Is this one shown in the gallery now? One in its bin is about to go,
+    /// so it does not count. `None`: no answer.
+    pub shown: fn(&str) -> Option<bool>,
+}
+
+impl Sent {
+    pub const NONE: Self = Self {
+        list: |_| Ok(Vec::new()),
+        shown: |_| None,
+    };
+}
+
+pub struct SentPhoto {
+    pub id: String,
+    pub size: u64,
+    /// Its place in the archive.
+    pub at: PathBuf,
+    /// Its SHA-256, once it was read; empty: it cannot be read.
+    pub sha: Option<String>,
 }
 
 /// A path as one word: any name a disk can hold.
@@ -309,6 +338,15 @@ pub(crate) fn seen_again(root: &Path, at: &Path) -> std::io::Result<()> {
     let f = open_file(root, at)?;
     f.set_permissions(f.metadata()?.permissions())?;
     f.sync_all()
+}
+
+/// A file that another program wrote, and its folders, safe on the disk.
+fn safe_there(root: &Path, at: &Path) -> std::io::Result<()> {
+    seen_again(root, at)?;
+    for d in at.ancestors().skip(1) {
+        fs::File::open(root.join(d))?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Takes the names out of the notes about every disk that was imported
@@ -1471,6 +1509,7 @@ pub(crate) fn take(
         if cancel.load(Ordering::Relaxed) {
             return Err(Copy::Stop(Stop::Asked));
         }
+        crate::breather::gate();
         let n = src.read(&mut buf).map_err(|_| Copy::Unread)?;
         if n == 0 {
             break;
@@ -1666,6 +1705,7 @@ fn pass(
         if cancel.load(Ordering::Relaxed) {
             return Err(Copy::Stop(Stop::Asked));
         }
+        crate::breather::gate();
         let n = from.read(&mut buf).map_err(|_| Copy::Unread)?;
         if n == 0 {
             break;
@@ -1804,6 +1844,8 @@ struct Work<'a> {
     group: u64,
     /// Files got their names and are on no list yet.
     unlisted: bool,
+    /// By size: the photos that phones sent.
+    sent: HashMap<u64, Vec<SentPhoto>>,
 }
 
 /// Import everything on the list [`scan`] wrote. `free`: bytes free in the
@@ -1838,6 +1880,7 @@ fn run_by(
     let mut at = At::default();
     let first = |e: std::io::Error| (Stop::Archive(e.to_string()), At::default());
     let known = notes.known().map_err(first)?;
+    let mut sizes = HashSet::new();
     for i in items(&notes.list()) {
         if cancel.load(Ordering::Relaxed) {
             return Err((Stop::Asked, at));
@@ -1846,6 +1889,7 @@ fn run_by(
         if !known.has(&p.source, &i) {
             at.all_files += 1;
             at.all_bytes += i.size;
+            sizes.insert(i.size);
         }
     }
     say(at);
@@ -1868,7 +1912,20 @@ fn run_by(
         free,
         group,
         unlisted: false,
+        sent: HashMap::new(),
     };
+    // Without that list a photo may be there twice, and none is missing.
+    match (p.sent.list)(&sizes) {
+        Ok(all) => {
+            for s in all {
+                w.sent.entry(s.size).or_default().push(s);
+            }
+        }
+        Err(e) => eprintln!(
+            "alpd: import: what the phones sent is not known: {}",
+            e.kind()
+        ),
+    }
     let res = w.all(&notes, &known, source, meta, day, say);
     let kept = w.keep(&notes);
     let _ = clear_staging(&staging);
@@ -2153,6 +2210,44 @@ impl Work<'_> {
             {
                 // Before the file counts as done.
                 seen_again(&self.p.archive, at).map_err(Copy::written)?;
+                return Ok(true);
+            }
+        }
+        // Compared byte by byte here too: the phone's cable may give another
+        // version of the photo than its app.
+        for s in self.sent.get_mut(&size).into_iter().flatten() {
+            if s.sha.is_none() {
+                // Read once: a camera's raw photos may all be of one size.
+                let mut f = open_file(&self.p.archive, &s.at).ok();
+                let got = f.as_mut().map(|f| pass(f, None, self.cancel, &mut |_| {}));
+                s.sha = Some(match got {
+                    Some(Ok((sha, n))) if n == size => sha,
+                    Some(Err(Copy::Stop(e))) => return Err(Copy::Stop(e)),
+                    _ => String::new(),
+                });
+            }
+            if s.sha.as_deref() != Some(sha) {
+                continue;
+            }
+            let ask = || {
+                // Held back, the photo service does not answer.
+                crate::breather::gate();
+                (self.p.sent.shown)(&s.id)
+            };
+            match ask().or_else(ask) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    // Not once more for every photo: they are copied then.
+                    eprintln!("alpd: import: the photo service does not answer");
+                    self.sent.clear();
+                    return Ok(false);
+                }
+            }
+            // The card may be emptied after this, and the photo may have come
+            // a moment ago: read as it is now, and safe on the disk.
+            if same_as(&self.p.archive, &s.at, size, sha, self.cancel)? {
+                safe_there(&self.p.archive, &s.at).map_err(Copy::written)?;
                 return Ok(true);
             }
         }
@@ -2451,6 +2546,7 @@ mod tests {
                 catalog: d.join("catalog"),
                 owner: None,
                 settle: || Ok(()),
+                sent: Sent::NONE,
             };
             fs::create_dir_all(&p.source).unwrap();
             fs::create_dir_all(&p.archive).unwrap();
@@ -2570,6 +2666,61 @@ mod tests {
         let f = t.scan();
         assert_eq!((f.photos, f.videos, f.known), (0, 0, 3));
         assert_eq!(t.run(ROOM).unwrap().files, 0);
+    }
+
+    /// What a phone sent is not copied again: only the very same photo, and
+    /// only while the gallery shows it.
+    #[test]
+    fn a_photo_that_the_phone_sent_is_not_kept_twice() {
+        let mut t = Disk::new("sent");
+        for (at, body) in [("a.jpg", "one"), ("b.jpg", "bin"), ("c.jpg", "abc")] {
+            let at = t.p.archive.join("immich/upload").join(at);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, body).unwrap();
+        }
+        t.p.sent = Sent {
+            list: |sizes| {
+                assert_eq!(sizes, &HashSet::from([3]));
+                Ok(["gone", "c", "b", "a"]
+                    .map(|n| SentPhoto {
+                        id: n.into(),
+                        size: 3,
+                        at: format!("immich/upload/{n}.jpg").into(),
+                        sha: None,
+                    })
+                    .into())
+            },
+            shown: |id| Some(id != "b"),
+        };
+        // Sent already; sent, but in the gallery's bin; as large, but another.
+        t.put("DCIM/IMG_1.jpg", "one");
+        t.put("DCIM/IMG_2.jpg", "bin");
+        t.put("DCIM/IMG_3.jpg", "xyz");
+        t.scan();
+        let at = t.run(ROOM).unwrap();
+        assert_eq!((at.same, at.photos, at.failed), (1, 2, 0));
+        let new: Vec<_> = t
+            .has()
+            .into_iter()
+            .filter(|f| !f.starts_with("immich"))
+            .collect();
+        assert_eq!(
+            new,
+            [format!("{AUG}/IMG_2.jpg"), format!("{AUG}/IMG_3.jpg")]
+        );
+        // No answer: asked twice and not for every photo, and all are copied.
+        static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        t.p.sent.shown = |_| {
+            ASKED.fetch_add(1, Ordering::Relaxed);
+            None
+        };
+        fs::write(t.p.archive.join("immich/upload/a.jpg"), "new").unwrap();
+        t.put("DCIM/IMG_4.jpg", "new");
+        t.put("DCIM/IMG_5.jpg", "abc");
+        t.scan();
+        let at = t.run(ROOM).unwrap();
+        assert_eq!((at.same, at.photos, at.failed), (0, 2, 0));
+        assert_eq!(ASKED.load(Ordering::Relaxed), 2);
     }
 
     #[test]
