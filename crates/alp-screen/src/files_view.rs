@@ -696,7 +696,7 @@ impl Info {
         let mut device = Vec::new();
         if !f.device.is_empty() {
             device.push((t.t("files3.info.device"), f.device.clone()));
-            let other = matches!(f.device.as_str(), OTHER_FILES | "Other cameras");
+            let other = f.device == OTHER_FILES;
             let k = kind.map(|k| match k {
                 "phone" if other => "files3.type.phone.other",
                 "camera" if other => "files3.type.camera.other",

@@ -10,7 +10,7 @@ The loading screen is made to come at once and to stay until the first page can 
 boot log says which way the computer started (ADR 0090). Neither has run on a real computer.
 Backups pause while the Secret folder is made (ADR 0057), and an import skips what a phone sent already (ADR 0077).
 **Open: on the owner's computer making the Secret folder still never ends, also with an idle disk. Cause not known.**
-Next, a demo first: import from a phone by cable, no "Unknown camera", editing a photo's details, merging people.
+Demo 0.47 (phone by cable, details of a photo, merging people) waits for the owner; the merge itself is in alp-faces already.
 
 **Audit of 0.3.6 (2026-12-27, `M/0.3.6-audited`):** a list of files that could not be read to its end now says so instead of
 looking complete; a revoked phone is cut off at once by a restart of the web server, other settings let a running upload finish;

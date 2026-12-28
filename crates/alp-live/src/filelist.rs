@@ -20,8 +20,6 @@ use crate::pick::short;
 use crate::whose::{OTHER_FILES, Whose};
 
 pub const DEVICES: &str = "Files from devices";
-/// Imported photos and videos of a camera that names no model.
-pub const OTHER_CAMERAS: &str = "Other cameras";
 /// Other files of a device nobody named (a drop into the Inbox).
 pub const OTHER_DEVICES: &str = "Other devices";
 /// The folder of files without a day.
@@ -167,7 +165,7 @@ fn action_camera(name: &str) -> bool {
 /// and the "Other" groups last, then by name.
 fn device_order(devices: BTreeMap<String, DeviceKind>) -> Vec<(String, DeviceKind)> {
     let mut v: Vec<(String, DeviceKind)> = devices.into_iter().collect();
-    let other = |n: &str| [OTHER_FILES, OTHER_CAMERAS, OTHER_DEVICES].contains(&n);
+    let other = |n: &str| [OTHER_FILES, OTHER_DEVICES].contains(&n);
     v.sort_by_key(|(n, k)| (other(n), *k, n.to_lowercase()));
     v
 }
@@ -181,6 +179,8 @@ impl File {
         }
         match &self.key {
             Key::Gallery(_) => DeviceKind::Phone,
+            // The person moved it, and that is always to a phone.
+            Key::Archive(_) if !self.from.is_empty() => DeviceKind::Phone,
             Key::Archive(at) => match at.iter().next().and_then(|t| t.to_str()) {
                 Some(layout::PHONES) => DeviceKind::Phone,
                 Some(layout::CAMERAS) => DeviceKind::Camera,
@@ -450,7 +450,7 @@ pub fn cataloged(catalog: &Path, say: &mut dyn FnMut(File)) -> std::io::Result<(
             return;
         };
         let device = match at.iter().nth(1).map(|d| d.to_string_lossy()) {
-            Some(d) if d == layout::UNKNOWN_CAMERA => OTHER_CAMERAS.into(),
+            Some(d) if layout::no_camera(&d) => OTHER_FILES.into(),
             Some(d) if d != layout::UNKNOWN_DEVICE => d.into_owned(),
             _ => OTHER_DEVICES.into(),
         };
@@ -476,7 +476,13 @@ pub fn each(
     whose: &Whose,
     say: &mut dyn FnMut(File),
 ) -> std::io::Result<()> {
-    cataloged(catalog, say)?;
+    cataloged(catalog, &mut |mut f| {
+        if let Key::Archive(at) = &f.key {
+            let place = whose.imported(at, f.device);
+            (f.device, f.from, f.tags) = (place.device, place.from, place.tags);
+        }
+        say(f);
+    })?;
     gallery.each(&mut |a| {
         // Imported files are in the catalog already.
         if a.at.is_none() {
@@ -706,7 +712,7 @@ mod tests {
     fn devices_by_kind_and_no_unknown_one() {
         let mut all = files();
         all.push(f("GOPR0231.mp4", true, 9, "2026-08-02", "GoPro HERO12"));
-        all.push(f("DSCF0042.jpg", true, 9, "2026-03-09", OTHER_CAMERAS));
+        all.push(f("DSCF0042.jpg", true, 9, "2026-03-09", OTHER_FILES));
         let p = page(&ask(""), &mut |say| all_of(all.clone(), say)).unwrap();
         let kinds: Vec<&str> = p.device_kinds.iter().map(|k| k.word()).collect();
         assert_eq!(
@@ -716,15 +722,11 @@ mod tests {
                 "Canon EOS",
                 "WD Elements",
                 "GoPro HERO12",
-                "Other files",
-                "Other cameras"
+                "Other files"
             ]
         );
         // The test's imported files are all under Cameras.
-        assert_eq!(
-            kinds,
-            ["phone", "camera", "camera", "action", "phone", "camera"]
-        );
+        assert_eq!(kinds, ["phone", "camera", "camera", "action", "phone"]);
         let of = |d: &str| all.iter().filter(|f| f.device == d).count() as u64;
         let counts: Vec<u64> = p.devices.iter().map(|d| of(d)).collect();
         assert_eq!(p.device_files, counts);

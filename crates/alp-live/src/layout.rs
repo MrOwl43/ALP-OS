@@ -12,7 +12,7 @@
 //! Inbox/                                         drop anything; the sorter empties it
 //! Phones/<device>/<YYYY>/<YYYY-MM>/              phone backup (device name from pairing)
 //! Cameras/<make model>/<YYYY>/<YYYY-MM>/[<YYYY-MM-DD>/]
-//! Cameras/Unknown camera/<YYYY>/<YYYY-MM>/[<YYYY-MM-DD>/]
+//! Cameras/Other photos/<YYYY>/<YYYY-MM>/[<YYYY-MM-DD>/]
 //! Other files/<device>/<YYYY>/<YYYY-MM>/[<YYYY-MM-DD>/]
 //! My folders/                                    the person's own; never re-sorted
 //! Computers/<name>/                              reserved for computer backup
@@ -44,8 +44,11 @@ pub const COMPUTERS: &str = "Computers";
 /// Every top folder, in the order the Files side list shows them.
 pub const TOP_FOLDERS: [&str; 6] = [INBOX, PHONES, CAMERAS, OTHER_FILES, MY_FOLDERS, COMPUTERS];
 
-/// Photos and videos with no camera in their metadata.
-pub const UNKNOWN_CAMERA: &str = "Unknown camera";
+/// Photos and videos with no camera in their metadata. The Files page shows
+/// them in Other files, with those of the gallery (owner, 2026-12-28).
+pub const UNKNOWN_CAMERA: &str = "Other photos";
+/// Its name until 0.3.6. Nothing in the archive moves, so it is still there.
+pub const UNKNOWN_CAMERA_BEFORE: &str = "Unknown camera";
 /// Other files whose device is not known (a drop into the Inbox).
 pub const UNKNOWN_DEVICE: &str = "Unknown device";
 
@@ -71,7 +74,17 @@ pub fn shown(folder: &Path) -> Option<PathBuf> {
         return None;
     }
     Day::new(year.parse().ok()?, month.parse().ok()?, 1)?;
+    let device = if no_camera(device) {
+        OTHER_FILES
+    } else {
+        device
+    };
     Some([IMPORTED, device, year, month].iter().collect())
+}
+
+/// Is this the folder of photos that name no camera?
+pub fn no_camera(folder: &str) -> bool {
+    [UNKNOWN_CAMERA, UNKNOWN_CAMERA_BEFORE].contains(&folder)
 }
 
 /// Longest device or camera folder name, in characters.
@@ -839,7 +852,7 @@ mod tests {
     fn missing_capture_date_uses_the_file_date_and_says_so() {
         let files = [photo("/m/a.jpg", None, "", "")];
         let p = plan(&card(), &files, &BTreeMap::new());
-        assert_eq!(folders(&p), ["Cameras/Unknown camera/2024/2024-01"]);
+        assert_eq!(folders(&p), ["Cameras/Other photos/2024/2024-01"]);
         assert!(!p.placements[0].date_certain);
         assert_eq!(p.placements[0].day, d(2024, 1, 5));
     }
@@ -1019,7 +1032,7 @@ mod tests {
         assert_eq!(f[1], f[0]);
         assert_eq!(f[2], f[0]);
         assert!(p.placements[1].date_certain);
-        assert_eq!(f[3], "Cameras/Unknown camera/2024/2024-01");
+        assert_eq!(f[3], "Cameras/Other photos/2024/2024-01");
         assert_eq!(f[4], "Cameras/Apple iPhone 13/2022/2022-05");
         assert_eq!(f[5], f[4]);
     }
@@ -1031,7 +1044,7 @@ mod tests {
             &[photo("/m/x.xmp", None, "", "")],
             &BTreeMap::new(),
         );
-        assert_eq!(folders(&p), ["Cameras/Unknown camera/2024/2024-01"]);
+        assert_eq!(folders(&p), ["Cameras/Other photos/2024/2024-01"]);
     }
 
     #[test]

@@ -1094,7 +1094,7 @@ the archive's disk; allowed file systems only).
   files come without folders. `key`: `{gallery: <id>}` or `{at: [names]}`, for `files/view`.
   `reading`: the gallery is read for the first time and the list still grows (photos so far).
   `folder`: the file's folder on the page (`Photos`, device, year, month, day). `devices` come in the side list's
-  order (demo 0.35): phones, cameras, action cameras, computers, `Other cameras`, `Other devices`, then `Other files`
+  order (demo 0.35): phones, cameras, action cameras, computers, `Other devices`, then `Other files`
   (gallery photos nobody knows the phone of; ADR 0077); `device_kinds` names each: `phone`, `camera`, `action`,
   `computer`. There is no "Unknown device" any more.
 - `POST files/place {picked, device, folder}`, `POST files/tag {picked, tag}` → 200 `{files, undo}`: where gallery

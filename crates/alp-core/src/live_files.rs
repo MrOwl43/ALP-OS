@@ -713,15 +713,17 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
     Ok(Response::json(202, &json!({})))
 }
 
-/// The photos of the gallery among what was chosen; an imported file keeps
-/// the place it has on the disk.
+/// The photos and videos among what was chosen, as [`Notes`] knows them. An
+/// imported file keeps the place it has on the disk, as all others do.
 fn chosen(b: &Value) -> Result<Vec<String>, Fail> {
     let mut ids = Vec::new();
     Wanted::read(b)?
-        .each(&mut |f| {
-            if let Key::Gallery(id) = f.key {
-                ids.push(id);
+        .each(&mut |f| match f.key {
+            Key::Gallery(id) => ids.push(id),
+            Key::Archive(at) if matches!(f.kind, Kind::Photo | Kind::Video) => {
+                ids.push(whose::id_of(&at));
             }
+            Key::Archive(_) => {}
         })
         .map_err(filelist::unread)?;
     if ids.is_empty() {

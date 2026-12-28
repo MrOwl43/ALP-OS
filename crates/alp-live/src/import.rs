@@ -59,7 +59,7 @@ pub struct Facts {
 
 /// Reads dates and cameras (an outside program; no parser of our own).
 /// Answers in the order asked. `None`: the program does not work at all;
-/// the import stops, for every photo would land under "Unknown camera".
+/// the import stops, for every photo would land under "Other photos".
 pub trait Meta {
     fn read(&mut self, files: &[PathBuf]) -> Option<Vec<Facts>>;
 }
@@ -2658,7 +2658,7 @@ mod tests {
             [
                 format!("{AUG}/IMG_1.CR2"),
                 format!("{AUG}/IMG_1.jpg"),
-                "Cameras/Unknown camera/2024/2024-01/clip.mp4".into(),
+                "Cameras/Other photos/2024/2024-01/clip.mp4".into(),
             ]
         );
         // The card is as it was, and put in again it has nothing new.

@@ -21,7 +21,7 @@ ALPArchive/
   Inbox/                                        drop anything; the sorter empties it
   Phones/<device>/<YYYY>/<YYYY-MM>/             phone backup, device name from pairing
   Cameras/<make model>/<YYYY>/<YYYY-MM>/[<YYYY-MM-DD>/]
-  Cameras/Unknown camera/<YYYY>/<YYYY-MM>/[<YYYY-MM-DD>/]
+  Cameras/Other photos/<YYYY>/<YYYY-MM>/[<YYYY-MM-DD>/]
   Other files/<device>/<YYYY>/<YYYY-MM>/[<YYYY-MM-DD>/]
   My folders/                                   the person's own; never re-sorted
   Computers/<name>/                             reserved for computer backup
@@ -37,7 +37,7 @@ Defaults chosen where the owner's words leave room (each can change before the s
 2. **Device** for photos and videos from an import or the Inbox = the camera make and model in
    the file's metadata, so phone photos found on a USB stick land under that phone's model. With
    no camera in the metadata: the camera's own name when it was imported by cable, else
-   `Unknown camera`. For other files (documents, scans) the device is the import's disk or card
+   `Other photos`. For other files (documents, scans) the device is the import's disk or card
    name, or `Unknown device` for an Inbox drop, under `Other files/`.
 3. **Date** = capture date from the metadata, in the server's time zone. With no capture date
    (or a clock default: year 1970 or earlier, 0000, after 2099) the file's own modified date is
@@ -84,3 +84,10 @@ Defaults chosen where the owner's words leave room (each can change before the s
   Artistic; its version is fixed by the image's snapshot in `image/mkosi.conf`). **VERIFY** the exact
   version in the next image's package list and write it here. It runs only in its own locked-down
   unit (`alp-live` `importjob.rs`), because it reads files from other people's disks.
+
+## Addition, 2026-12-28 (owner decision): no "Unknown camera"
+
+- The folder for photos that name no camera is `Other photos`. Nothing already in the archive moves, so an older archive
+  keeps its `Unknown camera` folder beside it.
+- Files shows both in `Other files`, together with the photos of the gallery nobody knows the phone of, and they can be
+  moved to a phone there like those (ADR 0077).

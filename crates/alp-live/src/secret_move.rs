@@ -882,9 +882,13 @@ impl From for Real {
 /// Files `at` in the archive's folders that are gone, and their items `ids`,
 /// leave alpd's own lists.
 pub(crate) fn forget_files(at: &HashSet<PathBuf>, ids: &HashSet<String>) -> std::io::Result<()> {
+    let mut ids = ids.clone();
     if !at.is_empty() {
         let root = Path::new(archive::FILES_MNT);
         let _one = import::listing();
+        // What the person said about them goes too.
+        let gone = at.iter().filter(|p| is_gone(root, p));
+        ids.extend(gone.map(|p| crate::whose::id_of(p)));
         // Another file can have the place by now.
         Catalog::without(&index::path("alp/files.catalog"), &|p| {
             at.contains(p) && is_gone(root, p)
@@ -892,7 +896,7 @@ pub(crate) fn forget_files(at: &HashSet<PathBuf>, ids: &HashSet<String>) -> std:
         importjob::forget_names()?;
         export::forget_names()?;
     }
-    Real::list().without(ids)
+    Real::list().without(&ids)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

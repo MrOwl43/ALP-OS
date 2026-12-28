@@ -34,3 +34,12 @@ gallery now (one in its bin does not count, one in its archive does). It is safe
 there. A photo service that does not answer is asked no more in that import, and the photos are copied. Left as they are: a phone that sends a photo after it was imported (the photo
 service knows imported files only by their place, so it takes the photo), the moving half of a live photo, and another version
 of a photo, such as JPEG instead of HEIC.
+
+## Imported photos, and more apps (2026-12-28)
+
+- An imported photo that names no camera stands in "Other files" too and can be moved to a phone or tagged there. It has no
+  id of the photo service, so its notes are under the first half of the SHA-256 of its place in the archive. They go when it
+  goes to the Secret folder. The file stays where it is on the disk.
+- The folder below the phone knows more apps by the names they give: Telegram, WeChat, KakaoTalk, LINE, Viber, Signal,
+  Messenger and Facebook. Only names that no other program uses count; what an app saves under a camera's name
+  (`IMG_…`) stays in "Other".

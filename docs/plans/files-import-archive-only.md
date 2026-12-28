@@ -33,7 +33,7 @@ ALPArchive/
   Inbox/                               drop anything here; the system sorts it, then empties it
   Phones/<device name>/<YYYY>/<YYYY-MM>/
   Cameras/<make model>/<YYYY>/<YYYY-MM>/     e.g. Cameras/Canon EOS R6/2023/2023-08/
-  Cameras/Unknown camera/<YYYY>/<YYYY-MM>/   photos with no camera information
+  Cameras/Other photos/<YYYY>/<YYYY-MM>/   photos with no camera information
   Other files/<YYYY>/<YYYY-MM>/        documents, scans, anything that is not a photo or video
   My folders/                          the person's own folders; the system never re-sorts them
   Computers/<name>/                    reserved for PC backup (second product)

@@ -82,7 +82,51 @@ pub fn folder_of(name: &str) -> &'static str {
     if chat || low.starts_with("whatsapp image ") || low.starts_with("whatsapp video ") {
         return FOLDERS[1];
     }
-    FOLDERS[2]
+    // Names an app gives to what it saves: only those no other program uses.
+    // Most say so themselves; WeChat's are mmexport and wx_camera.
+    let digits = |s: &str, n: usize| s.len() >= n && s.bytes().take(n).all(|b| b.is_ascii_digit());
+    let after = |start: &str, n: usize| low.strip_prefix(start).is_some_and(|r| digits(r, n));
+    // photo_2026-12-20_18-22-10.jpg
+    let telegram = ["photo_", "video_"].iter().any(|s| {
+        low.strip_prefix(s).is_some_and(|r| {
+            let form = r.get(..19).unwrap_or_default().bytes();
+            form.len() == 19
+                && form.enumerate().all(|(i, b)| match i {
+                    4 | 7 | 13 | 16 => b == b'-',
+                    10 => b == b'_',
+                    _ => b.is_ascii_digit(),
+                })
+        })
+    });
+    if telegram || low.starts_with("telegram") {
+        "Telegram"
+    } else if low.starts_with("mmexport") || after("wx_camera_", 13) {
+        "WeChat"
+    } else if low.starts_with("kakaotalk_") {
+        "KakaoTalk"
+    } else if low.starts_with("line_album_") || after("line_", 13) {
+        "LINE"
+    } else if low.starts_with("viber_") || low.starts_with("viber image ") {
+        "Viber"
+    } else if after("signal-", 4) {
+        "Signal"
+    } else if after("received_", 10) {
+        "Messenger"
+    } else if after("fb_img_", 10) {
+        "Facebook"
+    } else {
+        FOLDERS[2]
+    }
+}
+
+/// An imported file has no id of the photo service: what its notes are under
+/// instead. It does not tell the name of the file.
+pub fn id_of(at: &Path) -> String {
+    use bitcoin_hashes::{Hash, sha256};
+    use std::os::unix::ffi::OsStrExt;
+    let mut h = sha256::Hash::hash(at.as_os_str().as_bytes()).to_string();
+    h.truncate(32);
+    h
 }
 
 fn say(t: &str) -> String {
@@ -222,14 +266,45 @@ pub struct Place {
 }
 
 impl Whose {
+    fn word(&self, n: u32) -> String {
+        self.words[n as usize].clone()
+    }
+
+    fn tags(&self, id: u128) -> Vec<String> {
+        let t = self.tags.get(&id);
+        t.map(|t| t.iter().map(|t| self.word(*t)).collect())
+            .unwrap_or_default()
+    }
+
+    /// What the person said about an imported file, whose folder on the disk
+    /// says `device`.
+    pub fn imported(&self, at: &Path, device: String) -> Place {
+        let here = Place {
+            device,
+            ..Place::default()
+        };
+        // Most archives have nothing said: no file is looked up then.
+        if self.moved.is_empty() && self.tags.is_empty() {
+            return here;
+        }
+        let Some(id) = number(&id_of(at)) else {
+            return here;
+        };
+        let tags = self.tags(id);
+        match self.moved.get(&id) {
+            Some((d, f)) => Place {
+                device: self.word(*d),
+                from: self.word(*f),
+                tags,
+            },
+            None => Place { tags, ..here },
+        }
+    }
+
     pub fn place(&self, a: &Asset) -> Place {
-        let word = |n: &u32| self.words[*n as usize].clone();
+        let word = |n: &u32| self.word(*n);
         let id = number(&a.id).unwrap_or(0);
-        let tags = self
-            .tags
-            .get(&id)
-            .map(|t| t.iter().map(word).collect())
-            .unwrap_or_default();
+        let tags = self.tags(id);
         let (device, from) = if let Some((d, f)) = self.moved.get(&id) {
             (word(d), word(f))
         } else if !a.device.is_empty() {
@@ -765,6 +840,22 @@ mod tests {
             ("IMG-20261219-0003.jpg", "Other"),
             ("IMG_20261219_101502.jpg", "Other"),
             ("wa.jpg", "Other"),
+            ("photo_2026-12-20_18-22-10.jpg", "Telegram"),
+            ("photo_2026-12-20_18-22-10 (2).jpg", "Telegram"),
+            ("photo_of_dad.jpg", "Other"),
+            ("photo_2026.jpg", "Other"),
+            ("mmexport1451181351065.jpg", "WeChat"),
+            ("mmexport673f7593af33172f9497aefc2d94d6c5.jpeg", "WeChat"),
+            ("wx_camera_1485320641539.mp4", "WeChat"),
+            ("KakaoTalk_20261219_101502.jpg", "KakaoTalk"),
+            ("LINE_ALBUM_trip_1.jpg", "LINE"),
+            ("line_1766230000000.jpg", "LINE"),
+            ("line_drawing.jpg", "Other"),
+            ("viber_image_2026-12-19.jpg", "Viber"),
+            ("signal-2026-12-19-101502.jpg", "Signal"),
+            ("signal-tower.jpg", "Other"),
+            ("received_1234567890123.jpeg", "Messenger"),
+            ("FB_IMG_1766230000000.jpg", "Facebook"),
             ("", "Other"),
         ] {
             assert_eq!(folder_of(name), want, "{name}");
@@ -846,6 +937,30 @@ mod tests {
         r.done().unwrap();
         assert_eq!(at(&n, &old), "Google Pixel 8/Other");
         assert_eq!(at(&n, &new), "Other files/");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_imported_photo_is_moved_and_forgotten() {
+        let d = folder("imported");
+        let n = Notes::new(&d);
+        let at = Path::new("Cameras/Unknown camera/2026/2026-12/IMG-20261219-WA0003.jpg");
+        let place = |at: &Path| n.load().imported(at, OTHER_FILES.into());
+        assert_eq!(place(at).device, OTHER_FILES);
+        let undo = n.put(&[id_of(at)], "Pixel 8", "WhatsApp").unwrap();
+        n.tag(&[id_of(at)], "family").unwrap();
+        let p = place(at);
+        assert_eq!(
+            (p.device.as_str(), p.from.as_str(), p.tags.len()),
+            ("Pixel 8", "WhatsApp", 1)
+        );
+        assert_eq!(place(&at.with_file_name("b.jpg")).device, OTHER_FILES);
+        assert!(!n.undo(undo).unwrap(), "the tag was the last change");
+        // Its name is in none of the notes.
+        assert!(!fs::read_to_string(&n.whose).unwrap().contains("WA0003"));
+        n.without(&HashSet::from([id_of(at)])).unwrap();
+        assert_eq!(place(at).device, OTHER_FILES);
+        assert!(!fs::read_to_string(&n.whose).unwrap().contains("Pixel"));
         let _ = fs::remove_dir_all(&d);
     }
 

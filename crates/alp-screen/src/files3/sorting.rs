@@ -405,7 +405,7 @@ impl FilesUi {
             return;
         }
         let s = self.shown.borrow().clone();
-        let usual = self.marking.marks.borrow().usual(&s);
+        let mut usual = self.marking.marks.borrow().usual(&s);
         let inside = col(6);
         let phones = col(6);
         let mut all: Vec<gtk4::ToggleButton> = Vec::new();
@@ -447,13 +447,13 @@ impl FilesUi {
             .build();
         style::say(&own, &t.t("files3.move.own"));
         // The first of its kind, else "Other", as alpd would name it.
-        let names = MOVE_FOLDERS.map(String::from);
-        let first = if names.contains(&usual) {
-            &usual
-        } else {
-            &names[2]
-        };
-        let (row, folder) = chips(&names, Some(first.as_str()), &own);
+        let mut names = MOVE_FOLDERS.map(String::from).to_vec();
+        if usual.is_empty() {
+            usual.push_str(MOVE_FOLDERS[2]);
+        } else if !names.contains(&usual) {
+            names.insert(2, usual.clone());
+        }
+        let (row, folder) = chips(&names, Some(usual.as_str()), &own);
         inside.append(&row);
         inside.append(&own);
         let d = self.sort_dialog(
