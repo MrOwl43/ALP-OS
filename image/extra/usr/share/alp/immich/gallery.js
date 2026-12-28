@@ -186,6 +186,40 @@
   setInterval(() => !document.hidden && find.told?.state !== "all" && ask(), 10000);
   document.addEventListener("visibilitychange", () => !document.hidden && ask());
 
+  // "People" is in the side menu once there are any: ALP-OS makes them, and
+  // only while it looks for faces. There a person is named, and two that are
+  // the same are merged (owner, 2026-12-28).
+  async function showPeople() {
+    try {
+      const r = await fetch("/api/people?size=1");
+      if (r.ok) document.documentElement.classList.toggle("alp-people", (await r.json()).total > 0);
+    } catch {
+      // The next look asks again.
+    }
+  }
+  showPeople();
+  document.addEventListener("visibilitychange", () => !document.hidden && showPeople());
+
+  // Enter searches for the people that were chosen: the page's own Search
+  // button stands at the end of a long list, out of sight (owner, 2026-12-28).
+  // Enter on a person who was reached by the keyboard still chooses the first.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || e.isComposing || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const list = document.querySelector('form[role="search"] [role="listbox"] > div');
+    const people = list?.querySelector("#people-selection");
+    // The mark on a chosen person.
+    if (!people?.querySelector("button div.absolute.bg-primary")) return;
+    const at = e.target;
+    const typed = at.id === "main-search-bar" && at.value;
+    const here = at === document.body || at.id === "main-search-bar" || (people.contains(at) && (at.matches("input") || at.querySelector("img")));
+    if (typed || !here) return;
+    const go = list.querySelector(":scope > div:last-child > button:last-child");
+    if (!go) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    go.click();
+  }, true);
+
   // The page draws its menu again when it goes from one page to another.
   new MutationObserver(() => { add(); hide(); dead(); search(); }).observe(document.documentElement, { childList: true, subtree: true });
   add();

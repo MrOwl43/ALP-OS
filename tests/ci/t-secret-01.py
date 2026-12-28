@@ -94,12 +94,14 @@ P("/run/user/50000").chmod(0o700)
 os.chown("/run/user/50000", 50000, 50000)
 P("/run/systemd/system/user@50000.service.d").mkdir(parents=True, exist_ok=True)
 P("/run/systemd/system/user@50000.service.d/own.conf").write_text(
-    "[Service]\nEnvironment=XDG_RUNTIME_DIR=/run/user/50000\n")
+    "[Service]\nPAMName=\nEnvironment=XDG_RUNTIME_DIR=/run/user/50000\n")
 for n, d in ((FACES, "system"), (PHOTOS, "user")):
     P(f"/run/systemd/{d}").mkdir(parents=True, exist_ok=True)
     P(f"/run/systemd/{d}/{n}").write_text(
         f"[Service]\nExecStart=/bin/bash -c 'while :; do echo x >>{WRITES}/{n}; sync {WRITES}/{n}; sleep 0.02; done'\n")
-run("systemctl", "mask", "--runtime", "user-runtime-dir@50000.service")
+# Needed by the manager, so not masked: it has nothing to do here.
+P("/run/systemd/system/user-runtime-dir@50000.service").write_text(
+    "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\n")
 run("systemctl", "daemon-reload")
 run("systemctl", "start", "user@50000.service")
 INDEX = P("/var/lib/alp/live/index.toml")

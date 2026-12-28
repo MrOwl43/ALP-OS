@@ -345,10 +345,56 @@ const album = await (async () => {
   await page.close();
   return v;
 })();
+// People, as ALP-OS makes them (crates/alp-faces/src/immich.rs).
+const people = [];
+await task("no people yet", "/photos", async (page) => !(await page.locator('a[href="/people"]').first().isVisible()));
+await task("make people", "/photos", async (page) => {
+  for (const [name, photos] of [["Dana", ["dog-000.jpg", "dog-001.jpg"]], ["Dana B", ["beach-000.jpg"]]]) {
+    const who = (await api(page, "/people", { name })).id;
+    people.push(who);
+    for (const n of photos) {
+      const assetId = (await api(page, "/search/metadata", { originalFileName: n })).assets.items[0].id;
+      const said = await api(page, "/faces", { assetId, personId: who, imageWidth: 1000, imageHeight: 750, x: 300, y: 200, width: 200, height: 200 });
+      if (said) return false;
+    }
+    for (let i = 0; i < 40; i++) {
+      if (await page.evaluate((id) => fetch(`/api/people/${id}/thumbnail`).then((r) => r.ok), who)) break;
+      await page.waitForTimeout(500);
+    }
+  }
+  page.errors.length = 0;
+  return people.join(" ");
+});
+await task("people in the side menu", "/photos", async (page) => {
+  await page.locator('a[href="/people"]').first().click();
+  await page.waitForTimeout(1500);
+  await shot(page, "people");
+  return new URL(page.url()).pathname === "/people" && (await page.locator(`a[href^="/people/${people[0]}"]`).count()) > 0;
+});
+for (const [what, keys] of [["mouse", false], ["keyboard", true]]) {
+  await task(`Enter searches for a person, ${what}`, "/photos", async (page) => {
+    await page.click("#main-search-bar");
+    await hit(page, "People", 'form[role="search"]');
+    const one = page.locator("#people-selection button:has(img)").first();
+    await one.waitFor();
+    if (keys) {
+      await one.focus();
+      await page.keyboard.press("Enter");
+    } else await one.click();
+    await page.waitForTimeout(400);
+    await shot(page, "search-person");
+    if (new URL(page.url()).pathname === "/search") return false;
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(3000);
+    const q = JSON.parse(new URL(page.url()).searchParams.get("query") || "{}");
+    const n = await page.evaluate(() => document.querySelectorAll("[data-asset], [data-asset-id]").length);
+    return q.personIds?.length === 1 && n > 0 && `${n} photos`;
+  });
+}
 // The pages a person can get to, and the search box with the cursor in it.
 const box = async (page) => { await page.locator('input[type="text"], input[type="search"]').first().click(); await page.waitForTimeout(600); };
 const places = [["/photos"], ["/photos", box], ["/favorites"], ["/albums"], [`/albums/${album}`], ["/archive"], ["/trash"], [`/photos/${id}`],
-  ["/search?query=%7B%22query%22%3A%22car%22%7D"], ["/explore"]];
+  ["/search?query=%7B%22query%22%3A%22car%22%7D"], ["/explore"], ["/people"], [`/people/${people[0]}`]];
 const root = "body";
 const OPENS = /^(More|Menu|Album options)$/;
 const menus = [];
@@ -402,6 +448,12 @@ for (const m of menus) {
     await page.close();
   }
 }
+// Two people are one: the name of the first stays.
+await task("merge two people", "/photos", async (page) => {
+  await api(page, "/people/merge", { ids: people });
+  const all = (await api(page, "/people?withHidden=true")).people;
+  return all.length === 1 && all[0].id === people[0] && (await api(page, `/people/${people[0]}/statistics`)).assets === 3;
+});
 await browser.close();
 console.log(failed ? `${failed} buttons or pages do not work` : "every button works");
 process.exit(failed ? 1 : 0);
