@@ -638,6 +638,14 @@ pub fn parse_call(route: &str, req: &Request) -> Result<Call, Fail> {
             let person = number(&b, "person")?;
             Call::Answer(vec![s("rename"), person.to_string(), name(&b)?])
         }
+        "merge" if post => {
+            let b = body()?;
+            let (from, into) = (number(&b, "person")?, number(&b, "into")?);
+            if from == into {
+                return Err(bad("\"person\" and \"into\" must be two people."));
+            }
+            Call::Answer(vec![s("merge"), from.to_string(), into.to_string()])
+        }
         "delete-person" if post => {
             let b = body()?;
             let person = number(&b, "person")?;
@@ -653,7 +661,8 @@ pub fn parse_call(route: &str, req: &Request) -> Result<Call, Fail> {
             }
             Call::Answer(a)
         }
-        "review" | "face" | "on" | "off" | "answer" | "name-group" | "rename" | "delete-person" => {
+        "review" | "face" | "on" | "off" | "answer" | "name-group" | "rename" | "merge"
+        | "delete-person" => {
             return Err(Fail::new("request.method", "Method not allowed."));
         }
         _ => return Err(wrong()),
@@ -983,6 +992,13 @@ mod tests {
             post("rename", r#"{"person": 3, "name": "--forget-faces"}"#).unwrap(),
             args(&["rename", "3", "--forget-faces"])
         );
+        assert_eq!(
+            post("merge", r#"{"person": 3, "into": 4}"#).unwrap(),
+            args(&["merge", "3", "4"])
+        );
+        for b in [r#"{"person": 3}"#, r#"{"person": 3, "into": 3}"#] {
+            assert_eq!(post("merge", b).unwrap_err().key, "request.json");
+        }
         assert_eq!(
             post("delete-person", r#"{"person": 3, "forget_faces": true}"#).unwrap(),
             args(&["delete-person", "3", "--forget-faces"])

@@ -131,6 +131,38 @@ impl Knowledge {
         self.not_faces.insert(face);
     }
 
+    /// "These two are the same person": what was said about `from` counts
+    /// for `into`, whose name stays.
+    pub fn merge(&mut self, from: PersonId, into: PersonId) -> Result<(), KnowledgeError> {
+        for p in [from, into] {
+            if !self.people.contains_key(&p) {
+                return Err(KnowledgeError::NoSuchPerson(p));
+            }
+        }
+        if from == into {
+            return Ok(());
+        }
+        self.people.remove(&from);
+        for p in self.confirmed.values_mut().filter(|p| **p == from) {
+            *p = into;
+        }
+        let not: Vec<_> = self
+            .rejected
+            .iter()
+            .filter(|r| r.1 == from)
+            .copied()
+            .collect();
+        for (f, p) in not {
+            self.rejected.remove(&(f, p));
+            self.rejected.insert((f, into));
+        }
+        // "It is" was said of one of them, "it is not" of the other.
+        let sure = &self.confirmed;
+        self.rejected
+            .retain(|(f, p)| *p != into || sure.get(f) != Some(p));
+        Ok(())
+    }
+
     /// Deletes a person and everything the family said about them. Their
     /// faces become unknown faces again; returns how many confirmations
     /// were removed.

@@ -204,10 +204,27 @@ impl Reply {
 pub enum Action {
     TurnOn,
     TurnOff,
-    Answer { key: u64, reply: Reply },
-    NameGroup { group: String, name: String },
-    Rename { person: u64, name: String },
-    Delete { person: u64, forget_faces: bool },
+    Answer {
+        key: u64,
+        reply: Reply,
+    },
+    NameGroup {
+        group: String,
+        name: String,
+    },
+    Rename {
+        person: u64,
+        name: String,
+    },
+    /// `person` is `into`, whose name stays.
+    Merge {
+        person: u64,
+        into: u64,
+    },
+    Delete {
+        person: u64,
+        forget_faces: bool,
+    },
 }
 
 impl Action {
@@ -219,6 +236,7 @@ impl Action {
             Action::Answer { .. } => "live/faces/answer",
             Action::NameGroup { .. } => "live/faces/name-group",
             Action::Rename { .. } => "live/faces/rename",
+            Action::Merge { .. } => "live/faces/merge",
             Action::Delete { .. } => "live/faces/delete-person",
         }
     }
@@ -229,6 +247,7 @@ impl Action {
             Action::Answer { key, reply } => json!({"key": key, "answer": reply.word()}),
             Action::NameGroup { group, name } => json!({"group": group, "name": name}),
             Action::Rename { person, name } => json!({"person": person, "name": name}),
+            Action::Merge { person, into } => json!({"person": person, "into": into}),
             Action::Delete {
                 person,
                 forget_faces,
@@ -260,6 +279,9 @@ impl Action {
             Action::Answer { key, reply } => vec![s("answer"), key.to_string(), s(reply.word())],
             Action::NameGroup { group, name } => vec![s("name-group"), group.clone(), name.clone()],
             Action::Rename { person, name } => vec![s("rename"), person.to_string(), name.clone()],
+            Action::Merge { person, into } => {
+                vec![s("merge"), person.to_string(), into.to_string()]
+            }
             Action::Delete {
                 person,
                 forget_faces,

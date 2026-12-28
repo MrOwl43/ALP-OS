@@ -123,6 +123,9 @@ pub trait Api {
     fn person_asset_count(&mut self, id: &str) -> Result<usize, ApiError>;
     /// Gives a person a new name (`PUT /people/{id}`).
     fn rename_person(&mut self, id: &str, name: &str) -> Result<(), ApiError>;
+    /// All faces of `from` become `into`'s, and `from` goes
+    /// (`POST /people/merge`, v3.3.3: the first one's name stays).
+    fn merge_people(&mut self, into: &str, from: &str) -> Result<(), ApiError>;
 }
 
 /// What a run hands out to be saved while it works, so that a restart loses
@@ -916,6 +919,56 @@ pub fn delete_person(
     Ok(())
 }
 
+/// Two people are one: `from` becomes `into`, here and in the photo service.
+/// One that is gone, or both the same: nothing is left to do.
+pub fn merge_people(
+    api: &mut dyn Api,
+    map: &mut Map,
+    k: &mut Knowledge,
+    questions: &mut [family::Question],
+    from: PersonId,
+    into: PersonId,
+) -> Result<(), ApiError> {
+    if from == into || !k.people.contains_key(&from) {
+        return Ok(());
+    }
+    let Some(name) = k.people.get(&into).map(|p| p.name.clone()) else {
+        return Ok(());
+    };
+    // The service first: if it fails, nothing changed.
+    if let Some(old) = map.people.get(&from).cloned() {
+        // Deleted in the app a moment ago: the next sync reads that.
+        let there = if_there(api.person_name(&old))?.is_some();
+        match map.people.get(&into).cloned() {
+            Some(new) if there && if_there(api.person_name(&new))?.is_some() => {
+                api.merge_people(&new, &old)?;
+                for (_, rp) in map.faces.values_mut().filter(|(_, rp)| *rp == old) {
+                    rp.clone_from(&new);
+                }
+                // Counted again: nobody changed anything in the app.
+                for rid in [&old, &new] {
+                    map.counts.remove(rid);
+                }
+                if let Some(n) = if_there(api.person_asset_count(&new))? {
+                    map.counts.insert(new, n);
+                }
+            }
+            // Only `from` is there: it goes on under the other's name.
+            None if there => {
+                api.rename_person(&old, &name)?;
+                map.people.insert(into, old);
+            }
+            _ => {}
+        }
+        map.people.remove(&from);
+    }
+    let _ = k.merge(from, into);
+    for q in questions.iter_mut().filter(|q| q.person == from) {
+        q.person = into;
+    }
+    Ok(())
+}
+
 /// Face recognition turned off: removes every person and face ALP created
 /// in Immich, whatever of it is still there.
 pub fn remove_everything(api: &mut dyn Api, map: &mut Map) -> Result<(), ApiError> {
@@ -1060,6 +1113,19 @@ mod http {
                 Some(&json!({})),
             )
             .map(|_| ())
+        }
+
+        fn merge_people(&mut self, into: &str, from: &str) -> Result<(), ApiError> {
+            let v = self.json(
+                "POST",
+                "/people/merge",
+                Some(&json!({"ids": [need_uuid(into)?, need_uuid(from)?]})),
+            )?;
+            // It answers 200 also for one it could not merge.
+            match v.as_array() {
+                Some(all) if all.iter().all(|r| r["success"] == true) => Ok(()),
+                _ => Err(ApiError::new("POST /people/merge: not merged")),
+            }
         }
 
         fn faces(&mut self, asset: &str) -> Result<Vec<RemoteFace>, ApiError> {
@@ -1324,6 +1390,18 @@ mod tests {
             for f in self.faces.values_mut() {
                 if f.1.as_deref() == Some(id) {
                     f.1 = None;
+                }
+            }
+            Ok(())
+        }
+        fn merge_people(&mut self, into: &str, from: &str) -> Result<(), ApiError> {
+            if !self.people.contains_key(into) {
+                return Err(gone());
+            }
+            self.people.remove(from).ok_or(gone())?;
+            for f in self.faces.values_mut() {
+                if f.1.as_deref() == Some(from) {
+                    f.1 = Some(into.to_owned());
                 }
             }
             Ok(())
@@ -1758,6 +1836,76 @@ mod tests {
             p.faces().is_empty(),
             "with forget_faces, the faces are gone from the photos file"
         );
+    }
+
+    /// Two people of three photos each, both named, by two unlike faces.
+    fn two_named() -> (Fake, BTreeMap<String, Vec<f32>>, Map, Knowledge, Photos) {
+        let mut r = Rng::new(33);
+        let (one, two) = (r.unit(), r.unit());
+        let mut api = Fake::default();
+        let mut embs = BTreeMap::new();
+        for i in 0..12 {
+            let id = api.uuid();
+            api.assets.push(RemoteAsset {
+                id: id.clone(),
+                checksum: format!("c{i}"),
+                taken_at: Some(1000 * i),
+            });
+            let base = if i < 6 { &one } else { &two };
+            embs.insert(id, noisy(&mut r, base, 0.6));
+        }
+        let (mut map, mut k, mut p) = (Map::default(), Knowledge::default(), Photos::default());
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        let gids: Vec<String> = map.groups.keys().cloned().collect();
+        assert_eq!(gids.len(), 2);
+        for (gid, name) in gids.iter().zip(["Dana", "Dana B"]) {
+            api.people.insert(gid.clone(), name.into());
+        }
+        run(&mut api, &embs, &mut map, &mut k, &mut p);
+        assert_eq!(k.people.len(), 2);
+        (api, embs, map, k, p)
+    }
+
+    fn named(k: &Knowledge, name: &str) -> PersonId {
+        *k.people.iter().find(|(_, p)| p.name == name).unwrap().0
+    }
+
+    #[test]
+    fn two_people_become_one_here_and_in_the_app() {
+        let (mut api, embs, mut map, mut k, mut p) = two_named();
+        let (dana, other) = (named(&k, "Dana"), named(&k, "Dana B"));
+        let (f, _) = k.confirmed.iter().find(|(_, p)| **p == dana).unwrap();
+        k.rejected.insert((*f, other));
+        merge_people(&mut api, &mut map, &mut k, &mut [], other, dana).unwrap();
+        assert_eq!(k.people.len(), 1);
+        assert_eq!(api.people.values().collect::<Vec<_>>(), ["Dana"]);
+        let rid = map.people[&dana].clone();
+        assert_eq!(api.faces_of(&rid), 12);
+        assert!(k.rejected.is_empty(), "nobody is both her and not her");
+        let sure = k.confirmed.clone();
+        // The next runs find nothing to change, and nobody is split again.
+        for _ in 0..2 {
+            let rep = run(&mut api, &embs, &mut map, &mut k, &mut p);
+            assert_eq!(rep.family_changes, 0);
+        }
+        assert_eq!((k.people.len(), &k.confirmed), (1, &sure));
+        assert_eq!(api.faces_of(&rid), 12);
+        // Said twice: nothing is left to do.
+        merge_people(&mut api, &mut map, &mut k, &mut [], other, dana).unwrap();
+    }
+
+    #[test]
+    fn two_people_merged_in_the_app_are_one_here() {
+        let (mut api, embs, mut map, mut k, mut p) = two_named();
+        let (dana, other) = (named(&k, "Dana"), named(&k, "Dana B"));
+        let (into, from) = (map.people[&dana].clone(), map.people[&other].clone());
+        api.merge_people(&into, &from).unwrap();
+        for _ in 0..2 {
+            run(&mut api, &embs, &mut map, &mut k, &mut p);
+        }
+        assert_eq!(k.people.keys().collect::<Vec<_>>(), [&dana]);
+        assert_eq!(api.faces_of(&into), 12);
+        assert_eq!(api.people.len(), 1);
     }
 
     #[test]

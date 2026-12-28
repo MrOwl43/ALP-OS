@@ -1641,7 +1641,8 @@ reading it as a JSON object; anything else is `500 faces.failed`
   tried again every 10 minutes while the photo service runs.
 - `POST faces/answer {key: number, answer: "yes"|"no"|"not-a-face"}`,
   `POST faces/name-group {group: uuid, name}`, `POST faces/rename {person:
-  number, name}`, `POST faces/delete-person {person: number, forget_faces?:
+  number, name}`, `POST faces/merge {person: number, into: number}` (both are
+  one; the name of `into` stays), `POST faces/delete-person {person: number, forget_faces?:
   bool, password}` (password as for `faces/off`) → 200, `alp-faces`' answer (`{"done": true}` or `{"queued": true}`).
   Names: 1 to 60 characters after folding spaces, no control characters, no
   direction marks; else `400 request.json`. `409 faces.busy` while turning off,

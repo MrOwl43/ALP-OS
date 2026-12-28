@@ -198,7 +198,13 @@ pub fn review(k: &Knowledge, map: &Map, photos: &Photos, questions: &[Question])
             .then(a.id.cmp(&b.id))
     });
 
-    let mut groups: Vec<_> = map.groups.iter().filter(|(_, f)| !f.is_empty()).collect();
+    // One that was given a name somebody has already waits for the next run
+    // to go: shown again until then, it looked as if the name was refused
+    // (field report 0.3.6).
+    let open = |faces: &std::collections::BTreeSet<FaceId>| {
+        faces.iter().any(|f| !k.confirmed.contains_key(f))
+    };
+    let mut groups: Vec<_> = map.groups.iter().filter(|(_, f)| open(f)).collect();
     groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
     let more_groups = groups.len().saturating_sub(MAX_GROUPS);
     let groups = groups
@@ -412,6 +418,8 @@ pub enum Pending {
     NameGroup(String, String),
     Rename(PersonId, String),
     Delete(PersonId, bool),
+    /// The first is the second, whose name stays.
+    Merge(PersonId, PersonId),
 }
 
 fn hex(s: &str) -> String {
@@ -445,6 +453,7 @@ impl Pending {
             Self::NameGroup(g, n) => format!("name {g} {}", hex(n)),
             Self::Rename(p, n) => format!("rename {p} {}", hex(n)),
             Self::Delete(p, forget) => format!("delete {p} {}", u8::from(*forget)),
+            Self::Merge(from, into) => format!("merge {from} {into}"),
         }
     }
 
@@ -465,6 +474,7 @@ impl Pending {
             )),
             ["rename", p, n] => Some(Self::Rename(p.parse().ok()?, clean_name(&unhex(n)?).ok()?)),
             ["delete", p, f @ ("0" | "1")] => Some(Self::Delete(p.parse().ok()?, *f == "1")),
+            ["merge", from, into] => Some(Self::Merge(from.parse().ok()?, into.parse().ok()?)),
             _ => None,
         }
     }
@@ -485,6 +495,21 @@ pub fn hide_pending(r: &mut Review, pending: &[Pending]) {
             Pending::Delete(id, _) => {
                 r.people.retain(|x| x.id != *id);
                 r.questions.retain(|q| q.person != *id);
+            }
+            Pending::Merge(from, into) => {
+                let Some(name) = r
+                    .people
+                    .iter()
+                    .find(|x| x.id == *into)
+                    .map(|x| x.name.clone())
+                else {
+                    continue;
+                };
+                r.people.retain(|x| x.id != *from || from == into);
+                for q in r.questions.iter_mut().filter(|q| q.person == *from) {
+                    q.person = *into;
+                    q.name.clone_from(&name);
+                }
             }
         }
     }
@@ -543,6 +568,9 @@ mod tests {
             unreachable!()
         }
         fn person_asset_count(&mut self, _: &str) -> Result<usize, ApiError> {
+            unreachable!()
+        }
+        fn merge_people(&mut self, _: &str, _: &str) -> Result<(), ApiError> {
             unreachable!()
         }
         fn rename_person(&mut self, id: &str, name: &str) -> Result<(), ApiError> {
@@ -669,8 +697,10 @@ mod tests {
         assert!(api.0.is_empty());
         assert_eq!(k.people.len(), 1);
         assert_eq!(k.confirmed.get(&5), Some(&rina));
-        // The group stays until the next sync moves its faces.
+        // The group stays until the next sync moves its faces, but nobody is
+        // asked for its name again.
         assert!(map.groups.contains_key(G));
+        assert!(review(&k, &map, &photos(), &[]).groups.is_empty());
     }
 
     #[test]
@@ -745,6 +775,7 @@ mod tests {
             Pending::NameGroup(G.into(), "σβΓα Ακρε".into()),
             Pending::Rename(3, "Avi Cohen".into()),
             Pending::Delete(4, true),
+            Pending::Merge(4, 3),
         ];
         let mut text: String = all.iter().map(|p| p.encode() + "\n").collect();
         assert!(!text.trim_end().contains("  "));
@@ -784,6 +815,28 @@ mod tests {
         assert!(r.questions.is_empty() && r.groups.is_empty());
         assert_eq!(r.people.len(), 1);
         assert_eq!(r.people[0].name, "Avraham");
+    }
+
+    #[test]
+    fn a_waiting_merge_shows_one_person() {
+        let mut k = Knowledge::default();
+        let dana = k.new_person("Dana");
+        let other = k.new_person("Dana B");
+        let qs = vec![Question {
+            faces: vec![2],
+            person: other,
+            similarity: 0.4,
+        }];
+        let mut r = review(&k, &Map::default(), &photos(), &qs);
+        hide_pending(&mut r, &[Pending::Merge(other, dana)]);
+        assert_eq!(r.people.iter().map(|p| p.id).collect::<Vec<_>>(), [dana]);
+        assert_eq!(
+            (r.questions[0].person, r.questions[0].name.as_str()),
+            (dana, "Dana")
+        );
+        // The other one is gone: nobody disappears.
+        hide_pending(&mut r, &[Pending::Merge(dana, other)]);
+        assert_eq!(r.people.len(), 1);
     }
 
     #[test]

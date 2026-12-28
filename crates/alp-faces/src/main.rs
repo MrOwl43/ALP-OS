@@ -120,7 +120,9 @@ fn main() -> ExitCode {
         "status" => status(),
         "sync" => sync(&args),
         "review" => show_review(),
-        "rename" | "name-group" | "answer" | "delete-person" => screen_answer(&cmd, &args),
+        "rename" | "name-group" | "answer" | "delete-person" | "merge" => {
+            screen_answer(&cmd, &args)
+        }
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -718,6 +720,7 @@ fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
             Answer::parse(w).ok_or("answer is yes, no or not-a-face")?,
         ),
         ("delete-person", [id]) => Pending::Delete(num(id, "person")?, a.forget_faces),
+        ("merge", [from, into]) => Pending::Merge(num(from, "person")?, num(into, "person")?),
         _ => return Err(USAGE.to_owned()),
     };
     need_on()?;
@@ -756,7 +759,9 @@ fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
 fn about(p: &review::Pending) -> (Option<u64>, Option<u64>, Option<&str>) {
     use review::Pending;
     match p {
-        Pending::Rename(id, _) | Pending::Delete(id, _) => (Some(*id), None, None),
+        Pending::Rename(id, _) | Pending::Delete(id, _) | Pending::Merge(id, _) => {
+            (Some(*id), None, None)
+        }
         Pending::Answer(key, _) => (None, Some(*key), None),
         Pending::NameGroup(g, _) => (None, None, Some(g)),
     }
@@ -775,7 +780,12 @@ fn apply_pending(
     let mut left: Vec<(Pending, String)> = Vec::new();
     for p in all {
         // Behind one about the same person or group that has to wait.
-        let waits = left.iter().find(|(x, _)| about(x) == about(&p));
+        let waits = left.iter().find(|(x, _)| {
+            about(x) == about(&p)
+                // One that is merged with another is about both.
+                || matches!(x, Pending::Merge(_, i) if about(&p).0 == Some(*i))
+                || matches!(p, Pending::Merge(_, i) if about(x).0 == Some(i))
+        });
         if let Some(why) = waits.map(|(_, e)| e.clone()) {
             left.push((p, why));
             continue;
@@ -798,6 +808,11 @@ fn apply_pending(
                     Ok(()) | Err(ReviewError::NoSuchPerson(_) | ReviewError::BadName) => Ok(()),
                     Err(e) => Err(e.to_string()),
                 },
+            },
+            Pending::Merge(from, into) => match api.as_deref_mut() {
+                None => Err("no key for the photo service".into()),
+                Some(api) => immich::merge_people(api, &mut s.m, &mut s.k, qs, *from, *into)
+                    .map_err(|e| e.to_string()),
             },
             Pending::Delete(id, forget) => {
                 if !s.k.people.contains_key(id) {
