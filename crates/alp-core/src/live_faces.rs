@@ -62,9 +62,9 @@ pub const PICTURE_MAX: usize = 4 << 20;
 const RUNS_MAX: usize = 2;
 
 const REVIEW_SECS: u64 = 30;
-/// Answers talk to the photo service (a deletion removes the person's
-/// faces one by one); `alp-faces` writes its files atomically, so a run
-/// stopped at the limit loses only that answer.
+/// Answers talk to the photo service. A deletion removes the person's faces
+/// one by one; `alp-faces` stops that after a minute by itself, saves, and
+/// leaves the rest to its next run. One stopped here loses only that answer.
 const ANSWER_SECS: u64 = 120;
 const ON_SECS: u64 = 30;
 /// How long systemd may take over a start or a stop of the timer.
@@ -1114,6 +1114,7 @@ mod tests {
         let body = r#"{"key": 7, "person": 2, "answer": "yes"}"#;
         let e = f.call("answer", &req("POST", "", body)).unwrap_err();
         assert_eq!(e.key, "faces.changed");
+        assert_eq!(crate::live_api::status_for(e.key), 409);
     }
 
     #[test]

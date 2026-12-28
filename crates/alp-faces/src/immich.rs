@@ -22,6 +22,7 @@ use crate::photos::{Photo, Photos, StoredFace};
 use crate::store::StoreError;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::time::Instant;
 
 /// A person in Immich.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -897,6 +898,10 @@ pub fn sync_once(
 /// Deletes a person everywhere: in Immich, in what the family taught, and
 /// the faces ALP drew for them. With `forget_faces`, their faces are also
 /// removed from the photos file (they will not be suggested again).
+///
+/// The faces go one by one. After `until` it stops with an error; what is
+/// gone by then stays gone, and the next call goes on from there.
+#[allow(clippy::too_many_arguments)]
 pub fn delete_person(
     api: &mut dyn Api,
     map: &mut Map,
@@ -904,6 +909,7 @@ pub fn delete_person(
     photos: &mut Photos,
     person: PersonId,
     forget_faces: bool,
+    until: Option<Instant>,
 ) -> Result<(), ApiError> {
     let mut mine: Vec<FaceId> = k
         .confirmed
@@ -912,24 +918,14 @@ pub fn delete_person(
         .map(|(f, _)| *f)
         .collect();
     if let Some(rid) = map.people.get(&person).cloned() {
-        let asset_of = photos.asset_of_faces();
-        for (f, (rf, _)) in map
-            .faces
-            .clone()
-            .into_iter()
-            .filter(|(_, (_, rp))| *rp == rid)
-        {
-            // The map may be a day old: ask who has the face now.
-            if let Some(np) = given_away(api, asset_of.get(&f).copied(), &rf, &rid)? {
-                mine.retain(|x| *x != f);
-                moved(map, k, f, rf, Some(np));
-            } else {
-                // Those ALP found by itself are theirs too.
-                mine.push(f);
-                if_there(api.delete_face(&rf))?;
-                map.faces.remove(&f);
-            }
+        // Those ALP found by itself are theirs too.
+        let mut gone = Vec::new();
+        let all = delete_faces_of(api, map, k, photos, &rid, &mut mine, &mut gone, until);
+        // Also after an error: the next try finds them on the map no more.
+        if forget_faces {
+            photos.forget_faces(&gone);
         }
+        all?;
         if_there(api.delete_person(&rid))?;
         // Last: a try that failed half way must find them again.
         map.people.remove(&person);
@@ -937,6 +933,44 @@ pub fn delete_person(
     let _ = k.delete_person(person);
     if forget_faces {
         photos.forget_faces(&mine);
+    }
+    Ok(())
+}
+
+/// Deletes the faces ALP drew for the person `rid` in the photo service;
+/// `gone` gets each one, also when it stops with an error.
+#[allow(clippy::too_many_arguments)]
+fn delete_faces_of(
+    api: &mut dyn Api,
+    map: &mut Map,
+    k: &mut Knowledge,
+    photos: &Photos,
+    rid: &str,
+    mine: &mut Vec<FaceId>,
+    gone: &mut Vec<FaceId>,
+    until: Option<Instant>,
+) -> Result<(), ApiError> {
+    let asset_of = photos.asset_of_faces();
+    let theirs: Vec<(FaceId, String)> = map
+        .faces
+        .iter()
+        .filter(|(_, (_, rp))| rp == rid)
+        .map(|(f, (rf, _))| (*f, rf.clone()))
+        .collect();
+    let last = theirs.len();
+    for (n, (f, rf)) in theirs.into_iter().enumerate() {
+        // The map may be a day old: ask who has the face now.
+        if let Some(np) = given_away(api, asset_of.get(&f).copied(), &rf, rid)? {
+            mine.retain(|x| *x != f);
+            moved(map, k, f, rf, Some(np));
+        } else {
+            if_there(api.delete_face(&rf))?;
+            map.faces.remove(&f);
+            gone.push(f);
+        }
+        if n + 1 < last && until.is_some_and(|t| Instant::now() >= t) {
+            return Err(ApiError::new("many faces; the rest goes in the next run"));
+        }
     }
     Ok(())
 }
@@ -1425,6 +1459,7 @@ mod tests {
             Ok(())
         }
         fn delete_face(&mut self, face: &str) -> Result<(), ApiError> {
+            self.wrote()?;
             let asset = self.faces.get(face).ok_or_else(gone)?.0.clone();
             self.there(&asset)?;
             self.faces.remove(face).map(|_| ()).ok_or(gone())
@@ -1815,7 +1850,7 @@ mod tests {
         run(&mut api, &embs, &mut map, &mut k, &mut p);
         let pid = *k.people.keys().next().unwrap();
 
-        delete_person(&mut api, &mut map, &mut k, &mut p, pid, true).unwrap();
+        delete_person(&mut api, &mut map, &mut k, &mut p, pid, true, None).unwrap();
         assert!(k.people.is_empty() && k.confirmed.is_empty());
         assert!(map.people.is_empty() && map.faces.is_empty());
         assert!(api.faces.is_empty() && api.people.is_empty());
@@ -1994,7 +2029,7 @@ mod tests {
             .map(|(f, v)| (*f, v.clone()))
             .unwrap();
         api.reassign_face(&rf0, &noa).unwrap();
-        delete_person(&mut api, &mut map, &mut k, &mut p, pid, true).unwrap();
+        delete_person(&mut api, &mut map, &mut k, &mut p, pid, true, None).unwrap();
         assert_eq!(api.faces[&rf0].1.as_deref(), Some(noa.as_str()));
         assert_eq!(api.faces.len(), 1);
         // Theirs from now on, and not forgotten with Dana.
@@ -2003,14 +2038,36 @@ mod tests {
 
     #[test]
     fn removing_a_person_that_failed_half_way_works_the_next_time() {
+        for (after, forget) in [(0, false), (0, true), (2, false), (2, true)] {
+            let (mut api, _, mut map, mut k, mut p) = with_dana();
+            let pid = *k.people.keys().next().unwrap();
+            let rid = map.people[&pid].clone();
+            // Faces ALP found by itself, not confirmed by the family.
+            let theirs: Vec<FaceId> = map.faces.keys().copied().collect();
+            k.confirmed.retain(|f, _| *f == theirs[4]);
+            api.dies_after = Some(after);
+            assert!(delete_person(&mut api, &mut map, &mut k, &mut p, pid, forget, None).is_err());
+            api.dies_after = None;
+            delete_person(&mut api, &mut map, &mut k, &mut p, pid, forget, None).unwrap();
+            assert!(!api.people.contains_key(&rid) && !map.people.contains_key(&pid));
+            assert!(theirs.iter().all(|f| p.find(*f).is_none() == forget));
+        }
+    }
+
+    #[test]
+    fn a_person_with_very_many_faces_is_removed_in_several_calls() {
         let (mut api, _, mut map, mut k, mut p) = with_dana();
         let pid = *k.people.keys().next().unwrap();
-        let rid = map.people[&pid].clone();
-        api.dies_after = Some(0);
-        assert!(delete_person(&mut api, &mut map, &mut k, &mut p, pid, false).is_err());
-        api.dies_after = None;
-        delete_person(&mut api, &mut map, &mut k, &mut p, pid, false).unwrap();
-        assert!(!api.people.contains_key(&rid) && !map.people.contains_key(&pid));
+        let now = Some(Instant::now());
+        let mut left = map.faces.len();
+        assert!(left > 2);
+        while left > 1 {
+            assert!(delete_person(&mut api, &mut map, &mut k, &mut p, pid, true, now).is_err());
+            left -= 1;
+            assert_eq!((map.faces.len(), api.faces.len()), (left, left));
+        }
+        delete_person(&mut api, &mut map, &mut k, &mut p, pid, true, now).unwrap();
+        assert!(api.faces.is_empty() && api.people.is_empty() && k.people.is_empty());
     }
 
     #[test]

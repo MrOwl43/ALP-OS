@@ -583,7 +583,13 @@ fn sync(a: &Args) -> Result<(), String> {
     let mut qs = load_questions()?;
     let before = inbox_take()?;
     let mut answered = at("answered").exists() || !before.is_empty();
-    inbox_back(&apply_pending(&mut s, &mut qs, Some(&mut api), before))?;
+    inbox_back(&apply_pending(
+        &mut s,
+        &mut qs,
+        Some(&mut api),
+        before,
+        None,
+    ))?;
     // On the disk before the long part: they were taken out of the inbox.
     if answered {
         save_state(&mut s)?;
@@ -769,7 +775,10 @@ fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
     // Older answers first, in the order they were given.
     let mut all = inbox_take()?;
     all.push(p.clone());
-    let left = apply_pending(&mut s, &mut qs, api.as_mut(), all);
+    // alpd stops this program after two minutes (ANSWER_SECS), and then
+    // nothing is saved: what takes longer is finished by the next run.
+    let until = std::time::Instant::now().checked_add(std::time::Duration::from_secs(60));
+    let left = apply_pending(&mut s, &mut qs, api.as_mut(), all, until);
     save_state(&mut s)?;
     save_text("questions.txt", &review::encode_questions(&qs))?;
     mark_answered()?;
@@ -804,15 +813,16 @@ fn take_in(
     during: Vec<review::Pending>,
 ) -> Vec<(review::Pending, String)> {
     // First against the questions they were given for.
-    let left = apply_pending(s, qs, api, during);
+    let left = apply_pending(s, qs, api, during, None);
     if let Some(mut d) = decided {
         // What was just answered is not asked again.
         d.retain(|q| {
-            q.faces.first().is_some_and(|f| {
-                !s.k.confirmed.contains_key(f)
-                    && !s.k.not_faces.contains(f)
-                    && !s.k.rejected.contains(&(*f, q.person))
-            })
+            !q.faces.is_empty()
+                && q.faces.iter().all(|f| {
+                    !s.k.confirmed.contains_key(f)
+                        && !s.k.not_faces.contains(f)
+                        && !s.k.rejected.contains(&(*f, q.person))
+                })
         });
         *qs = d;
     }
@@ -821,12 +831,13 @@ fn take_in(
 
 /// Applies answers; returns those to try again later (the photo service
 /// did not answer) with the reason. Answers about something that is gone
-/// are dropped.
+/// are dropped. Removing a person stops at `until`.
 fn apply_pending(
     s: &mut State,
     qs: &mut Vec<alp_faces::family::Question>,
     mut api: Option<&mut immich::Http>,
     all: Vec<review::Pending>,
+    until: Option<std::time::Instant>,
 ) -> Vec<(review::Pending, String)> {
     use review::{Pending, ReviewError};
     let mut left: Vec<(Pending, String)> = Vec::new();
@@ -863,7 +874,8 @@ fn apply_pending(
                     match api.as_deref_mut() {
                         None => Err("no key for the photo service".into()),
                         Some(api) => {
-                            immich::delete_person(api, &mut s.m, &mut s.k, &mut s.p, *id, *forget)
+                            let (m, k, p) = (&mut s.m, &mut s.k, &mut s.p);
+                            immich::delete_person(api, m, k, p, *id, *forget, until)
                                 .map(|()| qs.retain(|q| q.person != *id))
                                 .map_err(|e| e.to_string())
                         }
@@ -1018,11 +1030,12 @@ mod tests {
             m: Default::default(),
         };
         let (dana, avi) = (s.k.new_person("Dana"), s.k.new_person("Avi"));
-        let q = |face, person| Question {
-            faces: vec![face],
+        let of = |faces, person| Question {
+            faces,
             person,
             similarity: 0.4,
         };
+        let q = |face, person| of(vec![face], person);
         // Face 1 asked about Dana; face 2's question is gone afterwards.
         let mut qs = vec![q(1, dana), q(2, dana)];
         let during = vec![
@@ -1032,7 +1045,7 @@ mod tests {
         let left = take_in(
             &mut s,
             &mut qs,
-            Some(vec![q(1, avi), q(3, avi)]),
+            Some(vec![q(1, avi), of(vec![4, 2], avi), q(3, avi)]),
             None,
             during,
         );
@@ -1041,7 +1054,7 @@ mod tests {
             (s.k.confirmed.get(&1), s.k.confirmed.get(&2)),
             (Some(&dana), Some(&dana))
         );
-        // The answered face is not asked again.
+        // An answered face is not asked again, also not behind another one.
         assert_eq!(qs, [q(3, avi)]);
     }
 }

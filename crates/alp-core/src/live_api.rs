@@ -919,7 +919,7 @@ fn fail_json(f: &Fail) -> Value {
     v
 }
 
-fn status_for(key: &str) -> u16 {
+pub(crate) fn status_for(key: &str) -> u16 {
     match key {
         "chain.none" | "wifi.not_found" | "archive.not_found" => 404,
         "chain.exists"
@@ -994,7 +994,7 @@ fn status_for(key: &str) -> u16 {
         "request.method" => 405,
         "request.not_found" => 404,
         "faces.missing" | "faces.not_in_review" => 404,
-        "faces.busy" | "faces.off" => 409,
+        "faces.busy" | "faces.changed" | "faces.off" => 409,
         "ml.busy" | "ml.unavailable" => 409,
         "ml.missing" => 404,
         "faces.picture" | "faces.failed" => 500,
