@@ -130,7 +130,8 @@ hook() {
     if [[ $ROUND == 1 ]]; then
         local ids code
         ids=$(awk '{printf "%s\"%s\"", sep, $1; sep=","}' "$T_WORK/ids.txt")
-        for code in "DELETE /api/assets {\"ids\":[$ids],\"force\":true}" "DELETE /api/assets {\"ids\":[$ids]}" "POST /api/trash/empty {}"; do
+        for code in "DELETE /api/assets {\"ids\":[$ids],\"force\":true}" "DELETE /api/assets {\"ids\":[$ids]}" "POST /api/trash/empty {}" \
+            "POST /api/duplicates/resolve {\"groups\":[]}"; do
             read -r method path data <<<"$code"
             got=$($c -X "$method" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d "$data" -o /dev/null -w '%{http_code}' "$base$path")
             [[ $got == 403 || $got == 404 ]] || { echo "FAIL: $method $path answered $got (delete must be refused)" >&2; return 1; }

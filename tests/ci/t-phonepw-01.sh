@@ -324,6 +324,11 @@ for port, tls in ((443, True), (8414, True), (80, False), (8412, False)):
     check(f"port {port} refuses odd addresses", got == [400] * len(odd), got)
 check("a backslash after the ? is let through", raw(443, rb"GET /api/users/me?q=a\b", True) == 401)
 check("none of them reached the photo service", "direct" not in P.typed)
+# A trash by another name (audit of 0.3.65): refused at every way in.
+trash = [rb"POST /api/duplicates/resolve", rb"POST /api/Duplicates/Resolve/", rb"POST /api/workflows", rb"PUT /api/plugins/x"]
+for port, tls in ((443, True), (8414, True), (80, False), (8412, False)):
+    got = [raw(port, l, tls) for l in trash]
+    check(f"port {port} refuses the other ways to the trash", got == [403] * len(trash), got)
 
 # --- a phone without pairing.
 offer = lambda: console("phone/pair", {})[1]["password"]
@@ -378,6 +383,14 @@ start = time.time()
 sent = [send(300000, "A", ta), send(200000, "B", tb, DOOR), send(5000, None, t2), send(4000, None, t2, PLAIN)]
 check("four uploads arrive", [c for c, _ in sent] == [201] * 4, sent)
 check("a refused upload is refused", send(6000, None, "wrong")[0] == 401)
+# An upload that breaks off is written down too, so that alpd forgets it.
+lines = lambda: open("/run/alp/uploads.log").read().count("\n")
+was = lines()
+c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE
+s = c.wrap_socket(socket.create_connection(("127.0.0.1", 443)))
+s.sendall(f"POST /api/assets HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {t2}\r\nContent-Length: 90000\r\n\r\nhalf".encode())
+time.sleep(1); s.close()
+wait("the end of a broken-off upload is written down", lambda: lines() > was, 15)
 check("a made-up serial changes nothing", send(7000, None, t2, headers=[f"X-Alp-Serial: {a}", "X-Alp-Request: " + "0" * 32])[0] == 201)
 got = wait("the uploads are noted", lambda: len(noted()) >= 5 and noted())
 app = "Immich%20app"
