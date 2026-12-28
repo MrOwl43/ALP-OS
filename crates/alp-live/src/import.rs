@@ -3030,7 +3030,12 @@ mod tests {
         t.scan();
         t.run(ROOM).unwrap();
         let has = t.has();
-        assert!(has.contains(&format!("{AUG}/IMG_1 (2).xmp")), "{has:?}");
+        // The card's folders come in any order: `b` may have had the name first.
+        let it = has
+            .iter()
+            .find(|p| p.ends_with(".jpg") && fs::read(t.p.archive.join(p)).unwrap() == b"another");
+        let xmp = it.unwrap().replace(".jpg", ".xmp");
+        assert!(has.contains(&xmp), "{xmp}: {has:?}");
         assert_eq!(has.len(), 11, "{has:?}");
         fs::remove_file(t.p.notes.join("done")).unwrap();
         t.scan();
