@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Erasing a partition: the "real wipe" of an unprotected index at reset
-//! (owner, 2026-11-03) and the quick or secure format of T49.
+//! Erasing a partition: the two ways "Destroy archive" offers (owner,
+//! 2026-12-28, ADR 0097). Every other disk is only ever emptied the quick
+//! way, so nobody waits for an overwrite they did not ask for.
 //!
 //! - **Quick:** `blkdiscard -f` where the device supports it, then
 //!   `wipefs --all`. Fast, but the old data can often still be recovered
@@ -9,7 +10,8 @@
 //!   `blkdiscard -f` where supported. Only a block that was read and is all
 //!   zeros already is left as it is: reading is much faster than writing on a
 //!   USB stick, and most of a big one was never used (owner, 2026-12-28: it
-//!   took an hour). The discard comes last on purpose: after it an SSD says
+//!   took an hour). Where data follows data the look is left out more and
+//!   more often, so a full disk is not read and written. The discard comes last on purpose: after it an SSD says
 //!   "zeros" about blocks whose old data it still holds. If a full overwrite fails part-way, at least the first and
 //!   last 16 MiB are overwritten (where file-system headers and journals
 //!   live) and the result says so. The method used is always logged. On
@@ -23,10 +25,10 @@
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const BLOCK: usize = 4 << 20;
 const SYNC_EVERY: u64 = 256 << 20;
@@ -59,6 +61,23 @@ impl Method {
     /// complete and must never be reported as done (review W2).
     pub fn complete(self) -> bool {
         !matches!(self, Method::Edges { .. })
+    }
+
+    /// Two parts of one disk: as good as the worse of them.
+    pub fn and(self, other: Method) -> Method {
+        let discarded = self.discarded() && other.discarded();
+        match (self, other) {
+            (Method::Edges { .. }, _) | (_, Method::Edges { .. }) => Method::Edges { discarded },
+            (Method::Quick { .. }, _) | (_, Method::Quick { .. }) => Method::Quick { discarded },
+            _ => Method::Full { discarded },
+        }
+    }
+
+    fn discarded(self) -> bool {
+        let (Method::Quick { discarded }
+        | Method::Full { discarded }
+        | Method::Edges { discarded }) = self;
+        discarded
     }
 
     pub fn describe(self) -> &'static str {
@@ -154,6 +173,15 @@ fn is_empty(f: &fs::File, at: u64, block: &mut [u8]) -> bool {
     f.read_exact_at(block, at).is_ok() && block.iter().all(|b| *b == 0)
 }
 
+/// The most blocks written without a look: 31, or 124 MiB.
+const BLIND_MAX: u32 = 6;
+
+/// Blocks to write without looking after `full` looks in a row that found
+/// data: none after the first, then 1, 3, 7, 15 and 31.
+fn blind_after(full: u32) -> u32 {
+    (1 << full.saturating_sub(1).min(BLIND_MAX - 1)) - 1
+}
+
 /// Every byte is zero afterwards, with progress: what is not is overwritten.
 pub fn zero_fill(dev: &Path, cancel: &AtomicBool, progress: Progress) -> Result<(), String> {
     let total = size_of(dev)?;
@@ -166,13 +194,25 @@ pub fn zero_fill(dev: &Path, cancel: &AtomicBool, progress: Progress) -> Result<
     let mut there = vec![0u8; BLOCK];
     let started = Instant::now();
     let (mut done, mut since_sync) = (0u64, 0u64);
+    // How many looks in a row found data, and how many blocks are written
+    // without a look because of it.
+    let (mut full, mut blind) = (0u32, 0u32);
     while done < total {
         if cancel.load(Ordering::Relaxed) {
             let _ = f.sync_data();
             return Err(CANCELLED.into());
         }
         let n = BLOCK.min(usize::try_from(total - done).unwrap_or(BLOCK));
-        if !is_empty(&f, done, &mut there[..n]) {
+        let empty = if blind > 0 {
+            blind -= 1;
+            false
+        } else {
+            let empty = is_empty(&f, done, &mut there[..n]);
+            full = if empty { 0 } else { (full + 1).min(BLIND_MAX) };
+            blind = blind_after(full);
+            empty
+        };
+        if !empty {
             f.write_all_at(&zeros[..n], done)
                 .map_err(|e| format!("at byte {done}: {e}"))?;
         }
@@ -228,30 +268,72 @@ pub fn estimate_secs(size: u64, bytes_per_second: u64) -> u64 {
         .unwrap_or(u64::MAX / 60 * 60)
 }
 
-/// Write speed assumed before a secure wipe starts, from a 64 MiB
-/// sequential read of the device (nothing is written): USB sticks write at
-/// about half their read speed, so half of it, and never more than
-/// 200 MB/s. `None` if the read failed.
-pub fn guess_write_speed(dev: &Path) -> Option<u64> {
-    let t = Instant::now();
-    let o = Command::new("dd")
-        .arg(format!("if={}", dev.display()))
-        .args([
-            "of=/dev/null",
-            "bs=4M",
-            "count=16",
-            "iflag=direct",
-            "status=none",
-        ])
-        .output()
-        .ok()?;
-    if !o.status.success() {
-        return None;
-    }
-    let secs = t.elapsed().as_secs_f64().max(0.01);
+/// Write speed assumed when the disk could not be read in time (a slow
+/// USB 2 stick).
+pub const FALLBACK_BPS: u64 = 10_000_000;
+/// How long the reads of [`guess_secs`] may take.
+const GUESS_LIMIT: Duration = Duration::from_secs(15);
+
+/// Seconds a secure wipe of these disks takes one after the other (`true`:
+/// the disk spins), guessed from a short read of each. Nothing is written,
+/// and a disk that does not answer never holds the caller.
+pub fn guess_secs(disks: &[(PathBuf, bool)]) -> u64 {
+    let until = Instant::now() + GUESS_LIMIT;
+    let waits: Vec<_> = disks
+        .iter()
+        .cloned()
+        .map(|(dev, spins)| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let size = size_of(&dev).unwrap_or(0);
+                let _ = tx.send((size, None));
+                let _ = tx.send((size, read_speed(&dev)));
+            });
+            (spins, rx)
+        })
+        .collect();
+    waits
+        .into_iter()
+        .map(|(spins, rx)| {
+            let (mut size, mut read) = (0, None);
+            while let Ok((s, r)) = rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                (size, read) = (s, r);
+            }
+            estimate_secs(size, write_speed(read, spins))
+        })
+        .fold(0, u64::saturating_add)
+}
+
+/// The write speed assumed from a read speed (pure): a stick writes at about
+/// half of it, a spinning disk at three quarters over all of its surface
+/// (its start is the fastest part); never more than 200 MB/s.
+fn write_speed(read: Option<u64>, spins: bool) -> u64 {
+    read.map_or(FALLBACK_BPS, |r| {
+        let w = if spins { r / 4 * 3 } else { r / 2 };
+        w.clamp(1 << 20, 200_000_000)
+    })
+}
+
+/// Bytes a second of a 64 MiB read from the start of `dev`; `None` if it
+/// failed. One block first: a sleeping disk needs seconds to spin up.
+fn read_speed(dev: &Path) -> Option<u64> {
+    let read = |blocks: &str| {
+        let t = Instant::now();
+        let o = Command::new("dd")
+            .arg(format!("if={}", dev.display()))
+            .args(["of=/dev/null", "bs=4M", "iflag=direct", "status=none"])
+            .arg(format!("count={blocks}"))
+            .output()
+            .ok()?;
+        o.status
+            .success()
+            .then(|| t.elapsed().as_secs_f64().max(0.01))
+    };
+    read("1")?;
+    let secs = read("16")?;
     // A small stick ends before that.
-    let read = (64u64 << 20).min(size_of(dev).ok()?) as f64 / secs;
-    Some(((read / 2.0) as u64).clamp(1 << 20, 200_000_000))
+    Some(((64u64 << 20).min(size_of(dev).ok()?) as f64 / secs) as u64)
 }
 
 #[cfg(test)]
@@ -276,6 +358,46 @@ mod tests {
         let mut b = Vec::new();
         fs::File::open(p).unwrap().read_to_end(&mut b).unwrap();
         b.iter().all(|&x| x == 0)
+    }
+
+    #[test]
+    fn a_full_disk_is_looked_at_less_and_less() {
+        assert_eq!(
+            (0..9).map(blind_after).collect::<Vec<_>>(),
+            [0, 0, 1, 3, 7, 15, 31, 31, 31]
+        );
+    }
+
+    #[test]
+    fn write_speeds_are_guessed_from_read_speeds() {
+        assert_eq!(write_speed(None, true), FALLBACK_BPS);
+        assert_eq!(write_speed(Some(100_000_000), false), 50_000_000);
+        assert_eq!(write_speed(Some(100_000_000), true), 75_000_000);
+        assert_eq!(write_speed(Some(3_000_000_000), false), 200_000_000);
+        assert_eq!(write_speed(Some(5), false), 1 << 20);
+    }
+
+    #[test]
+    fn a_guess_adds_the_disks_up_and_never_fails() {
+        let p = temp("guess", 1 << 20);
+        let gone = PathBuf::from("/no/such/disk");
+        // Each at least a minute.
+        assert_eq!(guess_secs(&[(p.clone(), false), (gone, true)]), 120);
+        assert_eq!(guess_secs(&[]), 0);
+        let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn two_parts_of_a_disk_are_as_good_as_the_worse() {
+        let full = Method::Full { discarded: true };
+        let edges = Method::Edges { discarded: false };
+        assert_eq!(full.and(full), full);
+        assert_eq!(
+            full.and(Method::Full { discarded: false }),
+            Method::Full { discarded: false }
+        );
+        assert!(!full.and(edges).complete());
+        assert!(!edges.and(full).complete());
     }
 
     #[test]

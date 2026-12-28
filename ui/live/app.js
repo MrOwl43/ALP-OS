@@ -2596,7 +2596,7 @@
     timer = setInterval(() => { if (modalEl !== mine) { clearInterval(timer); return; } n--; left.textContent = t("net.ip.wait.d", { n: Math.max(0, n) }); if (n <= 0) done(false); }, 1000);
   }
 
-  /* ---------- Advanced > Disks (T49 read side, T52 quick and secure format) ---------- */
+  /* ---------- Advanced > Disks (T49 read side, T52 format) ---------- */
   // Every disk with a role. The archive disk and the stick carry a lock (only Start over erases them); the computer's
   // own disk is shown read-only. External disks can be formatted: password, warning (what is on it), slide.
   // T58: GET live/disks (feature disks) lists every disk with its lock; an older alpd: built from the hardware report
@@ -2697,7 +2697,7 @@
     try { const r = await alp.diskCheck(d.disk_id), j = r && r.job; res.replaceChildren(h("p", { class: "dm-check", role: "status" }, j && j.state === "done" && j.message ? j.message : t("disks.checking"))); }
     catch (e) { res.replaceChildren(banner("bad", e)); }
   }
-  // T58 / T52: 1. name and type (exFAT; ext4 and the secure erase under Technical details), 2. password,
+  // T58 / T52: 1. name and type (exFAT; ext4 under Technical details), 2. password,
   // 3. the slide with "What is removed" / "What stays", 4. progress, then "{name} is ready." with Eject.
   async function formatDisk(d) {   // allowed at critical: preparing a new disk is the way out (security review R6/U1)
     const parts = d.parts.map((p) => p.partuuid);
@@ -2706,25 +2706,22 @@
     show("format", (card) => {
       const name = diskTitle(d);
       const exfat = h("input", { type: "radio", name: "fs", value: "exfat", checked: true }), ext4 = h("input", { type: "radio", name: "fs", value: "ext4" });
-      const secure = h("input", { type: "checkbox", name: "secure" });
-      const mins = Math.max(1, Math.round(((est.secure || {}).seconds || 60) / 60));
       const opt = (inp, title, line) => h("label", { class: "choice" }, inp, h("span", { class: "main" }, h("span", { class: "t" }, title), line ? h("span", { class: "s" }, line) : null));
       const label = h("input", { type: "text", id: "flabel", maxlength: 11, autocomplete: "off", spellcheck: "false", placeholder: "USB", dir: "ltr", value: (d.parts[0] || {}).label && /^[A-Za-z0-9 _-]{1,11}$/.test(d.parts[0].label) ? d.parts[0].label : "" });
       const res = h("div");
-      const more = [has("disks") ? opt(ext4, t("fmt.fs.ext4"), t("fmt.fs.ext4.d")) : null,
-        opt(secure, t("fmt.secure"), [(est.secure || {}).text || t("fmt.secure.d", { n: mins }), " ", t((est.secure || {}).about ? "fmt.time.about" : "fmt.time", { n: mins })])].filter(Boolean);
+      const more = [has("disks") ? opt(ext4, t("fmt.fs.ext4"), t("fmt.fs.ext4.d")) : null].filter(Boolean);
       card.append(h("div", { class: "fmtcol" }, hero("disk"), h("h1", {}, t("fmt.title.name", { name })), h("p", { class: "sub" }, fmtGB(est.size_bytes || d.size_bytes || 0)),
         isCritical() ? h("p", { class: "fmt-rescue" }, iconEl("info"), " ", t("fmt.rescue")) : "",
         h("form", { class: "fmtform", onsubmit: async (ev) => { ev.preventDefault();
           if (label.value && !/^[A-Za-z0-9 _-]{1,11}$/.test(label.value)) { res.replaceChildren(banner("warn", null, t("fmt.label.bad"))); return; }
-          const mode = secure.checked ? "secure" : "quick", fs = ext4.checked ? "ext4" : "exfat", pw = await confirmPassword("confirm.format");
-          if (pw) formatDanger(d, parts, est, mode, pw, label.value.trim(), fs); } },
+          const fs = ext4.checked ? "ext4" : "exfat", pw = await confirmPassword("confirm.format");
+          if (pw) formatDanger(d, parts, est, pw, label.value.trim(), fs); } },
           h("div", { class: "field" }, h("label", { for: "flabel" }, t("fmt.label")), label),
-          h("div", { class: "choices" }, opt(exfat, t("fmt.fs.exfat"), t("fmt.fs.exfat.d"))), techDetails(h("div", { class: "choices" }, ...more)), res,
+          h("div", { class: "choices" }, opt(exfat, t("fmt.fs.exfat"), t("fmt.fs.exfat.d"))), more.length ? techDetails(h("div", { class: "choices" }, ...more)) : null, res,
           h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, t("common.continue")), h("button", { class: "link", type: "button", "data-back": "", onclick: () => disks(d.id) }, t("common.cancel"))))));
     }, { foot: "" });
   }
-  function formatDanger(d, parts, est, mode, pw, label, fs) {
+  function formatDanger(d, parts, est, pw, label, fs) {
     const name = diskTitle(d);
     const what = est.files != null ? t("fmt.lose.counted", { name, n: num(est.files), size: fmtGB(est.bytes_used || 0) }) : t("fmt.lose.disk", { name });
     const lose = [["disk", what]];
@@ -2732,35 +2729,31 @@
       h("button", { class: "link", type: "button", onclick: () => { pw = ""; navigate("import"); } }, t("fmt.lose.import"))]);
     (est.warnings || []).forEach((w) => lose.push(["warn", T["fmt.warn." + w] ? t("fmt.warn." + w) : String(w)]));
     const keep = [["lock", t("fmt.keep.archive")], ["phone", t("fmt.keep.phones")], ["screen", t("fmt.keep.computer")]];
-    dangerScreen({ title: t("fmt.danger.title", { name }), lead: (est[mode] || {}).text || t("fmt." + mode + ".d", { n: 1 }), lose, keep, warn: t("danger.cannot"),
+    dangerScreen({ title: t("fmt.danger.title", { name }), lead: (est.quick || {}).text || "", lose, keep, warn: t("danger.cannot"),
       slide: t("fmt.slide"), bar: "format", working: t("fmt.working"), onCancel: () => { pw = ""; disks(d.id); },
       onConfirm: async () => {
         const extra = has("disks") ? { fs, confirm: est.confirm } : {};
         // Flow diagram 5: a disk with an operating system is erased only with this flag.
         if ((est.warnings || []).some((w) => ["system", "windows", "bitlocker"].includes(w))) extra.os_erase = true;
-        try { await alp.format(d.disk_id, parts, mode, pw, label || undefined, extra); }
+        try { await alp.format(d.disk_id, parts, pw, label || undefined, extra); }
         catch (e) { if (e.key === "format.confirm_stale") { pw = ""; Errs.add({ level: "warn", text: t("fmt.stale") }); return formatDisk(d); } throw e; }
         pw = "";
-        formatProgress(label || name, mode, d);
+        formatProgress(label || name, d);
       } });
   }
-  function formatProgress(name, mode, d) {
+  function formatProgress(name, d) {
     show("format", (card, cur) => {
       const bar = h("i"), wrap = h("div", { class: "progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100 }, bar);
       const line = waitLine(t("fmt.working"), "wait.generic.slow", 120), end = h("div"), left = h("p", { class: "fine fmt-left" });
-      const stop = h("button", { class: "secondary hidden", type: "button", onclick: async () => {
-        if (!(await confirmPassword("fmt.stop.confirm"))) return;
-        stop.disabled = true; try { await alp.cancelArchive(); } catch (e) { stop.disabled = false; end.replaceChildren(banner("bad", e)); } } }, t("fmt.stop"));
-      card.append(hero("disk"), h("h1", {}, t("fmt.run.title", { name })), wrap, line, left, mode === "secure" ? h("p", { class: "fine" }, t("fmt.stop.note")) : null, h("div", { class: "actions" }, stop), end);
+      card.append(hero("disk"), h("h1", {}, t("fmt.run.title", { name })), wrap, line, left, end);
       let fin = false;
       return { update(s) {
         const j = s.arch.job; if (fin || !j || j.id !== "disk.format") return;
         const p = Math.max(2, j.percent || 0); bar.style.inlineSize = p + "%"; wrap.setAttribute("aria-valuenow", p);
         line.now(j.message || t("fmt.working"));
         left.textContent = j.state === "running" && j.seconds_left != null ? t("fmt.left", { n: Math.max(1, Math.ceil(j.seconds_left / 60)) }) : "";
-        stop.classList.toggle("hidden", !(j.can_cancel && j.step === "erasing"));
         if (["done", "failed", "cancelled"].includes(j.state)) {
-          fin = true; line.remove(); stop.remove(); left.remove();
+          fin = true; line.remove(); left.remove();
           const ok = j.state === "done", res = h("div");
           if (ok) card.querySelector("h1").textContent = t("fmt.ready", { name });
           end.replaceChildren(ok ? h("div", { class: "banner ok", role: "status" }, h("div", {}, t("fmt.ready", { name }))) : banner(j.state === "failed" ? "bad" : "warn", j.error || { message: j.message }),

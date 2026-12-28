@@ -118,13 +118,12 @@
   function tick() {
     if (W.immich.state === "ready" && FEATURES.includes("gallery_session")) W.immich.gallery_url = p.get("gallery") || "http://127.0.0.1:8412/";
     if (fmtJob) {
-      const sec = (Date.now() - fmtJob.t) / 1000 / (fast ? 20 : 1), dur = fmtJob.mode === "secure" ? 30 : 4;
+      const sec = (Date.now() - fmtJob.t) / 1000 / (fast ? 20 : 1), dur = 4;
       const pc = Math.min(100, Math.round((sec / dur) * 100));
-      if (fmtJob.cancel) W.archive.job = { id: "disk.format", state: "cancelled", step: "erasing", percent: pc, message: "Stopped. The disk is only partly erased and has no file system now; format it again to use it.", can_cancel: false, error: null };
-      else W.archive.job = { id: "disk.format", state: pc >= 100 ? "done" : "running", step: pc >= 100 ? "done" : fmtJob.mode === "secure" && pc < 85 ? "erasing" : "formatting", percent: pc,
-        can_cancel: fmtJob.mode === "secure" && pc < 85, error: null, seconds_left: pc >= 100 ? null : Math.round((dur - sec) * 56),
-        message: pc >= 100 ? "Done: the disk is formatted (" + fmtJob.mode + ")." : fmtJob.mode === "secure" && pc < 85 ? "Overwriting with zeros… " + pc + "% (about " + Math.max(1, Math.round((dur - sec) / 60)) + " min left)" : "Making the file system…" };
-      if (pc >= 100 || fmtJob.cancel) fmtJob = null;
+      W.archive.job = { id: "disk.format", state: pc >= 100 ? "done" : "running", step: pc >= 100 ? "done" : "formatting", percent: pc,
+        can_cancel: false, error: null, seconds_left: pc >= 100 ? null : Math.round((dur - sec) * 56),
+        message: pc >= 100 ? "Done: the disk is formatted (" + fmtJob.mode + ")." : "Making the file system…" };
+      if (pc >= 100) fmtJob = null;
     }
     if (resetAt) {
       const pc = Math.min(100, Math.round(((Date.now() - resetAt) / (fast ? 300 : 6000)) * 100));
@@ -231,7 +230,6 @@
           W.archive.state = "creating"; jobStart = Date.now(); W.archive.job = { id: "archive.create", state: "running", step: "preparing", percent: 5, error: null };
           return { job: W.archive.job };
         case "POST live/archive/cancel": await sl(300);
-          if (fmtJob) { fmtJob.cancel = true; tick(); return { job: W.archive.job }; }
           if (W.archive.state !== "creating") throw E("archive.not_creating", "No archive is being made.", 409);
           W.archive = Object.assign(base().archive, { state: "none" }); jobStart = 0; return {};
         case "POST live/reset/confirm": return { confirm: "00000000000000000000000000000001" };
@@ -373,8 +371,7 @@
         case "POST live/report/save": await sl(500); return { file: "alp-report-20261103.txt" };
         case "POST live/disks/format/estimate": await sl(400);
           if (body.disk_id !== "sdc-12") throw E("disk.refused", "This disk is part of this computer or of ALPArchive, so it cannot be formatted here.", 422, {});
-          return { size_bytes: 128 * GB, warnings: ["windows"], confirm: "c0ffee", files: 1276, bytes_used: 23.4 * GB, photos_not_in_archive: p.get("notinarchive") ? 37 : 0, quick: { text: "Fast. Old files can still be recovered with special tools.", seconds: 20 },
-            secure: { text: "Overwrites the whole disk so old files are very hard to recover. About 28 minutes.", seconds: 1680, about: true, bytes_per_second: 76e6 } };
+          return { size_bytes: 128 * GB, warnings: ["windows"], confirm: "c0ffee", files: 1276, bytes_used: 23.4 * GB, photos_not_in_archive: p.get("notinarchive") ? 37 : 0, quick: { text: "Fast. Old files can still be recovered with special tools.", seconds: 20 } };
         case "POST live/disks/format": await sl(300);
           if (!pwOk(body.password)) throw E("password.wrong", "That password is not right. Please try again.", 403);
           if (FEATURES.includes("disks") && body.confirm !== "c0ffee") throw E("format.confirm_stale", "The disk changed. Look at it again.", 409);

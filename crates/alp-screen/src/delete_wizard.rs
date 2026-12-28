@@ -33,6 +33,90 @@ pub enum Loss {
     /// Settings > Gallery > Empty the recycle bin (demo 0.31): how many
     /// photos and videos are in it (`None`: not known).
     PhotoTrash(Option<u64>),
+    /// Settings > Advanced > Destroy archive (demo 0.48).
+    Archive,
+}
+
+/// How the archive is deleted (demo 0.48, ADR 0097).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// Every byte is written over: hours.
+    Safe,
+    /// The disk is emptied: about a minute.
+    Quick,
+}
+
+impl Way {
+    /// The word of `POST reset`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Way::Safe => "safe",
+            Way::Quick => "quick",
+        }
+    }
+}
+
+/// The two ways LAST CHANCE! offers when the archive is deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// How long the safe way takes on these disks, about.
+    pub safe_secs: u64,
+    /// The archive is encrypted: the quick way destroys its keys.
+    pub encrypted: bool,
+    /// More than one disk.
+    pub many: bool,
+    /// Disks of the archive that are not connected, so not deleted.
+    pub missing: String,
+}
+
+impl Choice {
+    /// Title, time and text of one way.
+    pub fn words(&self, way: Way) -> (&'static str, String, &'static str) {
+        match way {
+            Way::Safe => (
+                "Safe delete",
+                format!(
+                    "Can take several hours. {}: {}.",
+                    if self.many {
+                        "These disks"
+                    } else {
+                        "This disk"
+                    },
+                    about_time(self.safe_secs)
+                ),
+                if self.many {
+                    "Writes over the whole disks, so old photos are very hard to bring back. The computer must stay on until it ends."
+                } else {
+                    "Writes over the whole disk, so old photos are very hard to bring back. The computer must stay on until it ends."
+                },
+            ),
+            Way::Quick => (
+                "Quick delete",
+                "About a minute.".into(),
+                match (self.encrypted, self.many) {
+                    (true, _) => {
+                        "Destroys the key of your encrypted archive, so its photos cannot be opened any more, not even with the recovery words."
+                    }
+                    (false, false) => {
+                        "The disk is empty and ready to use again. It is not written over, so someone with special recovery tools could still find old photos."
+                    }
+                    (false, true) => {
+                        "The disks are empty and ready to use again. They are not written over, so someone with special recovery tools could still find old photos."
+                    }
+                },
+            ),
+        }
+    }
+}
+
+/// "about 5 hours", "about 20 minutes", "about a minute".
+pub fn about_time(secs: u64) -> String {
+    let mins = secs.div_ceil(60);
+    match mins {
+        0 | 1 => "about a minute".into(),
+        2..90 => format!("about {mins} minutes"),
+        _ => format!("about {} hours", (mins + 30) / 60),
+    }
 }
 
 impl Loss {
@@ -103,9 +187,43 @@ pub struct Wizard {
     pub whole_disk: bool,
     /// The disk's picture (`alp:<id>`), by its kind.
     pub icon: &'static str,
+    /// Deleting the archive: the two ways, and the one chosen (none at
+    /// first).
+    pub choice: Option<Choice>,
+    pub way: Option<Way>,
 }
 
 impl Wizard {
+    fn of_archive(pages: Vec<Page>, disks: &str) -> Wizard {
+        Wizard {
+            state: State::Showing(pages[0]),
+            pages,
+            at: 0,
+            understood: false,
+            not_my_backup: false,
+            loss: Loss::Archive,
+            disk: disks.to_string(),
+            whole_disk: true,
+            icon: "alp:exthdd",
+            choice: None,
+            way: None,
+        }
+    }
+
+    /// Destroy archive, first screen: STOP! alone. alpd then says which
+    /// disks it would erase and how long that takes, for
+    /// [`Wizard::archive_last`].
+    pub fn archive_stop(disks: &str) -> Wizard {
+        Wizard::of_archive(vec![Page::Stop], disks)
+    }
+
+    /// Destroy archive, second screen: LAST CHANCE! with the two ways.
+    pub fn archive_last(disks: &str, choice: Choice) -> Wizard {
+        let mut w = Wizard::of_archive(vec![Page::LastChance], disks);
+        w.choice = Some(choice);
+        w
+    }
+
     /// From one action of an offer. Refuses (None) an action whose confirm
     /// list does not end with LAST CHANCE!, or names an unknown screen: a
     /// delete is never confirmed by fewer screens than alpd asked for.
@@ -128,6 +246,8 @@ impl Wizard {
             disk: disk.to_string(),
             whole_disk: false,
             icon: "alp:hdd",
+            choice: None,
+            way: None,
         })
     }
 
@@ -189,6 +309,8 @@ impl Wizard {
     pub fn tick_two(&self) -> &'static str {
         if self.is_trash() {
             text::TICK_TRASH_CHECKED
+        } else if self.loss == Loss::Archive {
+            text::TICK_RIGHT_DISK
         } else {
             text::TICK_NOT_BACKUP
         }
@@ -230,9 +352,24 @@ impl Wizard {
         }
     }
 
-    /// Both ticks of LAST CHANCE! are set: the slide is enabled.
+    /// Both ticks of LAST CHANCE! are set, and a way is chosen where there
+    /// are two: the slide is enabled.
     pub fn can_slide(&self) -> bool {
-        self.understood && self.not_my_backup
+        self.understood && self.not_my_backup && (self.choice.is_none() || self.way.is_some())
+    }
+
+    /// The sentence of LAST CHANCE!, heavier words between two `*`.
+    pub fn last_words(&self) -> String {
+        if self.loss == Loss::Archive {
+            return format!(
+                "You are about to delete *your ALP-Archive* on *{}* and all ALP-OS settings. *(This cannot be undone.)*",
+                self.disk.replace('*', " ")
+            );
+        }
+        format!(
+            "You are about to delete {}. *(This cannot be undone.)*",
+            self.what_marked()
+        )
     }
 
     /// What is deleted, for "You are about to DELETE …" (plain text; the
@@ -245,6 +382,7 @@ impl Wizard {
             Loss::OldArchive => format!("the old ALP-Archive on {}", self.disk),
             Loss::Encrypted | Loss::Unknown => format!("everything on {}", self.disk),
             Loss::PhotoTrash(n) => Self::trash_words(*n),
+            Loss::Archive => format!("your ALP-Archive from {}", self.disk),
         }
     }
 
@@ -259,6 +397,7 @@ impl Wizard {
             Loss::OldArchive => format!("*the old ALP-Archive* on *{disk}*"),
             Loss::Encrypted | Loss::Unknown => format!("*everything* on *{disk}*"),
             Loss::PhotoTrash(n) => format!("*{}*", Self::trash_words(*n)),
+            Loss::Archive => format!("*your ALP-Archive* from *{disk}*"),
         }
     }
 
@@ -300,7 +439,7 @@ impl Wizard {
                     "There may be a Linux system or files on it. ALP-OS cannot look inside. You are about to delete *everything on {disk}*. This cannot be undone."
                 ),
             ),
-            Loss::Unknown => (
+            Loss::Unknown | Loss::Archive => (
                 "Delete this hard disk?".into(),
                 format!("Everything on *{disk}* will be deleted. This cannot be undone."),
             ),
@@ -318,6 +457,9 @@ pub mod text {
     pub const TICK_UNDERSTAND: &str =
         "I understand that everything will be deleted and cannot be restored";
     pub const TICK_NOT_BACKUP: &str = "This is NOT the disk I want to back up";
+    pub const TICK_RIGHT_DISK: &str = "I have checked that this is the right disk";
+    pub const HOW: &str = "How should it be deleted?";
+    pub const NOT_CONNECTED: &str = "Not connected now, so not erased:";
     pub const TICK_TRASH_CHECKED: &str =
         "I have checked the recycle bin and there is nothing in it that I need";
     pub const STOP_TRASH: &str = "Files deleted from the recycle bin can never be brought back.";
@@ -361,6 +503,86 @@ mod tests {
         w.next();
         w.cancel();
         assert_eq!(w.state(), &State::Confirmed);
+    }
+
+    fn choice() -> Choice {
+        Choice {
+            safe_secs: 18_000,
+            encrypted: false,
+            many: false,
+            missing: String::new(),
+        }
+    }
+
+    #[test]
+    fn destroying_the_archive_needs_a_way_and_both_ticks() {
+        let mut w = Wizard::archive_stop("WD Elements (2 TB)");
+        assert_eq!(w.state(), &State::Showing(Page::Stop));
+        assert_eq!(
+            w.what_marked(),
+            "*your ALP-Archive* from *WD Elements (2 TB)*"
+        );
+        w.next();
+        assert_eq!(w.state(), &State::Confirmed);
+
+        let mut w = Wizard::archive_last("WD Elements (2 TB)", choice());
+        assert_eq!(w.state(), &State::Showing(Page::LastChance));
+        assert_eq!(w.way, None, "nothing is chosen for the person");
+        assert_eq!(w.tick_two(), text::TICK_RIGHT_DISK);
+        w.understood = true;
+        w.not_my_backup = true;
+        w.next();
+        assert_eq!(w.state(), &State::Showing(Page::LastChance));
+        w.way = Some(Way::Safe);
+        w.understood = false;
+        assert!(!w.can_slide());
+        w.understood = true;
+        w.next();
+        assert_eq!(w.state(), &State::Confirmed);
+    }
+
+    #[test]
+    fn no_other_disk_is_asked_how() {
+        // Owner, 2026-12-28 (ADR 0097).
+        let w = Wizard::from_offer(&windows(), "x").unwrap();
+        assert_eq!(w.choice, None);
+        let w = Wizard::for_settings(&["windows".into()], false, "x").unwrap();
+        assert_eq!(w.choice, None);
+        assert_eq!(Wizard::photo_trash(None).choice, None);
+    }
+
+    #[test]
+    fn the_two_ways_say_what_they_do() {
+        let (title, time, _) = choice().words(Way::Safe);
+        assert_eq!(title, "Safe delete");
+        assert_eq!(time, "Can take several hours. This disk: about 5 hours.");
+        let quick = |encrypted, many| {
+            Choice {
+                encrypted,
+                many,
+                ..choice()
+            }
+            .words(Way::Quick)
+            .2
+        };
+        assert!(quick(false, false).contains("could still find old photos"));
+        assert!(quick(false, true).starts_with("The disks are empty"));
+        assert!(quick(true, true).contains("not even with the recovery words"));
+    }
+
+    #[test]
+    fn times_are_said_in_round_words() {
+        for (secs, want) in [
+            (0, "about a minute"),
+            (60, "about a minute"),
+            (61, "about 2 minutes"),
+            (89 * 60, "about 89 minutes"),
+            (90 * 60, "about 2 hours"),
+            (149 * 60, "about 2 hours"),
+            (18_000, "about 5 hours"),
+        ] {
+            assert_eq!(about_time(secs), want, "{secs}");
+        }
     }
 
     #[test]

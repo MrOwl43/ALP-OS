@@ -819,9 +819,6 @@ pub struct Estimate {
     pub confirm: Value,
     pub warnings: Vec<String>,
     pub quick_text: Option<String>,
-    pub secure_text: Option<String>,
-    pub secure_seconds: u64,
-    pub secure_about: bool,
     pub photos_not_in_archive: u64,
 }
 
@@ -833,9 +830,6 @@ pub fn estimate(v: &Value) -> Estimate {
         confirm: v["confirm"].clone(),
         warnings: strings(&v["warnings"]),
         quick_text: s(&v["quick"]["text"]),
-        secure_text: s(&v["secure"]["text"]),
-        secure_seconds: v["secure"]["seconds"].as_u64().unwrap_or(60),
-        secure_about: v["secure"]["about"].as_bool().unwrap_or(false),
         photos_not_in_archive: v["photos_not_in_archive"].as_u64().unwrap_or(0),
     }
 }
@@ -848,18 +842,12 @@ impl Estimate {
             .iter()
             .any(|w| matches!(w.as_str(), "system" | "windows" | "bitlocker"))
     }
-
-    /// Minutes a secure erase takes, at least 1.
-    pub fn secure_minutes(&self) -> u64 {
-        (self.secure_seconds as f64 / 60.0).round().max(1.0) as u64
-    }
 }
 
-/// The `disks/format` body: the checked partitions, the mode, the password
+/// The `disks/format` body: the checked partitions, the password
 /// and the server's `confirm` token (the label only when given).
 pub fn format_body(
     disk: &DiskItem,
-    mode: &str,
     password: &str,
     label: &str,
     fs: &str,
@@ -868,7 +856,8 @@ pub fn format_body(
     let mut b = serde_json::json!({
         "disk_id": disk.id,
         "partuuids": disk.part_ids(),
-        "mode": mode,
+        // The only way for a disk that is not the deleted archive's (ADR 0097).
+        "mode": "quick",
         "password": password,
         "fs": fs,
         "confirm": est.confirm,
@@ -884,14 +873,12 @@ pub fn format_body(
     b
 }
 
-/// The format or reset job in the state: `(percent, message, seconds_left,
-/// can_cancel_while_erasing, state)`; `None` when another job is shown.
+/// The format or reset job in the state; `None` when another job is shown.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobView {
     pub percent: u64,
     pub message: String,
     pub seconds_left: Option<u64>,
-    pub can_stop: bool,
     /// `running`, `done`, `failed`, `cancelled`.
     pub state: String,
     pub error: Option<String>,
@@ -906,8 +893,6 @@ pub fn job(w: &Value, id: &str) -> Option<JobView> {
         percent: j["percent"].as_u64().unwrap_or(0).min(100),
         message: s(&j["message"]).unwrap_or_default(),
         seconds_left: j["seconds_left"].as_u64(),
-        can_stop: j["can_cancel"].as_bool().unwrap_or(false)
-            && j["step"].as_str() == Some("erasing"),
         state: s(&j["state"]).unwrap_or_default(),
         error: s(&j["error"]["message"]),
     })
@@ -1438,6 +1423,10 @@ pub struct ResetLast {
     pub token: String,
     pub erases: Vec<String>,
     pub missing: Vec<String>,
+    /// How long a safe delete takes, about; none without a disk to erase.
+    pub safe_seconds: Option<u64>,
+    /// The archive's own keys are destroyed by a quick delete too.
+    pub encrypted: bool,
 }
 
 pub fn reset_last(v: &Value) -> ResetLast {
@@ -1457,6 +1446,8 @@ pub fn reset_last(v: &Value) -> ResetLast {
         token: v["confirm"].as_str().unwrap_or_default().to_string(),
         erases: names("erases"),
         missing: names("missing"),
+        safe_seconds: v["safe_seconds"].as_u64(),
+        encrypted: v["encrypted"].as_bool().unwrap_or(false),
     }
 }
 
@@ -2006,8 +1997,13 @@ mod tests {
                 token: "ab12".into(),
                 erases: vec!["WDC (500 GB)".into()],
                 missing: vec!["SanDisk (31 GB)".into()],
+                safe_seconds: None,
+                encrypted: false,
             }
         );
+        // How long a safe delete takes, for the last screen (ADR 0097).
+        let last = reset_last(&json!({"confirm": "a", "safe_seconds": 18000, "encrypted": true}));
+        assert_eq!((last.safe_seconds, last.encrypted), (Some(18_000), true));
         // An older alpd answered only the token: no names, the state's list.
         assert_eq!(reset_last(&json!({"confirm": "ab12"})).erases.len(), 0);
         assert!(reset_erases(&json!({"archive": {"state": "open"}})).is_empty());
@@ -2339,16 +2335,15 @@ mod tests {
             "parts": [{"partuuid": "p1"}, {"partuuid": "p2"}]}]}),
         )
         .remove(0);
-        let est = estimate(&json!({"confirm": "tok", "secure": {"seconds": 150, "about": true}}));
-        assert_eq!(est.secure_minutes(), 3);
-        let b = format_body(&d, "secure", "pw", "MY DISK", "exfat", &est);
+        let est = estimate(&json!({"confirm": "tok"}));
+        let b = format_body(&d, "pw", "MY DISK", "exfat", &est);
         assert_eq!(b["partuuids"], json!(["p1", "p2"]));
         assert_eq!(
             (&b["mode"], &b["confirm"], &b["label"]),
-            (&json!("secure"), &json!("tok"), &json!("MY DISK"))
+            (&json!("quick"), &json!("tok"), &json!("MY DISK"))
         );
         assert!(
-            format_body(&d, "quick", "pw", "", "ext4", &est)
+            format_body(&d, "pw", "", "ext4", &est)
                 .get("label")
                 .is_none()
         );
@@ -2357,7 +2352,7 @@ mod tests {
         let os = estimate(&json!({"confirm": "tok", "warnings": ["alparchive_folder", "windows"]}));
         assert!(os.needs_os_confirm());
         assert_eq!(
-            format_body(&d, "quick", "pw", "", "ext4", &os)["os_erase"],
+            format_body(&d, "pw", "", "ext4", &os)["os_erase"],
             json!(true)
         );
     }
@@ -2367,10 +2362,7 @@ mod tests {
         let w = json!({"archive": {"job": {"id": "disk.format", "state": "running", "percent": 40,
             "message": "Erasing", "seconds_left": 90, "can_cancel": true, "step": "erasing"}}});
         let j = job(&w, "disk.format").unwrap();
-        assert_eq!(
-            (j.percent, j.seconds_left, j.can_stop),
-            (40, Some(90), true)
-        );
+        assert_eq!((j.percent, j.seconds_left), (40, Some(90)));
         assert!(job(&w, "reset").is_none());
     }
 
@@ -3114,15 +3106,7 @@ mod tests {
         assert_eq!(est.files, None);
         assert_eq!(est.warnings, Vec::<String>::new());
         assert_eq!(est.quick_text, None);
-        assert_eq!(est.secure_text, None);
-        assert_eq!(est.secure_seconds, 60);
-        assert!(!est.secure_about);
         assert_eq!(est.photos_not_in_archive, 0);
-
-        // estimate.secure_minutes rounding
-        let ves2 = json!({"secure":{"seconds":61}});
-        let est2 = estimate(&ves2);
-        assert_eq!(est2.secure_minutes(), 1, "61 sec -> 1 min");
 
         // format_body no label
         let disk3 = DiskItem {
@@ -3143,7 +3127,7 @@ mod tests {
             lock: None,
         };
         let est3 = Estimate::default();
-        let fb = format_body(&disk3, "ext", "pw", "", "extfs", &est3);
+        let fb = format_body(&disk3, "pw", "", "extfs", &est3);
         assert!(!fb.get("label").is_some(), "no label field");
 
         // job missing fields

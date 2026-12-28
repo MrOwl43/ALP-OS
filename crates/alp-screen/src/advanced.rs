@@ -42,6 +42,8 @@ use zeroize::Zeroizing;
 
 use crate::dialogs::{self, Confirm, Ctx, Danger};
 use crate::disks::DisksUi;
+use alp_screen::delete_wizard::{Choice, State, Wizard, about_time};
+
 use crate::files::FilesUi;
 use crate::messages::card_page::CardRows;
 use crate::setup::text;
@@ -54,6 +56,8 @@ const GATE: Duration = Duration::from_secs(10 * 60);
 struct ResetRun {
     /// The archive was erased too (the done page's words).
     erase: bool,
+    /// How long it takes.
+    sub: gtk4::Label,
     bar: gtk4::ProgressBar,
     line: gtk4::Label,
     end: gtk4::Box,
@@ -597,7 +601,7 @@ impl AdvancedUi {
             destroy_btn.connect_clicked(move |_| {
                 let m2 = m.clone();
                 dialogs::ask_password(&m.ctx, &m.page, "reset.pw.title", move |pw| {
-                    m2.reset_danger(Rc::new(pw), true, 1, None);
+                    m2.destroy(Rc::new(pw));
                 });
             });
         }
@@ -1346,6 +1350,89 @@ impl AdvancedUi {
 
     // --------------------------------------------------------------- reset
 
+    /// Destroy archive: STOP!, then LAST CHANCE! with the two ways (demo
+    /// 0.48, ADR 0097). An archive in a folder has no disk of its own to
+    /// write over: it keeps the older pages.
+    fn destroy(self: &Rc<Self>, pw: Rc<Zeroizing<String>>) {
+        if set::ResetArchive::from_state(&self.state.borrow()) != set::ResetArchive::Pool {
+            return self.reset_danger(pw, true, 1, None);
+        }
+        let names = set::reset_erases(&self.state.borrow());
+        let names = if names.is_empty() {
+            self.ctx.t("reset.ask.where.pool")
+        } else {
+            set::list_names(&names)
+        };
+        let me = self.clone();
+        self.show_wizard(Wizard::archive_stop(&names), move |w| {
+            if *w.state() != State::Confirmed {
+                return me.ctx.back_to("advanced");
+            }
+            // alpd checks the password again and says which disks it would
+            // erase now, and how long writing over them takes.
+            let (m, pw2) = (me.clone(), pw.clone());
+            let body = json!({"password": pw.as_str(), "erase_archive": true});
+            me.ctx
+                .post_slow("live/reset/confirm", body, move |r| match r {
+                    Err(e) => m.destroy_failed(&e),
+                    Ok(v) => m.destroy_last(pw2.clone(), set::reset_last(&v)),
+                });
+        });
+    }
+
+    fn destroy_last(self: &Rc<Self>, pw: Rc<Zeroizing<String>>, last: set::ResetLast) {
+        let Some(safe_secs) = last.safe_seconds else {
+            // No disk of the archive is connected: nothing to choose.
+            return self.reset_danger(pw, true, 3, Some(Rc::new(last)));
+        };
+        let choice = Choice {
+            safe_secs,
+            encrypted: last.encrypted,
+            many: last.erases.len() > 1,
+            missing: set::list_names(&last.missing),
+        };
+        let w = Wizard::archive_last(&set::list_names(&last.erases), choice);
+        let me = self.clone();
+        self.show_wizard(w, move |w| {
+            let (State::Confirmed, Some(way)) = (w.state(), w.way) else {
+                return me.ctx.back_to("advanced");
+            };
+            let m = me.clone();
+            let body = json!({"password": pw.as_str(), "confirm": last.token,
+                              "erase_archive": true, "way": way.word()});
+            me.ctx.post("live/reset", body, move |r| match r {
+                Err(e) => m.destroy_failed(&e),
+                Ok(v) => {
+                    m.close_gate();
+                    m.reset_progress(true, v["job"]["message"].as_str());
+                }
+            });
+        });
+    }
+
+    /// Nothing was deleted: back to Advanced, with why.
+    fn destroy_failed(&self, e: &ApiError) {
+        self.ctx.note.say("bad", &self.ctx.err_text(e));
+        self.ctx.back_to("advanced");
+    }
+
+    /// A delete wizard over the whole screen. "danger": its action holds
+    /// the password, so the screen lock removes it.
+    fn show_wizard(&self, w: Wizard, on_end: impl Fn(&Wizard) + 'static) {
+        let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
+        let gone = shade.downgrade();
+        let page = crate::delete_page::DeletePage::with_end(w, self.ctx.texts.clone(), move |w| {
+            // Nothing on the page works while alpd answers.
+            if let Some(s) = gone.upgrade() {
+                s.set_sensitive(false);
+            }
+            on_end(w);
+        });
+        page.root.set_hexpand(true);
+        shade.append(&page.root);
+        self.ctx.show_page("danger", &shade);
+    }
+
     /// The three screens: button, button, slide (0.2.7 `resetDanger`).
     /// `erase`: the person chose to erase the archive too ([`Self::reset_ask`]);
     /// otherwise it is kept and the pages say what opens it again.
@@ -1542,6 +1629,7 @@ impl AdvancedUi {
         ctx.show_page("reset", &page);
         *self.reset.borrow_mut() = Some(Rc::new(ResetRun {
             erase,
+            sub,
             bar,
             line,
             end,
@@ -1572,6 +1660,12 @@ impl AdvancedUi {
             r.bar.set_fraction(p as f64 / 100.0);
             r.bar
                 .update_property(&[gtk4::accessible::Property::Label(&format!("{p} %"))]);
+            let over = w["archive"]["job"]["step"].as_str() == Some("overwriting");
+            r.sub.set_label(&match (over, j.seconds_left) {
+                (false, _) => ctx.t("reset.run.sub"),
+                (true, None) => ctx.t("reset.run.safe"),
+                (true, Some(s)) => ctx.fill("reset.run.safe.left", &[("time", &about_time(s))]),
+            });
             if !j.message.is_empty() {
                 r.line.set_label(&j.message);
                 *r.last.borrow_mut() = j.message.clone();

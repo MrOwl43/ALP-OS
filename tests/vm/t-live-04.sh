@@ -233,7 +233,7 @@ res2=$(sed -n '/CHK-BEGIN/,/CHK-END/p' <<<"$out2" | tr -d '\r' | grep -E '^(ok|F
 echo "$res2"
 if (( status != 0 )) || ! grep -q 'CHK-END' <<<"$out2"; then tail -n 40 <<<"$out2"; echo "FAIL: T-LIVE-04 boot 2" >&2; exit 1; fi
 
-# Boot 3: a new stick at level 1; its plain index is erased for real.
+# Boot 3: a new stick at level 1; its plain index is written over (way "safe").
 marker="ALP-T-LIVE-04-MARKER-$RANDOM$RANDOM"
 read -r -d '' guest3 <<GUEST || true
 set -u
@@ -254,8 +254,8 @@ mkdir -p /var/lib/alp-index/immich
 for i in \$(seq 64); do echo "$marker"; done > /var/lib/alp-index/immich/marker.txt
 sync
 has "$marker" "\$idx" && ok "marker is on the raw partition before reset" || bad "marker not found before reset (\$idx)"
-t=\$(c -X POST \$A/reset/confirm -d '{"password":""}' | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
-c -X POST \$A/reset -d "{\\"password\\":\\"\\",\\"confirm\\":\\"\$t\\"}" >/run/w-reset
+t=\$(c -X POST \$A/reset/confirm -d '{"password":"","erase_archive":true}' | grep -o '"confirm": *"[0-9a-f]*"' | grep -o '[0-9a-f]\{16,\}')
+c -X POST \$A/reset -d "{\\"password\\":\\"\\",\\"erase_archive\\":true,\\"way\\":\\"safe\\",\\"confirm\\":\\"\$t\\"}" >/run/w-reset
 # Polled every second, the whole state kept: once everything is deleted the
 # job stays at step "restarting" for a few seconds, then alpd restarts.
 rj= st=

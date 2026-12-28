@@ -1020,10 +1020,10 @@ fn new_partition(say: &mut dyn FnMut(&str)) -> Result<(String, String), Fail> {
             "A password was already chosen on this stick.",
         ));
     }
-    if let Some(uuid) = wipe_pending() {
+    if let Some((uuid, mode)) = wipe_pending() {
         // A reset was cut off: finish erasing the old index first.
         say("Finishing erasing the stick…");
-        finish_wipe(&uuid, &mut |done, total, _| {
+        finish_wipe(&uuid, mode, &mut |done, total, _| {
             say(&format!(
                 "Finishing erasing the stick… {}%",
                 done.saturating_mul(100) / total.max(1)
@@ -1271,7 +1271,11 @@ pub fn close() -> Result<(), String> {
 /// first start (`lock.state = setup`). The partition stays and is reused by
 /// the next `setup`. Only the configured index partition of this stick is
 /// touched; without one, nothing is done.
-pub fn reset(progress: crate::wipe::Progress) -> Result<String, String> {
+///
+/// `mode`: how an index without a password is erased (ADR 0097). Safe
+/// delete of the archive writes over all of it, which takes long on a big
+/// stick; every other way empties it at once.
+pub fn reset(mode: crate::wipe::Mode, progress: crate::wipe::Progress) -> Result<String, String> {
     let Some(_) = configured() else {
         return Ok("no index was set up".into());
     };
@@ -1284,20 +1288,22 @@ pub fn reset(progress: crate::wipe::Progress) -> Result<String, String> {
     let (name, partuuid) = index_partition()?;
     let how = if was_plain {
         // Unprotected: the gallery database and thumbnails are plain on the
-        // partition, so it is overwritten for real (owner, 2026-11-03). The
-        // marker comes first and the config goes before the long wipe: a
+        // partition, so it is erased here and not only forgotten. The
+        // marker comes first and the config goes before the wipe: a
         // power cut then lands at setup, which finishes the wipe before it
         // formats anything (`new_partition`). The marker holds the PARTUUID,
         // not the kernel name, which can change between boots (review W1).
         // A failure, or only a partial overwrite, is reported and the marker
         // stays, so the next setup tries again (review W2).
-        write_atomic(&wipe_marker(), &format!("{partuuid}\n"))?;
+        write_atomic(&wipe_marker(), &wipe_note(&partuuid, mode))?;
         fs::remove_file(config_path()).map_err(|e| e.to_string())?;
         clear_plain_cache();
-        // Really gone before the long wipe: a config that came back after a
+        // Really gone before the wipe: a config that came back after a
         // power cut would hide that the wipe is not finished (K037-05).
         sync_state_dir()?;
-        finish_wipe(&partuuid, progress)?.describe().to_string()
+        finish_wipe(&partuuid, mode, progress)?
+            .describe()
+            .to_string()
     } else {
         // Same order as above (owner's 0.2.89 report, review B1): the
         // config must never outlive the key slots, or the next start asks
@@ -1443,12 +1449,30 @@ fn holds(dev: &str) -> Holds {
 }
 
 /// A wipe cut off by a power cut (or only partly done), still to finish:
-/// the PARTUUID of the partition.
-pub fn wipe_pending() -> Option<String> {
-    fs::read_to_string(wipe_marker())
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+/// the PARTUUID of the partition, and how it is erased.
+pub fn wipe_pending() -> Option<(String, crate::wipe::Mode)> {
+    parse_wipe_note(&fs::read_to_string(wipe_marker()).ok()?)
+}
+
+/// The marker's text (pure): the PARTUUID, and a second line `quick` when
+/// nothing has to be written over.
+fn wipe_note(partuuid: &str, mode: crate::wipe::Mode) -> String {
+    match mode {
+        crate::wipe::Mode::Quick => format!("{partuuid}\nquick\n"),
+        crate::wipe::Mode::Secure => format!("{partuuid}\n"),
+    }
+}
+
+/// [`wipe_note`] read back (pure). Without that second line, or with
+/// anything else in it, it is the safe way.
+fn parse_wipe_note(text: &str) -> Option<(String, crate::wipe::Mode)> {
+    let mut lines = text.lines().map(str::trim);
+    let uuid = lines.next().filter(|u| !u.is_empty())?;
+    let mode = match lines.next() {
+        Some("quick") => crate::wipe::Mode::Quick,
+        _ => crate::wipe::Mode::Secure,
+    };
+    Some((uuid.to_string(), mode))
 }
 
 /// The kernel name of this stick's index partition with PARTUUID `uuid`,
@@ -1460,24 +1484,23 @@ fn index_part_by_uuid(parts: &[StickPart], uuid: &str) -> Option<String> {
         .map(|(n, _, _)| n.clone())
 }
 
-/// Overwrite the index partition with PARTUUID `uuid` (secure wipe), then
-/// forget the marker. Only ever the stick's own index partition: it is
-/// looked up on the stick by PARTUUID and its GPT type checked again. Only
-/// a full overwrite counts: after a partial one (edges only) the marker
-/// stays and an error is returned.
-fn finish_wipe(uuid: &str, progress: crate::wipe::Progress) -> Result<crate::wipe::Method, String> {
+/// Erase the index partition with PARTUUID `uuid`, then forget the marker.
+/// Only ever the stick's own index partition: it is looked up on the stick
+/// by PARTUUID and its GPT type checked again. Of the safe way only a full
+/// overwrite counts: after a partial one (edges only) the marker stays and
+/// an error is returned.
+fn finish_wipe(
+    uuid: &str,
+    mode: crate::wipe::Mode,
+    progress: crate::wipe::Progress,
+) -> Result<crate::wipe::Method, String> {
     // The config is gone by now: check by the stick's own partition type.
     let (_, parts) = stick()?;
     let name = index_part_by_uuid(&parts, uuid).ok_or_else(|| {
         format!("the partition to erase ({uuid}) is not this stick's index partition")
     })?;
     let never = std::sync::atomic::AtomicBool::new(false);
-    let m = crate::wipe::wipe(
-        Path::new(&format!("/dev/{name}")),
-        crate::wipe::Mode::Secure,
-        &never,
-        progress,
-    )?;
+    let m = crate::wipe::wipe(Path::new(&format!("/dev/{name}")), mode, &never, progress)?;
     if !m.complete() {
         return Err(format!(
             "the stick was only partly erased ({}); it will be tried again at the next start",
@@ -1487,6 +1510,17 @@ fn finish_wipe(uuid: &str, progress: crate::wipe::Progress) -> Result<crate::wip
     fs::remove_file(wipe_marker()).map_err(|e| e.to_string())?;
     sync_state_dir()?;
     Ok(m)
+}
+
+/// Bytes a safe delete writes over on the stick: an index without a
+/// password. An encrypted one only loses its keys.
+pub fn overwrite_bytes() -> u64 {
+    if !plain() {
+        return 0;
+    }
+    index_partition()
+        .and_then(|(name, _)| crate::wipe::size_of(&Path::new("/dev").join(name)))
+        .unwrap_or(0)
 }
 
 /// Size and free bytes of a mounted filesystem (`df`).
@@ -2171,6 +2205,28 @@ pub fn cli(args: &[&str]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{UnlockStep, marked_esp, take_opening, unlock_steps};
+
+    #[test]
+    fn an_unfinished_wipe_goes_on_the_way_it_began() {
+        use crate::wipe::Mode;
+        for mode in [Mode::Quick, Mode::Secure] {
+            assert_eq!(
+                parse_wipe_note(&wipe_note("AB-12", mode)),
+                Some(("AB-12".to_string(), mode))
+            );
+        }
+        // As versions before wrote it, and one that cannot be read.
+        assert_eq!(
+            parse_wipe_note("AB-12"),
+            Some(("AB-12".into(), Mode::Secure))
+        );
+        assert_eq!(
+            parse_wipe_note("AB-12\nqui"),
+            Some(("AB-12".into(), Mode::Secure))
+        );
+        assert_eq!(parse_wipe_note("\nquick\n"), None);
+        assert_eq!(parse_wipe_note(""), None);
+    }
 
     #[test]
     fn settings_that_cannot_be_read_are_not_replaced() {

@@ -46,8 +46,6 @@ struct Run {
     bar: gtk4::ProgressBar,
     line: gtk4::Label,
     left: gtk4::Label,
-    stop: gtk4::Button,
-    secure_note: gtk4::Label,
     end: gtk4::Box,
     fin: Cell<bool>,
 }
@@ -728,43 +726,20 @@ impl DisksUi {
             .label(ctx.t("fmt.fs.ext4"))
             .build();
         ext4.set_group(Some(&exfat));
-        let secure = gtk4::CheckButton::builder()
-            .label(ctx.t("fmt.secure"))
-            .build();
-        let mins = est.secure_minutes().to_string();
-        // alpd's text says what it does, the time line follows; the
-        // fallback text already ends with the time (never say it twice).
-        let secure_line = match est.secure_text.clone() {
-            Some(t) => format!(
-                "{t} {}",
-                ctx.fill(
-                    if est.secure_about {
-                        "fmt.time.about"
-                    } else {
-                        "fmt.time"
-                    },
-                    &[("n", &mins)]
-                )
-            ),
-            None => ctx.fill("fmt.secure.d", &[("n", &mins)]),
-        };
         let tech = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(6))
             .build();
-        if self.has("disks") {
-            tech.append(&ext4);
-            tech.append(&style::text(
-                &ctx.t("fmt.fs.ext4.d"),
-                &["caption", "dim-label"],
-                false,
-            ));
-        }
-        tech.append(&secure);
-        tech.append(&style::text(&secure_line, &["caption", "dim-label"], false));
+        tech.append(&ext4);
+        tech.append(&style::text(
+            &ctx.t("fmt.fs.ext4.d"),
+            &["caption", "dim-label"],
+            false,
+        ));
         let more = gtk4::Expander::builder()
             .label(text(&ctx.texts, "common.tech", "Technical details"))
             .child(&tech)
+            .visible(self.has("disks"))
             .build();
         let note = style::Note::new("warn", "");
         let go = style::button(
@@ -831,15 +806,10 @@ impl DisksUi {
                 return;
             }
             note.set("");
-            let mode = if secure.is_active() {
-                "secure"
-            } else {
-                "quick"
-            };
             let fs = if ext4.is_active() { "ext4" } else { "exfat" };
             let (me2, d3, est2) = (me.clone(), d2.clone(), est.clone());
             dialogs::ask_password(&me.ctx, &parent, "confirm.format", move |pw| {
-                me2.format_danger(&d3, &est2, mode, fs, &label, pw);
+                me2.format_danger(&d3, &est2, fs, &label, pw);
             });
         });
     }
@@ -848,7 +818,6 @@ impl DisksUi {
         self: &Rc<Self>,
         d: &DiskItem,
         est: &Estimate,
-        mode: &'static str,
         fs: &'static str,
         label: &str,
         pw: Zeroizing<String>,
@@ -866,7 +835,7 @@ impl DisksUi {
             if d.kind == "external" {
                 w.icon = "alp:exthdd";
             }
-            self.format_wizard(w, d, est, mode, fs, label, pw);
+            self.format_wizard(w, d, est, fs, label, pw);
             return;
         }
         let mut lose = vec![match est.files {
@@ -896,12 +865,7 @@ impl DisksUi {
             ctx.t("fmt.keep.phones"),
             ctx.t("fmt.keep.computer"),
         ];
-        let lead = if mode == "secure" {
-            est.secure_text.clone()
-        } else {
-            est.quick_text.clone()
-        }
-        .unwrap_or_default();
+        let lead = est.quick_text.clone().unwrap_or_default();
         let pw = Rc::new(pw);
         let (me, d1, est1, label1) = (self.clone(), d.clone(), est.clone(), label.to_string());
         let (me_c, id) = (self.clone(), d.id.clone());
@@ -918,14 +882,14 @@ impl DisksUi {
                 working: Some(ctx.t("fmt.working")),
                 on_cancel: Rc::new(move || me_c.open(Some(id.clone()))),
                 on_confirm: Rc::new(move |h| {
-                    let body = set::format_body(&d1, mode, &pw, &label1, fs, &est1);
+                    let body = set::format_body(&d1, &pw, &label1, fs, &est1);
                     let (me, d2, name) = (me.clone(), d1.clone(), label1.clone());
                     me.ctx
                         .clone()
                         .post("live/disks/format", body, move |r| match r {
                             Ok(_) => {
                                 let shown = if name.is_empty() { d2.title() } else { name };
-                                me.progress(&d2, &shown, mode == "secure");
+                                me.progress(&d2, &shown);
                             }
                             Err(e) if e.key == "format.confirm_stale" => {
                                 let t = text(&me.ctx.texts, "fmt.stale", "The disk changed.");
@@ -949,7 +913,6 @@ impl DisksUi {
         w: alp_screen::delete_wizard::Wizard,
         d: &DiskItem,
         est: &Estimate,
-        mode: &'static str,
         fs: &'static str,
         label: &str,
         pw: Zeroizing<String>,
@@ -965,14 +928,14 @@ impl DisksUi {
                 me.open(Some(d1.id.clone()));
                 return;
             }
-            let body = set::format_body(&d1, mode, &pw, &label1, fs, &est1);
+            let body = set::format_body(&d1, &pw, &label1, fs, &est1);
             let (me2, d2, name) = (me.clone(), d1.clone(), label1.clone());
             me.ctx
                 .clone()
                 .post("live/disks/format", body, move |r| match r {
                     Ok(_) => {
                         let shown = if name.is_empty() { d2.title() } else { name };
-                        me2.progress(&d2, &shown, mode == "secure");
+                        me2.progress(&d2, &shown);
                     }
                     Err(e) => {
                         let t = if e.key == "format.confirm_stale" {
@@ -992,7 +955,7 @@ impl DisksUi {
         self.ctx.show_page("danger", &shade);
     }
 
-    fn progress(self: &Rc<Self>, d: &DiskItem, name: &str, secure: bool) {
+    fn progress(self: &Rc<Self>, d: &DiskItem, name: &str) {
         let ctx = &self.ctx;
         let hero = style::hero("drive-harddisk-symbolic", Tone::Blue);
         let title = style::text(
@@ -1004,11 +967,6 @@ impl DisksUi {
         bar.set_accessible_role(gtk4::AccessibleRole::Img);
         let line = style::text(&ctx.t("fmt.working"), &["lead"], true);
         let left = style::text("", &["dim-label"], true);
-        let secure_note = style::text(&ctx.t("fmt.stop.note"), &["caption", "dim-label"], true);
-        secure_note.set_visible(secure);
-        let stop = style::button("process-stop-symbolic", &ctx.t("fmt.stop"), &["pill"]);
-        stop.set_halign(gtk4::Align::Center);
-        stop.set_visible(false);
         let end = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(12))
@@ -1020,34 +978,10 @@ impl DisksUi {
                 bar.upcast_ref(),
                 line.upcast_ref(),
                 left.upcast_ref(),
-                secure_note.upcast_ref(),
-                stop.upcast_ref(),
                 end.upcast_ref(),
             ],
             620,
         ));
-        {
-            let (me, parent) = (self.clone(), page.clone());
-            // `follow` takes it away at the end.
-            let note = Rc::new(style::Note::new("bad", ""));
-            end.append(&note.root);
-            stop.connect_clicked(move |b| {
-                let (me, b, note) = (me.clone(), b.clone(), note.clone());
-                dialogs::ask_password(&me.ctx.clone(), &parent, "fmt.stop.confirm", move |_| {
-                    b.set_sensitive(false);
-                    let (me, b, note) = (me.clone(), b.clone(), note.clone());
-                    me.ctx
-                        .clone()
-                        .post("live/archive/cancel", json!({}), move |r| {
-                            if let Err(e) = r {
-                                b.set_sensitive(true);
-                                note.say("bad", &me.ctx.err_text(&e));
-                                me.ctx.fail(&e);
-                            }
-                        });
-                });
-            });
-        }
         ctx.show_page("format", &page);
         *self.run.borrow_mut() = Some(Rc::new(Run {
             disk: d.clone(),
@@ -1056,8 +990,6 @@ impl DisksUi {
             bar,
             line,
             left,
-            stop,
-            secure_note,
             end,
             fin: Cell::new(false),
         }));
@@ -1088,7 +1020,6 @@ impl DisksUi {
             }
             _ => String::new(),
         });
-        r.stop.set_visible(j.can_stop);
         if !matches!(j.state.as_str(), "done" | "failed" | "cancelled") {
             return;
         }
@@ -1098,8 +1029,6 @@ impl DisksUi {
         }
         r.line.set_visible(false);
         r.left.set_visible(false);
-        r.stop.set_visible(false);
-        r.secure_note.set_visible(false);
         r.bar.set_visible(false);
         let ok = j.state == "done";
         let msg = if ok {

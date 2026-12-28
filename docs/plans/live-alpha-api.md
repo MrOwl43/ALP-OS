@@ -930,19 +930,14 @@ key: `disk.failed`, code `ALP-STO-119`.
 
 ### `POST /api/v1/live/disks/format/estimate` → 200
 
-(2026-11-03, T49, Advanced > Disks.) What the "Quick format / Secure
-format" choice shows, for one external disk as plugged in now. Body
-`{ "disk_id": "sdb-17", "partuuids": ["…", …] }` (as for `disks/prepare`).
-Needs a signed-in console; no password (nothing is written: the speed comes
-from a 64 MiB read of the disk, halved, so the minutes are "about").
-Answer:
-`{ "size_bytes": 32000000000,
-   "quick":  { "text": "…", "seconds": 60 },
-   "secure": { "text": "…", "seconds": 1680, "about": true, "bytes_per_second": 19000000 } }`.
-Show both `text`s as they are (they must not promise more: quick format
-leaves old files recoverable; secure format makes them very hard to
-recover, not impossible on USB sticks and SSDs). Show "about N min" from
-`secure.seconds`; while the job runs, `seconds_left` uses the measured speed.
+(2026-11-03, T49, Advanced > Disks; changed 2026-12-28, ADR 0097: there is
+no secure format any more.) What a format of one external disk does, as
+plugged in now. Body `{ "disk_id": "sdb-17", "partuuids": ["…", …] }` (as
+for `disks/prepare`). Needs a signed-in console; no password (nothing is
+written). Answer:
+`{ "size_bytes": 32000000000, "quick": { "text": "…", "seconds": 60 } }`.
+Show the `text` as it is (it must not promise more: old files can often be
+brought back).
 `warnings` (list, may be empty) names what is on the disk; the last
 screen before the slide must say each one: `bitlocker` (BitLocker data,
 lost for good), `windows` (Windows or another system's partitions, also a
@@ -990,30 +985,20 @@ Errors: `404 disk.not_found`, `409 disk.changed`, `409 archive.busy`,
 
 ### `POST /api/v1/live/disks/format` → 202 `{ "job": Job }`
 
-(2026-11-03, T49; owner: "offer quick format / secure format, explain the
-difference, secure format takes about x min".) Formats a whole external
+(2026-11-03, T49; since 2026-12-28 always the quick way.) Formats a whole external
 disk that is **not the archive's disk**: a new partition table and one
 exFAT partition (MBR, GPT above 2 TiB). Body
-`{ "disk_id": "sdb-17", "partuuids": ["…", …], "mode": "quick" | "secure",
+`{ "disk_id": "sdb-17", "partuuids": ["…", …], "mode": "quick",
 "label": "Photos", "password": "…" }`. `label` is optional (default `USB`;
 1–11 of A–Z a–z 0–9 space `-` `_`). Needs a signed-in console and the admin
 password (same back-off). The UI shows the warning listing what will be
-erased, the mode's text and time, and slide-to-confirm with the disk name
+erased, the text, and slide-to-confirm with the disk name
 on the last screen. The server checks again, here and in the job: external
 (USB) only; never the stick, the computer's own disks or the archive's disk
 (by `disk_id` and PARTUUID); not write-protected; nothing of it mounted
 (Import or Files must eject it first); partitions exactly as listed.
-Job id `disk.format`. Quick: `checking` 2, `formatting` 88–92, `done` 100
-(seconds). Secure: `checking` 2, `erasing` 5–85 (message "Overwriting with
-zeros… N% (about M min left)", `bytes_done`, `bytes_total`,
-`bytes_per_second`, `seconds_left`), `formatting`, `done`. Only the
-`erasing` step can be cancelled (`archive/cancel`; `can_cancel` is true
-then): the job ends `cancelled` with "Stopped. The disk is only partly
-erased and has no file system now; format it again to use it." A done job's
-message names the method, e.g. "Done: the disk is formatted (secure:
-overwritten with zeros, then discarded)." If only the first and last
-16 MiB could be overwritten, the job **fails** (never "Done") with a message
-that says the disk was only partly erased.
+Job id `disk.format`: `checking` 2, `formatting` 88–92, `done` 100
+(seconds; it cannot be cancelled). Any other `mode` is `400 request.json`.
 Errors: `400 request.json` (mode, label), `403 password.wrong`,
 `429 password.wait`, `409 archive.busy`, `404 disk.not_found`,
 `409 disk.changed`, `422 disk.refused` (`code` `ALP-STO-123`). Failed job
@@ -1289,8 +1274,7 @@ Body `{ "password": "…", "confirm": "…", "erase_archive": false }`. "Start o
 "Delete everything and start over"; the archive is kept unless `erase_archive` is `true`, see below). Needs a
 signed-in console and the admin password (same back-off). The console is
 signed out at once. Job id `reset` in `archive.job`, steps: `deleting` 0,
-`erasing` 10 to 99 (with `done_bytes`, `total_bytes` and a message such as
-"Erasing the stick… 40% (about 12 min left)"), then `done`; the job's
+`overwriting` (only a safe delete, see below), `erasing`, then `done`; the job's
 `message` then says what happened on the backup disk, and `lock.state` is
 `setup`, `archive.state` `none`: first start.
 
@@ -1385,6 +1369,13 @@ start, and nothing restarted.)
   to that plan (each disk's id with diskseq and its PARTUUIDs). `reset` refuses with `400 reset.confirm` when
   the plan changed, and the job checks it once more after closing the pool (nothing erased if it changed). A
   plan that cannot be erased (a copied disk, another partition) is `409 reset.disks`, nothing deleted.
+  **The two ways (2026-12-28, ADR 0097).** `reset/confirm` also answers `"safe_seconds"` (about how long writing
+  over the connected disks, and a stick's index without a password, takes; guessed from a short read, `null` when
+  there is no disk to erase) and `"encrypted"` (the pool's). `reset` takes `"way"`: `"quick"` (also when absent)
+  or `"safe"`, the latter only with `"erase_archive": true` (else `400 request.json`). Safe: step `overwriting`
+  with `done_bytes`, `total_bytes`, `bytes_per_second` and `seconds_left` over all the disks and the index; the
+  partition table stays until each disk's end, so a run cut short is run again. The index of an unprotected
+  stick is written over only then; quick, and a kept archive, empty it at once (discard, `wipefs`).
   Review S2: an encrypted pool's key slots are destroyed first on each disk (`cryptsetup erase`, then
   `wipefs -a`), so the photos left by the quick format can never be decrypted; a pool without encryption is
   only formatted quickly, and the screen's warning says old photos could still be found with recovery tools.

@@ -31,6 +31,7 @@ use alp_storage::whole;
 pub use alp_storage::whole::COPIES as OLD_COPIES;
 
 use crate::archive::{ARCHIVE_UID, FILES_MNT, KeepCheck, POOL_MNT, STATE_DIR};
+use crate::wipe::Mode;
 
 /// The first-boot seed (`alp_core::state::paths().firstboot_seed`).
 pub const SEED: &str = "/var/lib/alp/firstboot-seed.toml";
@@ -2623,17 +2624,45 @@ pub fn plan_names(plan: &[MemberAt]) -> (Vec<String>, Vec<String>) {
     (erase, missing)
 }
 
-/// The result of Start over on the pool, in words (pure).
-pub fn reset_words(erased: &[String], missing: &[String]) -> String {
+/// How long "Safe delete" takes on the disks of `plan` that are connected,
+/// about; `None` when there is none.
+pub fn safe_delete_secs(plan: &[MemberAt]) -> Option<u64> {
+    let disks: Vec<(PathBuf, bool)> = plan
+        .iter()
+        .filter_map(|m| match m {
+            MemberAt::Erase { disk, .. } => Some((Path::new("/dev").join(disk), spins(disk))),
+            MemberAt::Missing { .. } => None,
+        })
+        .collect();
+    (!disks.is_empty()).then(|| crate::wipe::guess_secs(&disks))
+}
+
+/// Does `disk` spin? Many USB sticks say they do; one of 256 GB or more is
+/// believed.
+fn spins(disk: &str) -> bool {
+    let read = |f: &str| {
+        fs::read_to_string(Path::new("/sys/block").join(disk).join(f)).unwrap_or_default()
+    };
+    read("queue/rotational").trim() == "1"
+        && read("size").trim().parse::<u64>().unwrap_or(0) >= 500_000_000
+}
+
+/// The result of Start over on the pool, in words (pure). `mode`: how the
+/// disks were erased.
+pub fn reset_words(erased: &[String], missing: &[String], mode: Mode) -> String {
     let list = |v: &[String]| match v {
         [] => String::new(),
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
+    let how = match mode {
+        Mode::Quick => "erased",
+        Mode::Secure => "written over",
+    };
     let mut out = match erased {
         [] => "no photo disk was connected, so none was erased".to_string(),
-        [one] => format!("{one} was erased and is now an empty exFAT disk"),
-        _ => format!("{} were erased and are now empty exFAT disks", list(erased)),
+        [one] => format!("{one} was {how} and is now an empty exFAT disk"),
+        _ => format!("{} were {how} and are now empty exFAT disks", list(erased)),
     };
     if !missing.is_empty() {
         let one = missing.len() == 1;
@@ -2651,11 +2680,12 @@ pub fn reset_words(erased: &[String], missing: &[String]) -> String {
 const CLOSE_TRIES: u32 = 5;
 
 /// Start over with a pool (owner report 0.2.93: it was refused). The pool
-/// is closed, then each member disk becomes one empty exFAT disk (a quick
-/// format: a new partition table and file system). An encrypted pool's key
+/// is closed, then each member disk becomes one empty exFAT disk (a new
+/// partition table and file system; with [`Mode::Secure`] its partitions
+/// are overwritten first, which takes hours). An encrypted pool's key
 /// slots are destroyed first, so its photos can never be decrypted again;
-/// a pool without encryption is not overwritten, and its photos could be
-/// found again with special tools (the warning says so). The pool's key
+/// without encryption and with [`Mode::Quick`] its photos could be found
+/// again with special tools (the warning says so). The pool's key
 /// goes with the index right after. The record goes only once every connected disk is erased, so a
 /// power cut or a failure part-way leaves it: Start over then runs again,
 /// skipping a disk already erased (its partition is gone, so it counts as
@@ -2668,6 +2698,7 @@ const CLOSE_TRIES: u32 = 5;
 /// disk before its format (review S2, [`crate::format::erase_for_start_over`]).
 pub fn start_over(
     bound: Option<&str>,
+    mode: Mode,
     say: crate::job::Progress,
 ) -> Result<Option<String>, String> {
     const CHANGED: &str = "the photo disks connected changed since the last warning, so nothing was erased; open Start over again to see which disks it erases";
@@ -2727,7 +2758,19 @@ pub fn start_over(
     let (mut erased, mut missing) = (Vec::new(), Vec::new());
     let never = std::sync::atomic::AtomicBool::new(false);
     let disks = plan.len().max(1) as u64;
+    // What a safe delete writes over, on all the disks and so far.
+    let sizes: Vec<u64> = plan
+        .iter()
+        .map(|m| match m {
+            MemberAt::Erase { disk, .. } => {
+                crate::wipe::size_of(&Path::new("/dev").join(disk)).unwrap_or(0)
+            }
+            MemberAt::Missing { .. } => 0,
+        })
+        .collect();
+    let total: u64 = sizes.iter().sum();
     for (nth, m) in (0u64..).zip(plan) {
+        let before: u64 = sizes.iter().take(nth as usize).sum();
         match m {
             MemberAt::Missing { name } => missing.push(name),
             MemberAt::Erase {
@@ -2745,15 +2788,20 @@ pub fn start_over(
                     &disk_id,
                     &shown,
                     rec.encrypted,
+                    mode,
                     &never,
                     &mut |u| {
                         // The disk's own steps, as this disk's share.
                         let at = (nth * 90 + u64::from(u.percent.min(100)) * 90 / 100) / disks;
-                        say(&crate::job::Update::step(
-                            "deleting",
-                            text.clone(),
-                            5 + at.min(90) as u8,
-                        ));
+                        let mut mine =
+                            crate::job::Update::step("deleting", &text, 5 + at.min(90) as u8);
+                        if u.step == "overwriting" {
+                            mine.step = "overwriting";
+                            mine.bytes_per_second = u.bytes_per_second;
+                            mine.done_bytes = u.done_bytes.map(|d| before + d);
+                            mine.total_bytes = u.done_bytes.map(|_| total);
+                        }
+                        say(&mine);
                     },
                 )
                 .map_err(|e| {
@@ -2763,7 +2811,7 @@ pub fn start_over(
                         if erased.is_empty() {
                             String::new()
                         } else {
-                            format!("{} already erased. ", reset_words(&erased, &[]))
+                            format!("{} already erased. ", reset_words(&erased, &[], mode))
                         }
                     )
                 })?;
@@ -2773,7 +2821,7 @@ pub fn start_over(
     }
     // Contract rule 4 in reverse: the record goes only once its disks are.
     forget_record()?;
-    Ok(Some(reset_words(&erased, &missing)))
+    Ok(Some(reset_words(&erased, &missing, mode)))
 }
 
 /// Is any part of the pool still open (mounted, or a LUKS mapping)?
@@ -3172,10 +3220,18 @@ mod tests {
     }
 
     #[test]
+    fn without_a_connected_disk_there_is_no_time_for_a_safe_delete() {
+        let gone = MemberAt::Missing { name: "A".into() };
+        assert_eq!(safe_delete_secs(&[gone]), None);
+        assert_eq!(safe_delete_secs(&[]), None);
+        assert!(!spins("no-such-disk"));
+    }
+
+    #[test]
     fn start_over_says_what_happened_to_each_disk() {
         let w = |e: &[&str], m: &[&str]| {
             let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-            reset_words(&v(e), &v(m))
+            reset_words(&v(e), &v(m), Mode::Quick)
         };
         assert_eq!(
             w(&["WDC (500 GB)", "SanDisk (31 GB)"], &[]),
@@ -3188,6 +3244,10 @@ mod tests {
         assert_eq!(
             w(&[], &["A", "B"]),
             "no photo disk was connected, so none was erased; A and B were not found (unplugged, or erased already), so nothing was done to them"
+        );
+        assert_eq!(
+            reset_words(&["A".into()], &[], Mode::Secure),
+            "A was written over and is now an empty exFAT disk"
         );
     }
 

@@ -267,6 +267,13 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 .wiz-unsure { background-color: #ffe23d; color: #b10c1b; font-weight: 800; font-size: 15.8pt; border-radius: 7px; padding: 3px 12px; }
 .wiz-what { font-size: 15.8pt; font-weight: 600; }
 .wiz-last { font-size: 13.2pt; }
+.wiz-last.small { font-size: 11.6pt; }
+.alp .hazard-inner checkbutton.wiz-card { padding: 10px 14px; border: 3px solid #6b6b70; border-radius: 14px; background-color: #2b2b2e; }
+.alp .hazard-inner checkbutton.wiz-card:checked { border-color: #ffffff; background-color: #3a3a3f; }
+.hazard-inner .wiz-card radio { margin-right: 10px; min-width: 16px; min-height: 16px; border-radius: 99px; background-color: transparent; border: 3px solid #bbbbbb; box-shadow: none; }
+.hazard-inner .wiz-card radio:checked { color: #ffffff; border-color: #ffffff; }
+.hazard-inner .wiz-way { font-size: 13.2pt; font-weight: 700; }
+.hazard-inner checkbutton label.wiz-time { color: #ffd3cc; font-weight: 700; }
 .wiz-backup { background-color: #d2ced0; color: #34151a; font-weight: 700; font-size: 13.7pt; border-radius: 10px; padding: 9px 18px; }
 .hazard-inner label.wiz-why { color: #ffb3a8; font-size: 13.2pt; }
 .stage-words { font-size: 10.5pt; font-weight: 600; color: @a_txt; margin-top: 4px; }

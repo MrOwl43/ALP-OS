@@ -129,7 +129,7 @@ for (const p of ["home", "settings", "recovery"]) { const page = await open("&fe
   await page.screenshot({ path: path.join(out, "errors-panel.png") });
   await done(page, "home-and-errors");
 }
-// 6. format (T58): the disk manager, name and type, secure erase under Technical details, password,
+// 6. format (T58): the disk manager, name and type, password,
 //    "What is removed" / "What stays" side by side, slide (with the confirm token), progress, "is ready" + Eject
 {
   const page = await open("&screen=disks");
@@ -149,12 +149,12 @@ for (const p of ["home", "settings", "recovery"]) { const page = await open("&fe
   await page.screenshot({ path: path.join(out, "disks-manager.png") });
   await page.click(".dm-acts button:has-text('Delete')");
   await page.waitForSelector("text=Works everywhere (exFAT)");
-  if (await page.locator("text=Secure format").isVisible()) page.errors.push("secure format not under Technical details");
   await page.click(".techd summary");
-  if (!(await page.locator("text=Takes about 28 minutes on this disk").count())) page.errors.push("secure format time from the estimate missing");
+  // Only a deleted archive can be written over (ADR 0097).
+  if (await page.locator("text=/secure|overwrit/i").count()) page.errors.push("a slow format is offered");
   if (!(await page.locator("text=For an archive on Linux (ext4)").count())) page.errors.push("ext4 missing under Technical details");
   await page.screenshot({ path: path.join(out, "flow-format-choice.png") });
-  await page.click("label.choice:has-text('Secure format')"); await page.click("button:has-text('Continue')");
+  await page.click("button:has-text('Continue')");
   await password(page);
   await page.waitForSelector("text=A system that can start a computer");
   if (!(await page.locator(".dcols .dbox.lose:has-text('1,276 files')").count())) page.errors.push("files count missing in What is removed");
@@ -162,7 +162,6 @@ for (const p of ["home", "settings", "recovery"]) { const page = await open("&fe
   await page.screenshot({ path: path.join(out, "flow-format-slide.png") });
   await slide(page);
   await page.waitForSelector("text=Formatting");
-  await page.waitForSelector("text=Stop", { timeout: 5000 });
   await page.waitForSelector(".fmt-left:has-text('min left')", { timeout: 5000 });
   await page.screenshot({ path: path.join(out, "flow-format-progress.png") });
   await done(page, "flow-format");

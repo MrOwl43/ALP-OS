@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use alp_live::fail::Fail;
 use alp_live::importjob::Choice;
 use alp_live::repair::Repair;
+use alp_live::wipe::Mode as WipeMode;
 use alp_live::{
     admin, archive, bin_files, chain, clock, diskadd, disks, display, events, export, format,
     immich, immich_restore, importjob, index, job, live, name, pairing, phonekeys, phonelogin,
@@ -113,8 +114,7 @@ impl Job {
 
     /// Stop does something at this point.
     fn can_stop(&self) -> bool {
-        !self.whole
-            && (self.id == "archive.create" || (self.id == "disk.format" && self.step == "erasing"))
+        !self.whole && self.id == "archive.create"
     }
 
     /// Still working (also while stopping after a cancel).
@@ -731,7 +731,8 @@ pub struct Live {
     /// The reset's work: the plan confirmed (review S4, `None` without a
     /// pool or when keeping), whether the archive is erased too (owner
     /// decision 2026-12-21; `false`: kept) and the job's progress.
-    wipe: fn(Option<&str>, bool, job::Progress) -> Result<String, Fail>,
+    /// The disk plan confirmed, the archive erased too and how, progress.
+    wipe: ResetFn,
     /// Formats an external disk (`format_disk`, T49; replaced in unit
     /// tests). Returns the method used.
     format: FormatFn,
@@ -6799,9 +6800,8 @@ impl Live {
         Ok(Response::json(202, &json!({"job": job.json()})))
     }
 
-    /// `POST disks/format/estimate` (T49): the explanation of both modes and
-    /// the minutes a secure format takes, for the disk as plugged in now.
-    /// Nothing is written (the speed comes from a short read).
+    /// `POST disks/format/estimate` (T49): what is on the disk as plugged in
+    /// now, and what a format does. Nothing is written.
     fn disks_format_estimate(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let (disk_id, shown) = disk_and_parts(&b)?;
@@ -6824,14 +6824,12 @@ impl Live {
                 "confirm": confirm,
                 "warnings": e.warnings,
                 "quick": {"text": format::QUICK_TEXT, "seconds": 60},
-                "secure": {"text": format::SECURE_TEXT, "seconds": e.secure_secs,
-                           "about": true, "bytes_per_second": e.bytes_per_second},
             }),
         ))
     }
 
     /// `POST disks/format` (T49, Advanced > Disks): format an external disk
-    /// that is not the archive's, quick or secure, with the admin password
+    /// that is not the archive's, the quick way, with the admin password
     /// and exactly the partitions the user saw. The screen shows the
     /// warning and the slide (disk name on the last screen); the server
     /// checks the disk again here and in the job.
@@ -6839,12 +6837,9 @@ impl Live {
         let b = body(req)?;
         let (disk_id, shown) = disk_and_parts(&b)?;
         self.not_system_disk(&disk_id)?;
-        let mode = field(&b, "mode")?
-            .as_str()
-            .and_then(format::mode)
-            .ok_or_else(|| {
-                Fail::new("request.json", "\"mode\" must be \"quick\" or \"secure\".")
-            })?;
+        if !field(&b, "mode")?.as_str().is_some_and(format::mode_ok) {
+            return Err(Fail::new("request.json", "\"mode\" must be \"quick\"."));
+        }
         let label = b
             .get("label")
             .map(|v| v.as_str().ok_or(()))
@@ -6913,11 +6908,7 @@ impl Live {
                 kind: "disk.format",
                 disk: model.clone(),
                 size_bytes,
-                mode: Some(if mode == alp_live::wipe::Mode::Secure {
-                    "secure"
-                } else {
-                    "quick"
-                }),
+                mode: Some("quick"),
                 fs: Some(fs_kind.name()),
                 result,
                 code,
@@ -6925,15 +6916,12 @@ impl Live {
         };
         event("started", None);
         let me = Arc::clone(self);
-        let cancel = Arc::clone(&job.cancel);
         std::thread::spawn(move || {
             let req = FormatReq {
                 disk_id,
                 shown,
-                mode,
                 fs: fs_kind,
                 label,
-                cancel,
             };
             let mut how = String::new();
             let res = me.drive("disk.format", |say| {
@@ -7009,11 +6997,9 @@ impl Live {
                 Ok(()) => j.state = "done",
                 Err(job::End::Cancelled) => {
                     j.state = "cancelled";
-                    j.message = if j.id == "disk.format" {
-                        "Stopped. The disk is only partly erased and has no file system now; format it again to use it.".into()
-                    } else {
-                        "Stopped. The disk test file and the unfinished archive folder were removed.".into()
-                    };
+                    j.message =
+                        "Stopped. The disk test file and the unfinished archive folder were removed."
+                            .into();
                 }
                 Err(job::End::Failed { code, message, .. }) => {
                     let f = if j.id == "reset" {
@@ -7113,9 +7099,16 @@ impl Live {
         let token = lock(&self.confirms)
             .issue(RESET_CONFIRM_ID, binding)
             .ok_or_else(|| Fail::new("internal", "The confirmation could not be prepared."))?;
+        // The last screen asks how (ADR 0097) and says how long each takes.
+        let safe_seconds = plan
+            .as_deref()
+            .and_then(pool::safe_delete_secs)
+            .map(|s| s.saturating_add(index_overwrite_secs()));
+        let encrypted = pool::record().is_some_and(|r| r.encrypted);
         Ok(Response::json(
             200,
-            &json!({"confirm": token, "erase_archive": erase, "erases": erases, "missing": missing}),
+            &json!({"confirm": token, "erase_archive": erase, "erases": erases, "missing": missing,
+                    "safe_seconds": safe_seconds, "encrypted": encrypted}),
         ))
     }
 
@@ -7125,8 +7118,11 @@ impl Live {
     /// disk and erases the index on the stick; the stick is then at first
     /// start. Nothing else is touched.
     ///
-    /// A job (`reset`, 202): on an unprotected stick the index is overwritten
-    /// for real, which takes minutes on a large stick (owner, 2026-11-03).
+    /// `"way"` (ADR 0097): `"safe"` writes over the archive's disks and an
+    /// index without a password, which takes hours; `"quick"` (also when not
+    /// said) empties them. Only an archive that is erased has a safe way.
+    ///
+    /// A job (`reset`, 202).
     /// The console is signed out at once; `lock.state` is `setup` when the
     /// job is `done`, and the job's message says what happened on the disk.
     fn reset(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
@@ -7134,6 +7130,7 @@ impl Live {
         // Owner decision 2026-12-21: the archive is erased only when the
         // person chose that; any other request (an older client too) keeps it.
         let erase = erase_archive_ok(req);
+        let way = erase_way(&*body(req)?, erase)?;
         let pw = password_field(req)?;
         self.check_password(&pw)?;
         if !erase {
@@ -7187,7 +7184,7 @@ impl Live {
                         "an import or export did not stop; nothing was deleted",
                     ));
                 }
-                what = (me.wipe)(bound.as_deref(), erase, say)
+                what = (me.wipe)(bound.as_deref(), way, say)
                     .map_err(|f| job::End::failed(archive::CODE_RESET, "erasing", f.message))?;
                 Ok(())
             });
@@ -8151,13 +8148,12 @@ fn candidates() -> Value {
 pub(crate) struct FormatReq {
     disk_id: String,
     shown: Vec<String>,
-    mode: alp_live::wipe::Mode,
     fs: format::Fs,
     label: String,
-    cancel: Arc<AtomicBool>,
 }
 
 type FormatFn = fn(&FormatReq, job::Progress) -> Result<String, job::End>;
+type ResetFn = fn(Option<&str>, Option<WipeMode>, job::Progress) -> Result<String, Fail>;
 type CheckFn = fn(&str, &AtomicBool, job::Progress) -> Result<String, job::End>;
 
 /// `os_erase: true` must come with a format of a disk that holds an
@@ -8175,8 +8171,7 @@ fn os_erase_allowed(warnings: &[&str], b: &Value) -> Result<(), Fail> {
 }
 
 fn format_disk(r: &FormatReq, say: job::Progress) -> Result<String, job::End> {
-    format::format(&r.disk_id, &r.shown, r.mode, r.fs, &r.label, &r.cancel, say)
-        .map(|m| m.describe().to_string())
+    format::format(&r.disk_id, &r.shown, r.fs, &r.label, say).map(|m| m.describe().to_string())
 }
 
 fn busy() -> Fail {
@@ -8256,7 +8251,45 @@ fn reset_plan() -> Result<Option<Vec<pool::MemberAt>>, Fail> {
     })
 }
 
-fn reset_everything(bound: Option<&str>, erase: bool, say: job::Progress) -> Result<String, Fail> {
+/// `done` of `total` in percent, never above 100 (pure).
+fn share(done: u64, total: u64) -> u8 {
+    u8::try_from((u128::from(done) * 100 / u128::from(total.max(1))).min(100)).unwrap_or(100)
+}
+
+/// How `POST reset` erases the archive (pure): `None` when it is kept.
+fn erase_way(b: &Value, erase: bool) -> Result<Option<WipeMode>, Fail> {
+    let way = match b.get("way").map(Value::as_str) {
+        None | Some(Some("quick")) => WipeMode::Quick,
+        Some(Some("safe")) if erase => WipeMode::Secure,
+        _ => {
+            return Err(Fail::new(
+                "request.json",
+                "\"way\" must be \"quick\", or \"safe\" when the archive is erased.",
+            ));
+        }
+    };
+    Ok(erase.then_some(way))
+}
+
+/// Seconds a safe delete needs for the index on the stick, guessed at half
+/// the speed of a common stick: it is in use, so nothing is measured.
+fn index_overwrite_secs() -> u64 {
+    match index::overwrite_bytes() {
+        0 => 0,
+        n => alp_live::wipe::estimate_secs(n, STICK_BPS),
+    }
+}
+
+/// Bytes a second a common stick writes for long.
+const STICK_BPS: u64 = 30_000_000;
+
+/// `bound`: the disk plan confirmed. `way`: the archive is erased too, and
+/// how; `None` keeps it.
+fn reset_everything(
+    bound: Option<&str>,
+    way: Option<WipeMode>,
+    say: job::Progress,
+) -> Result<String, Fail> {
     let failed = |e: String| {
         Fail::new(
             "reset.failed",
@@ -8275,12 +8308,31 @@ fn reset_everything(bound: Option<&str>, erase: bool, say: job::Progress) -> Res
     // named the disks and said their photos are deleted (`erase_archive`).
     // Kept (owner decision 2026-12-21, the default): only forgotten, its
     // disks are never written.
-    let disks = if erase {
-        pool::start_over(bound, &mut *say)
-    } else {
-        pool::forget(&mut *say)
+    //
+    // The job's percentage: the disks' part, then the stick's.
+    let mode = way.unwrap_or(WipeMode::Quick);
+    let stick = match mode {
+        WipeMode::Secure => index::overwrite_bytes(),
+        WipeMode::Quick => 0,
+    };
+    let mut at = 0u8;
+    let mut disks_say = |u: &job::Update| {
+        let mut u = u.clone();
+        if let (Some(done), Some(total)) = (u.done_bytes, u.total_bytes) {
+            // The stick is written over after the disks.
+            u.total_bytes = Some(total.saturating_add(stick));
+            u.percent = share(done, total.saturating_add(stick));
+        }
+        at = at.max(u.percent);
+        u.percent = at;
+        say(&u);
+    };
+    let disks = match way {
+        Some(mode) => pool::start_over(bound, mode, &mut disks_say),
+        None => pool::forget(&mut disks_say),
     }
     .map_err(failed)?;
+    let erase = way.is_some();
     let folder = archive::record().is_some();
     let what = archive::reset(erase).map_err(|e| match &disks {
         // Review N3: never "nothing was deleted" after the disks were.
@@ -8300,25 +8352,24 @@ fn reset_everything(bound: Option<&str>, erase: bool, say: job::Progress) -> Res
         Some(d) => d,
         None => what,
     };
-    say(&job::Update::step("erasing", "Erasing the stick…", 10));
+    let from = at.clamp(10, 95);
+    say(&job::Update::step("erasing", "Erasing the stick…", from));
     // A typed password's key work still runs for a moment and writes the
     // maintenance login again: it ends first, and later work finds no index
     // to check its password against (T-LIVE-04: admin.pwd came back).
     let _change = lock(&PASSWORD_CHANGE);
     systemctl(&["stop", "alp-live-index.service"]);
-    let how = index::reset(&mut |done, total, speed| {
-        let pct = done.saturating_mul(100) / total.max(1);
-        let left = total.saturating_sub(done) / speed.max(1);
+    let how = index::reset(mode, &mut |done, total, speed| {
+        // Only a safe delete tells of its progress: the rest is done at once.
+        let part = u64::from(99 - from) * u64::from(share(done, total)) / 100;
         let mut u = job::Update::step(
-            "erasing",
-            format!(
-                "Erasing the stick… {pct}% (about {} min left)",
-                left.div_ceil(60)
-            ),
-            10 + u8::try_from(pct * 89 / 100).unwrap_or(89),
+            "overwriting",
+            "Writing over the stick…",
+            from + u8::try_from(part).unwrap_or(0),
         );
         u.done_bytes = Some(done);
         u.total_bytes = Some(total);
+        u.bytes_per_second = Some(speed);
         say(&u);
     });
     // Once the index is forgotten (its config is gone), the rest of the old
@@ -11975,21 +12026,9 @@ mod tests {
             format: |r, say| {
                 assert_eq!(r.label, "Photos");
                 assert_eq!(r.fs, format::Fs::Exfat);
-                say(&job::Update::step(
-                    "erasing",
-                    "Overwriting with zeros… 50%",
-                    45,
-                ));
-                // Stopped on request while overwriting.
-                let t = Instant::now();
-                while !r.cancel.load(Ordering::Relaxed) && t.elapsed() < Duration::from_secs(5) {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                say(&job::Update::step("formatting", "Making a new disk…", 88));
                 RAN.fetch_add(1, Ordering::SeqCst);
-                if r.cancel.load(Ordering::Relaxed) {
-                    return Err(job::End::Cancelled);
-                }
-                Ok("secure: overwritten with zeros".into())
+                Ok("quick: signatures removed".into())
             },
             ..Arc::try_unwrap(live("format")).ok().unwrap()
         });
@@ -12054,7 +12093,7 @@ mod tests {
                 &l,
                 "POST",
                 "disks/format",
-                &body("right password", "secure", "-o x")
+                &body("right password", "quick", "-o x")
             )),
             (400, Some("request.json"))
         );
@@ -12065,53 +12104,47 @@ mod tests {
                 &l,
                 "POST",
                 "disks/format",
-                &body("right password", "secure", "Photos")
+                &body("right password", "quick", "Photos")
             )),
             (409, Some("archive.busy"))
         );
         assert_eq!(RAN.load(Ordering::SeqCst), 0);
         *lock(&l.archive_job) = None;
-        // Until the step is `want`, or the job has ended.
-        let wait = |want: &str| {
-            let t = Instant::now();
-            loop {
-                let (_, st) = call(&l, "GET", "state", "");
-                let j = st["archive"]["job"].clone();
-                let ended = !matches!(j["state"].as_str(), Some("running" | "cancelling"));
-                if j["step"] == want || ended || t.elapsed() > Duration::from_secs(10) {
-                    return j;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
-        // 1: cancelled while overwriting: "partly erased", never Done.
+        // Overwriting is only for deleting the archive (ADR 0097).
+        assert_eq!(
+            key(&call(
+                &l,
+                "POST",
+                "disks/format",
+                &body("right password", "secure", "Photos")
+            )),
+            (400, Some("request.json"))
+        );
+        assert_eq!(RAN.load(Ordering::SeqCst), 0);
+        // To the end: the method is in the result.
         let (s, r) = call(
             &l,
             "POST",
             "disks/format",
-            &body("right password", "secure", "Photos"),
+            &body("right password", "quick", "Photos"),
         );
         assert_eq!((s, r["job"]["id"].as_str()), (202, Some("disk.format")));
-        assert_eq!(wait("erasing")["can_cancel"], true);
-        assert_eq!(call(&l, "POST", "archive/cancel", "{}").0, 202);
-        let j = wait("never");
-        assert_eq!(j["state"], "cancelled");
-        assert!(j["message"].as_str().unwrap().contains("partly erased"));
-        // 2: to the end: the method is in the result.
-        let (s, _) = call(
-            &l,
-            "POST",
-            "disks/format",
-            &body("right password", "secure", "Photos"),
-        );
-        assert_eq!(s, 202);
-        let j = wait("never");
+        let t = Instant::now();
+        let j = loop {
+            let (_, st) = call(&l, "GET", "state", "");
+            let j = st["archive"]["job"].clone();
+            assert_ne!(j["can_cancel"], true);
+            if j["state"] != "running" || t.elapsed() > Duration::from_secs(10) {
+                break j;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
         assert_eq!(j["state"], "done");
         assert_eq!(
             j["message"],
-            "Done: the disk is formatted (secure: overwritten with zeros)."
+            "Done: the disk is formatted (quick: signatures removed)."
         );
-        assert_eq!(RAN.load(Ordering::SeqCst), 2);
+        assert_eq!(RAN.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -13021,9 +13054,14 @@ mod tests {
         let inner = Arc::try_unwrap(live("reset-keep")).ok().unwrap();
         let l = Arc::new(Live {
             require_reset_confirm: true,
-            wipe: |bound, erase, _| {
+            wipe: |bound, way, _| {
                 assert!(bound.is_none(), "no pool here");
-                ERASE.store(u8::from(erase), Ordering::SeqCst);
+                let said = match way {
+                    None => 0,
+                    Some(WipeMode::Quick) => 1,
+                    Some(WipeMode::Secure) => 2,
+                };
+                ERASE.store(said, Ordering::SeqCst);
                 Ok("done".into())
             },
             ..inner
@@ -13104,12 +13142,50 @@ mod tests {
             "POST",
             "reset",
             &format!(
-                r#"{{"password": "right password", "confirm": "{erase}", "erase_archive": true}}"#
+                r#"{{"password": "right password", "confirm": "{erase}", "erase_archive": true, "way": "safe"}}"#
             ),
         );
         assert_eq!(s, 202);
         wait(&l);
-        assert_eq!(ERASE.load(Ordering::SeqCst), 1, "erased");
+        assert_eq!(ERASE.load(Ordering::SeqCst), 2, "written over");
+    }
+
+    #[test]
+    fn only_an_erased_archive_can_be_written_over() {
+        // ADR 0097: quick when nothing is said, safe only with an erase.
+        let way = |b: Value, erase| super::erase_way(&b, erase);
+        assert_eq!(way(json!({}), true).unwrap(), Some(WipeMode::Quick));
+        assert_eq!(
+            way(json!({"way": "quick"}), true).unwrap(),
+            Some(WipeMode::Quick)
+        );
+        assert_eq!(
+            way(json!({"way": "safe"}), true).unwrap(),
+            Some(WipeMode::Secure)
+        );
+        assert_eq!(way(json!({}), false).unwrap(), None);
+        assert_eq!(way(json!({"way": "quick"}), false).unwrap(), None);
+        for (b, erase) in [
+            (json!({"way": "safe"}), false),
+            (json!({"way": "slow"}), true),
+            (json!({"way": null}), true),
+            (json!({"way": 1}), true),
+        ] {
+            assert_eq!(way(b, erase).unwrap_err().key, "request.json");
+        }
+    }
+
+    #[test]
+    fn a_share_is_never_above_all_of_it() {
+        for (done, total, want) in [
+            (0, 0, 0),
+            (1, 3, 33),
+            (3, 3, 100),
+            (9, 3, 100),
+            (u64::MAX, u64::MAX, 100),
+        ] {
+            assert_eq!(super::share(done, total), want);
+        }
     }
 
     /// The person's files, photos and messages: nobody gets at them, or

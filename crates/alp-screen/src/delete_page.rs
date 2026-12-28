@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use alp_screen::delete_wizard::{Page, State, Wizard, text};
+use alp_screen::delete_wizard::{Choice, Page, State, Way, Wizard, text};
 use alp_screen::i18n::Texts;
 use alp_screen::pictures::{Computer, Picture};
 use gtk4::prelude::*;
@@ -18,7 +18,7 @@ use gtk4::prelude::*;
 use crate::style::motion::{self, On, Stage};
 use crate::style::{self, Tone};
 
-type OnEnd = Box<dyn Fn(bool)>;
+type OnEnd = Box<dyn Fn(&Wizard)>;
 
 pub struct DeletePage {
     /// The whole screen under the top bar: the page itself with Back in its
@@ -102,7 +102,20 @@ pub fn start_picture(t: &Texts, behind: On) -> gtk4::Box {
 }
 
 impl DeletePage {
+    /// `on_end(true)`: every page was confirmed.
     pub fn new(wizard: Wizard, texts: Rc<Texts>, on_end: impl Fn(bool) + 'static) -> Rc<Self> {
+        Self::with_end(wizard, texts, move |w| {
+            on_end(*w.state() == State::Confirmed)
+        })
+    }
+
+    /// [`DeletePage::new`] with the wizard as it ended, for its
+    /// [`Wizard::way`].
+    pub fn with_end(
+        wizard: Wizard,
+        texts: Rc<Texts>,
+        on_end: impl Fn(&Wizard) + 'static,
+    ) -> Rc<Self> {
         let frame = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .css_classes(["hazard-frame"])
@@ -157,6 +170,58 @@ impl DeletePage {
         p
     }
 
+    /// The two ways as cards side by side, none chosen; `chosen` runs after
+    /// each choice. The first card too, for the keyboard.
+    fn ways(
+        self: &Rc<Self>,
+        c: &Choice,
+        chosen: Rc<dyn Fn()>,
+    ) -> (gtk4::Box, Option<gtk4::CheckButton>) {
+        let row = gtk4::Box::builder()
+            .spacing(style::px(14))
+            .homogeneous(true)
+            .halign(gtk4::Align::Center)
+            .build();
+        row.set_size_request(style::px(if style::roomy() { 940 } else { 840 }), -1);
+        row.set_accessible_role(gtk4::AccessibleRole::RadioGroup);
+        style::say(&row, text::HOW);
+        let mut group: Option<gtk4::CheckButton> = None;
+        for way in [Way::Safe, Way::Quick] {
+            let (title, time, words) = c.words(way);
+            let lines = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(4))
+                .hexpand(true)
+                .build();
+            for (s, class) in [
+                (title, "wiz-way"),
+                (&time, "wiz-time"),
+                (words, "wiz-words"),
+            ] {
+                let l = style::text(s, &[class], false);
+                l.set_xalign(0.0);
+                l.set_max_width_chars(39);
+                lines.append(&l);
+            }
+            let card = gtk4::CheckButton::builder()
+                .child(&lines)
+                .css_classes(["wiz-card"])
+                .build();
+            card.set_group(group.as_ref());
+            style::name(&card, &format!("{title}. {time} {words}"));
+            let (me, chosen) = (self.clone(), chosen.clone());
+            card.connect_toggled(move |b| {
+                if b.is_active() {
+                    me.wizard.borrow_mut().way = Some(way);
+                    chosen();
+                }
+            });
+            row.append(&card);
+            group.get_or_insert(card);
+        }
+        (row, group)
+    }
+
     fn step(self: &Rc<Self>, forward: bool) {
         {
             let mut w = self.wizard.borrow_mut();
@@ -168,17 +233,16 @@ impl DeletePage {
         }
         // Read the state with the borrow released before calling out.
         let state = self.wizard.borrow().state().clone();
-        let confirmed = match state {
-            State::Showing(_) => return self.render(),
-            State::Confirmed => true,
-            State::Cancelled => false,
-        };
+        if let State::Showing(_) = state {
+            return self.render();
+        }
         // Report the end once: a Cancel pressed after the slide (the page
         // may stay while the caller waits for alpd) changes nothing and
         // must not report the confirm again.
         let end = self.on_end.take();
         if let Some(end) = end {
-            end(confirmed);
+            let w = self.wizard.borrow().clone();
+            end(&w);
         }
     }
 
@@ -314,9 +378,16 @@ impl DeletePage {
                 inner.append(&row);
             }
             Page::LastChance => {
-                inner.append(&picture_of(&w));
+                // The two ways need the picture's room.
+                if w.choice.is_none() {
+                    inner.append(&picture_of(&w));
+                }
                 inner.append(&line(text::LAST_TITLE, &["title-1"]));
-                inner.set_spacing(style::px(if style::roomy() { 16 } else { 7 }));
+                inner.set_spacing(style::px(match (style::roomy(), &w.choice) {
+                    (true, None) => 16,
+                    (true, Some(_)) => 9,
+                    (false, _) => 7,
+                }));
                 let why = gtk4::Box::builder()
                     .spacing(style::px(6))
                     .halign(gtk4::Align::Center)
@@ -324,13 +395,14 @@ impl DeletePage {
                 why.append(&line(text::LAST_WHY, &["wiz-why"]));
                 why.append(&style::Help::new(text::LAST_WHY_HELP, text::LAST_WHY).button);
                 inner.append(&why);
-                inner.append(&strong(
-                    &format!(
-                        "You are about to delete {}. *(This cannot be undone.)*",
-                        w.what_marked()
-                    ),
-                    &["wiz-last"],
-                ));
+                // The two ways leave less room on a small screen.
+                let small = w.choice.is_some() && !style::roomy();
+                let last: &[&str] = if small {
+                    &["wiz-last", "small"]
+                } else {
+                    &["wiz-last"]
+                };
+                inner.append(&strong(&w.last_words(), last));
                 let t1 = gtk4::CheckButton::with_label(text::TICK_UNDERSTAND);
                 let t2 = gtk4::CheckButton::with_label(w.tick_two());
                 let ticks = gtk4::Box::builder()
@@ -344,6 +416,7 @@ impl DeletePage {
                 // The slide (or Enter held for two seconds) reaches the
                 // end: the last confirmation. Locked until both ticks; the
                 // wizard itself refuses without them too.
+                let mut first_way = None;
                 let slide = {
                     let me = self.clone();
                     crate::dialogs::Slide::with_texts(&self.texts, text::SLIDE, move || {
@@ -356,6 +429,23 @@ impl DeletePage {
                 slide.root.set_width_request(style::px(440));
                 slide.root.set_halign(gtk4::Align::Center);
                 slide.set_open(false);
+                if let Some(c) = &w.choice {
+                    let add = |x: &gtk4::Widget| {
+                        inner.insert_child_after(x, ticks.prev_sibling().as_ref());
+                    };
+                    if !c.missing.is_empty() {
+                        let s = format!("{} {}", text::NOT_CONNECTED, c.missing);
+                        add(line(&s, last).upcast_ref());
+                    }
+                    add(line(text::HOW, last).upcast_ref());
+                    let (me, s) = (self.clone(), slide.clone());
+                    let (ways, card) = self.ways(
+                        c,
+                        Rc::new(move || s.set_open(me.wizard.borrow().can_slide())),
+                    );
+                    add(ways.upcast_ref());
+                    first_way = card;
+                }
                 for (t, first) in [(&t1, true), (&t2, false)] {
                     let me = self.clone();
                     let s = slide.clone();
@@ -376,11 +466,24 @@ impl DeletePage {
                 cancel.set_halign(gtk4::Align::Center);
                 cancel.set_size_request(style::px(112), -1);
                 inner.append(&cancel);
-                first = t1.upcast();
+                first = first_way.unwrap_or(t1).upcast();
             }
         }
         space(&inner);
-        self.frame.append(&inner);
+        if w.choice.is_some() {
+            // The longest of these pages: where it does not fit, it scrolls
+            // and Cancel is never cut off.
+            let scroll = gtk4::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk4::PolicyType::Never)
+                .propagate_natural_height(true)
+                .propagate_natural_width(true)
+                .vexpand(true)
+                .child(&inner)
+                .build();
+            self.frame.append(&scroll);
+        } else {
+            self.frame.append(&inner);
+        }
         // Once the page is on the screen: before that nothing takes the
         // keyboard, and it stayed on the page behind. Cancel first, so
         // Enter never deletes by itself.

@@ -113,15 +113,12 @@ pub const CODE_NO_FORMAT: &str = "ALP-STO-123";
 /// Shown before the user chooses (API text; the screen may shorten it but
 /// must not promise more).
 pub const QUICK_TEXT: &str = "Quick format makes a new, empty disk in a few seconds. The old files are not overwritten: they can often be brought back with special tools.";
-pub const SECURE_TEXT: &str = "Secure format first overwrites the whole disk with zeros, then makes a new, empty disk. Old files are then very hard to recover. On USB sticks and SSDs a small part of the old data can stay in spare blocks the disk keeps for itself, so this is not a guarantee.";
 
-/// The mode named by the API (`"quick"` or `"secure"`).
-pub fn mode(name: &str) -> Option<Mode> {
-    match name {
-        "quick" => Some(Mode::Quick),
-        "secure" => Some(Mode::Secure),
-        _ => None,
-    }
+/// Is this a way to format the API still takes? Only `"quick"`: every disk
+/// but the deleted archive's is emptied the quick way (owner, 2026-12-28,
+/// ADR 0097).
+pub fn mode_ok(name: &str) -> bool {
+    name == "quick"
 }
 
 /// A volume label from the screen: 1 to 11 characters of A-Z, a-z, 0-9,
@@ -214,14 +211,10 @@ fn check_with(
     Ok(name.to_string())
 }
 
-/// What the screen shows before the user chooses: size, and the minutes a
-/// secure format will take ("about": from a read of the disk, nothing is
-/// written; the running job switches to the measured speed).
+/// What the screen shows before the user chooses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Estimate {
     pub size_bytes: u64,
-    pub bytes_per_second: u64,
-    pub secure_secs: u64,
     /// What the last screen must name before the slide (review G3):
     /// [`WARN_BITLOCKER`], [`WARN_WINDOWS`], [`WARN_ALPARCHIVE`].
     pub warnings: Vec<&'static str>,
@@ -376,68 +369,50 @@ pub fn bytes_used(entries: &[&(Part, Result<archive::Probe, archive::Refusal>)])
     (!seen.is_empty()).then(|| seen.iter().sum())
 }
 
-/// Write speed assumed when the read sample failed (a slow USB 2 stick).
-pub const FALLBACK_BPS: u64 = 10_000_000;
-
 pub fn estimate(disk_id: &str, shown: &[String]) -> Result<Estimate, PrepareRefusal> {
     let name = check(disk_id, shown)?;
     let dev = Path::new("/dev").join(&name);
     let size_bytes = wipe::size_of(&dev).map_err(|_| PrepareRefusal::NotFound)?;
-    let bytes_per_second = wipe::guess_write_speed(&dev).unwrap_or(FALLBACK_BPS);
     let all = archive::candidates();
     let mine: Vec<_> = all.iter().filter(|(p, _)| p.disk == name).collect();
     Ok(Estimate {
         size_bytes,
-        bytes_per_second,
-        secure_secs: wipe::estimate_secs(size_bytes, bytes_per_second),
         warnings: warnings_of(&name, &mine),
         bytes_used: bytes_used(&mine),
     })
 }
 
-/// Progress text during the overwrite, e.g. "Overwriting with zeros… 42%
-/// (about 7 min left)".
-pub fn overwrite_text(done: u64, total: u64, bps: u64) -> (String, u8) {
-    // Never above 100 %, also if a size estimate was low (and the 5..85 %
-    // step range below cannot overflow).
+/// The percentage of a job an overwrite is at: 5 to 85 (pure).
+pub fn overwrite_percent(done: u64, total: u64) -> u8 {
+    // Never above 100 %, also if a size estimate was low.
     let pct = (done.saturating_mul(100) / total.max(1)).min(100);
-    let left = total.saturating_sub(done) / bps.max(1);
-    (
-        format!(
-            "Overwriting with zeros… {pct}% (about {} min left)",
-            left.div_ceil(60).max(1)
-        ),
-        // 5..85 % of the job.
-        5 + u8::try_from(pct * 80 / 100).unwrap_or(80),
-    )
+    5 + u8::try_from(pct * 80 / 100).unwrap_or(80)
 }
 
-/// The job `disk.format`: check again, (secure: overwrite), new partition
-/// table and exFAT, read-only again. Returns the method used.
+/// The job `disk.format`: check again, new partition table and exFAT, read-only again. Returns the method used.
 pub fn format(
     disk_id: &str,
     shown: &[String],
-    mode: Mode,
     fs_kind: Fs,
     label: &str,
-    cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, End> {
     format_with(
         disk_id,
         shown,
         &archive::archive_partuuids(),
-        mode,
+        Mode::Quick,
         fs_kind,
         label,
         false,
-        cancel,
+        &AtomicBool::new(false),
         say,
     )
 }
 
 /// Start over with a pool (owner report 0.2.93): one member disk of the
-/// closed pool becomes a plain, empty exFAT disk, as a quick format does.
+/// closed pool becomes a plain, empty exFAT disk. `mode`: quick, as a
+/// format does it, or secure: its partitions are overwritten first.
 /// `shown`: its partitions as [`crate::pool::reset_plan`] found them. Every
 /// other check of a format applies (same disk, not the system's, not
 /// write-protected, nothing mounted or held), and the disk must not hold
@@ -450,6 +425,7 @@ pub fn erase_for_start_over(
     disk_id: &str,
     shown: &[String],
     encrypted: bool,
+    mode: Mode,
     cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, End> {
@@ -460,7 +436,7 @@ pub fn erase_for_start_over(
         disk_id,
         shown,
         &folder,
-        Mode::Quick,
+        mode,
         Fs::Exfat,
         START_OVER_LABEL,
         encrypted,
@@ -565,15 +541,12 @@ fn key_wipe_steps(part_dev: &str, luks: bool) -> Vec<(&'static str, Vec<String>)
     steps
 }
 
-/// Destroy the LUKS key slots on every partition of `disk` ([`key_wipe_steps`]).
-/// The disk and its partitions are made writable first (the format's
-/// allowance keeps `protect-disks` off them; the format sets them read-only
-/// again after).
-fn destroy_keys(disk: &str) -> Result<(), String> {
-    let sys = Path::new("/sys/block").join(disk);
-    let parts = partitions_of(&sys)?;
-    let guard = archive::disk_guard();
-    for d in std::iter::once(disk.to_string()).chain(parts.iter().cloned()) {
+/// Makes `disk` and its partitions writable; the partitions.
+fn writable_parts(disk: &str) -> Result<Vec<String>, String> {
+    let parts = partitions_of(&Path::new("/sys/block").join(disk))?;
+    // Not between a protect run's look at the allowance and its `--setro`.
+    let _guard = archive::disk_guard();
+    for d in std::iter::once(disk).chain(parts.iter().map(String::as_str)) {
         let o = Command::new("blockdev")
             .args(["--setrw", &format!("/dev/{d}")])
             .output()
@@ -585,8 +558,15 @@ fn destroy_keys(disk: &str) -> Result<(), String> {
             ));
         }
     }
-    drop(guard);
-    for p in &parts {
+    Ok(parts)
+}
+
+/// Destroy the LUKS key slots on every partition of `disk` ([`key_wipe_steps`]).
+/// The disk and its partitions are made writable first (the format's
+/// allowance keeps `protect-disks` off them; the format sets them read-only
+/// again after).
+fn destroy_keys(disk: &str) -> Result<(), String> {
+    for p in &writable_parts(disk)? {
         let dev = format!("/dev/{p}");
         // `isLuks` says "no" too when the header cannot be read.
         read_start(Path::new(&dev)).map_err(|e| format!("{dev} could not be read: {e}"))?;
@@ -771,6 +751,48 @@ fn format_with(
     Ok(m)
 }
 
+/// Overwrites every partition of `disk`. The partition table stays until
+/// the format after it: a power cut in these hours then leaves a disk that
+/// Start over still knows as the archive's, so it can run again.
+fn overwrite_parts(
+    disk: &str,
+    same: &dyn Fn() -> Result<(), String>,
+    cancel: &AtomicBool,
+    say: Progress,
+) -> Result<Method, String> {
+    let mut parts = Vec::new();
+    for p in writable_parts(disk)? {
+        let dev = Path::new("/dev").join(p);
+        let size = wipe::size_of(&dev)?;
+        parts.push((dev, size));
+    }
+    if parts.is_empty() {
+        return Err("the disk has no partition to write over".into());
+    }
+    let total = parts.iter().map(|(_, s)| s).sum::<u64>();
+    let mut before = 0u64;
+    let mut all = Method::Full { discarded: true };
+    say(&Update::step("overwriting", "Writing over the disk…", 5));
+    for (dev, size) in parts {
+        same()?;
+        let m = wipe::wipe(&dev, Mode::Secure, cancel, &mut |done, _, bps| {
+            let done = before + done;
+            let mut u = Update::step(
+                "overwriting",
+                "Writing over the disk…",
+                overwrite_percent(done, total),
+            );
+            u.done_bytes = Some(done);
+            u.total_bytes = Some(total);
+            u.bytes_per_second = Some(bps);
+            say(&u);
+        })?;
+        before += size;
+        all = all.and(m);
+    }
+    Ok(all)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run(
     disk: &str,
@@ -782,7 +804,6 @@ fn run(
     cancel: &AtomicBool,
     say: Progress,
 ) -> Result<Method, String> {
-    let dev = Path::new("/dev").join(disk);
     // The same disk, still external (review R2), before each write.
     let same = || {
         (archive::disk_key(disk) == disk_id && !crate::disks::is_system(disk))
@@ -803,30 +824,8 @@ fn run(
         // want back from a "quick" format), no overwrite.
         Mode::Quick => Method::Quick { discarded: false },
         Mode::Secure => {
-            // Not between a protect run's look at the allowance and its
-            // `--setro` (archive::disk_guard).
-            let guard = archive::disk_guard();
             same()?;
-            let o = Command::new("blockdev")
-                .args(["--setrw", &dev.to_string_lossy()])
-                .output()
-                .map_err(|e| e.to_string())?;
-            drop(guard);
-            if !o.status.success() {
-                return Err(format!(
-                    "the disk stays read-only: {}",
-                    String::from_utf8_lossy(&o.stderr).trim()
-                ));
-            }
-            say(&Update::step("erasing", "Overwriting with zeros…", 5));
-            wipe::wipe(&dev, Mode::Secure, cancel, &mut |done, total, bps| {
-                let (text, pct) = overwrite_text(done, total, bps);
-                let mut u = Update::step("erasing", text, pct);
-                u.done_bytes = Some(done);
-                u.total_bytes = Some(total);
-                u.bytes_per_second = Some(bps);
-                say(&u);
-            })?
+            overwrite_parts(disk, &same, cancel, say)?
         }
     };
     same()?;
@@ -1232,9 +1231,9 @@ mod tests {
 
     #[test]
     fn modes_and_labels_from_the_screen() {
-        assert_eq!(mode("quick"), Some(Mode::Quick));
-        assert_eq!(mode("secure"), Some(Mode::Secure));
-        assert_eq!(mode("Secure"), None);
+        // Overwriting is only for deleting the archive (ADR 0097).
+        assert!(mode_ok("quick"));
+        assert!(!mode_ok("secure") && !mode_ok("Quick") && !mode_ok(""));
         assert_eq!(label("").as_deref(), Some("USB"));
         assert_eq!(label(" Photos 2026 ").as_deref(), Some("Photos 2026"));
         assert_eq!(label("-L x"), None);
@@ -1244,27 +1243,18 @@ mod tests {
     }
 
     #[test]
-    fn overwrite_progress_text() {
-        let (t, p) = overwrite_text(50, 100, 1);
-        assert_eq!(p, 45);
-        assert!(t.starts_with("Overwriting with zeros… 50% (about 1 min left)"));
-        let (t, p) = overwrite_text(0, 32_000_000_000, 20_000_000);
-        assert_eq!(p, 5);
-        assert!(t.contains("about 27 min left"), "{t}");
-        assert_eq!(overwrite_text(100, 100, 0).1, 85);
-        for (done, total) in [(100, 100), (150, 100), (315, 100), (123, 0), (u64::MAX, 1)] {
-            let (t, p) = overwrite_text(done, total, 1);
-            assert_eq!(p, 85, "{done}/{total}");
-            assert!(t.contains("100% (about 1 min left)"), "{t}");
+    fn overwrite_progress() {
+        assert_eq!(overwrite_percent(50, 100), 45);
+        assert_eq!(overwrite_percent(0, 32_000_000_000), 5);
+        for (done, total) in [(100, 100), (150, 100), (123, 0), (u64::MAX, 1)] {
+            assert_eq!(overwrite_percent(done, total), 85, "{done}/{total}");
         }
-        assert_eq!(overwrite_text(0, 0, 0).1, 5);
+        assert_eq!(overwrite_percent(0, 0), 5);
     }
 
     #[test]
-    fn the_texts_do_not_promise_too_much() {
+    fn the_text_does_not_promise_too_much() {
         assert!(QUICK_TEXT.contains("can often be brought back"));
-        assert!(SECURE_TEXT.contains("not a guarantee"));
-        assert!(!SECURE_TEXT.to_lowercase().contains("impossible"));
     }
 
     #[test]
@@ -1329,19 +1319,6 @@ mod tests {
 
     #[test]
     fn format_helpers_edges() {
-        // mode parsing
-        assert!(
-            matches!(mode("quick"), Some(Mode::Quick)),
-            "mode(\"quick\")"
-        );
-        assert!(
-            matches!(mode("secure"), Some(Mode::Secure)),
-            "mode(\"secure\")"
-        );
-        assert!(mode("QUICK").is_none(), "mode(\"QUICK\")");
-        assert!(mode("").is_none(), "mode(\"\")");
-        assert!(mode(" quick").is_none(), "mode(\" quick\")");
-
         // label checks
         let l = |s: &str| label(s);
         assert_eq!(l(""), Some("USB".into()), "empty label");
@@ -1369,20 +1346,5 @@ mod tests {
         assert!(lf(&"a".repeat(17), Fs::Ext4).is_none());
         assert!(lf("-abc", Fs::Exfat).is_none());
         assert!(lf("abc*", Fs::Ext4).is_none());
-
-        // overwrite_text calculation
-        let ot = |done: u64, total: u64, bps: u64| overwrite_text(done, total, bps);
-        let (txt0, pct0) = ot(0, 100, 10_000);
-        assert_eq!(pct0, 5);
-        assert!(txt0.contains("0%"));
-        let (txt50, pct50) = ot(50, 100, 10_000);
-        assert_eq!(pct50, 45);
-        assert!(txt50.contains("50%"));
-        let (txt100, pct100) = ot(200, 100, 10_000);
-        assert_eq!(pct100, 85);
-        assert!(txt100.contains("100%"));
-        let (txt_bps0, pct_bps0) = ot(10, 100, 0);
-        assert_eq!(pct_bps0, 13);
-        assert!(txt_bps0.contains("about 2 min left"));
     }
 }

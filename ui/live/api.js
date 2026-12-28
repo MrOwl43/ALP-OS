@@ -159,10 +159,10 @@
     netApply: (body) => raw("POST", "live/network/settings", body),
     netKeep: () => raw("POST", "live/network/settings/keep", {}),
     netRevert: () => raw("POST", "live/network/settings/revert", {}),
-    // T52: quick or secure format of an external disk (job disk.format, cancel through archive/cancel while erasing).
+    // T52: format of an external disk (job disk.format), always the quick way (ADR 0097).
     formatEstimate: (disk_id, partuuids) => raw("POST", "live/disks/format/estimate", { disk_id, partuuids }),
     // T58 (feature disks): extra fields only when set, so an older alpd gets exactly what it knew.
-    format: (disk_id, partuuids, mode, password, label, extra) => raw("POST", "live/disks/format", Object.assign({ disk_id, partuuids, mode, password }, label ? { label } : {}, extra || {})),
+    format: (disk_id, partuuids, password, label, extra) => raw("POST", "live/disks/format", Object.assign({ disk_id, partuuids, mode: "quick", password }, label ? { label } : {}, extra || {})),
     displayRevert: () => raw("POST", "live/display/mode/revert", {}),
     diskEject: (disk_id) => raw("POST", "live/disks/eject", { disk_id }),
     diskCheck: (disk_id) => raw("POST", "live/disks/check", { disk_id }),

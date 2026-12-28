@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# T-LIVE-05 (task T49, disk side): Advanced > Disks "Quick format" and
-# "Secure format" (POST live/disks/format, disks/format/estimate);
+# T-LIVE-05 (task T49, disk side): Advanced > Disks, a format, always the
+# quick way (POST live/disks/format, disks/format/estimate; ADR 0097);
 # docs/plans/live-alpha-api.md; owner 2026-11-03; Security and Network
 # Expert conditions (ux-0.2.4-security-review.md section 4, review W2/W3).
 #
@@ -21,19 +21,16 @@
 #   format refused: the archive's disk A (422), a wrong password (403), a
 #     changed partition list (409), a bad mode (400), no confirmation and a
 #     used confirmation (409 format.confirm_stale, review R4);
-#   estimate for B: secure.seconds >= 60, both texts, a confirmation;
+#   estimate for B: the text, no slow way, a confirmation;
 #   quick format B as ext4 (label QUICK), with the password asked again
 #     (console/signin) between estimate and format as the screen does: job done, ext4 labelled QUICK, the result
 #     names the method, B read-only again, the archive still open and its
 #     partition still writable;
-#   secure format B: job done, "overwritten with zeros" in the result, B
-#     read-only again;
-#   secure format B again, cancelled while overwriting: job "cancelled",
-#     "partly erased", B read-only again, no allowance left;
+#   a secure format is refused (400): only a deleted archive is written over
+#     (ADR 0097); no allowance left;
 #   live/events: the formats are there, without the password; a journal line
 #     written by another user (logger) is not (review R5).
-# Host: the marker is nowhere on B's raw image; the computer's disk is
-# unchanged.
+# Host: the computer's disk is unchanged.
 #
 # Usage: tests/vm/t-live-05.sh <disk-image>
 set -euo pipefail
@@ -205,30 +202,9 @@ mountpoint -q /var/lib/alp-pool/files && [ "\$(cat /var/lib/alp-pool/files/keep.
 [ "\$(blockdev --getro "\$apart")" = 0 ] && ok "archive partition still writable" || bad "archive partition read-only after format"
 has "$marker" "/dev/\$db" && echo "info: quick format left old data readable (as the screen says)" || echo "info: quick format happened to cover the marker"
 
-# Secure format.
+# Only a deleted archive is written over (ADR 0097).
 r=\$(code -X POST \$A/disks/format -d "\$(body \$db secure $pw SECURE \$(confirm \$db))")
-[ "\$r" = 202 ] && ok "secure format started (202)" || bad "secure format: \$r \$(cat /run/fmt-body)"
-waitjob never 600
-snap SECURE
-udevadm settle
-has "$marker" "/dev/\$db"; g=\$?
-case \$g in
-  1) ok "marker gone from B after secure format" ;;
-  0) bad "marker still on B after secure format" ;;
-  *) bad "B could not be searched (grep \$g)" ;;
-esac
-[ "\$(lsblk -nro FSTYPE,LABEL "/dev/\$db" | awk 'NF==2' | head -1)" = "exfat SECURE" ] && ok "B is exFAT labelled SECURE" || bad "B after secure: \$(lsblk -nro NAME,FSTYPE,LABEL /dev/\$db | tr '\n' ' ')"
-bro=\$(allro \$db) && ok "B is read-only again after secure format" || bad "B writable after secure format: \$bro"
-
-# Secure format, cancelled while overwriting.
-r=\$(code -X POST \$A/disks/format -d "\$(body \$db secure $pw CANCEL \$(confirm \$db))")
-[ "\$r" = 202 ] && ok "second secure format started (202)" || bad "second secure format: \$r \$(cat /run/fmt-body)"
-waitjob erasing 60
-r=\$(code -X POST \$A/archive/cancel -d '{}')
-[ "\$r" = 202 ] && ok "cancel accepted while overwriting" || bad "cancel answered \$r: \$(cat /run/fmt-body)"
-waitjob never 120
-snap CANCELLED
-bro=\$(allro \$db) && ok "B is read-only again after cancel" || bad "B writable after cancel: \$bro"
+[ "\$r" = 400 ] && ok "a secure format is refused (400)" || bad "secure format: \$r \$(cat /run/fmt-body)"
 [ ! -e /run/alp/allowed-format ] && ok "no format allowance left" || bad "format allowance left: \$(cat /run/alp/allowed-format)"
 journalctl -b -u alpd --no-pager | grep -E 'disk.format|wipe: ' | tail -8
 # Events (review R5): another user's journal line, tagged like alpd's, is
@@ -257,8 +233,8 @@ expect_jq() { # what, snapshot, jq test
     if jq -e "$3" >/dev/null 2>&1 <<<"$(snapshot "$2")"; then echo "ok:   $1"; else echo "FAIL: $1" >&2; fail=1; fi
 }
 est=$(grep -m1 '^ESTIMATE ' <<<"$res" | cut -d' ' -f2- || true)
-if jq -e '.secure.seconds >= 60 and .secure.about == true and (.quick.text | test("brought back")) and (.secure.text | test("not a guarantee")) and .warnings == []' >/dev/null 2>&1 <<<"$est"; then
-    echo "ok:   estimate gives minutes and both honest texts"
+if jq -e '(has("secure") | not) and (.quick.text | test("brought back")) and .warnings == []' >/dev/null 2>&1 <<<"$est"; then
+    echo "ok:   estimate gives the honest text and no slow way"
 else echo "FAIL: estimate: $est" >&2; fail=1; fi
 disks=$(grep -m1 '^DISKS ' <<<"$res" || true)
 read -r _ vi_name db_name disks_json <<<"$disks"
@@ -266,21 +242,11 @@ if jq -e --arg v "$vi_name" --arg b "$db_name" '(.disks[] | select(.name == $v) 
     echo "ok:   live/disks: the computer's disk internal and free, disk B free"
 else echo "FAIL: live/disks: $disks" >&2; fail=1; fi
 evs=$(grep -m1 '^EVENTS ' <<<"$res" | cut -d' ' -f2- || true)
-if jq -e '([.events[] | select(.kind == "disk.format" and .result == "done")] | length >= 2) and any(.events[]; .fs == "ext4") and all(.events[]; (keys | sort) == ["at","code","disk","fs","kind","mode","result","size_bytes"])' >/dev/null 2>&1 <<<"$evs"; then
+if jq -e '([.events[] | select(.kind == "disk.format" and .result == "done")] | length >= 1) and any(.events[]; .fs == "ext4") and all(.events[]; (keys | sort) == ["at","code","disk","fs","kind","mode","result","size_bytes"])' >/dev/null 2>&1 <<<"$evs"; then
     echo "ok:   live/events lists the formats in the fixed form"
 else echo "FAIL: live/events: $evs" >&2; fail=1; fi
 expect_jq "quick format done, method named" QUICK '.archive.job.id == "disk.format" and .archive.job.state == "done" and (.archive.job.message | test("quick"))'
 expect_jq "archive still open after quick format" QUICK '.archive.state == "open"'
-expect_jq "secure format done with a full zero overwrite" SECURE '.archive.job.state == "done" and (.archive.job.message | test("overwritten with zeros")) and (.archive.job.message | test("partial") | not)'
-expect_jq "cancelled secure format says partly erased" CANCELLED '.archive.job.state == "cancelled" and (.archive.job.message | test("partly erased"))'
-expect_jq "archive still open at the end" CANCELLED '.archive.state == "open"'
-# On the host too: the marker is nowhere on disk B's raw image.
-g=0; grep -a -q -z -F "$marker" "$disk_b" || g=$?
-case $g in
-    1) echo "ok:   marker is nowhere on disk B (host)" ;;
-    0) echo "FAIL: marker still on disk B (host)" >&2; fail=1 ;;
-    *) echo "FAIL: disk B could not be searched on the host (grep $g)" >&2; fail=1 ;;
-esac
 if [[ $(sha256sum "$internal" | cut -d' ' -f1) == "$before" ]]; then echo "ok:   computer's disk unchanged (byte for byte)"
 else echo "FAIL: computer's disk changed" >&2; fail=1; fi
 (( fail == 0 )) || { echo "FAIL: T-LIVE-05" >&2; exit 1; }
