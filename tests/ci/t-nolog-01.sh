@@ -117,7 +117,8 @@ sed -e '/^user /d' -e '/listen \[::\]/d' \
 sed "s#/run/#$w/run/#g" "$etc/nginx/alp-phone-login.conf" >"$w/alp-phone-login.conf"
 sed "s#/run/#$w/run/#g" "$etc/nginx/alp-phone-sent.conf" >"$w/alp-phone-sent.conf"
 sed "s#/run/#$w/run/#g" "$etc/nginx/alp-phone-starting.conf" >"$w/alp-phone-starting.conf"
-[[ $(grep -cE '^[^#]*error_log ' "$w/nginx.conf") == 2 && $(grep -cE '^[^#]*access_log ' "$w/nginx.conf") == 2 ]] &&
+# A place that logs nothing ("off") is no log line.
+[[ $(grep -cE '^[^#]*error_log ' "$w/nginx.conf") == 2 && $(grep -E '^[^#]*access_log ' "$w/nginx.conf" | grep -vc 'access_log off;') == 2 ]] &&
     grep -q "error_log $w/own.log" "$w/nginx.conf" && grep -q "^    error_log $w/error.log emerg;" "$w/nginx.conf" &&
     grep -q "access_log $w/access.log alp if" "$w/nginx.conf" && grep -q "log_format alp_sent '\$request_id \$content_length \$msec \$status';" "$w/nginx.conf" || bad "nginx.conf: its log lines have changed; this test must follow"
 nginx -p "$w" -c "$w/nginx.conf" 2>"$w/nginx.err" || { cat "$w/nginx.err" >&2; bad "nginx does not start"; }
