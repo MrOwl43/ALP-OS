@@ -566,29 +566,15 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         let old = manual("192.168.1.20", json!(24), "192.168.1.1").unwrap();
         write(&d, &old).unwrap();
-        let files = || {
-            let mut v: Vec<_> = fs::read_dir(&d)
-                .unwrap()
-                .flatten()
-                .filter(|e| e.path().is_file())
-                .map(|e| (e.file_name(), fs::read(e.path()).unwrap()))
-                .collect();
-            v.sort();
-            v
-        };
+        let files = || OWN_FILES.map(|n| fs::read(d.join(n)).ok());
         let before = files();
+        assert!(before.iter().all(Option::is_some));
         // The last file's temporary name is taken by a folder.
-        let last = render(&Settings::default())
-            .iter()
-            .map(|(n, _)| n.to_string())
-            .chain(render(&old).iter().map(|(n, _)| n.to_string()))
-            .max()
-            .unwrap();
-        let new = manual("192.168.1.21", json!(24), "192.168.1.1").unwrap();
-        fs::create_dir_all(d.join(&last).with_extension("tmp")).unwrap();
-        if write(&d, &new).is_err() {
-            assert_eq!(files(), before);
-        }
+        let mut new = manual("192.168.1.21", json!(24), "192.168.1.1").unwrap();
+        new.dns = vec!["9.9.9.9".parse().unwrap()];
+        fs::create_dir_all(d.join(OWN_FILES[2]).with_extension("tmp")).unwrap();
+        write(&d, &new).unwrap_err();
+        assert_eq!(files(), before);
         fs::remove_dir_all(&d).unwrap();
     }
 
