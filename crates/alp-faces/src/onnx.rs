@@ -35,6 +35,11 @@ pub fn init(library: &str) -> Result<(), ModelError> {
         .map_err(err)?
         .with_name("alp-faces")
         .commit();
+    // `ort` gives the runtime back when the program ends. By then a runtime
+    // opened at run time has already ended itself, and that crashed every
+    // run after its work was done (field report 0.3.6: "failed" each time).
+    // One more owner, for good: the kernel takes it all back.
+    std::mem::forget(ort::environment::Environment::current().map_err(err)?);
     Ok(())
 }
 
