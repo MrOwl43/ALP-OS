@@ -6,10 +6,13 @@
 Description=ALP-OS Live: text screen on tty1 (graphics fallback)
 After=alp-live-report.service alp-kiosk.service plymouth-quit.service
 Conflicts=getty@tty1.service alp-kiosk.service
+# The last screen there is: never give up on it.
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/bin/alpctl live screen
 Restart=always
+RestartSec=1
 StandardInput=tty
 StandardOutput=tty
 StandardError=journal
