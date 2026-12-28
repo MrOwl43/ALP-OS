@@ -137,6 +137,23 @@ Rules (stability first):
 - Metadata is read with a mature tool (ExifTool or the photo service's own extraction; VERIFY
   which, and pin it). No home-made metadata parser.
 
+### Phones by cable: the tools (checked 2026-12-28)
+
+| Phone | Tool in Debian trixie | Licence | What was found |
+|---|---|---|---|
+| iPhone | `usbmuxd` 1.1.1, `libimobiledevice` 1.3.0+git (trust question), `ifuse` 1.1.4 | usbmuxd: not read yet (VERIFY); libimobiledevice: its programs GPL-2.0 (library: VERIFY); ifuse LGPL-2.1 | Shows the phone's photos as a folder. One public report has it working with iOS 26; others report trouble after iOS updates. The phone must be unlocked and must trust the computer. |
+| Android | `jmtpfs` 0.5 | GPL-3.0 | Shows the phone as a folder. **It copies a whole file to `/tmp` before it gives it out**, and `/tmp` may be memory: its `/tmp` must be a folder on the archive disk. |
+| Android | `android-file-transfer` 4.3 | not read yet (VERIFY) | Needs the Qt 5 libraries: too much for the image. Not chosen. |
+
+Both tools show the phone as a folder, so the import that exists can read it. Rules for the code:
+
+- The folder is mounted read only, and only while an import screen needs it.
+- `ifuse` 1.2.1 does not work with libimobiledevice 1.3.0 (reported for Fedora): keep the pair of one
+  Debian release together.
+- `image/fileman/drop.list` takes `libmtp9t64` and `libusbmuxd-2.0-7` out of the image. They must
+  come off that list, and the build must fail if either library is missing.
+- Not proven by any test here: a real iPhone and a real Android phone. Only the owner's phones can.
+
 ## 5. "Archive only" — T76
 
 - A mark on a file, folder, camera, or date range: the files stay in the archive, are backed up,
