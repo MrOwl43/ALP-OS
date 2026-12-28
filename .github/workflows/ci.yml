@@ -285,7 +285,8 @@ jobs:
           path: out/fileman/
 
   image:
-    if: ${{ !inputs.release_version && !inputs.only }}
+    # An empty list of groups means no image; the run would count as failed.
+    if: ${{ !inputs.release_version && !inputs.only && inputs.vm_groups != '[]' }}
     # Same Ubuntu release as the dev VM, so build tools (mkosi, systemd-repart,
     # ukify) match and image hashes are comparable.
     runs-on: ubuntu-26.04

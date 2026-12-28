@@ -116,7 +116,7 @@ for fs, guard in (("btrfs", "console"), ("ext4", "console"), ("exfat", "console"
         continue
     print(f"--- {fs}, protection {guard}")
     LOG.write_text("")
-    img = P(f"/tmp/img/secret-{fs}")
+    img = P(f"/tmp/img/secret-{fs}-{guard}")
     run("truncate", "-s", "600M", img)
     run(*mk, img)
     run("mount", "-o", "loop", *opts, img, FILES)
