@@ -339,11 +339,21 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
     ));
     page("where ALP-OS lives", &mut bad);
 
-    inst.handle(crate::install::InstallMsg::Plan(Ok(json!({
+    let plan = json!({
         "erases": [{"name": "sda", "model": "Old disk", "size": "1 TB", "contents": ["Windows"]}],
         "confirm_token": "t", "strong_warning": true,
         "pool": {"usable": "1 TB", "protection": "single"},
-    }))));
+    });
+    // Two choices, one after the other: the first one's answer comes late
+    // and must not ask to erase the first one's disk.
+    let (first, last) = (inst.new_plan(), inst.new_plan());
+    inst.handle(crate::install::InstallMsg::Plan(first, Ok(plan.clone())));
+    assert_eq!(stack.visible_child_name().as_deref(), Some("install"));
+    inst.handle(crate::install::InstallMsg::Plan(last, Ok(plan)));
+    assert_eq!(
+        stack.visible_child_name().as_deref(),
+        Some("install-confirm")
+    );
     page("erase confirmation", &mut bad);
 
     where_.show_pre(false);

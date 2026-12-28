@@ -2907,14 +2907,15 @@ impl FilesUi {
             me.ctx.post(
                 "live/gallery/trash/restore",
                 json!({"ids": [id]}),
-                move |r| match r {
-                    Ok(_) => {
-                        me2.ctx.note.say("ok", &me2.ctx.t("files3.bin.restored"));
+                move |r| {
+                    // The person may be somewhere else by now. First: opening
+                    // the bin clears the line.
+                    if me2.in_bin.get() {
                         me2.open_bin();
                     }
-                    Err(e) => {
-                        me2.note.say("bad", &me2.ctx.err_text(&e));
-                        me2.open_bin();
+                    match r {
+                        Ok(_) => me2.ctx.note.say("ok", &me2.ctx.t("files3.bin.restored")),
+                        Err(e) => me2.note.say("bad", &me2.ctx.err_text(&e)),
                     }
                 },
             );
