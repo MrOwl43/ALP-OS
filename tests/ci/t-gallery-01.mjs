@@ -116,6 +116,45 @@ async function after(page, what) {
   await shot(page, "search");
   await page.close();
 }
+// Back from a photo stands where the person was, and the X in the box ends the
+// search. A low window, so that few photos are enough to scroll.
+{
+  const page = await open("/photos");
+  await page.setViewportSize({ width: 900, height: 320 });
+  const at = () => page.evaluate(() => [location.pathname + location.search, Math.round(scrollY), document.getElementById("main-search-bar")?.value]);
+  const found = "/search?query=" + encodeURIComponent('{"originalFileName":".jpg"}');
+  await page.evaluate((h) => { const a = document.createElement("a"); a.href = h; document.body.append(a); a.click(); a.remove(); }, found);
+  await page.waitForTimeout(3000);
+  const down = async () => {
+    await page.evaluate(() => scrollTo(0, 400));
+    await page.waitForTimeout(600);
+    return (await at())[1];
+  };
+  for (const [how, leave] of [["Escape", () => page.keyboard.press("Escape")], ["the arrow", () => page.click('button[aria-label="Go back"]')], ["the browser's back", () => page.goBack()]]) {
+    const was = await down();
+    await page.mouse.click(300, 200);
+    await page.waitForTimeout(1500);
+    const [photo] = await at();
+    await leave();
+    await page.waitForTimeout(1500);
+    const [url, y] = await at();
+    was > 100 && photo.includes("/photos/") && url.startsWith("/search?") && Math.abs(y - was) < 5 ? ok(`back with ${how} stands at ${y}`) : bad(`back with ${how}: from ${was} by ${photo} to ${url} at ${y}`);
+  }
+  await page.evaluate(() => scrollTo(0, 0));
+  await page.click('button[aria-label="Clear"]');
+  await page.waitForTimeout(1500);
+  let [url, , typed] = await at();
+  url === "/photos" && typed === "" ? ok("the X ends the search") : bad(`the X leads to ${url} with "${typed}"`);
+  await page.fill("#main-search-bar", "car");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(3000);
+  await page.click('button[aria-label="Go back"], button[aria-label="Close"]').catch(() => {});
+  await page.waitForTimeout(1500);
+  [url, , typed] = await at();
+  !url.startsWith("/search") && typed === "" ? ok("a search that was left leaves no words") : bad(`after the search: ${url} with "${typed}"`);
+  await after(page, "back in a search");
+  await page.close();
+}
 // What the page says while smart search is off, not begun or not done.
 {
   const say = (o) => writeFileSync(process.env.SAID, JSON.stringify({ state: "all", done: 9, total: 9, stopped: false, failed: false, ...o }));

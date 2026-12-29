@@ -175,6 +175,8 @@
     draw();
   }
   function search() {
+    // A photo is open in front of what was found: the line waits under it.
+    if (IN_PHOTO.test(location.pathname)) return;
     const words = typed();
     if (words !== find.words) {
       find.words = words;
@@ -185,6 +187,96 @@
   }
   setInterval(() => !document.hidden && find.told?.state !== "all" && ask(), 10000);
   document.addEventListener("visibilitychange", () => !document.hidden && ask());
+
+  // Coming back to what was found lands where the person was (owner,
+  // 2026-12-29). The photo service means to do that itself, but in this
+  // screen's web view its scroll comes before the photos are laid out again,
+  // and is lost. The same for the photos a search was started from.
+  const IN_PHOTO = /^\/search\/photos\//;
+  const place = { path: location.pathname, at: new Map(), back: 0, left: false, empty: false };
+  // What scrolls: the page itself, or the grid of all photos.
+  const scroller = () => (location.pathname === "/photos" ? document.getElementById("asset-grid") : location.pathname === "/search" ? document.scrollingElement : null);
+  const key = () => (location.pathname === "/search" ? location.search : location.pathname);
+  function still() {
+    clearInterval(place.back);
+    place.back = 0;
+  }
+  function back(to) {
+    still();
+    const [end, k] = [Date.now() + 5000, key()];
+    let held = 0;
+    place.back = setInterval(() => {
+      if (key() !== k || Date.now() > end || held > 8) return still();
+      const el = scroller();
+      // As far as there are photos yet: the next ones load at the end.
+      if (!el || Math.abs(el.scrollTop - to) < 2) held += el ? 1 : 0;
+      else {
+        held = 0;
+        el.scrollTop = to;
+      }
+    }, 50);
+  }
+  // The person scrolls: that goes before.
+  for (const e of ["wheel", "pointerdown", "keydown", "touchstart"]) addEventListener(e, still, { capture: true, passive: true });
+
+  function moved() {
+    const [now, old] = [location.pathname, place.path];
+    if (now !== old) {
+      place.path = now;
+      const left = old.startsWith("/search") && !now.startsWith("/search");
+      if (left) place.left = true;
+      const to = place.at.get(key());
+      if (to && ((now === "/search" && old !== "/photos") || (now === "/photos" && left))) back(to);
+      else still();
+    }
+    // Every filter was taken away: this is no search any more.
+    // Asked for once: adding the link below is a change of the page too.
+    const empty = now === "/search" && !new URLSearchParams(location.search).get("query");
+    if (empty && !place.empty) setTimeout(() => go("/photos"));
+    place.empty = empty;
+    // What was typed belongs to the search that was left. The photo service
+    // keeps it in the box of every page.
+    if (place.left && !now.startsWith("/search")) {
+      const form = document.querySelector('form[role="search"]');
+      if (form) {
+        place.left = false;
+        form.reset();
+      }
+    } else place.left = false;
+  }
+  document.addEventListener("scroll", (e) => {
+    moved();
+    const el = scroller();
+    if (!el || place.back || (e.target !== el && e.target !== document)) return;
+    place.at.set(key(), el.scrollTop);
+  }, true);
+
+  // To another page of the gallery, without loading everything again.
+  function go(href) {
+    const a = make("a", "");
+    a.href = href;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+  // The X in the search box ends the search. The photo service only empties
+  // the box, and goes on showing what was found (owner, 2026-12-29). Other
+  // filters stay.
+  function clear() {
+    let q = {};
+    try {
+      q = JSON.parse(new URLSearchParams(location.search).get("query")) || {};
+    } catch {
+      // Nothing to keep.
+    }
+    for (const k of ["query", "originalFileName", "originalPath", "description", "ocr"]) delete q[k];
+    document.activeElement?.blur();
+    go(Object.keys(q).length ? "/search?query=" + encodeURIComponent(JSON.stringify(q)) : "/photos");
+  }
+  document.addEventListener("click", (e) => {
+    // Once the page itself has emptied the box: that takes the button away.
+    if (location.pathname === "/search" && e.target.closest?.('form[role="search"] > div.absolute button:not([type="submit"])')) setTimeout(clear);
+  }, true);
 
   // "People" is in the side menu once there are any: ALP-OS makes them, and
   // only while it looks for faces. There a person is named, and two that are
@@ -238,7 +330,7 @@
   }, true);
 
   // The page draws its menu again when it goes from one page to another.
-  new MutationObserver(() => { add(); hide(); dead(); search(); }).observe(document.documentElement, { childList: true, subtree: true });
+  new MutationObserver(() => { add(); hide(); dead(); moved(); search(); }).observe(document.documentElement, { childList: true, subtree: true });
   add();
   search();
 

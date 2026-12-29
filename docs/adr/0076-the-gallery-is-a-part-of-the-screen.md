@@ -53,3 +53,18 @@ owner: it must be a part of ALP-OS, not a program that is opened.
   new count. A page that hangs for 12 seconds is ended and does not load again by itself, because it may hang again. In
   both cases our own page says so, with a button, and the rest of the screen goes on.
 - The gallery's page has a memory limit of its own below the unit's (35 % of the memory, 1536 to 4096 MB).
+
+## Changed on 2026-12-29: back in a search, and the X
+
+- Back from a photo to what was found landed at the top. The photo service
+  puts the page back itself, but in this screen's web view (WebKitGTK) before
+  the photos are laid out again, so the scroll is lost; in Chromium only the
+  browser's own back shows it. `gallery.js` remembers where each search, and
+  the page of all photos, was scrolled to, and goes there again once the page
+  is long enough. As soon as the person scrolls, it stops.
+- The X of the search box only emptied the box: the search and what it found
+  stayed. It ends the search now; other filters stay. What was typed no longer
+  stays in the box of the other pages.
+- T-GALLERY-01 checks both in Chromium. The arrow and Escape were seen to fail
+  before and to work after it in WebKitGTK 2.52 with the photo service's own
+  pages of v3.3.3 and made-up photos.
