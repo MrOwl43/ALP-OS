@@ -1804,7 +1804,7 @@ fn handle(ui: &Ui, m: Msg) {
             } else if !was_open && s.open && ui.set.adv.formatting() {
                 ui.stack.set_visible_child_name("format");
             }
-            // An encrypted archive locked at start: the Archive Lock Password.
+            // An encrypted archive locked at start has its own text.
             let field = ui.texts.t(s.sign_in_key());
             if ui.lock.password.placeholder_text().as_deref() != Some(field.as_str()) {
                 ui.lock.password.set_placeholder_text(Some(&field));

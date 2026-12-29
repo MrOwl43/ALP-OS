@@ -3,7 +3,8 @@
 //! come back into any user-visible text. Owner decision 2026-12-14: one
 //! password, the "ALP-OS Password"; on the encryption pages it is called
 //! the "Archive Lock Password", always with a short note that it is the
-//! same as the ALP-OS Password.
+//! same as the ALP-OS Password. The lock screen says "ALP-OS Password" only
+//! (owner decision 2026-12-29).
 
 use serde_json::Value;
 
@@ -51,8 +52,13 @@ fn power_off_says_shut_down() {
 #[test]
 fn the_management_password_is_the_alp_os_password() {
     let t = texts();
-    for k in ["pw.label", "set.pw", "summary.password"] {
+    for k in ["pw.label", "set.pw", "summary.password", "unlock.label"] {
         assert_eq!(t[k], MAIN, "{k}");
+    }
+    // The lock screen has one name for it (owner, 2026-12-29).
+    for k in ["unlock.title", "unlock.sub"] {
+        let v = t[k].as_str().unwrap_or_default();
+        assert!(v.contains(MAIN) && !v.contains(LOCK), "{k}: {v}");
     }
 }
 
@@ -75,9 +81,6 @@ const ENCRYPTION: &[&str] = &[
     "about.protection.password",
     "recovery.intro.password",
     "set.recovery.none",
-    "unlock.title",
-    "unlock.sub",
-    "unlock.label",
 ];
 
 #[test]
@@ -91,7 +94,7 @@ fn encryption_pages_say_archive_lock_password() {
 
 /// A title that names only the Archive Lock Password; the line under it
 /// carries the note.
-const TITLES: &[(&str, &str)] = &[("enc.2.title", "enc.2.sub"), ("unlock.title", "unlock.sub")];
+const TITLES: &[(&str, &str)] = &[("enc.2.title", "enc.2.sub")];
 
 #[test]
 fn archive_lock_password_always_says_it_is_the_alp_os_password() {
