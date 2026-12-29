@@ -30,6 +30,7 @@ use crate::secret_page::{self, SecretUi};
 use crate::style::{self, Tone};
 
 mod keys;
+mod place;
 mod sorting;
 
 /// The page's name in the stack.
@@ -141,6 +142,8 @@ pub struct FilesUi {
     /// The next question is the growing list's own.
     growing: Cell<bool>,
     drawn_query: RefCell<(bool, Query)>,
+    /// Where the lists were left.
+    places: place::Places,
     /// Their lists, and the column the keys are in.
     col_views: RefCell<Vec<gtk4::ListView>>,
     active: Cell<usize>,
@@ -948,14 +951,15 @@ impl FilesUi {
             status_row.append(&status);
             status_row.append(&preview);
             let nothing = style::text("", &["dim-label"], true);
-            nothing.set_vexpand(true);
+            let nothing_box = style::with_more(&nothing);
+            nothing_box.set_vexpand(true);
             let view = col(10);
             let main = gtk4::Stack::builder()
                 .vhomogeneous(false)
                 .vexpand(true)
                 .build();
             main.add_named(&split, Some("files"));
-            main.add_named(&nothing, Some("nothing"));
+            main.add_named(&nothing_box, Some("nothing"));
             main.add_named(&style::scroll(&view), Some("view"));
             let bin = col(8);
             bin.set_vexpand(true);
@@ -1258,6 +1262,7 @@ impl FilesUi {
                 drawn_path: RefCell::default(),
                 growing: Cell::new(false),
                 drawn_query: RefCell::default(),
+                places: place::Places::default(),
                 pending: RefCell::new(None),
                 sort,
                 kind,
@@ -1381,6 +1386,7 @@ impl FilesUi {
         self.query.borrow_mut().open(&[]);
         // Columns, the pane and the line under the files name them too.
         self.cols.borrow_mut().clear();
+        self.places.forget_inside();
         self.pending.replace(None);
         self.draw_columns();
         clear(&self.pane);
@@ -2215,6 +2221,7 @@ impl FilesUi {
             self.filling.set(true);
             let mut again = false;
             if from_start {
+                self.leave_place(old, &q);
                 // The same folder read again (the list grows): what was
                 // chosen stays chosen.
                 if *self.drawn_path.borrow() == q.path
@@ -2265,6 +2272,7 @@ impl FilesUi {
         }
         self.drawn_path.replace(q.path.clone());
         self.drawn_query.replace((self.inside.get(), q.clone()));
+        self.find_place(&s);
         if self.go_in.take() && self.layout.get() == Layout::Columns {
             self.active.set(q.path.len());
             self.first_of_last();
@@ -2804,7 +2812,7 @@ impl FilesUi {
             false,
         );
         sub.set_xalign(0.0);
-        words.append(&sub);
+        words.append(&style::with_more(&sub));
         head.append(&words);
         if total.is_some_and(|n| n > 0) {
             let empty = gtk4::Button::builder()
@@ -3103,6 +3111,21 @@ pub(crate) mod checks {
                             b"{}".to_vec()
                         }
                     }
+                } else if first.contains("files/list") {
+                    // A long folder in two parts, and a short one in it.
+                    let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let file = |i: u64| json!({"name": format!("{i}.jpg"), "kind": "photo", "id": i.to_string()});
+                    if text.contains("\"Short\"") {
+                        json!({"folders": [], "files": [file(1)], "all": 1})
+                    } else if text.contains("\"offset\":0") {
+                        json!({"folders": [{"name": "Short"}], "all": 600, "more": true, "next": 300,
+                               "files": (0..300).map(file).collect::<Vec<_>>()})
+                    } else {
+                        json!({"folders": [], "all": 600, "more": false, "next": 600,
+                               "files": (300..600).map(file).collect::<Vec<_>>()})
+                    }
+                    .to_string()
+                    .into()
                 } else {
                     json!({"folders": [{"name": "Hidden trip"}], "files": []})
                         .to_string()
@@ -3209,6 +3232,38 @@ pub(crate) mod checks {
         spin(|| me.bin.first_child().is_some());
         assert!(!has_class(me.bin.upcast_ref(), "files-bin-empty"));
         assert!(me.bin_count.get().is_none());
+
+        // Back in a long folder: where it was left, "More" too.
+        me.leave_bin();
+        for look in [Layout::Icons, Layout::List] {
+            me.set_layout(look);
+            me.query.borrow_mut().open(&[]);
+            me.load(true);
+            stack.set_visible_child_name(PAGE);
+            win.present();
+            spin(|| me.shown.borrow().files.len() == 300);
+            me.load(false);
+            spin(|| me.shown.borrow().files.len() == 600);
+            let at = || {
+                let w = me.looks.visible_child().unwrap();
+                w.downcast::<gtk4::ScrolledWindow>().unwrap().vadjustment()
+            };
+            let want = 9000.0;
+            spin(|| at().upper() - at().page_size() > want);
+            at().set_value(want);
+            assert_eq!(at().value(), want, "{look:?} is not long enough");
+            me.query.borrow_mut().enter("Short");
+            me.load(true);
+            spin(|| me.shown.borrow().files.len() == 1);
+            spin(|| at().value() < 1.0);
+            assert!(at().value() < 1.0, "a folder opens at its start");
+            me.query.borrow_mut().path.pop();
+            me.load(true);
+            let near = || (at().value() - want).abs() <= place::NEAR;
+            spin(|| near() && me.places_found());
+            assert_eq!(me.shown.borrow().files.len(), 600);
+            assert!(near(), "{look:?}: back at {}", at().value());
+        }
 
         win.set_content(None::<&gtk4::Widget>);
         let _ = std::fs::remove_file(&path);

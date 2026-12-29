@@ -43,3 +43,10 @@ of a photo, such as JPEG instead of HEIC.
 - The folder below the phone knows more apps by the names they give: Telegram, WeChat, KakaoTalk, LINE, Viber, Signal,
   Messenger and Facebook. Only names that no other program uses count; what an app saves under a camera's name
   (`IMG_…`) stays in "Other".
+
+## Changed on 2026-12-29
+
+Coming back to a folder, or ending a search, shows the list where it was left, not its top (owner). alpd gives a list from
+its start each time, so the screen keeps for up to 50 questions how far down the list was and how many files it had, and
+asks for the rest first (`files3/place.rs`). A folder opened from the one before it starts at its top. After the lock
+nothing is kept of the Secret folder.
