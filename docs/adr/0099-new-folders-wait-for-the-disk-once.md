@@ -14,11 +14,14 @@ took some minutes). Adds to ADR 0091.
 
 ## Decision
 
-1. All folders that a group needs are made together, below the import's own staging folder. The disk is waited for once,
-   then the highest new folder of each gets its name with all that is in it. The folders above are synced with the
-   group's names, before any file is on a list. The order stays: contents, names, lists.
+1. All folders that a group needs are made together, side by side in the import's own staging folder. The disk is waited
+   for once, then each gets its name, a folder before those in it. The folders above are synced with the group's names,
+   before any file is on a list. The order stays: contents, names, lists. Side by side and not inside each other: a
+   power cut can leave a gocryptfs folder that can only be removed while it is empty, and what is left in staging must
+   never stop the next import.
 2. One thread reads and reckons while another writes.
-3. The copies are read back by up to four threads. Every copy is still read back and compared before it gets a name.
+3. The copies are read back by up to four threads. Every copy is still read back and compared before it gets a name;
+   those that are right get theirs also when another one is not, or when the person stops meanwhile.
 
 Not chosen: leaving out the reading back, or the waiting. The card may be emptied after an import.
 

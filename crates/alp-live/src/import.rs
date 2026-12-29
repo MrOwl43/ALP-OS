@@ -1640,50 +1640,50 @@ fn sync_each(all: &[&Path], end: &(dyn Fn() -> bool + Sync)) -> std::io::Result<
     })
 }
 
+/// What [`read_each`] read, in the order it was asked; and what ended it.
+type ReadBack = (Vec<Option<(String, u64)>>, Option<Copy>);
+
 /// SHA-256 and size of each of these copies, read again through the archive,
 /// some at a time: one processor alone is slower than the disk. `end`: asked
-/// before each; `None` when it said so.
-fn read_each(
-    all: &[&Path],
-    cancel: &AtomicBool,
-    end: &(dyn Fn() -> bool + Sync),
-) -> Result<Option<Vec<(String, u64)>>, Copy> {
+/// before each; the others are not read then.
+fn read_each(all: &[&Path], cancel: &AtomicBool, end: &(dyn Fn() -> bool + Sync)) -> ReadBack {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let readers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-    let mut out = vec![(String::new(), 0); all.len()];
-    let parts = std::thread::scope(|s| {
-        let each: Vec<_> = (0..readers.min(all.len()))
-            .map(|_| {
-                s.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let n = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(p) = all.get(n) else {
-                            break;
-                        };
-                        if end() {
-                            return Ok(None);
+    let found = std::sync::Mutex::new((vec![None; all.len()], None));
+    let keep = |f: &mut dyn FnMut(&mut ReadBack)| {
+        f(&mut found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner));
+    };
+    std::thread::scope(|s| {
+        for _ in 0..readers.min(all.len()) {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(p) = all.get(n) else {
+                        return;
+                    };
+                    let got = if end() {
+                        Err(Copy::Stop(Stop::Asked))
+                    } else {
+                        (fs::File::open(p).map_err(Copy::written))
+                            .and_then(|mut f| pass(&mut f, None, cancel, &mut |_| {}))
+                    };
+                    match got {
+                        Ok(g) => keep(&mut |f| f.0[n] = Some(g.clone())),
+                        Err(e) => {
+                            let mut e = Some(e);
+                            keep(&mut |f| f.1 = f.1.take().or(e.take()));
+                            return;
                         }
-                        let mut f = fs::File::open(p).map_err(Copy::written)?;
-                        mine.push((n, pass(&mut f, None, cancel, &mut |_| {})?));
                     }
-                    Ok(Some(mine))
-                })
-            })
-            .collect();
-        each.into_iter()
-            .map(|t| t.join().unwrap_or(Err(Copy::Unread)))
-            .collect::<Vec<Result<_, Copy>>>()
-    });
-    for part in parts {
-        let Some(part) = part? else {
-            return Ok(None);
-        };
-        for (n, got) in part {
-            out[n] = got;
+                }
+            });
         }
-    }
-    Ok(Some(out))
+    });
+    found
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The person stopped some seconds ago: those who wait for the import's end
@@ -1695,13 +1695,17 @@ struct Late<'a> {
 
 impl Late<'_> {
     fn is(&self) -> bool {
+        self.over(8)
+    }
+
+    fn over(&self, secs: u64) -> bool {
         self.cancel.load(Ordering::Relaxed)
             && self
                 .since
                 .get_or_init(std::time::Instant::now)
                 .elapsed()
                 .as_secs()
-                >= 8
+                >= secs
     }
 }
 
@@ -1885,11 +1889,12 @@ pub(crate) fn clear_staging(at: &Path) -> std::io::Result<()> {
     fs::remove_dir(at)
 }
 
-/// Makes these folders of the archive, with their owner. All that are new are
-/// made in `staging` first and get their names together once they are safe on
-/// the disk: with gocryptfs a power cut could otherwise leave a folder nothing
-/// can be read from or put into. The disk is waited for once and not once a
-/// folder, which took minutes beside a working photo service (ADR 0099).
+/// Makes these folders of the archive, with their owner. Every new level is
+/// made in `staging` first, side by side, and all get their names once they
+/// are safe on the disk: with gocryptfs a power cut could otherwise leave a
+/// folder nothing can be read from or put into. Side by side, because such a
+/// folder can only be removed while it is empty. The disk is waited for once
+/// and not once a folder (ADR 0099).
 ///
 /// Answers with the folders that got a new one: their names are safe once
 /// those are synced.
@@ -1898,25 +1903,13 @@ fn make_folders<'a>(
     all: impl IntoIterator<Item = &'a Path>,
     staging: &Path,
 ) -> std::io::Result<std::collections::BTreeSet<PathBuf>> {
-    let own = |at: &Path| match p.owner {
-        Some(o) => std::os::unix::fs::chown(at, Some(o), Some(o)),
-        None => Ok(()),
-    };
-    // The highest new folder of each, and what it is called in `staging`.
+    // In this order a folder comes before those in it.
     let mut new: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     for rel in all {
         let mut at = PathBuf::new();
-        // Inside a new folder: where that is now.
-        let mut within: Option<PathBuf> = None;
         for c in rel.components() {
             at.push(c);
-            if let Some(w) = &mut within {
-                w.push(c);
-                match fs::create_dir(&*w) {
-                    Ok(()) => own(w)?,
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(e) => return Err(e),
-                }
+            if new.contains_key(&at) {
                 continue;
             }
             match fs::symlink_metadata(p.archive.join(&at)) {
@@ -1925,22 +1918,14 @@ fn make_folders<'a>(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
-            let there = match new.get(&at) {
-                Some(t) => t.clone(),
-                None => {
-                    let t = staging.join(format!("folder{}", new.len()));
-                    // Of one that was cut off.
-                    match fs::remove_dir_all(&t) {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                        _ => {}
-                    }
-                    fs::create_dir(&t)?;
-                    own(&t)?;
-                    new.insert(at.clone(), t.clone());
-                    t
-                }
-            };
-            within = Some(there);
+            let there = staging.join(format!("folder{}", new.len()));
+            // Of one that was cut off.
+            let _ = fs::remove_dir(&there);
+            fs::create_dir(&there)?;
+            if let Some(o) = p.owner {
+                std::os::unix::fs::chown(&there, Some(o), Some(o))?;
+            }
+            new.insert(at.clone(), there);
         }
     }
     let mut above = std::collections::BTreeSet::new();
@@ -1948,8 +1933,14 @@ fn make_folders<'a>(
         return Ok(above);
     }
     (p.settle)()?;
-    for (at, from) in &new {
-        fs::rename(from, p.archive.join(at))?;
+    for (at, there) in &new {
+        if let Err(e) = fs::rename(there, p.archive.join(at)) {
+            // Those that have their names keep them.
+            for d in &above {
+                let _ = fs::File::open(d).and_then(|d| d.sync_all());
+            }
+            return Err(e);
+        }
         above.insert(p.archive.join(at.parent().unwrap_or(Path::new(""))));
     }
     Ok(above)
@@ -2423,18 +2414,18 @@ impl Work<'_> {
         if !sync_each(&copies, &|| late.is()).map_err(|e| stop(Copy::written(e)))? {
             return Err(Stop::Asked);
         }
-        let Some(back) = read_each(&copies, cancel, &|| late.is()).map_err(stop)? else {
-            return Err(Stop::Asked);
-        };
-        // One that did not read back as it was written gets no name.
-        if (group.iter().zip(&back)).any(|(c, b)| (&b.0, b.1) != (&c.sha, c.size)) {
-            return Err(Stop::Archive(
-                "a copy did not read back as it was written".into(),
-            ));
-        }
+        // Those that read back as they were written get their names, also when
+        // one of the others did not.
+        let (back, ended) = read_each(&copies, cancel, &|| late.is());
+        let good: Vec<bool> = (group.iter().zip(&back))
+            .map(|(c, b)| b.as_ref().is_some_and(|b| (&b.0, b.1) == (&c.sha, c.size)))
+            .collect();
+        let mut once = HashSet::new();
         let above = make_folders(
             self.p,
-            group.iter().map(|c| c.pl.folder.as_path()),
+            (group.iter().zip(&good))
+                .filter(|(c, good)| **good && once.insert((&c.sha, c.size)))
+                .map(|(c, _)| c.pl.folder.as_path()),
             &self.p.archive.join(STAGING),
         )
         .map_err(|e| stop(Copy::written(e)))?;
@@ -2445,10 +2436,17 @@ impl Work<'_> {
         // What the lists get once the names are safe: a power cut leaves no
         // line about a file that is not there.
         let mut new: Vec<(&Copied, Option<PathBuf>)> = Vec::new();
-        let mut res = Ok(());
+        let mut res = match ended {
+            Some(e) => Err(stop(e)),
+            None if good.contains(&false) => Err(Stop::Archive(
+                "a copy did not read back as it was written".into(),
+            )),
+            None => Ok(()),
+        };
         let mut at = self.at;
-        for c in &group {
-            if late.is() {
+        for (c, _) in group.iter().zip(&good).filter(|(_, good)| **good) {
+            // Names are quick; the reading back stopped some seconds before.
+            if late.over(14) {
                 res = Err(Stop::Asked);
                 break;
             }
@@ -3218,13 +3216,19 @@ mod tests {
     fn new_folders_wait_for_the_disk_together() {
         static WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut t = Disk::new("folders");
+        let staging = t.d.join("staging");
+        static AT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+        *AT.lock().unwrap() = Some(staging.clone());
         t.p.settle = || {
             WAITS.fetch_add(1, Ordering::Relaxed);
+            // Until here the power may go: only empty folders can be removed.
+            for d in fs::read_dir(AT.lock().unwrap().as_ref().unwrap())?.flatten() {
+                assert_eq!(fs::read_dir(d.path())?.count(), 0);
+            }
             Ok(())
         };
-        let staging = t.d.join("staging");
         // What a power cut left there.
-        fs::create_dir_all(staging.join("folder0/old")).unwrap();
+        fs::create_dir_all(staging.join("folder0")).unwrap();
         fs::create_dir_all(t.p.archive.join("Cameras/A")).unwrap();
         let all = [
             "Cameras/A/2024/2024-01",
@@ -3237,12 +3241,20 @@ mod tests {
         let above: Vec<PathBuf> = make().into_iter().collect();
         assert_eq!(
             above,
-            ["", "Cameras", "Cameras/A"].map(|d| t.p.archive.join(d))
+            [
+                "",
+                "Cameras",
+                "Cameras/A",
+                "Cameras/A/2024",
+                "Cameras/B",
+                "Cameras/B/2023",
+                "Other files"
+            ]
+            .map(|d| t.p.archive.join(d))
         );
         for d in all {
             assert!(t.p.archive.join(d).is_dir(), "{d}");
         }
-        assert!(!t.p.archive.join("Cameras/A/2024/old").exists());
         assert_eq!(WAITS.load(Ordering::Relaxed), 1);
         assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
         // All there: nothing is waited for.
@@ -3268,9 +3280,13 @@ mod tests {
         };
         assert_eq!(fs::read(&b).unwrap(), body);
         assert_eq!(got.1, seen);
-        let back = read_each(&[&b, &a, &b], &no, &|| false);
-        assert!(back.is_ok_and(|b| b == Some(vec![got.clone(), got.clone(), got])));
-        assert!(matches!(read_each(&[&b], &no, &|| true), Ok(None)));
+        // One that cannot be read does not lose the others.
+        let gone = t.d.join("gone");
+        let (back, ended) = read_each(&[&b, &a, &gone, &b], &no, &|| false);
+        assert_eq!(back[..2], [Some(got.clone()), Some(got)]);
+        assert!(back[2].is_none() && ended.is_some());
+        let (back, ended) = read_each(&[&b], &no, &|| true);
+        assert!(back == [None] && matches!(ended, Some(Copy::Stop(Stop::Asked))));
         let mut from = fs::File::open(&a).unwrap();
         let mut full = fs::OpenOptions::new()
             .write(true)
