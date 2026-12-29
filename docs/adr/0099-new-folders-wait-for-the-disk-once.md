@@ -31,8 +31,8 @@ Not chosen: leaving out the reading back, or the waiting. The card may be emptie
 
 | | before | now |
 |---|---|---|
-| nothing else writes | 7.3 s, 91 waits for the disk | 4.8 s, 4 waits |
-| another program writes without a pause | 94 s, of it 48 s in those waits | 38 s, of it 3 s |
+| nothing else writes | 7.3 s, 91 waits for the disk | 4.5 s, 4 waits |
+| another program writes without a pause (three runs before, four after) | 94 to 162 s, of it 48 to 81 s in those waits | 14 to 55 s, of it 2 to 7 s |
 
 That is a test machine. How long the reported import takes now, and how much of its time was this, only that computer
 can say.
