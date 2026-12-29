@@ -124,7 +124,8 @@ shot other
 [[ $(pixel other 370 440) == FAFBFC ]] || bad "a strange message changed the page"
 last=''
 for page in try1 try2 try3 stop end; do
-    timeout 3 plymouth display-message --text="alp:$page"; sleep 0.7
+    case $page in try?) say="Trying again (${page#try} of 3)" ;; stop) say="ALP-OS did not start" ;; end) say="ALP-OS could not start" ;; esac
+    timeout 3 plymouth display-message --text="$say"; sleep 0.7
     xdotool key d; sleep 0.3
     shot "failed-$page"
     [[ $(pixel "failed-$page" 640 245) == 3584E4 ]] || bad "$page: no logo"
@@ -134,7 +135,7 @@ for page in try1 try2 try3 stop end; do
     [[ $now != "$last" ]] || bad "$page: the same page as before"
     last=$now
 done
-timeout 3 plymouth display-message --text="alp:go"; sleep 0.7
+timeout 3 plymouth display-message --text="Starting ALP-OS"; sleep 0.7
 shot again
 [[ $(pixel again 370 440) == FAFBFC && $(blue again 420x8+473+276) -gt 0 ]] || bad "the loading screen did not come back"
 [[ $(grep -ciE 'parse|error|backtrace' "$tmp/log") == 0 ]] || { cat "$tmp/log" >&2; bad "Plymouth reported a fault"; }

@@ -251,12 +251,12 @@ fun key (text)
 # other program's message has no place here.
 fun message (text)
 {
-  if (text == "alp:try1") failed = "try1";
-  else if (text == "alp:try2") failed = "try2";
-  else if (text == "alp:try3") failed = "try3";
-  else if (text == "alp:end") failed = "end";
-  else if (text == "alp:stop") failed = "stop";
-  else if (text == "alp:go" && failed != "") failed = "";
+  if (text == "Trying again (1 of 3)") failed = "try1";
+  else if (text == "Trying again (2 of 3)") failed = "try2";
+  else if (text == "Trying again (3 of 3)") failed = "try3";
+  else if (text == "ALP-OS could not start") failed = "end";
+  else if (text == "ALP-OS did not start") failed = "stop";
+  else if (text == "Starting ALP-OS" && failed != "") failed = "";
   else return;
   if (failed == "")
     {

@@ -63,3 +63,14 @@ when it fails.
 (`AlpStartWay`), and the boot log and the saved report have a part "The way this start took": the
 way, whether the ALP-OS icon chose it, and the entry systemd-boot started. Before, a log of an older
 Mac did not tell the icon's choice from the entry picked by hand. Without the variable the log says "not known".
+
+## Changed on 2026-12-29: no code on the screen
+
+Field report on 0.3.6: "ALP GO" with three dots stood on the screen during
+the start instead of the loading screen. The end of the watch sent the message
+`alp:go` to Plymouth on every start, also on a good one. The loading screen
+knows it as a sign and shows nothing, but where Plymouth has no screen to draw
+on yet, it writes a message as it is. Now a good start sends nothing, and the
+other messages are words that a person can read ("Trying again (1 of 3)").
+T-EARLYSTART-01 checks both. Why Plymouth had no screen to draw on there is
+the subject of ADR 0075, "Changed on 2026-12-28".

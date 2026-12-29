@@ -26,7 +26,12 @@ go() { # <mode>: one start of the computer
     PATH="$tmp/bin:$PATH" ALP_INITRD=$tmp/initrd-release ALP_VARS=$tmp/vars ALP_PROC=$tmp/proc ALP_RUN=$tmp/run ALP_SECONDS=0.1 ALP_LIMIT=0.1 ALP_LAST=0.1 \
         timeout 60 "$prog" "$1" >"$tmp/out" 2>&1 </dev/null
 }
-shown() { sed -n 's/^plymouth display-message --text=alp://p' "$tmp/calls" | paste -sd' '; }
+# The loading screen is told in words: a code would stand on the screen as it is
+# wherever Plymouth cannot draw.
+shown() {
+    sed -n 's/^plymouth display-message --text=//p' "$tmp/calls" |
+        sed 's/^Trying again (\([123]\) of 3)$/try\1/;s/^ALP-OS could not start$/end/;s/^ALP-OS did not start$/stop/;s/^Starting ALP-OS$/go/' | paste -sd' '
+}
 restarts() { grep -c '^systemctl --force reboot$' "$tmp/calls" || true; }
 hex() { od -An -tx1 "$1" | tr -d ' \n'; }
 
@@ -59,6 +64,16 @@ again "$tmp/initrd-release"
 # Late in the start file, it went on, and then the system failed: told again.
 again "$tmp/calls"
 [[ $(shown) == try2 ]] || bad "a failure of the system after one in the start file is not told"
+# Every good start ends the watch: nothing is said. After "failed": it goes on.
+new; go go
+[[ ! -s $tmp/calls ]] || bad "a good start says: $(cat "$tmp/calls")"
+go stuck; : >"$tmp/calls"
+PATH="$tmp/bin:$PATH" ALP_INITRD=$tmp/initrd-release ALP_RUN=$tmp/run ALP_PROC=$tmp/proc "$prog" go
+[[ $(shown) == go ]] || bad "it went on after all: $(shown)"
+grep -q '^ExecStopPost=-/usr/lib/alp/alp-early-start go$' image/early-start/alp-early-watch.service || bad "the watch does not end with go"
+while read -r words; do
+    grep -qF "text == \"$words\"" image/bootload/alp.script || bad "the loading screen does not know '$words'"
+done < <(for n in 1 2 3; do echo "Trying again ($n of 3)"; done; printf '%s\n' "ALP-OS could not start" "ALP-OS did not start" "Starting ALP-OS")
 new; echo "loglevel=3 panic=30 panic=0 plymouth.enable=0" >"$tmp/proc/cmdline"; go stuck
 [[ $(restarts) == 0 && ! -e $tmp/vars/AlpTry1-$owner ]] || bad "'show start errors only' did not stop"
 # Nowhere to count: never a restart, or it would go round for ever.
