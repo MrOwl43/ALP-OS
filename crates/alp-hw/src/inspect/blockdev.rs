@@ -250,13 +250,6 @@ impl Disk {
         }
     }
 
-    /// Worth asking whether an SSD is inside: a USB disk whose medium stays
-    /// in. A stick says it is removable; it stays a stick (`rm` is the flag
-    /// of the medium, not of the plug).
-    pub fn may_be_usb_ssd(&self, rm: bool) -> bool {
-        self.transport == Transport::Usb && !rm
-    }
-
     /// Recommended for the archive's long-term copy: only hard disks. SSDs
     /// can lose data when left unpowered for long, and USB sticks and cards
     /// are not made for years of storage (they can be a second backup

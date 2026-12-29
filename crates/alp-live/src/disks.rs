@@ -151,13 +151,11 @@ pub struct Smart {
     /// Areas it could not read or replaced (demo 0.28 "Damaged areas"):
     /// replaced and waiting sectors, or an NVMe disk's media errors.
     pub damaged: Option<u64>,
-    /// The disk says that it is an SSD, or that it turns.
-    pub ssd: Option<bool>,
     /// It sleeps now; the rest is from when it was last awake.
     pub asleep: bool,
 }
 
-/// `smartctl -j -i -H -A -n standby` output and exit code, read (pure).
+/// `smartctl -j -H -A -n standby` output and exit code, read (pure).
 /// Failing: the disk says so (exit bits 3-4, or `passed: false`). Wear:
 /// an NVMe disk 80 % used or with a critical warning, or an ATA disk with
 /// reallocated, pending or uncorrectable sectors.
@@ -215,7 +213,6 @@ pub fn parse_smart(out: &str, code: Option<i32>) -> Smart {
         temperature_c,
         hours,
         damaged,
-        ssd: alp_hw::inspect::blockdev::medium_says_ssd(out),
         asleep: false,
     }
 }
@@ -308,7 +305,7 @@ fn smart(name: &str, key: &str, usb: bool) -> Smart {
     let dev = format!("/dev/{name}");
     let no = AtomicBool::new(false);
     let ask = |sat: bool| {
-        let mut a = vec!["-j", "-i", "-H", "-A", "-n", "standby"];
+        let mut a = vec!["-j", "-H", "-A", "-n", "standby"];
         if sat {
             a.extend(["-d", "sat"]);
         }
@@ -579,26 +576,89 @@ fn ask_all(disks: &[(&alp_hw::DiskInfo, Class)]) {
     });
 }
 
-/// An SSD in a USB case? For its picture.
-fn is_usb_ssd(d: &alp_hw::DiskInfo, answer: Option<bool>) -> bool {
-    d.transport == DiskTransport::Usb
-        && !d.removable
-        && alp_hw::inspect::blockdev::usb_ssd(answer, d.rotational, &d.model)
+type Media = HashMap<String, (Instant, Option<bool>)>;
+/// What USB disks said about their medium, per plug-in ([`archive::disk_key`]).
+/// `None`: asked, no answer (yet).
+static MEDIA: Mutex<Option<Media>> = Mutex::new(None);
+/// A picture waits no longer than this for a disk's answer.
+const MEDIUM_WAIT: Duration = Duration::from_secs(3);
+
+fn media<T>(f: impl FnOnce(&mut Media) -> T) -> T {
+    f(MEDIA
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new))
 }
 
-/// The kernel names of the USB disks with an SSD inside.
+/// Asked again: never once it answered, else after a minute (it slept).
+fn ask_medium_now(last: Option<(Duration, Option<bool>)>) -> bool {
+    last.is_none_or(|(age, answer)| answer.is_none() && age >= SMART_TTL)
+}
+
+/// Asks the disk what it is (once more through the ATA translation), without
+/// waking it.
+fn ask_medium(name: &str) -> Option<bool> {
+    use alp_hw::inspect::blockdev::{medium_probe_args, medium_says_ssd};
+    let no = AtomicBool::new(false);
+    [false, true].into_iter().find_map(|sat| {
+        let a = medium_probe_args(name, sat);
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let (_, out) =
+            crate::job::run_code("smartctl", &a, &no, Some(Duration::from_secs(5))).ok()?;
+        medium_says_ssd(&out)
+    })
+}
+
+/// A USB disk whose medium stays in; a stick or a card reader says that it
+/// is removable.
+fn may_be_usb_ssd(d: &alp_hw::DiskInfo) -> bool {
+    d.transport == DiskTransport::Usb && !d.removable
+}
+
+/// The kernel names of the USB disks with an SSD inside, for their picture
+/// and one word only: no rule asks for it (ADR 0098). A slow disk holds
+/// nobody up: its thread goes on, and until it answers the kernel's flag and
+/// the name count.
 pub fn usb_ssds() -> Vec<String> {
-    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
-    let mut classes = classes_in(&r);
-    classes.retain(|(d, _)| d.transport == DiskTransport::Usb && !d.removable);
-    ask_all(&classes);
-    classes
-        .iter()
-        .filter(|(d, _)| {
-            let name = d.id.0.as_str();
-            is_usb_ssd(d, smart(name, &archive::disk_key(name), true).ssd)
+    usb_ssds_in(&alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system()))
+}
+
+fn usb_ssds_in(r: &alp_hw::inspect::HwReport) -> Vec<String> {
+    let all: Vec<_> = r.disks.iter().filter(|d| may_be_usb_ssd(d)).collect();
+    let (tell, told) = std::sync::mpsc::channel();
+    for d in &all {
+        let name = d.id.0.clone();
+        let key = archive::disk_key(&name);
+        let ask = media(|m| {
+            let ask = ask_medium_now(m.get(&key).map(|(at, a)| (at.elapsed(), *a)));
+            if ask {
+                m.insert(key.clone(), (Instant::now(), None));
+            }
+            ask
+        });
+        if ask {
+            let tell = tell.clone();
+            std::thread::spawn(move || {
+                let answer = ask_medium(&name);
+                media(|m| m.insert(key, (Instant::now(), answer)));
+                let _ = tell.send(());
+            });
+        }
+    }
+    drop(tell);
+    // Ends when every thread has answered (all senders gone) or time is up.
+    let end = Instant::now() + MEDIUM_WAIT;
+    while told
+        .recv_timeout(end.saturating_duration_since(Instant::now()))
+        .is_ok()
+    {}
+    all.into_iter()
+        .filter(|d| {
+            let key = archive::disk_key(&d.id.0);
+            let answer = media(|m| m.get(&key).and_then(|(_, a)| *a));
+            alp_hw::inspect::blockdev::usb_ssd(answer, d.rotational, &d.model)
         })
-        .map(|(d, _)| d.id.0.clone())
+        .map(|d| d.id.0.clone())
         .collect()
 }
 
@@ -621,6 +681,7 @@ pub fn list_json() -> Value {
     };
     let classes = classes_in(&r);
     ask_all(&classes);
+    let ssds = usb_ssds_in(&r);
     let disks: Vec<Value> = classes
         .into_iter()
         .map(|(d, class)| {
@@ -660,7 +721,7 @@ pub fn list_json() -> Value {
                 "size_bytes": d.size_bytes,
                 "kind": class.kind(),
                 // An SSD in a USB case: for its picture.
-                "ssd": is_usb_ssd(d, s.ssd),
+                "ssd": ssds.iter().any(|n| n == name),
                 "role": role,
                 "locked": lock.is_some(),
                 "lock": lock,
@@ -1186,15 +1247,31 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_is_asked_what_it_is_until_it_answers() {
+        let s = Duration::from_secs;
+        assert!(ask_medium_now(None));
+        assert!(!ask_medium_now(Some((s(5), None))), "still being asked");
+        assert!(ask_medium_now(Some((s(61), None))), "it may have slept");
+        assert!(!ask_medium_now(Some((s(9999), Some(false)))));
+    }
+
+    #[test]
+    fn a_stick_is_never_asked_whether_it_is_an_ssd() {
+        let mut d = disk("sdb", DiskTransport::Usb, false);
+        d.removable = false;
+        assert!(may_be_usb_ssd(&d));
+        d.removable = true;
+        assert!(!may_be_usb_ssd(&d));
+        assert!(!may_be_usb_ssd(&disk("sda", DiskTransport::Sata, false)));
+    }
+
+    #[test]
     fn hours_and_damaged_areas_are_read() {
         let ata = r#"{"smart_status":{"passed":true},"power_on_time":{"hours":4210},
             "ata_smart_attributes":{"table":[{"id":5,"raw":{"value":3}},{"id":9,"raw":{"value":4210}},
             {"id":197,"raw":{"value":2}},{"id":198,"raw":{"value":2}}]}}"#;
         let s = parse_smart(ata, Some(0));
-        assert_eq!((s.hours, s.damaged, s.ssd), (Some(4210), Some(5), None));
-        let ssd =
-            r#"{"device":{"protocol":"ATA"},"rotation_rate":0,"smart_status":{"passed":true}}"#;
-        assert_eq!(parse_smart(ssd, Some(0)).ssd, Some(true));
+        assert_eq!((s.hours, s.damaged), (Some(4210), Some(5)));
         let nvme = r#"{"smart_status":{"passed":true},"power_on_time":{"hours":12},
             "nvme_smart_health_information_log":{"media_errors":0}}"#;
         let s = parse_smart(nvme, Some(0));

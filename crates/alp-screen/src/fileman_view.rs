@@ -115,6 +115,8 @@ mod tests {
 
     #[test]
     fn a_line_for_every_disk_and_a_switch_only_where_it_may_change() {
+        let ssd = json!({"places": [{"id": "s", "kind": "external", "ssd": true}]});
+        assert_eq!(rows(&ssd)[0].icon, "alp:extssd");
         let v = json!({"places": [
             {"id": "report", "name": "ALP-REPORT", "kind": "report", "size_bytes": 512_000_000u64, "refused": null, "look_only": null},
             {"id": "archive", "name": "ALP-Archive", "kind": "archive", "size_bytes": 0, "refused": null, "look_only": "archive"},

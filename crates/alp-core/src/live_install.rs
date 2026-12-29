@@ -288,7 +288,14 @@ fn run_json(args: &[String]) -> Result<Value, Fail> {
 
 /// `GET install/disks`.
 pub fn disks() -> Result<Value, Fail> {
-    run_json(&["disks".to_string()])
+    let mut v = run_json(&["disks".to_string()])?;
+    // For the picture and its word only; asked here, not by the installer,
+    // so that the answer is kept and a slow disk hides no other.
+    let ssds = alp_live::disks::usb_ssds();
+    for d in v["disks"].as_array_mut().into_iter().flatten() {
+        d["ssd"] = ssds.iter().any(|n| d["name"] == n.as_str()).into();
+    }
+    Ok(v)
 }
 
 /// A first-start choice (ADR 0032) only while the installed system's seed
