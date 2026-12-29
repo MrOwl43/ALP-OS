@@ -151,11 +151,13 @@ pub struct Smart {
     /// Areas it could not read or replaced (demo 0.28 "Damaged areas"):
     /// replaced and waiting sectors, or an NVMe disk's media errors.
     pub damaged: Option<u64>,
+    /// The disk says that it is an SSD, or that it turns.
+    pub ssd: Option<bool>,
     /// It sleeps now; the rest is from when it was last awake.
     pub asleep: bool,
 }
 
-/// `smartctl -j -H -A -n standby` output and exit code, read (pure).
+/// `smartctl -j -i -H -A -n standby` output and exit code, read (pure).
 /// Failing: the disk says so (exit bits 3-4, or `passed: false`). Wear:
 /// an NVMe disk 80 % used or with a critical warning, or an ATA disk with
 /// reallocated, pending or uncorrectable sectors.
@@ -213,6 +215,7 @@ pub fn parse_smart(out: &str, code: Option<i32>) -> Smart {
         temperature_c,
         hours,
         damaged,
+        ssd: alp_hw::inspect::blockdev::medium_says_ssd(out),
         asleep: false,
     }
 }
@@ -305,7 +308,7 @@ fn smart(name: &str, key: &str, usb: bool) -> Smart {
     let dev = format!("/dev/{name}");
     let no = AtomicBool::new(false);
     let ask = |sat: bool| {
-        let mut a = vec!["-j", "-H", "-A", "-n", "standby"];
+        let mut a = vec!["-j", "-i", "-H", "-A", "-n", "standby"];
         if sat {
             a.extend(["-d", "sat"]);
         }
@@ -576,6 +579,29 @@ fn ask_all(disks: &[(&alp_hw::DiskInfo, Class)]) {
     });
 }
 
+/// An SSD in a USB case? For its picture.
+fn is_usb_ssd(d: &alp_hw::DiskInfo, answer: Option<bool>) -> bool {
+    d.transport == DiskTransport::Usb
+        && !d.removable
+        && alp_hw::inspect::blockdev::usb_ssd(answer, d.rotational, &d.model)
+}
+
+/// The kernel names of the USB disks with an SSD inside.
+pub fn usb_ssds() -> Vec<String> {
+    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+    let mut classes = classes_in(&r);
+    classes.retain(|(d, _)| d.transport == DiskTransport::Usb && !d.removable);
+    ask_all(&classes);
+    classes
+        .iter()
+        .filter(|(d, _)| {
+            let name = d.id.0.as_str();
+            is_usb_ssd(d, smart(name, &archive::disk_key(name), true).ssd)
+        })
+        .map(|(d, _)| d.id.0.clone())
+        .collect()
+}
+
 /// `GET live/disks` (T58): every disk with its class, role, lock and
 /// health; never serial numbers or WWNs (review). Internal disks show
 /// their partitions only so the person can recognise the disk; nothing on
@@ -633,6 +659,8 @@ pub fn list_json() -> Value {
                 "model": crate::fail::display_safe(&d.model, 64),
                 "size_bytes": d.size_bytes,
                 "kind": class.kind(),
+                // An SSD in a USB case: for its picture.
+                "ssd": is_usb_ssd(d, s.ssd),
                 "role": role,
                 "locked": lock.is_some(),
                 "lock": lock,
@@ -1163,7 +1191,10 @@ mod tests {
             "ata_smart_attributes":{"table":[{"id":5,"raw":{"value":3}},{"id":9,"raw":{"value":4210}},
             {"id":197,"raw":{"value":2}},{"id":198,"raw":{"value":2}}]}}"#;
         let s = parse_smart(ata, Some(0));
-        assert_eq!((s.hours, s.damaged), (Some(4210), Some(5)));
+        assert_eq!((s.hours, s.damaged, s.ssd), (Some(4210), Some(5), None));
+        let ssd =
+            r#"{"device":{"protocol":"ATA"},"rotation_rate":0,"smart_status":{"passed":true}}"#;
+        assert_eq!(parse_smart(ssd, Some(0)).ssd, Some(true));
         let nvme = r#"{"smart_status":{"passed":true},"power_on_time":{"hours":12},
             "nvme_smart_health_information_log":{"media_errors":0}}"#;
         let s = parse_smart(nvme, Some(0));

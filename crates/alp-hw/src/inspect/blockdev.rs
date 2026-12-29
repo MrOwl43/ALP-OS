@@ -250,6 +250,13 @@ impl Disk {
         }
     }
 
+    /// Worth asking whether an SSD is inside: a USB disk whose medium stays
+    /// in. A stick says it is removable; it stays a stick (`rm` is the flag
+    /// of the medium, not of the plug).
+    pub fn may_be_usb_ssd(&self, rm: bool) -> bool {
+        self.transport == Transport::Usb && !rm
+    }
+
     /// Recommended for the archive's long-term copy: only hard disks. SSDs
     /// can lose data when left unpowered for long, and USB sticks and cards
     /// are not made for years of storage (they can be a second backup
@@ -267,6 +274,43 @@ impl Disk {
             _ => !self.removable,
         }
     }
+}
+
+/// `smartctl` arguments that ask a disk what it is, never waking one that
+/// sleeps. `sat`: through the ATA translation, for a USB adapter that
+/// smartctl does not know.
+pub fn medium_probe_args(name: &str, sat: bool) -> Vec<String> {
+    let mut a = vec!["-j", "-i", "-n", "standby"];
+    if sat {
+        a.extend(["-d", "sat"]);
+    }
+    let mut a: Vec<String> = a.into_iter().map(str::to_string).collect();
+    a.push(format!("/dev/{name}"));
+    a
+}
+
+/// Does `smartctl -j -i` say that the disk is an SSD? `None`: it did not say.
+/// An ATA disk gives its turning speed, 0 for an SSD; NVMe has no turning
+/// ones. The 0 of a SCSI answer may also mean "not reported" (smartmontools
+/// 7.4, scsiprint.cpp), so that one is no answer.
+pub fn medium_says_ssd(json: &str) -> Option<bool> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    match v["device"]["protocol"].as_str()? {
+        "NVMe" => Some(true),
+        "ATA" => v["rotation_rate"].as_u64().map(|rpm| rpm == 0),
+        _ => None,
+    }
+}
+
+/// Is there an SSD in a USB disk? The disk's own answer counts first. Else
+/// the kernel's flag, but only its "does not turn": most USB adapters say
+/// nothing and the kernel then calls every disk turning (that is how an SSD
+/// was shown as a hard disk, field report 0.3.6). Else the name.
+pub fn usb_ssd(answer: Option<bool>, rotational: bool, model: &str) -> bool {
+    answer.unwrap_or_else(|| {
+        let m = model.to_ascii_uppercase();
+        !rotational || m.contains("SSD") || m.contains("NVME")
+    })
 }
 
 /// `KEY=value` lines of `blkid -o export`.
@@ -1353,6 +1397,34 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_ssd_on_usb_is_known_by_its_answer_its_flag_or_its_name() {
+        let ata = |r: &str| format!(r#"{{"device":{{"type":"sat","protocol":"ATA"}}{r}}}"#);
+        assert_eq!(medium_says_ssd(&ata(r#","rotation_rate":0"#)), Some(true));
+        assert_eq!(
+            medium_says_ssd(&ata(r#","rotation_rate":5400"#)),
+            Some(false)
+        );
+        assert_eq!(medium_says_ssd(&ata("")), None);
+        assert_eq!(
+            medium_says_ssd(r#"{"device":{"type":"sntjmicron","protocol":"NVMe"}}"#),
+            Some(true)
+        );
+        // "0" from SCSI may mean "not reported".
+        assert_eq!(
+            medium_says_ssd(r#"{"device":{"protocol":"SCSI"},"rotation_rate":0}"#),
+            None
+        );
+        assert_eq!(medium_says_ssd("not JSON"), None);
+        // The kernel calls it turning, the disk knows better.
+        assert!(usb_ssd(Some(true), true, "USB3.0 Adapter"));
+        assert!(!usb_ssd(Some(false), true, "SSD/HDD Dock"));
+        // No answer.
+        assert!(usb_ssd(None, false, "Portable"));
+        assert!(usb_ssd(None, true, "Samsung Portable SSD T7"));
+        assert!(!usb_ssd(None, true, "Elements 25A2"));
+    }
 
     const GB: u64 = 1_000_000_000;
     const TB: u64 = 1_000 * GB;

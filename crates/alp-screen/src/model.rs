@@ -247,6 +247,11 @@ pub mod install {
         /// unknown.
         /// The archive is best kept on a hard disk (owner, 2026-11-25).
         pub kind: String,
+        /// An SSD in a USB case: for its picture and its word. [`kind`]
+        /// stays `usb`, so no rule or advice changes.
+        ///
+        /// [`kind`]: Disk::kind
+        pub usb_ssd: bool,
         /// Under 8 GB: the archive fills up fast (owner, 2026-11-29).
         pub small: bool,
         /// The 0.3 disk rules per setup page (`full_system`, `full_archive`,
@@ -376,6 +381,7 @@ pub mod install {
                                 && d["reopenable"].as_bool().unwrap_or(false)
                                 && d["old_encrypted"].as_bool().unwrap_or(true),
                             kind: kind(d),
+                            usb_ssd: d["ssd"] == true,
                             small: d["size_bytes"]
                                 .as_u64()
                                 .is_some_and(|b| b > 0 && b < super::SMALL_DISK_BYTES),

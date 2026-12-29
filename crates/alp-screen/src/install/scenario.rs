@@ -55,6 +55,7 @@ pub struct Page {
 fn icon(d: Option<&Disk>) -> &'static str {
     let inside = d.is_some_and(|d| d.internal.unwrap_or(!d.usb));
     match (d.map(|d| d.kind.as_str()), inside) {
+        _ if d.is_some_and(|d| d.usb_ssd) => "alp:extssd",
         (Some("ssd"), true) => "alp:ssd",
         (Some("ssd"), false) => "alp:extssd",
         (Some("card"), _) => "alp:sd",
@@ -65,6 +66,7 @@ fn icon(d: Option<&Disk>) -> &'static str {
 
 pub fn kind(d: Option<&Disk>) -> String {
     match d.map(|d| d.kind.as_str()) {
+        _ if d.is_some_and(|d| d.usb_ssd) => "SSD".into(),
         Some("ssd") => "SSD".into(),
         Some("usb" | "card") => "USB".into(),
         _ => "HDD".into(),

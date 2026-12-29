@@ -114,6 +114,19 @@ pub fn probe_signatures(r: &mut dyn Runner, disk: &str) -> Option<String> {
     }
 }
 
+/// Asks the USB disk `name` whether an SSD is inside: at most 5 s, and once
+/// more through the ATA translation. `None`: it did not say.
+pub fn ask_medium(r: &mut dyn Runner, name: &str) -> Option<bool> {
+    use alp_hw::inspect::blockdev::{medium_probe_args, medium_says_ssd};
+    [false, true].into_iter().find_map(|sat| {
+        let mut a: Vec<String> = ["-k", "1", "5", "smartctl"].map(String::from).into();
+        a.extend(medium_probe_args(name, sat));
+        // Its exit code is a bit mask about the disk's health: only the
+        // answer counts.
+        medium_says_ssd(&r.run("timeout", &a, None).ok()?.stdout)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +147,46 @@ mod tests {
         fn is_on(&mut self, _: &str, _: &str) -> std::io::Result<bool> {
             Ok(true)
         }
+    }
+
+    /// Answers the ATA question only, as an adapter smartctl does not know.
+    struct SatOnly(Vec<String>);
+    impl Runner for SatOnly {
+        fn run(&mut self, p: &str, a: &[String], _: Option<&[u8]>) -> std::io::Result<Output> {
+            self.0.push(format!("{p} {}", a.join(" ")));
+            let sat = a.iter().any(|x| x == "sat");
+            Ok(Output {
+                status: Some(if sat { 4 } else { 1 }),
+                stdout: if sat {
+                    r#"{"device":{"protocol":"ATA"},"rotation_rate":0}"#.into()
+                } else {
+                    r#"{"smartctl":{"exit_status":1}}"#.into()
+                },
+                stderr: String::new(),
+            })
+        }
+
+        fn free(&mut self, _: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn is_on(&mut self, _: &str, _: &str) -> std::io::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_usb_disk_is_asked_twice_and_never_woken() {
+        let mut r = SatOnly(Vec::new());
+        assert_eq!(ask_medium(&mut r, "sdb"), Some(true));
+        assert_eq!(
+            r.0,
+            [
+                "timeout -k 1 5 smartctl -j -i -n standby /dev/sdb",
+                "timeout -k 1 5 smartctl -j -i -n standby -d sat /dev/sdb"
+            ]
+        );
+        assert_eq!(ask_medium(&mut One(None), "sdb"), None);
     }
 
     #[test]

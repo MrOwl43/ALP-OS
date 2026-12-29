@@ -52,6 +52,8 @@ pub struct Place {
     pub name: String,
     /// `report`, `archive`, `internal` or `external`.
     pub kind: &'static str,
+    /// On an SSD in a USB case: for its picture.
+    pub ssd: bool,
     pub fs_type: String,
     pub size_bytes: u64,
     /// Why it cannot be shown (`text fileman.why.<word>`).
@@ -106,6 +108,7 @@ pub fn places_of(parts: &[Part], archive_disks: &[String]) -> Vec<Place> {
                 id: id_of(p),
                 name: display_safe(p.label.trim(), 64),
                 kind: if p.external { "external" } else { "internal" },
+                ssd: false,
                 fs_type: p.fs_type.clone(),
                 size_bytes: p.size_bytes,
                 refused,
@@ -127,7 +130,15 @@ fn archive_disks(parts: &[Part]) -> Vec<String> {
 
 /// Everything the page lists now. Nothing is mounted for it.
 pub fn list() -> Vec<Place> {
-    list_with(&archive::partitions())
+    let parts = archive::partitions();
+    let mut list = list_with(&parts);
+    let ssds = crate::disks::usb_ssds();
+    for p in &mut list {
+        p.ssd = parts
+            .iter()
+            .any(|x| ssds.contains(&x.disk) && id_of(x) == p.id);
+    }
+    list
 }
 
 fn list_with(parts: &[Part]) -> Vec<Place> {
@@ -137,6 +148,7 @@ fn list_with(parts: &[Part]) -> Vec<Place> {
             id: "report".into(),
             name: live::REPORT_LABEL.into(),
             kind: "report",
+            ssd: false,
             fs_type: "vfat".into(),
             size_bytes: size,
             refused: None,
@@ -148,6 +160,7 @@ fn list_with(parts: &[Part]) -> Vec<Place> {
             id: "archive".into(),
             name: ARCHIVE.into(),
             kind: "archive",
+            ssd: false,
             fs_type: String::new(),
             size_bytes: 0,
             refused: None,

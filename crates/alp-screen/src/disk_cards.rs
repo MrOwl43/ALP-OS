@@ -111,6 +111,8 @@ pub struct Card {
     pub title: String,
     /// `SSD`, `HDD`, `USB`, `Card` or empty.
     pub kind: String,
+    /// `USB` with an SSD inside.
+    pub usb_ssd: bool,
     pub size: String,
     pub chips: Vec<Chip>,
     pub buttons: Vec<Button>,
@@ -132,6 +134,13 @@ pub struct Cards {
     /// Greyed, with their reason (the start stick, a disk with Windows on
     /// a page that may not delete it, ...).
     pub locked: Vec<Card>,
+}
+
+impl Card {
+    /// The word under its name (demo 0.28: a USB disk with an SSD says so).
+    pub fn kind_shown(&self) -> &str {
+        if self.usb_ssd { "SSD" } else { &self.kind }
+    }
 }
 
 fn os_name(loss: &str) -> &'static str {
@@ -259,6 +268,7 @@ fn plain_cards(disks: &[Disk], page: Page) -> Cards {
                 d.model.clone()
             },
             kind: kind_word(&d.kind),
+            usb_ssd: d.usb_ssd,
             size: d.size.clone(),
             chips: chips(d, page),
             buttons: d
@@ -931,6 +941,26 @@ mod tests {
                 ("nvme0n1", Some("holds_windows")),
                 ("sdc", Some("start_stick"))
             ]
+        );
+    }
+
+    #[test]
+    fn an_ssd_on_usb_says_so_and_changes_no_advice() {
+        let scan = |ssd: bool| {
+            crate::model::install::disks(&json!({"disks": [
+                {"name": "sdb", "model": "Adapter", "kind": "usb", "transport": "usb", "ssd": ssd,
+                 "internal": false, "usable": true, "roles": ["system"], "offers": {"full_system":
+                 {"show": "pick", "group": "disks", "actions": [{"do": "use"}]}}}]}))
+        };
+        let (yes, no) = (
+            cards(&scan(true), Page::FullSystem),
+            cards(&scan(false), Page::FullSystem),
+        );
+        let (a, b) = (&yes.disks[0], &no.disks[0]);
+        assert_eq!((a.kind_shown(), b.kind_shown()), ("SSD", "USB"));
+        assert_eq!(
+            (&a.kind, &a.buttons, &a.chips),
+            (&b.kind, &b.buttons, &b.chips)
         );
     }
 

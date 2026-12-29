@@ -70,7 +70,7 @@ fn pill(words: &str, class: &str, icon: Option<(&str, style::Tone)>) -> gtk4::Bo
 /// The demo's picture of a disk: by kind, with a cable when it is plugged
 /// in from outside.
 fn drive_name(c: &Card) -> &'static str {
-    match (c.kind.as_str(), c.outside) {
+    match (c.kind_shown(), c.outside) {
         _ if matches!(c.locked.as_deref(), Some("start_stick" | "boot_stick")) => "alp:usb",
         ("Card", _) => "alp:sd",
         ("SSD", true) => "alp:extssd",
@@ -647,7 +647,11 @@ impl DiskPage {
             .build();
         names.append(&style::text(&c.title, &[title], false));
         if !c.kind.is_empty() {
-            names.append(&style::text(&c.kind, &["dim-label", "disk-kind"], false));
+            names.append(&style::text(
+                c.kind_shown(),
+                &["dim-label", "disk-kind"],
+                false,
+            ));
         }
         names
     }

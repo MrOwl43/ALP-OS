@@ -58,6 +58,7 @@ pub fn rows(v: &Value) -> Vec<Row> {
                 icon: match kind {
                     "report" => "alp:list",
                     "archive" => "alp:folder",
+                    "external" if p["ssd"] == true => "alp:extssd",
                     "external" => "alp:exthdd",
                     _ => "alp:hdd",
                 },

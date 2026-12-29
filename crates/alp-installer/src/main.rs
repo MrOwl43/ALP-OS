@@ -205,6 +205,33 @@ fn only_writer() -> Option<std::fs::File> {
     Some(f)
 }
 
+/// The names of the USB disks with an SSD inside: for their picture and one
+/// word only, no rule asks for it. All at once, so a slow one costs its own
+/// time only.
+fn usb_ssds(disks: &[Assessed]) -> Vec<String> {
+    use alp_hw::inspect::blockdev::usb_ssd;
+    std::thread::scope(|s| {
+        let asked: Vec<_> = disks
+            .iter()
+            .map(|a| &a.disk)
+            .filter(|d| {
+                let rm = std::fs::read_to_string(format!("/sys/block/{}/removable", d.name));
+                d.may_be_usb_ssd(rm.is_ok_and(|r| r.trim() == "1"))
+            })
+            .map(|d| {
+                s.spawn(move || {
+                    let answer = alp_installer::run::ask_medium(&mut SystemRunner, &d.name);
+                    usb_ssd(answer, d.rotational, &d.model).then(|| d.name.clone())
+                })
+            })
+            .collect();
+        asked
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect()
+    })
+}
+
 fn main() -> ExitCode {
     alp_core::hide::quiet_panics();
     // An argument that is not text is an unknown one, not a crash.
@@ -313,6 +340,7 @@ fn main() -> ExitCode {
     }
     if cmd == "disks" {
         let mut v = alp_installer::view::disks(&disks, &ctx);
+        let ssds = usb_ssds(&disks);
         for d in v["disks"].as_array_mut().into_iter().flatten() {
             // New for every plug-in: tells a disk swapped under the same
             // name apart, also one of the same model.
@@ -321,6 +349,7 @@ fn main() -> ExitCode {
                 .unwrap_or_default()
                 .trim()
                 .into();
+            d["ssd"] = ssds.iter().any(|n| d["name"] == n.as_str()).into();
         }
         println!("{v}");
         return ExitCode::SUCCESS;

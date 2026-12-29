@@ -14,6 +14,8 @@ pub struct Facts {
     pub hours: Option<u64>,
     pub damaged: Option<u64>,
     pub asleep: bool,
+    /// An SSD in a USB case.
+    pub ssd: bool,
     /// `usb`, `sata`, `nvme`; "" when not one of them.
     pub link: String,
     pub mbps: Option<u64>,
@@ -27,6 +29,7 @@ impl Facts {
             hours: d["hours"].as_u64(),
             damaged: d["damaged"].as_u64(),
             asleep: d["asleep"] == true,
+            ssd: d["ssd"] == true,
             link: match d["link"]["kind"].as_str() {
                 Some(k @ ("usb" | "sata" | "nvme")) => k.to_string(),
                 _ => String::new(),

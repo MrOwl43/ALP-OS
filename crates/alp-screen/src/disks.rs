@@ -71,6 +71,7 @@ fn kind_icon(d: &DiskItem) -> &'static str {
     match alp_screen::diskfacts::kind_key(d) {
         "disks.kind.internal" => "alp:disk",
         "disks.kind.stick" => "alp:usb",
+        _ if d.facts.ssd => "alp:extssd",
         _ => "alp:exthdd",
     }
 }

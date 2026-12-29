@@ -74,6 +74,7 @@ fn place_json(p: &Place) -> Value {
     json!({
         "id": p.id, "name": p.name, "kind": p.kind, "fs": p.fs_type,
         "size_bytes": p.size_bytes, "refused": p.refused, "look_only": p.look_only,
+        "ssd": p.ssd,
     })
 }
 
