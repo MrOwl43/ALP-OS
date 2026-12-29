@@ -2,6 +2,13 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+**0.3.7, state of 2026-12-29 (not built, the owner says when):** in the code since yesterday: the picture of an external SSD (ADR 0098), a faster
+import (ADR 0099), long texts with the rest behind a "?" (ADR 0100), Files coming back to where it was left (ADR 0077), the gallery search (ADR 0076),
+no code on the screen during the start (ADR 0090), one name for the password. CI is green without the VM tests. None of it has run on a real computer.
+**Next: the owner's yes for demo 0.55, then its screens in code:** Files and Import as one finder (one click marks a file, Space shows it, a double click
+opens it; a Select mode; a side menu that can be edited; tags), the Archive (files that the gallery does not show), one tile for the archive disk on
+Home, the boot menu, the waiting page of the phone, Trackpad settings, and the older ones: phone by cable, details of a photo, merging people.
+
 **0.3.7 (2026-12-28; not built, the owner says when):** `M/0.3.65` is merged with the fixes of the owner's findings on 0.3.6, and with four
 older fixes that were left on `M/base-0.3.5` (a `.ts`, `.mod` or `.dv` file hid the rest of its folder from an import; the way back when the first
 disk of a mirror does not open writable; two of tests). Not in, as before: the screen that ends itself, update addresses per product.
