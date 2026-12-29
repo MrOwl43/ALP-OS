@@ -58,8 +58,8 @@ pub struct Screen {
 
 impl Screen {
     /// The sign-in field's name (a text key): an encrypted archive that
-    /// could not open by itself at start opens with the Archive Lock
-    /// Password, which is the ALP-OS Password (owner 2026-12-14).
+    /// could not open by itself at start opens with the
+    /// ALP-OS Password.
     pub fn sign_in_key(&self) -> &'static str {
         if self.index_locked {
             "unlock.label"

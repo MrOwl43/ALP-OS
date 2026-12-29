@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Fixed vocabulary (spec 0.2.89 section 1): the old password name must not
 //! come back into any user-visible text. Owner decision 2026-12-14: one
-//! password, the "ALP-OS Password"; on the encryption pages it is called
-//! the "Archive Lock Password", always with a short note that it is the
-//! same as the ALP-OS Password. The lock screen says "ALP-OS Password" only
-//! (owner decision 2026-12-29).
+//! password, the "ALP-OS Password". The encryption pages called it "Archive
+//! Lock Password" too, until the owner chose the one name everywhere
+//! (2026-12-29).
 
 use serde_json::Value;
 
@@ -55,10 +54,8 @@ fn the_management_password_is_the_alp_os_password() {
     for k in ["pw.label", "set.pw", "summary.password", "unlock.label"] {
         assert_eq!(t[k], MAIN, "{k}");
     }
-    // The lock screen has one name for it (owner, 2026-12-29).
     for k in ["unlock.title", "unlock.sub"] {
-        let v = t[k].as_str().unwrap_or_default();
-        assert!(v.contains(MAIN) && !v.contains(LOCK), "{k}: {v}");
+        assert!(t[k].as_str().unwrap_or_default().contains(MAIN), "{k}");
     }
 }
 
@@ -84,30 +81,11 @@ const ENCRYPTION: &[&str] = &[
 ];
 
 #[test]
-fn encryption_pages_say_archive_lock_password() {
+fn one_name_for_the_password_everywhere() {
     let t = texts();
     for k in ENCRYPTION {
         let v = t[*k].as_str().unwrap_or_else(|| panic!("{k} missing"));
-        assert!(v.contains(LOCK), "{k} should say \"{LOCK}\": {v}");
+        assert!(v.contains(MAIN), "{k} should say \"{MAIN}\": {v}");
     }
-}
-
-/// A title that names only the Archive Lock Password; the line under it
-/// carries the note.
-const TITLES: &[(&str, &str)] = &[("enc.2.title", "enc.2.sub")];
-
-#[test]
-fn archive_lock_password_always_says_it_is_the_alp_os_password() {
-    let t = texts();
-    for (k, v) in t.as_object().unwrap() {
-        let Some(v) = v.as_str() else { continue };
-        if !v.contains(LOCK) || v.contains(MAIN) {
-            continue;
-        }
-        let Some((_, note)) = TITLES.iter().find(|(title, _)| title == k) else {
-            panic!("{k} names the {LOCK} without saying it is the {MAIN}: {v}");
-        };
-        let n = t[*note].as_str().unwrap_or_default();
-        assert!(n.contains(MAIN), "{note} (under {k}) should say \"{MAIN}\"");
-    }
+    assert!(!EN.contains(LOCK), "use \"{MAIN}\" instead of \"{LOCK}\"");
 }
