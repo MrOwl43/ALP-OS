@@ -96,6 +96,7 @@ impl PeoplePage {
             .title(ctx.t("people3.groups.title"))
             .description(ctx.t("people3.groups.sub"))
             .build();
+        style::group_more(&groups);
         let people = adw::PreferencesGroup::builder()
             .title(ctx.t("people3.people.title"))
             .build();

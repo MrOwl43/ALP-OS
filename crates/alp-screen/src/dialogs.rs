@@ -862,7 +862,7 @@ pub fn done_page(
     let hero = style::hero("object-select-symbolic", Tone::Ok);
     let title = style::text(message, &["title-1"], true);
     let mut kids: Vec<&gtk4::Widget> = vec![hero.upcast_ref(), title.upcast_ref()];
-    let subl = sub.map(|s| style::text(s, &["lead"], true));
+    let subl = sub.map(|s| style::explained(s, &["lead"], true));
     if let Some(l) = &subl {
         kids.push(l.upcast_ref());
     }

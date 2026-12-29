@@ -37,6 +37,7 @@ impl MouseUi {
             .active(true)
             .build();
         reverse.add_prefix(&style::chip("alp:pc", Tone::Teal, 20));
+        style::row_more(&reverse);
         g.add(&reverse);
         page.add(&g);
 

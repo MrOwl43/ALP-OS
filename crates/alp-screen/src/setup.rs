@@ -1201,7 +1201,7 @@ impl SetupUi {
                     restore.without_go[2].upcast_ref(),
                     pool_retry.upcast_ref(),
                     pool_cancel.upcast_ref(),
-                    pool_why.upcast_ref(),
+                    style::with_more(&pool_why).upcast_ref(),
                 ],
                 crate::style::SETUP_W,
             ),
@@ -1652,11 +1652,11 @@ impl SetupUi {
                     )
                     .upcast_ref(),
                     restart.upcast_ref(),
-                    why_line(
+                    style::with_more(&why_line(
                         t,
                         "setup.noback.installed",
                         "ALP-OS is already installed on this computer's disk, so the earlier steps cannot be changed here. To start over, install again from the USB stick.",
-                    )
+                    ))
                     .upcast_ref(),
                 ],
                 crate::style::SETUP_W,

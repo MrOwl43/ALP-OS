@@ -1039,7 +1039,7 @@ impl ImmichPage {
         let password = mono("");
         conn.append(&step(
             1,
-            &[left_label(&t("phone.connect.open"), &[]).upcast_ref()],
+            &[style::with_more(&left_label(&t("phone.connect.open"), &[])).upcast_ref()],
         ));
         conn.append(&step(
             2,

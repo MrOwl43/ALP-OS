@@ -220,7 +220,7 @@ impl WhereUi {
             .visible(false)
             .build();
         let looking = style::Note::new("", &t.t("where.looking"));
-        let more = style::Note::new("", &t.t("where.plug.more"));
+        let more = style::Note::new("", &t.t("where.plug.other"));
         let plain_note = style::Note::new("warn", &t.t("where.plain.note"));
         let confirm = style::Note::new("", "");
         let note = style::Note::new("bad", "");
@@ -293,6 +293,7 @@ impl WhereUi {
             .subtitle_lines(0)
             .active(false)
             .build();
+        style::row_more(&copy_switch);
         let copy_row = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::None)
             .css_classes(["boxed-list"])
@@ -1033,8 +1034,6 @@ impl WhereUi {
                 );
                 s.push(' ');
                 s += &t.fill("where.confirm", &[("name", &p.title)]);
-                s.push(' ');
-                s += &t.t("where.check.note");
                 self.confirm.say("", &s);
                 self.create.set_sensitive(!self.busy.get());
             }

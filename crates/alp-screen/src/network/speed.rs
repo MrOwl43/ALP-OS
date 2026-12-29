@@ -67,6 +67,7 @@ impl Speed {
             Tone::Teal,
         );
         row.set_subtitle_lines(0);
+        crate::style::row_more(&row);
         let go = gtk4::Button::builder()
             .label(ctx.t("net.speed.go"))
             .valign(gtk4::Align::Center)

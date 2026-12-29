@@ -250,7 +250,7 @@ pub fn view(s: &Status, card: Option<&Card>, clock: Clock) -> View {
             v.head = key("search4.start");
             // After a restart most photos are searchable already.
             v.say = vec![key(if s.count.is_some_and(|(done, _)| done > 0) {
-                "search4.start.more"
+                "search4.start.now"
             } else {
                 "search4.start.d"
             })];

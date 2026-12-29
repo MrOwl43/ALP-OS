@@ -786,6 +786,9 @@ box.pill-chip.ready-big label { font-size: 12pt; }
 .next-box.open .next-dot { background-color: alpha(#bbdb4d, 0.22); }
 /* The gap between a page's title and its line, as the demo has it. */
 .panel .lead { margin-top: -5px; margin-bottom: 7px; }
+/* With a "?" after it: the two stand on one line. */
+.panel .lead-line { margin-top: -5px; margin-bottom: 7px; }
+.panel .lead-line .lead { margin-top: 0; margin-bottom: 0; }
 .alp button.big-btn.pill { min-height: 26px; padding: 11px 28px; font-size: 12.6pt; }
 /* "What happens next": a card with a stripe in the choice's colour */
 .next-box { background-color: @a_surf; border-radius: 14px; padding: 12px 18px; border-left: 6px solid #3584e4; }
@@ -2331,6 +2334,7 @@ pub fn set_strong(l: &gtk4::Label, s: &str) {
 /// A note with an icon in front: `kind` is "", "warn" or "bad".
 pub struct Note {
     pub root: gtk4::Box,
+    /// The words. A "?" stands after them while there is more to say.
     pub label: gtk4::Label,
     icon: gtk4::Image,
 }
@@ -2347,6 +2351,7 @@ impl Note {
         label.set_hexpand(true);
         root.append(&icon);
         root.append(&label);
+        root.append(&more_of(&label).button);
         let n = Note { root, label, icon };
         n.kind(kind);
         n.root.set_visible(!s.is_empty());
@@ -2548,6 +2553,111 @@ impl Help {
         self.button
             .update_property(&[gtk4::accessible::Property::Label(spoken)]);
     }
+}
+
+thread_local! {
+    /// The screen's texts, for the words behind each "?".
+    static TEXTS: RefCell<Option<Rc<crate::i18n::Texts>>> = const { RefCell::new(None) };
+}
+
+/// Called once when the screen starts: from then on a label or a row whose
+/// text has a second part (`<key>.more`) shows a "?" with it.
+pub fn explain_with(texts: &Rc<crate::i18n::Texts>) {
+    TEXTS.set(Some(texts.clone()));
+}
+
+/// A "?" that is there only while `shown` has more to say.
+fn more_help(help: &Help, shown: &str) {
+    // As the labels hold it: see `whole`, and rows escape their words.
+    let plain = shown
+        .replace('\u{2060}', "")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    let more = TEXTS.with_borrow(|t| t.as_ref().and_then(|t| t.more_in(&plain)));
+    if let Some(more) = &more {
+        help.set(more, more);
+    }
+    help.button.set_visible(more.is_some());
+}
+
+/// The "?" of `label`: it follows every change of its words.
+fn more_of(label: &gtk4::Label) -> Help {
+    let help = Help::new("", "");
+    help.button.set_valign(gtk4::Align::BaselineCenter);
+    more_help(&help, &label.text());
+    let (button, words) = (help.button.clone(), help.words.clone());
+    label.connect_label_notify(move |l| {
+        let help = Help {
+            button: button.clone(),
+            words: words.clone(),
+        };
+        more_help(&help, &l.text());
+    });
+    help
+}
+
+/// `label` with its "?" after it, in one box that is shown and hidden with
+/// the label.
+pub fn with_more(label: &gtk4::Label) -> gtk4::Box {
+    let b = gtk4::Box::builder().spacing(px(8)).build();
+    if label.justify() == gtk4::Justification::Center {
+        b.set_halign(gtk4::Align::Center);
+    }
+    if label.has_css_class("lead") {
+        b.add_css_class("lead-line");
+    }
+    // A page keeps its pinned lines under the part that scrolls.
+    if label.has_css_class("pin") {
+        b.add_css_class("pin");
+    }
+    b.append(label);
+    b.append(&more_of(label).button);
+    label
+        .bind_property("visible", &b, "visible")
+        .sync_create()
+        .build();
+    b
+}
+
+/// A text label with its "?" ([`text`]).
+pub fn explained(s: &str, classes: &[&str], center: bool) -> gtk4::Box {
+    with_more(&text(s, classes, center))
+}
+
+/// The "?" of a row, before its switch or button, so that these stand in
+/// one line with those of the other rows.
+pub fn help_suffix(row: &impl IsA<adw::ActionRow>, help: &Help) {
+    use adw::prelude::ActionRowExt;
+    row.upcast_ref::<adw::ActionRow>().add_suffix(&help.button);
+    if let Some(b) = help.button.parent().and_downcast::<gtk4::Box>() {
+        b.reorder_child_after(&help.button, gtk4::Widget::NONE);
+    }
+}
+
+/// A row whose line under the title may have a "?": at the end of the row,
+/// before what is added after it.
+pub fn row_more(row: &impl IsA<adw::ActionRow>) {
+    use adw::prelude::ActionRowExt;
+    let row = row.upcast_ref::<adw::ActionRow>();
+    let help = Help::new("", "");
+    help_suffix(row, &help);
+    let show = move |r: &adw::ActionRow| {
+        more_help(&help, &r.subtitle().unwrap_or_default());
+    };
+    show(row);
+    row.connect_subtitle_notify(show);
+}
+
+/// The same for the words under a group's title.
+pub fn group_more(group: &adw::PreferencesGroup) {
+    use adw::prelude::PreferencesGroupExt;
+    let help = Help::new("", "");
+    more_help(&help, &group.description().unwrap_or_default());
+    group.set_header_suffix(Some(&help.button));
 }
 
 /// "Step 2 of 4" with dots, for the first-start pages.

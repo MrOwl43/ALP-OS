@@ -20,7 +20,9 @@
   let current = null, pollTimer = null, offline = 0;
 
   /* ---------- helpers ---------- */
-  const t = (k, v) => String(T[k] !== undefined ? T[k] : k).replace(/\{(\w+)\}/g, (_, n) => (v && v[n] !== undefined ? v[n] : ""));
+  // This page has no "?": it says both parts of a text in one go.
+  const whole = (k) => (T[k] === undefined ? k : T[k + ".more"] === undefined ? T[k] : T[k] + " " + T[k + ".more"]);
+  const t = (k, v) => String(whole(k)).replace(/\{(\w+)\}/g, (_, n) => (v && v[n] !== undefined ? v[n] : ""));
   function h(tag, attrs, ...kids) {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
@@ -1050,7 +1052,7 @@
         else {
           if (cands.some((c) => c.usable)) f.append(fs); else f.append(h("div", { class: "banner warn" }, t("where.none.usable")));
           if (blocked.length) f.append(h("div", { class: "list", style: "margin-block-start:.6rem" }, blocked));
-          f.append(h("p", { class: "fine" }, t("where.plug.more")));
+          f.append(h("p", { class: "fine" }, t("where.plug.other")));
         }
         if (err) f.append(banner("bad", err));
         f.append(h("div", { class: "actions" }, firstOk >= 0 ? h("button", { class: "primary", type: "submit" }, t("common.continue")) : null,
@@ -1095,7 +1097,7 @@
           h("h2", {}, t("where.use.title", { name: c.label || c.name })),
           h("p", {}, t("where.grow", { free: fmtGB(c.free_bytes), photos: roomPhotos(c.max_size_bytes || c.free_bytes) })),
           c.note ? h("p", { class: "fine" }, c.note) : null,
-          h("p", { class: "fine" }, t("where.confirm", { name: c.label || c.name }) + " " + t("where.check.note")),
+          h("p", { class: "fine" }, t("where.confirm", { name: c.label || c.name })),
           h("div", { class: "banner warn" }, h("div", {}, t("key.warning"))),
           S.lock.protection === "none" || S.lock.protection === "console"
             ? h("div", { class: "banner warn" }, h("div", {}, t("where.plain.note")))
@@ -1229,7 +1231,7 @@
       const remote = remoteBox();
       const advanced = remote ? h("details", { class: "techd others" }, h("summary", {}, iconEl("chevron"), h("span", {}, t("remote.advanced"))),
         h("div", { class: "techd-body" }, h("p", { class: "fine" }, t("remote.advanced.d")), remote)) : null;
-      card.append(hero("phone"), h("h1", {}, t("phone.title")), h("p", { class: "sub" }, t(setup ? "phone.sub" : "phone.sub.more")), appBox, status, okBox, others,
+      card.append(hero("phone"), h("h1", {}, t("phone.title")), h("p", { class: "sub" }, t(setup ? "phone.sub" : "phone.sub.next")), appBox, status, okBox, others,
         h("div", { class: "row" }, h("button", { class: "link", type: "button", "data-ico": "", onclick: () => { if (!help.classList.toggle("hidden")) checkConnection(); } }, t("phone.help.toggle"))), help, ...(advanced ? [advanced] : []),
         h("div", { class: "toolbar bottom" }, stageBack, laterBtn(), go));
       let stopped = false, R = null, stage = 0, pairT = null, pwAsked = false, sig = "", qrTick = null, qrOpen = false;

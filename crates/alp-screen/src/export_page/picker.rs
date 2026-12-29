@@ -400,9 +400,10 @@ impl Picker {
             looks.add_named(&wait, Some("wait"));
             let deep = style::text(&ctx.t("picker.deep"), &["caption", "dim-label"], false);
             deep.set_visible(false);
+            let deep_box = style::with_more(&deep);
             let left = column(8);
             left.append(&looks);
-            left.append(&deep);
+            left.append(&deep_box);
 
             // What is chosen.
             let selected = line("", &["heading"]);

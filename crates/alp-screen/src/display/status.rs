@@ -36,6 +36,7 @@ impl StatusRows {
             .build();
         let refresh = crate::icon_row(&ctx.t("disp.refresh"), "alp:restart", Tone::Warn);
         refresh.set_subtitle(&ctx.t("disp.refresh.d"));
+        style::row_more(&refresh);
         let now = gtk4::Button::builder()
             .label(ctx.t("disp.refresh.go"))
             .valign(gtk4::Align::Center)
@@ -54,6 +55,7 @@ impl StatusRows {
             .active(true)
             .build();
         switch.add_prefix(&style::chip("alp:bell", Tone::Blue, 20));
+        style::row_more(&switch);
         group.add(&switch);
         let mut places = Vec::new();
         for (item, icon, tone) in [

@@ -95,6 +95,7 @@ impl DisplayUi {
             .title(ctx.t("set.lockshow").trim_end_matches('.'))
             .description(ctx.t("set.lockshow.d"))
             .build();
+        style::group_more(&lock_group);
         let mut lock_rows = Vec::new();
         for (k, icon) in [
             ("phones", "phone-symbolic"),

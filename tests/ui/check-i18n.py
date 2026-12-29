@@ -42,7 +42,7 @@ for pre, vals in dynamic.items():
 ignore = {k for k in used if k.endswith(".")}
 missing = sorted(k for k in used - ignore if k not in texts)
 
-allowed_immich = {"phone.app.name", "credit.immich", "about.credits.d",
+allowed_immich = {"phone.app.name", "credit.immich", "about.credits.d", "about.credits.d.more",
                   # Owner 2026-12-12: the Advanced switch that lets the Immich
                   # phone app back up is named for that app, as is its warning.
                   "set.immichapp", "set.immichapp.d", "set.immichapp.help", "confirm.strictoff",

@@ -410,6 +410,7 @@ fn build(
 ) {
     crate::prepare_look(&Arc::new(Client::default()));
     let texts = Rc::new(Texts::load(Path::new(i18n::DIR), "en"));
+    crate::style::explain_with(&texts);
     let (icon, label, title) = match kind {
         Kind::Gallery => (
             "go-home-symbolic",

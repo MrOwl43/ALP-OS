@@ -83,7 +83,7 @@ impl FilesCheck {
             .build();
         card.append(&head);
         card.append(&bar);
-        card.append(&line);
+        card.append(&style::with_more(&line));
         let root = adw::PreferencesGroup::new();
         root.add(&card);
         root.set_visible(false);

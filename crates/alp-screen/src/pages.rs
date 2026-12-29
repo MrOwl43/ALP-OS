@@ -97,6 +97,7 @@ impl TimeUi {
         );
         let sync = style::button("view-refresh-symbolic", &ctx.t("set.sync"), &[]);
         sync.set_valign(gtk4::Align::Center);
+        style::row_more(&clock);
         clock.add_suffix(&sync);
         let zone = row(&ctx.t("set.zone"), "", "alp:clock", Tone::Blue);
         let zone_btn = style::button("go-next-symbolic", &ctx.t("set.zone.change"), &[]);
@@ -437,6 +438,7 @@ impl AboutUi {
         archive.add(&archive_name);
         archive.add(&security);
         let update = row(&ctx.t("upd.title"), "", "alp:restart", Tone::Warn);
+        style::row_more(&update);
         update.set_visible(false);
         let update_btn = gtk4::Button::with_label(&ctx.t("upd.check"));
         update_btn.set_valign(gtk4::Align::Center);
@@ -465,6 +467,7 @@ impl AboutUi {
         let thanks = title_row(&ctx.t("about.credits"), "alp:list", Some(Tone::Blue));
         thanks.set_subtitle(&ctx.t("about.credits.d"));
         thanks.set_subtitle_lines(0);
+        style::row_more(&thanks);
         credits.add(&thanks);
         for (name, licence, what) in CREDITS {
             let r = adw::ActionRow::builder()

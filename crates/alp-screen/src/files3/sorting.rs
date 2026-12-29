@@ -144,7 +144,7 @@ impl Bar {
         info.set_visible(false);
         let info_words = style::text("", &[], false);
         info_words.set_max_width_chars(-1);
-        info.append(&info_words);
+        info.append(&style::with_more(&info_words));
         let act = gtk4::Box::builder()
             .css_classes(["files-act"])
             .visible(false)

@@ -245,6 +245,7 @@ impl AdvancedUi {
             "utilities-terminal-symbolic",
             Tone::Grey,
         );
+        style::row_more(&term_row);
         let term_btn = open(ctx.t("set.open"));
         term_row.add_suffix(&term_btn);
         let fileman_row = crate::fileman::settings_row(ctx, open(ctx.t("set.open")));
@@ -305,7 +306,11 @@ impl AdvancedUi {
             "set.immichapp.help",
             "With this on, a phone that knows the address and a password from this screen can back up without being approved on this screen, and the connection is less protected on your home network. Turn it off once every phone uses the ALPArchive app.",
         );
-        immich_app.add_suffix(&style::Help::new(&risk, &risk).button);
+        let risk = match ctx.texts.get("set.immichapp.d.more") {
+            Some(more) => format!("{more}\n\n{risk}"),
+            None => risk,
+        };
+        style::help_suffix(&immich_app, &style::Help::new(&risk, &risk));
         phones_group.add(&immich_app);
         let gallery = adw::PreferencesPage::new();
         gallery.set_vexpand(true);
@@ -332,6 +337,7 @@ impl AdvancedUi {
             "user-trash-symbolic",
             Tone::Bad,
         );
+        style::row_more(&trash_row);
         let trash_btn = style::button("alp:trash", &ctx.t("trash.empty"), &["destructive-action"]);
         trash_btn.set_valign(gtk4::Align::Center);
         trash_row.add_suffix(&trash_btn);

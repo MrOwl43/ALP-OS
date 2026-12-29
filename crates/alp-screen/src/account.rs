@@ -101,7 +101,7 @@ fn form_page(
 ) {
     let hero = style::hero(icon, tone);
     let t = style::text(title, &["title-1"], true);
-    let s = style::text(sub, &["lead"], true);
+    let s = style::explained(sub, &["lead"], true);
     let mut all: Vec<&gtk4::Widget> = vec![hero.upcast_ref(), t.upcast_ref()];
     if !sub.is_empty() {
         all.push(s.upcast_ref());
@@ -144,6 +144,7 @@ impl AccountUi {
             Tone::Teal,
         );
         earlier_row.set_subtitle(&ctx.t("set.earlier.d"));
+        style::row_more(&earlier_row);
         let earlier_go = suffix(&ctx.t("set.earlier.go"), "go-next-symbolic");
         let earlier_leave = suffix(&ctx.t("set.earlier.skip"), "window-close-symbolic");
         earlier_row.add_suffix(&earlier_go);
@@ -169,6 +170,7 @@ impl AccountUi {
             .css_classes(["pill-chip"])
             .valign(gtk4::Align::Center)
             .build();
+        style::row_more(&enc_row);
         enc_row.add_suffix(&enc_chip);
         group.add(&enc_row);
         // Offered here and on the Files page, never in setup (ADR 0037).
@@ -698,7 +700,7 @@ impl AccountUi {
             .margin_end(style::px(24))
             .build();
         col.append(&style::text(&ctx.t("rcheck.title"), &["title-3"], false));
-        col.append(&style::text(&ctx.t("rcheck.sub"), &[], false));
+        col.append(&style::explained(&ctx.t("rcheck.sub"), &[], false));
         col.append(&sheet);
         if strong {
             col.append(&style::field(&ctx.t("where.reopen.pp"), &pp));

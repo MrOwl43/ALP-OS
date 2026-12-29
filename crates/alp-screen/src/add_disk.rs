@@ -112,6 +112,7 @@ impl AddDisk {
         let alone_row = crate::icon_row(&ctx.t("alone.row.t"), "alp:exthdd", Tone::Blue);
         alone_row.set_subtitle(&ctx.t("alone.row.d"));
         alone_row.set_subtitle_lines(0);
+        style::row_more(&alone_row);
         let go_alone = gtk4::Button::builder()
             .label(ctx.t("alone.go"))
             .valign(gtk4::Align::Center)
@@ -165,7 +166,7 @@ impl AddDisk {
         col.add_css_class("one-card");
         for w in [
             head.upcast_ref::<gtk4::Widget>(),
-            line.upcast_ref(),
+            style::with_more(&line).upcast_ref(),
             bar.upcast_ref(),
             detail.upcast_ref(),
             keep.upcast_ref(),

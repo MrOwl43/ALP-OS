@@ -126,7 +126,7 @@ impl ChainUi {
             &[
                 style::hero("send-to-symbolic", Tone::Warn).upcast_ref(),
                 style::text(&ctx.t("chain.seed.title"), &["title-1"], true).upcast_ref(),
-                style::text(&ctx.t("chain.seed.sub"), &["lead"], true).upcast_ref(),
+                style::explained(&ctx.t("chain.seed.sub"), &["lead"], true).upcast_ref(),
                 style::text(&ctx.t("chain.seed.write"), &[], false).upcast_ref(),
                 sheet.upcast_ref(),
                 qr_frame.upcast_ref(),
@@ -172,7 +172,7 @@ impl ChainUi {
             &[
                 style::hero("send-to-symbolic", Tone::Warn).upcast_ref(),
                 style::text(&ctx.t("chain.join.title"), &["title-1"], true).upcast_ref(),
-                style::text(&ctx.t("chain.join.sub2"), &["lead"], true).upcast_ref(),
+                style::explained(&ctx.t("chain.join.sub2"), &["lead"], true).upcast_ref(),
                 grid.upcast_ref(),
                 join_note.root.upcast_ref(),
                 join_go.upcast_ref(),

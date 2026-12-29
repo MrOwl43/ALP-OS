@@ -137,7 +137,7 @@ impl SecretUi {
                 style::hero("alp:lockC", Tone::Violet).upcast_ref(),
                 tape().upcast_ref(),
                 title.upcast_ref(),
-                lead.upcast_ref(),
+                style::with_more(&lead).upcast_ref(),
                 note.root.upcast_ref(),
                 wait.upcast_ref(),
                 list.upcast_ref(),

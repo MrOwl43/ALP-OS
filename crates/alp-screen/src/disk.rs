@@ -133,6 +133,7 @@ impl DiskUi {
         // has no word about it).
         let safety = crate::icon_row("", "alp:hdd", Tone::Grey);
         safety.set_subtitle_lines(0);
+        style::row_more(&safety);
         let safety_group = adw::PreferencesGroup::builder().visible(false).build();
         safety_group.add(&safety);
         page.add(&safety_group);

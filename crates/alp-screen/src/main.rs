@@ -616,6 +616,7 @@ pub(crate) fn prepare_look(client: &Arc<Client>) {
 fn warm_up(app: &adw::Application) {
     plain_look();
     let texts = Rc::new(Texts::load(Path::new(i18n::DIR), "en"));
+    style::explain_with(&texts);
     let (page, _lock) = lock_page(&texts);
     let win = adw::ApplicationWindow::builder()
         .application(app)
@@ -639,6 +640,7 @@ fn build(app: &adw::Application) {
     let client = Arc::new(Client::default());
     prepare_look(&client);
     let texts = Rc::new(Texts::load(Path::new(i18n::DIR), "en"));
+    style::explain_with(&texts);
     let (tx, rx) = mpsc::channel::<Msg>();
 
     let (lock_page, lock) = lock_page(&texts);
@@ -1131,6 +1133,14 @@ fn build(app: &adw::Application) {
                         Some(&t.t("restore.ask.title")),
                         Some(&t.t("restore.ask.text")),
                     );
+                    // What each answer does, for those who ask.
+                    let more = style::Help::new(
+                        &t.t("restore.ask.text.more"),
+                        &t.t("restore.ask.text.more"),
+                    )
+                    .button;
+                    more.set_halign(gtk4::Align::Center);
+                    d.set_extra_child(Some(&more));
                     d.add_responses(&[
                         ("later", &t.t("common.notnow")),
                         ("no", &t.t("restore.ask.no")),
@@ -2647,9 +2657,12 @@ fn waits_stay_in_the_middle(both: &gtk4::Stack, wait: &dyn Fn()) {
     note.wait("Looking for networks...");
     wait();
     let middle = |w: &gtk4::Widget| at(w).map_or(0.0, |(x, _, wide)| x + wide / 2.0);
-    let (icon, words) = (note.root.first_child(), note.root.last_child());
-    let (icon, words) = (icon.expect("an icon"), words.expect("words"));
-    let (from, (x, _, wide)) = (at(&icon).expect("there").0, at(&words).expect("there"));
+    let icon = note.root.first_child();
+    let (icon, words) = (icon.expect("an icon"), &note.label);
+    let (from, (x, _, wide)) = (
+        at(&icon).expect("there").0,
+        at(words.upcast_ref()).expect("there"),
+    );
     let half = middle(both.upcast_ref());
     assert!(((from + x + wide) / 2.0 - half).abs() < 4.0, "a wait aside");
     let list_of = steps.root.first_child().expect("the steps");

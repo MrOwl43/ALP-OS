@@ -89,3 +89,22 @@ fn one_name_for_the_password_everywhere() {
     }
     assert!(!EN.contains(LOCK), "use \"{MAIN}\" instead of \"{LOCK}\"");
 }
+
+/// Owner, 2026-12-29: an explanation is one sentence or two on the screen,
+/// the rest stands behind a "?" (`<key>.more`).
+#[test]
+fn what_stands_behind_a_question_mark_has_its_text() {
+    let t = texts();
+    for (k, more) in t.as_object().unwrap() {
+        let Some(key) = k.strip_suffix(".more") else {
+            continue;
+        };
+        let more = more.as_str().unwrap();
+        let Some(first) = t[key].as_str() else {
+            continue;
+        };
+        assert!(first.ends_with('.'), "{key}: {first}");
+        assert!(!more.contains('{'), "{k}: a value cannot be filled in here");
+        assert!(!first.contains(more), "{k} says the same again");
+    }
+}

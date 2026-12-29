@@ -90,6 +90,27 @@ impl Texts {
             .map(|(_, k)| k.as_str())
     }
 
+    /// What stands behind the "?" of the words `shown`: the `<key>.more`
+    /// text of every text that has one and is among them, also when it was
+    /// filled in or stands with others (owner, 2026-12-29: the first
+    /// sentence on the screen, the rest for those who ask).
+    pub fn more_in(&self, shown: &str) -> Option<String> {
+        let mut found: Vec<(usize, &str)> = Vec::new();
+        for (key, more) in &self.map {
+            let Some(text) = key.strip_suffix(".more").and_then(|k| self.map.get(k)) else {
+                continue;
+            };
+            if let Some(at) = place(shown, text)
+                && !found.iter().any(|(_, m)| m == more)
+            {
+                found.push((at, more));
+            }
+        }
+        found.sort();
+        let all: Vec<&str> = found.into_iter().map(|(_, m)| m).collect();
+        (!all.is_empty()).then(|| all.join(" "))
+    }
+
     /// The text for `key`, else the text of `fallback`, so a value alpd
     /// adds later never shows up as a raw key.
     pub fn t_or(&self, key: &str, fallback: &str) -> String {
@@ -141,6 +162,19 @@ impl Texts {
     }
 }
 
+/// Where `text` begins in `shown`, whatever its `{name}`s were filled with.
+fn place(shown: &str, text: &str) -> Option<usize> {
+    let mut parts = text.split('{').enumerate();
+    let (_, first) = parts.next()?;
+    let start = shown.find(first)?;
+    let mut rest = &shown[start + first.len()..];
+    for (_, p) in parts {
+        let words = p.split_once('}')?.1;
+        rest = &rest[rest.find(words)? + words.len()..];
+    }
+    Some(start)
+}
+
 /// Languages written right to left (the layout mirrors for them).
 pub fn is_rtl(lang: &str) -> bool {
     let base = lang
@@ -157,6 +191,24 @@ pub fn is_rtl(lang: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rest_of_a_text_is_found() {
+        let t = Texts::from_json(
+            r#"{"a": "Look at the disk.", "a.more": "It is safe.",
+                "b": "One copy, on {first}.", "b.more": "Add a second disk.",
+                "c": "Nothing more here."}"#,
+        )
+        .unwrap();
+        assert_eq!(t.more_in("Look at the disk."), Some("It is safe.".into()));
+        assert_eq!(
+            t.more_in("One copy, on SanDisk. Look at the disk."),
+            Some("Add a second disk. It is safe.".into())
+        );
+        assert_eq!(t.more_in("Nothing more here."), None);
+        assert_eq!(t.more_in("One copy, on"), None);
+        assert_eq!(t.more_in(""), None);
+    }
 
     #[test]
     fn a_shown_text_is_found_again() {

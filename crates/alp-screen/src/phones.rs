@@ -247,6 +247,7 @@ impl PhonesUi {
                 t.t("pair.dev.signin")
             };
             r.set_subtitle(&glib::markup_escape_text(&sub));
+            style::row_more(&r);
             let serial = d.serial.clone();
             self.disconnect_button(&r, move |c, then| {
                 c.post("live/pair/revoke", json!({ "serial": serial }), then)
@@ -306,6 +307,7 @@ impl RemoteUi {
             .subtitle(ctx.t("remote.d"))
             .build();
         remote.add_prefix(&style::chip("network-wireless-symbolic", Tone::Violet, 20));
+        style::row_more(&remote);
         // No apply button and no tooltip: the tooltip covered the text.
         let relay = adw::EntryRow::builder()
             .title(ctx.t("remote.relay"))

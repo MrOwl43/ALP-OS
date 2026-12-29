@@ -791,7 +791,7 @@ impl InstallUi {
             &[
                 cancel.upcast_ref(),
                 refresh.upcast_ref(),
-                choose_note.upcast_ref(),
+                style::with_more(&choose_note).upcast_ref(),
                 pick_hint.upcast_ref(),
                 without_go.upcast_ref(),
                 next.upcast_ref(),
