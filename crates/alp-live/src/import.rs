@@ -1558,7 +1558,11 @@ pub(crate) fn take(
         put(p, &tmp, &at).map_err(Copy::written)?;
         return Ok(done(at));
     }
-    make_folder(p, folder, &staging).map_err(Copy::written)?;
+    make_folders(p, [folder], &staging)
+        .and_then(|above| {
+            (above.iter()).try_for_each(|d| fs::File::open(d).and_then(|d| d.sync_all()))
+        })
+        .map_err(Copy::written)?;
     let to = p.archive.join(folder);
     let new = (1..)
         .map(|n| numbered(name, n))
@@ -1634,6 +1638,52 @@ fn sync_each(all: &[&Path], end: &(dyn Fn() -> bool + Sync)) -> std::io::Result<
         }
         Ok(whole)
     })
+}
+
+/// SHA-256 and size of each of these copies, read again through the archive,
+/// some at a time: one processor alone is slower than the disk. `end`: asked
+/// before each; `None` when it said so.
+fn read_each(
+    all: &[&Path],
+    cancel: &AtomicBool,
+    end: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<Vec<(String, u64)>>, Copy> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let readers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let mut out = vec![(String::new(), 0); all.len()];
+    let parts = std::thread::scope(|s| {
+        let each: Vec<_> = (0..readers.min(all.len()))
+            .map(|_| {
+                s.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let n = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(p) = all.get(n) else {
+                            break;
+                        };
+                        if end() {
+                            return Ok(None);
+                        }
+                        let mut f = fs::File::open(p).map_err(Copy::written)?;
+                        mine.push((n, pass(&mut f, None, cancel, &mut |_| {})?));
+                    }
+                    Ok(Some(mine))
+                })
+            })
+            .collect();
+        each.into_iter()
+            .map(|t| t.join().unwrap_or(Err(Copy::Unread)))
+            .collect::<Vec<Result<_, Copy>>>()
+    });
+    for part in parts {
+        let Some(part) = part? else {
+            return Ok(None);
+        };
+        for (n, got) in part {
+            out[n] = got;
+        }
+    }
+    Ok(Some(out))
 }
 
 /// The person stopped some seconds ago: those who wait for the import's end
@@ -1720,6 +1770,53 @@ fn pass(
     Ok((e.finish(), all))
 }
 
+/// Copies `from` to `to`; SHA-256 and size. One thread reads and reckons
+/// while the other writes: on an encrypted archive both take about as long.
+fn copy(
+    from: &mut fs::File,
+    to: &mut fs::File,
+    cancel: &AtomicBool,
+    moved: &mut dyn FnMut(u64),
+) -> Result<(String, u64), Copy> {
+    std::thread::scope(|s| {
+        // A few blocks in memory at most.
+        let (give, blocks) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+        let reader = s.spawn(move || {
+            let mut e = crate::fasthash::Sha256::default();
+            let mut all = 0u64;
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(Copy::Stop(Stop::Asked));
+                }
+                crate::breather::gate();
+                let mut buf = vec![0u8; BLOCK];
+                let n = from.read(&mut buf).map_err(|_| Copy::Unread)?;
+                if n == 0 {
+                    return Ok((e.finish(), all));
+                }
+                buf.truncate(n);
+                e.input(&buf);
+                all += n as u64;
+                if give.send(buf).is_err() {
+                    // The writer stopped, and says why.
+                    return Err(Copy::Unread);
+                }
+            }
+        });
+        let mut wrote = Ok(());
+        for b in blocks {
+            crate::breather::gate();
+            wrote = to.write_all(&b).map_err(Copy::written);
+            if wrote.is_err() {
+                break;
+            }
+            moved(b.len() as u64);
+        }
+        let read = reader.join().unwrap_or(Err(Copy::Unread));
+        wrote.and(read)
+    })
+}
+
 /// Why one file was not copied.
 pub(crate) enum Copy {
     /// This file cannot be read; the others may.
@@ -1788,32 +1885,74 @@ pub(crate) fn clear_staging(at: &Path) -> std::io::Result<()> {
     fs::remove_dir(at)
 }
 
-/// Makes a folder of the archive, with its owner, one level at a time. Each
-/// is made in `staging` and gets its name when it is safe on the disk: with
-/// gocryptfs a power cut could otherwise leave a folder nothing can be read
-/// from or put into.
-fn make_folder(p: &Places, rel: &Path, staging: &Path) -> std::io::Result<()> {
-    let mut at = p.archive.clone();
-    for c in rel.components() {
-        let above = at.clone();
-        at.push(c);
-        match fs::symlink_metadata(&at) {
-            Ok(m) if m.is_dir() => continue,
-            Ok(_) => return Err(std::io::Error::other("a folder's name is taken by a file")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+/// Makes these folders of the archive, with their owner. All that are new are
+/// made in `staging` first and get their names together once they are safe on
+/// the disk: with gocryptfs a power cut could otherwise leave a folder nothing
+/// can be read from or put into. The disk is waited for once and not once a
+/// folder, which took minutes beside a working photo service (ADR 0099).
+///
+/// Answers with the folders that got a new one: their names are safe once
+/// those are synced.
+fn make_folders<'a>(
+    p: &Places,
+    all: impl IntoIterator<Item = &'a Path>,
+    staging: &Path,
+) -> std::io::Result<std::collections::BTreeSet<PathBuf>> {
+    let own = |at: &Path| match p.owner {
+        Some(o) => std::os::unix::fs::chown(at, Some(o), Some(o)),
+        None => Ok(()),
+    };
+    // The highest new folder of each, and what it is called in `staging`.
+    let mut new: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    for rel in all {
+        let mut at = PathBuf::new();
+        // Inside a new folder: where that is now.
+        let mut within: Option<PathBuf> = None;
+        for c in rel.components() {
+            at.push(c);
+            if let Some(w) = &mut within {
+                w.push(c);
+                match fs::create_dir(&*w) {
+                    Ok(()) => own(w)?,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
+                continue;
+            }
+            match fs::symlink_metadata(p.archive.join(&at)) {
+                Ok(m) if m.is_dir() => continue,
+                Ok(_) => return Err(std::io::Error::other("a folder's name is taken by a file")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            let there = match new.get(&at) {
+                Some(t) => t.clone(),
+                None => {
+                    let t = staging.join(format!("folder{}", new.len()));
+                    // Of one that was cut off.
+                    match fs::remove_dir_all(&t) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                        _ => {}
+                    }
+                    fs::create_dir(&t)?;
+                    own(&t)?;
+                    new.insert(at.clone(), t.clone());
+                    t
+                }
+            };
+            within = Some(there);
         }
-        let new = staging.join("folder");
-        let _ = fs::remove_dir(&new);
-        fs::create_dir(&new)?;
-        if let Some(o) = p.owner {
-            std::os::unix::fs::chown(&new, Some(o), Some(o))?;
-        }
-        (p.settle)()?;
-        fs::rename(&new, &at)?;
-        fs::File::open(&above)?.sync_all()?;
     }
-    Ok(())
+    let mut above = std::collections::BTreeSet::new();
+    if new.is_empty() {
+        return Ok(above);
+    }
+    (p.settle)()?;
+    for (at, from) in &new {
+        fs::rename(from, p.archive.join(at))?;
+        above.insert(p.archive.join(at.parent().unwrap_or(Path::new(""))));
+    }
+    Ok(above)
 }
 
 /// Deletes the folders `rel` was in that are empty now, up to the top one.
@@ -2167,7 +2306,7 @@ impl Work<'_> {
         say: &mut dyn FnMut(At),
     ) -> Result<Option<Copied<'a>>, Copy> {
         let mut out = fs::File::create(&tmp).map_err(Copy::written)?;
-        let (sha, size) = pass(src, Some(&mut out), self.cancel, &mut |n| {
+        let (sha, size) = copy(src, &mut out, self.cancel, &mut |n| {
             at.bytes += n;
             say(*at);
         })?;
@@ -2280,14 +2419,25 @@ impl Work<'_> {
             cancel: self.cancel,
             since: std::sync::OnceLock::new(),
         };
-        let safe = sync_each(
-            &group.iter().map(|c| c.tmp.as_path()).collect::<Vec<_>>(),
-            &|| late.is(),
-        )
-        .map_err(|e| stop(Copy::written(e)))?;
-        if !safe {
+        let copies: Vec<&Path> = group.iter().map(|c| c.tmp.as_path()).collect();
+        if !sync_each(&copies, &|| late.is()).map_err(|e| stop(Copy::written(e)))? {
             return Err(Stop::Asked);
         }
+        let Some(back) = read_each(&copies, cancel, &|| late.is()).map_err(stop)? else {
+            return Err(Stop::Asked);
+        };
+        // One that did not read back as it was written gets no name.
+        if (group.iter().zip(&back)).any(|(c, b)| (&b.0, b.1) != (&c.sha, c.size)) {
+            return Err(Stop::Archive(
+                "a copy did not read back as it was written".into(),
+            ));
+        }
+        let above = make_folders(
+            self.p,
+            group.iter().map(|c| c.pl.folder.as_path()),
+            &self.p.archive.join(STAGING),
+        )
+        .map_err(|e| stop(Copy::written(e)))?;
         // Until the lists have them.
         self.unlisted = !group.is_empty();
         let mut named: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
@@ -2341,7 +2491,8 @@ impl Work<'_> {
             at.bytes += c.i.size;
             new.push((c, to));
         }
-        let folders: Vec<PathBuf> = named.iter().map(|f| self.p.archive.join(f)).collect();
+        let mut folders = above;
+        folders.extend(named.iter().map(|f| self.p.archive.join(f)));
         let folders: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
         sync_each(&folders, &|| false)
             .and_then(|_| if long { (self.p.settle)() } else { Ok(()) })
@@ -2359,7 +2510,8 @@ impl Work<'_> {
         res
     }
 
-    /// A safe copy gets its name: its number and its place. Without a number:
+    /// A safe copy gets its name in a folder that is there: its number and
+    /// its place. Without a number:
     /// it was there under that name already.
     fn place(
         &mut self,
@@ -2370,15 +2522,6 @@ impl Work<'_> {
     ) -> Result<(Option<u32>, PathBuf), Copy> {
         let folder = c.pl.folder.as_path();
         let (sha, size) = (&c.sha, c.size);
-        // The finished copy, read again through the archive.
-        let again = fs::File::open(&c.tmp).map_err(Copy::written);
-        let back = pass(&mut again?, None, cancel, &mut |_| {})?;
-        if (&back.0, back.1) != (sha, size) {
-            return Err(Copy::Stop(Stop::Archive(
-                "a copy did not read back as it was written".into(),
-            )));
-        }
-        make_folder(self.p, folder, &self.p.archive.join(STAGING)).map_err(Copy::written)?;
         let to = self.p.archive.join(folder);
         let name = c.i.path.file_name().unwrap_or_default().to_string_lossy();
         let taken = |n: u32, x: &str| fs::symlink_metadata(to.join(numbered(x, n))).is_ok();
@@ -3067,6 +3210,76 @@ mod tests {
         assert_eq!(t.has().len(), 1);
         assert_eq!(t.run(ROOM).unwrap().files, 1);
         assert_eq!(t.has().len(), 2);
+    }
+
+    /// Many new folders wait for the disk once: one wait each took minutes
+    /// beside a working photo service.
+    #[test]
+    fn new_folders_wait_for_the_disk_together() {
+        static WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut t = Disk::new("folders");
+        t.p.settle = || {
+            WAITS.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        };
+        let staging = t.d.join("staging");
+        // What a power cut left there.
+        fs::create_dir_all(staging.join("folder0/old")).unwrap();
+        fs::create_dir_all(t.p.archive.join("Cameras/A")).unwrap();
+        let all = [
+            "Cameras/A/2024/2024-01",
+            "Cameras/A/2024/2024-02",
+            "Cameras/A",
+            "Cameras/B/2023/2023-05",
+            "Other files/X",
+        ];
+        let make = || make_folders(&t.p, all.map(Path::new), &staging).unwrap();
+        let above: Vec<PathBuf> = make().into_iter().collect();
+        assert_eq!(
+            above,
+            ["", "Cameras", "Cameras/A"].map(|d| t.p.archive.join(d))
+        );
+        for d in all {
+            assert!(t.p.archive.join(d).is_dir(), "{d}");
+        }
+        assert!(!t.p.archive.join("Cameras/A/2024/old").exists());
+        assert_eq!(WAITS.load(Ordering::Relaxed), 1);
+        assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+        // All there: nothing is waited for.
+        assert!(make().is_empty());
+        assert_eq!(WAITS.load(Ordering::Relaxed), 1);
+        fs::write(t.p.archive.join("Cameras/C"), "a file").unwrap();
+        assert!(make_folders(&t.p, [Path::new("Cameras/C/2024")], &staging).is_err());
+    }
+
+    /// Files of many blocks arrive whole, and a disk without room is told.
+    #[test]
+    fn a_copy_is_the_same_bytes() {
+        let t = Disk::new("copy");
+        let body: Vec<u8> = (0..3 * BLOCK + 7).map(|n| (n % 251) as u8).collect();
+        let (a, b) = (t.d.join("a"), t.d.join("b"));
+        fs::write(&a, &body).unwrap();
+        let mut from = fs::File::open(&a).unwrap();
+        let mut to = fs::File::create(&b).unwrap();
+        let no = AtomicBool::new(false);
+        let mut seen = 0;
+        let Ok(got) = copy(&mut from, &mut to, &no, &mut |n| seen += n) else {
+            panic!("not copied")
+        };
+        assert_eq!(fs::read(&b).unwrap(), body);
+        assert_eq!(got.1, seen);
+        let back = read_each(&[&b, &a, &b], &no, &|| false);
+        assert!(back.is_ok_and(|b| b == Some(vec![got.clone(), got.clone(), got])));
+        assert!(matches!(read_each(&[&b], &no, &|| true), Ok(None)));
+        let mut from = fs::File::open(&a).unwrap();
+        let mut full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        assert!(matches!(
+            copy(&mut from, &mut full, &no, &mut |_| {}),
+            Err(Copy::Stop(Stop::Full { .. }))
+        ));
     }
 
     /// The names are there, and then the disk fails before they are listed.
