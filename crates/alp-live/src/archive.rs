@@ -258,7 +258,7 @@ fn allow(name: &str, disk: &str) -> Result<(), String> {
     fs::create_dir_all("/run/alp").map_err(|e| e.to_string())?;
     fs::write(ALLOWED, allowance(name, disk)).map_err(|e| e.to_string())
 }
-const DIR: &str = "ALPArchive";
+pub(crate) const DIR: &str = "ALPArchive";
 /// An old (ALPHA 0.1) archive file.
 const FILE: &str = "archive.alp";
 /// The encrypted folder of a new archive, and its name while it is made.
@@ -925,7 +925,7 @@ pub fn probe(p: &Part) -> Result<Probe, String> {
 /// Names a freshly erased disk may hold at its top: the file system's
 /// own (`lost+found`, Windows' `System Volume Information`, trash
 /// folders) and our unfinished archive folder from a failed try.
-fn only_leftovers<S: AsRef<str>>(names: &[S]) -> bool {
+pub(crate) fn only_leftovers<S: AsRef<str>>(names: &[S]) -> bool {
     names.iter().all(|n| {
         let n = n.as_ref();
         matches!(
@@ -3906,9 +3906,11 @@ const PREPARABLE: [&str; 4] = [CODE_FAT32, CODE_FORMAT, CODE_UNREADABLE, CODE_RE
 /// A member of an installed ALPArchive's pool (partition `alp-data`, or
 /// LUKS2 or Btrfs labelled `alp-pool`): an archive that opens again on an
 /// installed system, never erased by "Prepare this disk" (review of the
-/// unencrypted pool, ADR 0029).
+/// unencrypted pool, ADR 0029). A name alone is no pool: a stick that was
+/// formatted as exFAT and is called `alp-pool` holds only files.
 pub fn pool_member(p: &Part) -> bool {
-    p.part_label == "alp-data" || p.label == alp_storage::pool::LABEL
+    let other = ["exfat", "vfat", "ntfs", "ext4", "ext3", "ext2"].contains(&p.fs_type.as_str());
+    p.part_label == "alp-data" || (p.label == alp_storage::pool::LABEL && !other)
 }
 
 /// May this disk be erased and formatted as exFAT ("Prepare this disk",

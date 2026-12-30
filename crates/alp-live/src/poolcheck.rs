@@ -64,6 +64,8 @@ pub const CODE: &str = "ALP-STO-127";
 
 /// How often [`tick`] is called.
 pub const EVERY: Duration = Duration::from_secs(60);
+/// How often the percent on the screen is read again while a check runs.
+const FIGURE: Duration = Duration::from_secs(5);
 /// Idle this many looks in a row before a check begins or goes on.
 const IDLE_LOOKS: u32 = 10;
 /// Busy this many looks in a row before it stops: one short burst does not.
@@ -214,6 +216,15 @@ struct Shown {
     goes_on: bool,
 }
 
+impl Shown {
+    /// How far it is now. Whether it ended or was stopped is for [`tick`].
+    fn follow(&mut self, now: &scrub::Status) {
+        if self.running && now.phase == Phase::Running {
+            self.percent = Some(now.percent());
+        }
+    }
+}
+
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
 /// Wakes [`wait`]: the person pressed something.
 static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
@@ -230,15 +241,32 @@ fn open<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Until the next look: [`EVERY`], or at once when the person pressed
 /// something. Only the watch waits here and looks; a request never does.
+/// Meanwhile the percent of a check that runs is kept fresh: the whole look
+/// is too rare for it, and a check of an hour showed 0% for its first minute.
 pub fn wait() {
-    let (_g, _) = WAKE
+    let end = Instant::now() + EVERY;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if woken_within(left.min(FIGURE)) || left <= FIGURE {
+            return;
+        }
+        // Its own statement: the lock must be free again before the next one.
+        let runs = open(&SHOWN).as_ref().is_some_and(|s| s.running);
+        if runs
+            && let Some(status) = scrub::status(TOP_MNT, &mut System)
+            && let Some(s) = open(&SHOWN).as_mut()
+        {
+            s.follow(&status);
+        }
+    }
+}
+
+fn woken_within(time: Duration) -> bool {
+    let (mut woken, _) = WAKE
         .1
-        .wait_timeout_while(open(&WAKE.0), EVERY, |woken| !*woken)
-        .map(|(mut g, t)| {
-            *g = false;
-            (g, t)
-        })
+        .wait_timeout_while(open(&WAKE.0), time, |woken| !*woken)
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::take(&mut *woken)
 }
 
 fn wake() {
@@ -544,9 +572,11 @@ fn look(working: bool) {
                 keep(&w.notes);
                 return;
             }
+            // Shown at once, not only after the next look.
+            (w.running, w.percent) = (true, Some(0));
         }
         Step::Resume => {
-            begin(w, "resume");
+            w.running = begin(w, "resume");
         }
         Step::Stop => {
             eprintln!(
@@ -907,6 +937,32 @@ mod tests {
             scrub::next(facts(owed(false), true, false, None)),
             Step::Start
         );
+    }
+
+    /// Owner, 0.3.65: 0% until the check was stopped.
+    #[test]
+    fn the_percent_moves_while_it_runs() {
+        let running = scrub::parse(
+            "Status:           running\nTotal to scrub:   2103902208\n\
+             Bytes scrubbed:   1308360704  (62.19%)\n",
+        )
+        .unwrap();
+        let mut s = Shown {
+            running: true,
+            percent: Some(0),
+            ..Shown::default()
+        };
+        s.follow(&running);
+        assert_eq!(s.percent, Some(62));
+        // Stopped by the person meanwhile: it does not begin to move again.
+        s.running = false;
+        s.percent = Some(10);
+        s.follow(&running);
+        assert_eq!(s.percent, Some(10));
+        // An end is noted by the whole look only.
+        s.running = true;
+        s.follow(&scrub::parse("Status: finished\n").unwrap());
+        assert_eq!((s.running, s.percent), (true, Some(10)));
     }
 
     /// A power cut is one compare, however often it happens; one that comes

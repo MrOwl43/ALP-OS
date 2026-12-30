@@ -6688,11 +6688,15 @@ impl Live {
     }
 
     /// `POST disks/check` (T58): the job `disk.check`, a read-only check of
-    /// an external disk's file systems in a sandbox (review R8).
+    /// a disk: its own health for every disk, its file systems only on an
+    /// external one that is not open, in a sandbox (review R8).
     fn disks_check(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let disk_id = text_field(&b, "disk_id")?;
-        self.external_disk(&disk_id)?;
+        // `check_disk` decides itself what is read; nothing is written.
+        if self.require_index && archive::disk_of_id(&disk_id).is_none() {
+            return Err(format_refusal(archive::PrepareRefusal::NotFound));
+        }
         let job = Job::start("disk.check", "checking", "Checking the disk…", Some(0));
         {
             let mut j = lock(&self.archive_job);

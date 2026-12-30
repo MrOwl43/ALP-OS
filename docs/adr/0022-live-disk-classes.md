@@ -51,3 +51,9 @@ The block layer is the second wall: `protect-disks` marks every non-stick disk r
 - **An SD card in a laptop's built-in reader** counts as Internal and stays locked for now. If people need it, a later change can allow MMC devices that are `removable`, with Security's review.
 - **Thunderbolt and eSATA disks are locked in Live.** Accepted: rare, and they fail safe.
 - **The full install** will use its own rules for the computer's disks (the pool). This ADR covers Live only.
+
+## Addendum 2026-12-30: "Check health" on every disk (owner)
+
+The button works on every disk, also inside the computer and in use, and only reads what the disk reports about itself
+(SMART). The check of the file system stays for an External disk that is not open: on one in use its result would be
+wrong, and one inside the computer belongs to another system.

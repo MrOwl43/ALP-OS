@@ -87,8 +87,8 @@ impl AllDisks {
         for d in disks {
             let row = crate::icon_row(
                 &gtk4::glib::markup_escape_text(&d.title()),
-                own_system_icon(d).unwrap_or_else(|| super::kind_icon(d)),
-                if super::kind_icon(d) == "alp:usb" {
+                own_system_icon(d).unwrap_or_else(|| diskfacts::icon(d)),
+                if diskfacts::icon(d) == "alp:usb" {
                     Tone::Violet
                 } else {
                     Tone::Blue
@@ -150,14 +150,16 @@ fn own_system_icon(d: &DiskItem) -> Option<&'static str> {
 }
 
 /// What is on the disk, in the demo's words. An operating system of the
-/// computer itself is named with a lock (owner, 2026-12-24).
+/// computer itself is named with a lock (owner, 2026-12-24). A partition is
+/// no proof of files: a new stick has one too (owner, 0.3.65).
 fn holds(d: &DiskItem) -> (&'static str, Tone) {
     match d.role.as_str() {
         "system" => ("alldisks.system", Tone::Blue),
         "backup" => ("alldisks.archive", Tone::Ok),
         _ if d.os.is_some() => ("alldisks.os", Tone::Blue),
-        _ if d.parts.is_empty() => ("alldisks.empty", Tone::Grey),
-        _ => ("alldisks.files", Tone::Grey),
+        _ if d.parts.is_empty() || d.facts.empty == Some(true) => ("alldisks.empty", Tone::Grey),
+        _ if d.facts.empty == Some(false) => ("alldisks.files", Tone::Grey),
+        _ => ("alldisks.maybe", Tone::Grey),
     }
 }
 
@@ -177,13 +179,25 @@ mod tests {
             {"id": "e", "name": "nvme0n1", "model": "In", "kind": "internal", "role": "other", "size_bytes": 1, "os": "windows",
              "parts": [{"partuuid": "q", "label": "", "name": "nvme0n1p3", "fs": "ntfs", "size_bytes": 1}]}]});
         let mut keys: Vec<_> = set::disks(&v).iter().map(|d| holds(d).0).collect();
+        let known = |empty: bool| {
+            let mut d = set::disks(&v)
+                .into_iter()
+                .find(|d| d.name == "sdd")
+                .unwrap();
+            d.facts.empty = Some(empty);
+            holds(&d).0
+        };
+        assert_eq!(
+            (known(true), known(false)),
+            ("alldisks.empty", "alldisks.files")
+        );
         keys.sort_unstable();
         assert_eq!(
             keys,
             [
                 "alldisks.archive",
                 "alldisks.empty",
-                "alldisks.files",
+                "alldisks.maybe",
                 "alldisks.os",
                 "alldisks.system"
             ]

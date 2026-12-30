@@ -14,13 +14,19 @@ pub struct Facts {
     pub hours: Option<u64>,
     pub damaged: Option<u64>,
     pub asleep: bool,
-    /// An SSD in a USB case.
+    /// An SSD, in a USB case or not.
     pub ssd: bool,
+    /// A USB stick or a card.
+    pub stick: bool,
     /// `usb`, `sata`, `nvme`; "" when not one of them.
     pub link: String,
     pub mbps: Option<u64>,
+    /// The USB disk says that it has only USB 2. None: not known.
+    pub usb2_only: Option<bool>,
     /// Room left, while ALP-OS has the disk open.
     pub free: Option<u64>,
+    /// No files on it. None: ALP-OS has not looked.
+    pub empty: Option<bool>,
 }
 
 impl Facts {
@@ -30,12 +36,15 @@ impl Facts {
             damaged: d["damaged"].as_u64(),
             asleep: d["asleep"] == true,
             ssd: d["ssd"] == true,
+            stick: d["stick"] == true,
             link: match d["link"]["kind"].as_str() {
                 Some(k @ ("usb" | "sata" | "nvme")) => k.to_string(),
                 _ => String::new(),
             },
             mbps: d["link"]["mbps"].as_u64(),
+            usb2_only: d["link"]["usb2_only"].as_bool(),
             free: d["free_bytes"].as_u64(),
+            empty: d["empty"].as_bool(),
         }
     }
 
@@ -52,9 +61,15 @@ impl Facts {
                 let g = (m as f64 / 100.0).round() / 10.0;
                 format!("{kind}, {g} Gbit/s")
             }
-            // A new disk on an old socket: worth knowing, and easy to mend.
+            // Slow because of the disk or of the socket: only one of them is
+            // easy to mend (owner, 0.3.65).
             Some(m) if self.link == "usb" => {
-                format!("{kind}, {m} Mbit/s. {}", t.t("dh.slow"))
+                let why = match self.usb2_only {
+                    Some(true) if m == 480 => "dh.slow.disk",
+                    Some(false) => "dh.slow.socket",
+                    _ => "dh.slow",
+                };
+                format!("{kind}, {m} Mbit/s. {}", t.t(why))
             }
             Some(m) => format!("{kind}, {m} Mbit/s"),
             None => kind.to_string(),
@@ -91,6 +106,18 @@ pub fn kind_key(d: &crate::set::DiskItem) -> &'static str {
     }
 }
 
+/// The drawing for what the disk is.
+pub fn icon(d: &crate::set::DiskItem) -> &'static str {
+    match kind_key(d) {
+        "disks.kind.internal" if d.facts.ssd => "alp:ssd",
+        "disks.kind.internal" => "alp:hdd",
+        "disks.kind.stick" => "alp:usb",
+        _ if d.facts.stick => "alp:usb",
+        _ if d.facts.ssd => "alp:extssd",
+        _ => "alp:exthdd",
+    }
+}
+
 /// One block of the bar in the Disk manager (demo 0.28 `PT`): its words, its
 /// share of the disk and its colour.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,7 +150,7 @@ pub fn blocks(t: &Texts, d: &crate::set::DiskItem) -> Vec<Block> {
             None => vec![block(key, size, color)],
         };
     }
-    if d.parts.is_empty() {
+    if d.parts.is_empty() || d.facts.empty == Some(true) {
         return vec![block("dm.empty", size, FREE)];
     }
     let kind = |p: &crate::set::Part| match p.fs.to_ascii_lowercase().as_str() {
@@ -262,7 +289,9 @@ mod tests {
         assert_eq!(contents(&t, &other(json!([]), json!(null))), "Empty");
         let one = json!([{"fs": "exfat", "size_bytes": 1000}]);
         assert_eq!(words(&other(one.clone(), json!(null))), ["Files"]);
-        assert_eq!(words(&other(one, json!(200))), ["Files", "Free"]);
+        assert_eq!(words(&other(one.clone(), json!(200))), ["Files", "Free"]);
+        let none = disk(json!({"role": "other", "parts": one, "empty": true, "free_bytes": 990}));
+        assert_eq!(contents(&t, &none), "Empty");
         let two = json!([{"fs": "vfat", "size_bytes": 100}, {"fs": "ntfs", "size_bytes": 600}]);
         assert_eq!(
             words(&other(two.clone(), json!(5))),
@@ -369,7 +398,34 @@ mod tests {
         assert_eq!(row("sata", json!(6000)), "SATA, 6 Gbit/s");
         assert_eq!(row("sata", json!(1500)), "SATA, 1.5 Gbit/s");
         assert_eq!(row("nvme", Value::Null), "NVMe");
-        assert!(row("usb", json!(480)).starts_with("USB, 480 Mbit/s. "));
+        // The disk or the socket: named only when the disk says which.
+        let usb = |mbps: u64, usb2: Value| {
+            let l = json!({"link": {"kind": "usb", "mbps": mbps, "usb2_only": usb2}});
+            table(&t, &disk(l)).remove(0).1
+        };
+        let why = |k: &str| format!("USB, 480 Mbit/s. {}", t.t(k));
+        assert_eq!(usb(480, Value::Null), why("dh.slow"));
+        assert_eq!(usb(480, json!(true)), why("dh.slow.disk"));
+        assert_eq!(usb(480, json!(false)), why("dh.slow.socket"));
+        // Slower than USB 2: not the disk's fault for sure.
+        assert!(usb(12, json!(true)).ends_with(&t.t("dh.slow")));
+        assert_eq!(usb(5000, json!(false)), "USB, 5 Gbit/s");
+    }
+
+    #[test]
+    fn every_kind_of_disk_has_its_own_drawing() {
+        let i = |kind: &str, link: &str, ssd: bool, stick: bool| {
+            icon(&disk(
+                json!({"kind": kind, "link": {"kind": link}, "ssd": ssd, "stick": stick}),
+            ))
+        };
+        assert_eq!(i("internal", "nvme", true, false), "alp:ssd");
+        assert_eq!(i("internal", "sata", false, false), "alp:hdd");
+        assert_eq!(i("stick", "nvme", true, false), "alp:ssd");
+        assert_eq!(i("stick", "usb", false, true), "alp:usb");
+        assert_eq!(i("external", "usb", false, true), "alp:usb");
+        assert_eq!(i("external", "usb", true, false), "alp:extssd");
+        assert_eq!(i("external", "usb", false, false), "alp:exthdd");
     }
 
     #[test]

@@ -2673,7 +2673,7 @@
         else acts.append(h("div", { class: "dm-locked" }, iconEl("lock"), h("span", {}, t("fmt.go.locked")), h("span", { class: "fine" }, t(DISK_LOCK_HINT[d.lock] || (d.disk_id ? "disks.lock.other" : "disks.refused.empty")))));
         if (has("disk_eject") && d.kind === "external" && d.lock !== "backup" && d.lock !== "open")
           acts.append(h("button", { class: "secondary", type: "button", onclick: () => ejectDisk(d, res) }, iconEl("eject"), t("disks.eject")));
-        if (has("disk_check") && d.kind === "external" && !d.locked)
+        if (has("disk_check") && d.disk_id)
           acts.append(h("button", { class: "secondary", type: "button", onclick: () => checkDisk(d, res) }, iconEl("wrench"), t("disks.check")));
         pane.replaceChildren(h("div", { class: "dm-title" }, iconEl(d.kind === "stick" ? "usb" : "disk"), h("div", {}, h("h2", {}, diskTitle(d)),
           h("p", { class: "fine" }, [t("disks.kind." + d.kind), d.size_bytes ? fmtGB(d.size_bytes) : null, d.safe_to_remove ? t("disks.safe") : null].filter(Boolean).join(" · ")))),
@@ -2692,7 +2692,7 @@
   }
   async function ejectDisk(d, res) {
     res.replaceChildren(waitLine(t("disks.ejecting"), "wait.generic.slow", 30));
-    try { await alp.diskEject(d.disk_id); res.replaceChildren(h("div", { class: "banner ok", role: "status" }, h("div", {}, t("disks.ejected", { name: diskTitle(d) })))); }
+    try { await alp.diskEject(d.disk_id); res.replaceChildren(h("div", { class: "banner ok", role: "status" }, h("div", {}, diskTitle(d) + ": " + t("disks.removable")))); }
     catch (e) { res.replaceChildren(banner("bad", e)); }
   }
   async function checkDisk(d, res) {

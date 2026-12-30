@@ -862,7 +862,7 @@ Body `{}`: the log of this start and the diagnosis go to the ALP-REPORT partitio
 
 Body `{"change": ["<id from file-manager/list>", …], "password": "…"}`; without `change` everything opens look-only and no password is needed. All of the disks open for changes, or nothing opens: the error's `index` (from 1) says which one of the list was in the way. `404 fileman.gone`, `422 fileman.change`, `422 fileman.windows`, `409 fileman.running`, `409 fileman.no_password`.
 
-`GET /api/v1/live/file-manager/state` → `{"file_manager": {"state": "off" | "running" | "closing", "ended": "written" | "unwritten" | "pulled" | null}}`: the same as in `state`, but quick. This and `file-manager/list` do not count as use of the console.
+`GET /api/v1/live/file-manager/state` → `{"file_manager": {"state": "off" | "running" | "closing", "ended": "written" | "saved" | "unwritten" | "pulled" | null}}` (`saved`: only disks inside the computer were changed): the same as in `state`, but quick. This and `file-manager/list` do not count as use of the console.
 
 ### `POST /api/v1/live/disks/eject` → 200 `{}` (feature `disk_eject`, T58)
 
@@ -893,16 +893,16 @@ partition the person saw, `partuuid` the one to rename.
 ### `POST /api/v1/live/disks/check` → 202 `{ "job": Job }` (feature `disk_check`, T58)
 
 Body `{"disk_id": "sdb-12"}`.
-- **What it does:** runs the job `disk.check`, a read-only check of every partition of an external disk that is not open: `fsck.exfat -n`, `e2fsck -n -f` or `ntfsfix -n`. Other kinds are reported as "cannot be checked here".
+- **What it does:** runs the job `disk.check`. For every disk it reads the health the disk reports itself (SMART; a disk that sleeps is not woken). An external disk that is not open also gets a read-only check of every partition: `fsck.exfat -n`, `e2fsck -n -f` or `ntfsfix -n`. Other kinds are reported as "cannot be checked here".
 - **The sandbox (review R8).** Each check runs in a `systemd-run` sandbox with:
   - no network;
   - only that partition, read-only (`DevicePolicy=closed`, `DeviceAllow=<dev> r`);
   - no capabilities;
   - memory, task and time limits.
-- **Output.** The fsck output is never logged or shown. The done job's `message` gives the result in words per partition, e.g. "Photos (EXFAT): no problems found." A problem is reported as "problems found. Nothing was changed; …".
+- **Output.** The fsck output is never logged or shown. The done job's `message` gives the result in words, one line each: first "Disk health: good.", then each partition, e.g. "Photos (EXFAT): no problems found.", or that the files were not checked. A problem is reported as "problems found. Nothing was changed; …".
 - **Stopping:** it can be stopped with `archive/cancel`.
 - **Errors:**
-  - `403 disk.locked`;
+  - `404 disk.not_found`;
   - `409 archive.busy`;
   - a failed job has code `ALP-STO-125`.
 - **Events:** `disk.check started`, then `done`, `failed` or `stopped`.
@@ -1745,7 +1745,7 @@ the computer usually helps.").
 - **`GET live/keyboard`** (feature `keyboard_layouts`, ADR 0059) → `{layouts, switch, pending, offered: [{id, name, short}], most}`. **`POST live/keyboard {layouts, switch}`** → `{try_seconds}`: null when layouts were only added (kept at once), else 120: the layouts from before come back unless **`POST live/keyboard/keep {password}`** follows (typed with the new layouts; no password field when the computer has none); **`POST live/keyboard/revert`** goes back at once. **`POST live/keyboard/next`** switches to the next layout, also while locked. Errors: `400 keyboard.layout | none | most | latin | switch`, `409 keyboard.busy | no_pending`, `keyboard.failed | no_keyboard | not_saved` when the computer could not do it. `state.keyboard` is `{layouts, switch, names: [{id, name, short}], pending}`, `pending` the seconds left or null.
 - **`POST live/sound {volume?, output?}`** (feature `sound`, ADR 0059): `volume` 0 to 100, `output` an id from `state.sound.outputs`; both are kept for the next start. **`POST live/sound/test {}`** plays two tones and answers at their end. Errors: `400 sound.volume | sound.output`, `sound.none` with nothing to play on, `sound.failed`. `state.sound` is `{volume, output, outputs: [{id, kind, detail}]}`, null while no sound system runs (no sound card) and on a locked screen; `kind` is `speaker | headphones | hdmi | usb | line | digital | other`, `detail` the monitor's or USB device's own name or "".
 - **`POST live/network/speed {}`** (feature `speed_test`, ADR 0059) starts the internet speed test, or does nothing while one runs. `state.speed_test` is `{running, mbps, at, error}` (`error.key` `speed.offline | speed.failed`), null on a locked screen; forgotten at a restart. **`POST live/network/settings/keep`** answers `400 network.no_address` when a fixed address did not come up.
-- **`GET live/disks`** also gives each disk `hours`, `damaged` (null: the disk does not say), `asleep` (the other values are from when it was awake), `link {kind: usb | sata | nvme | other, mbps}` and `free_bytes` (null unless ALP-OS has the disk open).
+- **`GET live/disks`** also gives each disk `hours`, `damaged` (null: the disk does not say), `asleep` (the other values are from when it was awake), `link {kind: usb | sata | nvme | other, mbps, usb2_only}` (`usb2_only`: the USB disk says that it has only USB 2; null: not known), `free_bytes` (null unless ALP-OS has the disk open), `ssd`, `stick` (a USB stick or card) and `empty` (null unless every partition is open).
 - **`prefs.screen_off_seconds`** (feature `screen_off`): 300, 600, 1800 or 0 (never). The native screen acts on it.
 - `display_modes` is listed in `features` only when the image has `wlr-randr`.
 - **Settings from before (ADR 0041).** `state.archive.earlier_settings` is `true` while an archive without encryption keeps the settings of an earlier system with another ALP-OS Password. **`POST live/settings/earlier {password}`** brings them back with that password (`422 settings.earlier_wrong` when it is not the one); `{leave: true}` goes on without them. `settings.earlier_failed`: they could not be read.

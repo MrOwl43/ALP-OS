@@ -22,7 +22,7 @@ pub struct Row {
     pub may_change: bool,
 }
 
-/// Every word alpd may give for "cannot be shown" and "stays look-only".
+/// Every word alpd may give for "cannot be shown" and "stays read-only".
 pub const WHY: [&str; 4] = ["archive", "locked", "empty", "kind"];
 pub const KEEP: [&str; 3] = ["archive", "kind", "switch"];
 
@@ -58,8 +58,10 @@ pub fn rows(v: &Value) -> Vec<Row> {
                 icon: match kind {
                     "report" => "alp:list",
                     "archive" => "alp:folder",
+                    "external" if p["stick"] == true => "alp:usb",
                     "external" if p["ssd"] == true => "alp:extssd",
                     "external" => "alp:exthdd",
+                    _ if p["ssd"] == true => "alp:ssd",
                     _ => "alp:hdd",
                 },
                 keys,
@@ -102,6 +104,7 @@ pub fn many(key: &str, n: usize) -> String {
 pub fn ended(w: &Value) -> Option<(&'static str, &'static str)> {
     match w["file_manager"]["ended"].as_str()? {
         "written" => Some(("ok", "fileman.ended.written")),
+        "saved" => Some(("ok", "fileman.ended.saved")),
         "pulled" => Some(("bad", "fileman.ended.pulled")),
         "unwritten" => Some(("bad", "fileman.ended.unwritten")),
         _ => None,
@@ -117,6 +120,10 @@ mod tests {
     fn a_line_for_every_disk_and_a_switch_only_where_it_may_change() {
         let ssd = json!({"places": [{"id": "s", "kind": "external", "ssd": true}]});
         assert_eq!(rows(&ssd)[0].icon, "alp:extssd");
+        let more = json!({"places": [{"id": "u", "kind": "external", "stick": true},
+            {"id": "i", "kind": "internal", "ssd": true}, {"id": "h", "kind": "internal"}]});
+        let icons: Vec<_> = rows(&more).iter().map(|r| r.icon).collect();
+        assert_eq!(icons, ["alp:usb", "alp:ssd", "alp:hdd"]);
         let v = json!({"places": [
             {"id": "report", "name": "ALP-REPORT", "kind": "report", "size_bytes": 512_000_000u64, "refused": null, "look_only": null},
             {"id": "archive", "name": "ALP-Archive", "kind": "archive", "size_bytes": 0, "refused": null, "look_only": "archive"},
@@ -144,6 +151,10 @@ mod tests {
             ended(&w(json!("written"))),
             Some(("ok", "fileman.ended.written"))
         );
+        assert_eq!(
+            ended(&w(json!("saved"))),
+            Some(("ok", "fileman.ended.saved"))
+        );
         let c = json!({"file_manager": {"state": "closing"}});
         assert!(running(&c) && closing(&c) && !closing(&w(Value::Null)));
         assert_eq!(ended(&w(Value::Null)), None);
@@ -164,6 +175,7 @@ mod tests {
         keys.extend(
             [
                 "fileman.ended.written",
+                "fileman.ended.saved",
                 "fileman.ended.pulled",
                 "fileman.ended.unwritten",
                 "fileman.closing",

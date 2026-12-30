@@ -357,7 +357,7 @@
           clock: { now: Math.floor(Date.now() / 1000), synced: p.get("clock") !== "unsure" } };
         case "GET live/disks": await sl(300); return { disks: mockDisks() };
         case "POST live/disks/eject": await sl(300); ejected.add(body.disk_id); return {};
-        case "POST live/disks/check": await sl(200); W.archive.job = { id: "disk.check", state: "done", percent: 100, message: "No errors found on this disk." }; return { job: W.archive.job };
+        case "POST live/disks/check": await sl(200); W.archive.job = { id: "disk.check", state: "done", percent: 100, message: "Disk health: good.\nPhotos (EXFAT): no problems found." }; return { job: W.archive.job };
         case "GET live/log/system": await sl(300); return { start: 0, text: [
           "ALPArchive boot log, 2026-12-25 02:16 UTC (updated every minute)", "", "== Version ==", "0.3.6", "", "== Up for ==", "131.52 402.10", "",
           "== Failed units ==", "alp-ml.service loaded failed failed", "", "== Messages of ALPArchive units ==",
