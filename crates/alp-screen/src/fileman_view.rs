@@ -102,7 +102,12 @@ pub fn many(key: &str, n: usize) -> String {
 /// How the last one ended: kind of note and words, if there is something
 /// to say.
 pub fn ended(w: &Value) -> Option<(&'static str, &'static str)> {
-    match w["file_manager"]["ended"].as_str()? {
+    ended_as(w["file_manager"]["ended"].as_str()?)
+}
+
+/// [`ended`] for alpd's word alone (its event `file_manager` has it too).
+pub fn ended_as(how: &str) -> Option<(&'static str, &'static str)> {
+    match how {
         "written" => Some(("ok", "fileman.ended.written")),
         "saved" => Some(("ok", "fileman.ended.saved")),
         "pulled" => Some(("bad", "fileman.ended.pulled")),

@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use alp_live::events;
 use alp_live::fail::Fail;
 use alp_live::fileman::{self, Opened, Place, UID, UNIT};
 use serde_json::{Value, json};
@@ -30,6 +31,9 @@ const SOCKET: &str = "/run/alp-files/wayland-0";
 /// `dark` or `light`, as the screen.
 const LOOKS: &str = "/run/alp-files/look";
 const CPU: &str = "/sys/fs/cgroup/system.slice/alp-files.service/cpu.stat";
+/// Left by the file manager when its last window is gone
+/// (image/fileman/alp-files-end.c). It may still copy then.
+const WINDOW_GONE: &str = "/run/alp-files-home/window-gone";
 const START_SECS: u64 = 20;
 const LOOK: Duration = Duration::from_secs(2);
 /// Processor time in one look that says somebody uses it, or that it copies.
@@ -38,7 +42,7 @@ const LOOK: Duration = Duration::from_secs(2);
 const USED_MICROS: u64 = 2_500;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
-/// Its window is gone, and the disks are being let go.
+/// It was told to end, or has ended, and the disks are being let go.
 static CLOSING: AtomicBool = AtomicBool::new(false);
 static TURN: Mutex<()> = Mutex::new(());
 /// How the last one ended, until the next start.
@@ -53,19 +57,19 @@ pub fn available() -> bool {
     Path::new(UNIT_FILE).exists() && Path::new("/usr/bin/nautilus").exists()
 }
 
-/// `file_manager` in the state: `off`, `running`, or `closing` until every
-/// disk is let go. `ended`: how the disks that were changed were
+/// `file_manager` in the state: `off`, `running`, or `closing` from the moment
+/// its window is gone until every disk is let go. `ended`: how the disks that were changed were
 /// left: `written` (they can be unplugged now), `saved` (written, all of them
 /// inside the computer), `unwritten` (one may not have
 /// everything) or `pulled` (one was unplugged while open).
 pub fn state_json() -> Value {
     json!({
-        "state": if CLOSING.load(Ordering::SeqCst) {
-            "closing"
-        } else if RUNNING.load(Ordering::SeqCst) {
-            "running"
-        } else {
+        "state": if !RUNNING.load(Ordering::SeqCst) {
             "off"
+        } else if CLOSING.load(Ordering::SeqCst) || Path::new(WINDOW_GONE).exists() {
+            "closing"
+        } else {
+            "running"
         },
         "ended": *lock(&ENDED),
     })
@@ -145,6 +149,7 @@ pub fn start(change: &[String], dark: bool, console: Console) -> Result<(), Fail
             "The file manager could not open.",
         ));
     }
+    CLOSING.store(false, Ordering::SeqCst);
     RUNNING.store(true, Ordering::SeqCst);
     std::thread::spawn(move || watch(open, &console));
     Ok(())
@@ -154,6 +159,7 @@ pub fn start(change: &[String], dark: bool, console: Console) -> Result<(), Fail
 pub fn stop() {
     let _turn = lock(&TURN);
     if RUNNING.load(Ordering::SeqCst) || available() && active() {
+        CLOSING.store(true, Ordering::SeqCst);
         stop_unit();
     }
 }
@@ -219,15 +225,28 @@ fn watch(mut open: Opened, c: &Console) {
     let (external, changes) = (open.changes_external(), open.changes());
     pulled |= open.pulled_at_the_end();
     let clean = open.close();
-    *lock(&ENDED) = match (pulled, clean) {
+    let ended = match (pulled, clean) {
         // First: that disk is still plugged in, and must stay so.
         (_, false) => Some("unwritten"),
         (true, _) => Some("pulled"),
         _ if external => Some("written"),
         _ => changes.then_some("saved"),
     };
+    *lock(&ENDED) = ended;
+    // For whoever left the page meanwhile: a message that stays.
+    if let Some(result) = ended {
+        events::record(events::Event {
+            at: events::now(),
+            kind: "file_manager",
+            disk: String::new(),
+            size_bytes: 0,
+            mode: None,
+            fs: None,
+            result,
+            code: None,
+        });
+    }
     RUNNING.store(false, Ordering::SeqCst);
-    CLOSING.store(false, Ordering::SeqCst);
 }
 
 fn ticket() -> std::io::Result<()> {

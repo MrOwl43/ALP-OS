@@ -42,6 +42,11 @@ the image's snapshot), the file manager Ubuntu has. Nothing of our own is writte
    stayed grey without a word until then. A small library loaded into it (`image/fileman/alp-files-end.c`) makes that one
    second. The time only starts when nothing runs: a copy goes on without a window, and the page says so. Ending the
    program from outside when the window is gone was not taken: it would cut such a copy.
+12. **The page and the Notification Center say how it went** (owner, 2026-12-30: grey buttons without a word, then the
+   message for half a second, and nothing for who left the page). The same library leaves a file in the program's own home
+   when its last window is gone, so the state is `closing` at once and the page says "Saving your changes" until every disk
+   is let go. The result is also an event of alpd: it stays in the Notification Center, and when another page is open it is
+   shown there for a few seconds. A disk that did not get everything is an error there. No disk is named.
 
 ## Checked
 

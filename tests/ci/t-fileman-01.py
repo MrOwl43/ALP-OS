@@ -485,6 +485,8 @@ key("-M", "ctrl", "w", "-m", "ctrl", pause=1.5)
 there = numbers(DISKS / "PART B") if (DISKS / "PART B").exists() else 0
 print(f"copied when its window had closed: {there} of {MANY}")
 picture("closed-while-copying")
+now = api("file-manager/state")[1]["file_manager"]["state"]
+check("the page says at once that changes are being saved", now == "closing" and active(), now)
 wait(lambda: not active(), 90)
 ended("after the copy")
 check("the screen can say that one was pulled out", api("state")[1]["file_manager"]["ended"] == "pulled", api("state")[1]["file_manager"])
@@ -493,6 +495,9 @@ run("mount", "-o", "ro", "/dev/sdv2", "/mnt")
 have = numbers("/mnt")
 run("umount", "/mnt")
 check("a copy that ran when the window closed is complete", have == MANY and 0 < there < MANY, (there, have))
+
+told = [e["result"] for e in api("state")[1]["events"] if e["kind"] == "file_manager"]
+check("the Notification Center knows how each one ended", told[:1] == ["written"] and told[-1:] == ["pulled"], told)
 
 # --- pulled out while it may be changed.
 start({"change": [usb], "password": PW}, "before a pull")

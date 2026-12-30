@@ -1239,6 +1239,21 @@ impl ErrLog {
         }
         // alpd's events (`alp_live::events`): the ones the owner must see.
         for e in w["events"].as_array().into_iter().flatten() {
+            // How the file manager left the disks, for who left its page.
+            if e["kind"] == "file_manager" {
+                let how = e["result"].as_str().and_then(crate::fileman_view::ended_as);
+                let (Some((kind, key)), Some(at)) = (how, e["at"].as_u64()) else {
+                    continue;
+                };
+                let level = if kind == "bad" { Lv::Bad } else { Lv::Info };
+                let mut m = Msg::new(&format!("sv:{at}:{key}"), level, &t("fileman.title"));
+                // The words for more disks are right for one too.
+                m.detail = Some(t(&crate::fileman_view::many(key, 2)));
+                m.time = at;
+                m.key = Some(key.to_string());
+                changed |= put(self, m);
+                continue;
+            }
             let key = match (e["kind"].as_str(), e["result"].as_str()) {
                 (Some("recovery.replace"), Some("done")) => "recovery.replace",
                 (Some("password.change"), Some("done")) => "password.change",
@@ -3190,6 +3205,33 @@ mod tests {
         assert!(lst.entries.is_empty());
         assert!(!lst.truncated);
         assert_eq!(lst.skipped, 0);
+    }
+
+    #[test]
+    fn how_the_file_manager_ended_is_a_message() {
+        let state = serde_json::json!({"events": [
+            {"at": 1, "kind": "file_manager", "result": "written"},
+            {"at": 2, "kind": "file_manager", "result": "unwritten"},
+            {"at": 3, "kind": "file_manager", "result": "new"}
+        ]});
+        let mut log = super::ErrLog::default();
+        log.sync(&state, 100, &|key| key.to_owned());
+        let of = |at: u64| {
+            let mut l = log.list.iter();
+            l.find(|m| m.time == at)
+                .map(|m| (m.level, m.detail.clone().unwrap()))
+        };
+        assert_eq!(
+            of(1),
+            Some((Lv::Info, "fileman.ended.written.many".to_string()))
+        );
+        assert_eq!(
+            of(2),
+            Some((Lv::Bad, "fileman.ended.unwritten.many".to_string()))
+        );
+        assert_eq!(of(3), None);
+        // Changes that did not all arrive light the bell.
+        assert_eq!(log.kind_dot(), Some(crate::msgkind::Kind::Error));
     }
 
     #[test]

@@ -36,8 +36,8 @@ pub struct FileManUi {
     chosen: RefCell<Vec<(String, String)>>,
     /// The open file manager may change them.
     changing: Cell<bool>,
-    /// Its window was in front of ours.
-    covered: Cell<bool>,
+    /// The page says that it is closing.
+    said: Cell<bool>,
     /// A question about how it is doing is on its way.
     asking: Cell<bool>,
     running: Cell<bool>,
@@ -101,7 +101,7 @@ impl FileManUi {
             rows: RefCell::default(),
             chosen: RefCell::default(),
             changing: Cell::new(false),
-            covered: Cell::new(false),
+            said: Cell::new(false),
             asking: Cell::new(false),
             running: Cell::new(false),
             busy: Cell::new(false),
@@ -149,6 +149,7 @@ impl FileManUi {
             *self.from.borrow_mut() = now.to_string();
         }
         self.note.set("");
+        self.said.set(false);
         if !self.running.get() {
             self.forget();
         }
@@ -298,7 +299,7 @@ impl FileManUi {
                     Ok(_) => {
                         me.running.set(true);
                         me.changing.set(changes);
-                        me.covered.set(false);
+                        me.said.set(false);
                         me.ctx.go(PAGE);
                         // The slide's page holds the password.
                         if let Some(p) = me.ctx.stack.child_by_name("danger") {
@@ -325,30 +326,12 @@ impl FileManUi {
         }
     }
 
-    /// Half a second of an open file manager. Our window is in front again:
-    /// its window is closed, and it ends, or still copies. That is said, and
-    /// alpd is asked often until it has ended.
+    /// Half a second of an open file manager: alpd is asked often until it has
+    /// ended, also when the person has left the page meanwhile.
     fn watch(self: &Rc<Self>) {
-        if !self.running.get() || !self.shown() {
-            return;
+        if self.running.get() {
+            self.ask(None);
         }
-        let front = self
-            .list
-            .root()
-            .and_downcast::<gtk4::Window>()
-            .is_some_and(|w| w.is_active());
-        if !front {
-            self.covered.set(true);
-        } else if self.covered.replace(false) {
-            self.spin.set_spinning(true);
-            if self.changing.get() {
-                let k = view::many("fileman.closing", self.chosen.borrow().len());
-                self.note.say("warn", &self.ctx.t(&k));
-            } else {
-                self.note.wait(&self.ctx.t("fileman.ending"));
-            }
-        }
-        self.ask(None);
     }
 
     /// How the file manager is doing now, from alpd. `old`: what the state
@@ -394,13 +377,25 @@ impl FileManUi {
             self.spin.set_spinning(false);
         }
         let n = self.chosen.borrow().len();
-        if view::closing(w) && self.changing.get() {
-            let k = view::many("fileman.closing", n);
-            self.note.say("warn", &self.ctx.t(&k));
+        if view::closing(w) && !self.said.replace(true) {
+            if self.changing.get() {
+                let k = view::many("fileman.closing", n);
+                self.note.say("warn", &self.ctx.t(&k));
+            } else {
+                self.note.wait(&self.ctx.t("fileman.ending"));
+            }
         }
         if was && !now {
             match view::ended(w) {
-                Some((kind, k)) => self.note.say(kind, &self.ctx.t(&view::many(k, n))),
+                Some((kind, k)) => {
+                    let words = self.ctx.t(&view::many(k, n));
+                    self.note.say(kind, &words);
+                    // On another page: said there, and kept in the
+                    // Notification Center (alpd's event).
+                    if !self.shown() {
+                        crate::refresh::tell(&words);
+                    }
+                }
                 None => self.note.set(""),
             }
             self.forget();

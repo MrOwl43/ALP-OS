@@ -33,7 +33,8 @@ pub struct Event {
     pub at: u64,
     /// `disk.format`, `disk.check`, `disk.eject`, `recovery.replace` (no
     /// disk: `disk` empty, size 0) or `pool.check` (all photo disks:
-    /// `disk` empty, size what was checked).
+    /// `disk` empty, size what was checked), `file_manager` (it closed after
+    /// changes: `disk` empty).
     pub kind: &'static str,
     /// The disk's model, made safe for the screen.
     pub disk: String,
@@ -41,7 +42,8 @@ pub struct Event {
     /// For a format: `quick` or `secure`, and the file system.
     pub mode: Option<&'static str>,
     pub fs: Option<&'static str>,
-    /// `started`, `done`, `failed` or `stopped`.
+    /// `started`, `done`, `failed` or `stopped`; for `file_manager` how the
+    /// disks were left: `written`, `saved`, `unwritten` or `pulled`.
     pub result: &'static str,
     /// The catalog code of a failure.
     pub code: Option<String>,

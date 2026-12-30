@@ -68,6 +68,13 @@ pub fn keys(letter: Option<char>, ctrl: bool, alt: bool, other: bool) -> bool {
     ctrl && alt && !other && letter == Some('r')
 }
 
+/// A short message at the bottom, over every page.
+pub fn tell(words: &str) {
+    if let Some(me) = ME.with_borrow(Clone::clone) {
+        me.say(words);
+    }
+}
+
 /// Ctrl+Alt+R or "Refresh now".
 pub fn press() {
     let Some(me) = ME.with_borrow(Clone::clone) else {
