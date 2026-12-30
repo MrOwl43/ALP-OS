@@ -211,8 +211,10 @@ lower-case hex characters, as iroh prints them.
     front (at most every 10 minutes; at home it takes the newer signed
     relay). Only phones paired without a tunnel id (an older app) must be
     removed and paired again; turning remote access on says so only then.
-    The setup phone step offers the switch and the relay under Advanced;
-    turning it on and every relay change (also while off: the relay is
+    The pairing page of the ALPArchive app (after choosing that app)
+    offers the switch and the relay under Advanced, and makes a new code
+    once a change is saved (owner, 2026-12-30; before that the setup
+    phone step had them). Turning it on and every relay change (also while off: the relay is
     signed into what phones trust) need the ALP-OS Password.
 
 ### Speed and reliability (field report 0.2.89)

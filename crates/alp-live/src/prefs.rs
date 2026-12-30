@@ -108,6 +108,9 @@ pub struct Prefs {
     /// The home screen's information notices the person closed, from
     /// [`HOME_NOTES`]. A problem's notice can never be hidden.
     pub home_hide: Vec<&'static str>,
+    /// When "Clear" was last pressed on the notifications (seconds since
+    /// 1970): older ones stay only in the log (ADR 0035).
+    pub notes_cleared_at: Option<u64>,
     /// Scheduled restart (ADR 0053), off by default; its time of day is
     /// in `time_zone`.
     pub reboot: Option<crate::reboot_schedule::Schedule>,
@@ -160,6 +163,7 @@ impl Default for Prefs {
             remote_access: false,
             remote_relay: String::new(),
             home_hide: Vec::new(),
+            notes_cleared_at: None,
             reboot: None,
             ui_dark: true,
             less_motion: false,
@@ -353,6 +357,7 @@ impl Prefs {
                 .get("home_hide")
                 .and_then(|h| names_of(h, &HOME_NOTES))
                 .unwrap_or(d.home_hide),
+            notes_cleared_at: v["notes_cleared_at"].as_u64(),
             reboot: v
                 .get("reboot_schedule")
                 .and_then(|r| crate::reboot_schedule::Schedule::from_json(r).ok())
@@ -422,6 +427,7 @@ impl Prefs {
             "clock_local": self.clock_local,
             "lock_hide": self.lock_hide,
             "home_hide": self.home_hide,
+            "notes_cleared_at": self.notes_cleared_at,
             "reboot_schedule": crate::reboot_schedule::json_of(self.reboot.as_ref()),
             "ui_dark": self.ui_dark,
             "less_motion": self.less_motion,
@@ -467,7 +473,7 @@ impl Prefs {
     pub fn backup_json(&self) -> Value {
         let mut v = self.json();
         if let Some(m) = v.as_object_mut() {
-            for k in ["ui_scale", "clock_local"] {
+            for k in ["ui_scale", "clock_local", "notes_cleared_at"] {
                 m.remove(k);
             }
         }
@@ -564,6 +570,10 @@ impl Prefs {
                     next.home_hide = names_of(v, &HOME_NOTES)
                         .ok_or("\"home_hide\" must be a list of home notices that only inform.")?;
                 }
+                "notes_cleared_at" => {
+                    next.notes_cleared_at =
+                        Some(v.as_u64().ok_or("\"notes_cleared_at\" must be a time.")?);
+                }
                 "reboot_schedule" => {
                     next.reboot = crate::reboot_schedule::Schedule::from_json(v)?;
                 }
@@ -621,6 +631,16 @@ pub fn clear() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clear_time_survives_a_restart() {
+        let mut p = Prefs::default();
+        p.apply(&json!({"notes_cleared_at": 1_766_400_000u64}))
+            .unwrap();
+        let text = p.file_json().to_string();
+        assert_eq!(Prefs::parse(&text).notes_cleared_at, Some(1_766_400_000));
+        assert!(p.apply(&json!({"notes_cleared_at": "now"})).is_err());
+    }
 
     #[test]
     fn the_switch_and_the_relay_survive_a_restart() {
@@ -900,7 +920,7 @@ mod tests {
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
                    "ui_dark": true, "less_motion": false, "screen_off_seconds": 300, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
-                   "work_panel": true, "status_window": true, "info_window": []})
+                   "work_panel": true, "status_window": true, "info_window": [], "notes_cleared_at": null})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))

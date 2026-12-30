@@ -4405,7 +4405,7 @@ impl Live {
                     return live_media::report_save(&b, zone.as_deref());
                 }
                 alp_live::live::report_save()
-                    .map(|()| Response::json(200, &json!({})))
+                    .map(|file| Response::json(200, &json!({ "file": file })))
                     .map_err(|e| log_fail(&e))
             }),
             // "Save log to USB": the screen's messages as a text file.
@@ -5936,8 +5936,12 @@ impl Live {
                 Some("The gallery didn't start after 10 minutes. Press Restart gallery. If it happens again, save the log for help.".to_string())
             } else if st == immich::State::Ready && immich::family_key().is_none() {
                 Some(lock(&self.family.last_error).clone().map_or_else(
-                    || "Preparing the gallery for the family. This takes a moment.".to_string(),
-                    |e| format!("Preparing the gallery for the family. Trying again: {e}"),
+                    || "Almost ready: making the gallery's sign-in. This takes a moment.".to_string(),
+                    |e| {
+                        format!(
+                            "Almost ready: waiting for the photo service to accept the gallery's sign-in. Trying again every 30 seconds. Last answer: {e}"
+                        )
+                    },
                 ))
             } else if st == immich::State::Off && index::is_open() {
                 Some("The photo service is waiting for the archive disk to open. If the disk is locked or not plugged in, unlock or connect it.".to_string())
@@ -6006,7 +6010,8 @@ impl Live {
         Ok(Response::json(
             200,
             &json!({"networks": nets.iter().map(|n| json!({
-                "ssid": n.ssid, "security": n.security, "signal": n.signal, "connected": n.connected
+                "ssid": n.ssid, "security": n.security, "signal": n.signal, "connected": n.connected,
+                "known": wifi::saved(n)
             })).collect::<Vec<_>>()}),
         ))
     }
@@ -6023,12 +6028,16 @@ impl Live {
                 .unwrap_or("")
                 .to_string(),
         );
+        // Join with the password stored from an earlier time.
+        let saved = password.is_empty() && b.get("saved").and_then(Value::as_bool) == Some(true);
         let dev = wifi::device().ok_or_else(no_wifi)?;
         // Of two networks with one name: a password is for the one that asks
         // for it, never for an open one that calls itself the same.
         let pick = |l: &[wifi::Network]| {
             let named = l.iter().filter(|n| n.ssid == ssid);
             named
+                // A stored password: only the network that asks for it.
+                .filter(|n| !saved || n.security == "psk")
                 .min_by_key(|n| (n.security == "open") != password.is_empty())
                 .cloned()
         };
@@ -6044,7 +6053,7 @@ impl Live {
                 "This network is not in range any more. Please look again.",
             )
         })?;
-        wifi::check_request(&net.security, &password)?;
+        wifi::check_connect(&net.security, &password, saved && wifi::saved(&net))?;
         let job = {
             let mut j = lock(&self.wifi_job);
             if Job::running(&j) {
@@ -7697,7 +7706,7 @@ impl Live {
         reboot_schedule::Busy {
             setup_unfinished: self.require_index && !archive::setup_done(),
             archive_job,
-            install: live_install::running() || live_target::active(),
+            install: live_install::running() || live_target::unfinished(),
             update: Job::running(&lock(&self.update).job),
             encrypting: index::encrypting(),
             copying: Self::copying() || immich_restore::working(),
@@ -7746,7 +7755,7 @@ impl Live {
             ));
         }
         // Half a system on the new disk starts nothing.
-        if live_install::running() || live_target::active() {
+        if live_install::running() || live_target::unfinished() {
             return Some(Fail::new(
                 "install.busy",
                 "ALP-OS is being installed. Shut down the system when it is finished.",

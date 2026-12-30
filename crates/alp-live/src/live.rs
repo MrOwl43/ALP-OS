@@ -1631,9 +1631,9 @@ pub fn report_text() -> String {
 
 /// "Save report" on ALP-OS's own report drive: this start's log, and the
 /// diagnosis beside it.
-pub fn report_save() -> Result<(), String> {
+pub fn report_save() -> Result<String, String> {
     save_boot_log()?;
-    diag_save().map(|_| ())
+    diag_save()
 }
 
 /// Save the diagnosis on the stick's ALP-REPORT drive; returns its name.

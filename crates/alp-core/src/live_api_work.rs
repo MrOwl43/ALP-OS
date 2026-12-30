@@ -150,6 +150,9 @@ fn of_gallery(v: &Value, unpacked: Option<u64>) -> Vec<Line> {
         Some("starting") if v["stuck"] != true => {
             vec![Line::running(Kind::GalleryStart).percent(unpacked)]
         }
+        // Up, but it cannot be opened yet (no family sign-in): Home still
+        // says "Starting your gallery", so this does too.
+        Some("ready") if v["gallery_url"].is_null() => vec![Line::running(Kind::GalleryStart)],
         Some("ready") => vec![
             Line::new(Kind::GalleryStart, State::Done),
             Line::new(Kind::GalleryRestore, State::Done),
@@ -493,6 +496,14 @@ mod tests {
         assert!(g(json!({"state": "starting", "restoring": true, "restore_ask": true})).is_empty());
         assert!(g(json!({"state": "starting", "stuck": true})).is_empty());
         assert!(g(json!({"state": "off"})).is_empty());
+        assert_eq!(
+            g(json!({"state": "ready", "gallery_url": null})),
+            [Line::running(Kind::GalleryStart)]
+        );
+        assert_eq!(
+            g(json!({"state": "ready", "gallery_url": "http://127.0.0.1:8412"}))[0].state,
+            State::Done
+        );
     }
 
     #[test]

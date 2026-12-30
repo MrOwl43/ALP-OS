@@ -69,6 +69,10 @@ pub fn run(ctx: &Ctx) {
     assert_ne!(page(), "pair-password", "asked for before the lock");
     ui.handle(PairMsg::PhonePassword(ui.locks.get(), Ok(pw)));
     assert_eq!(page(), "pair-password");
+    // The password is behind the "?" (owner, 2026-12-30).
+    assert!(ui.pw_ask.is_visible() && !ui.pw_more.is_visible());
+    ui.pw_ask.emit_clicked();
+    assert!(ui.pw_more.is_visible());
     ui.locked();
     assert_eq!(ui.pw_code.label(), "");
 
@@ -78,4 +82,15 @@ pub fn run(ctx: &Ctx) {
         json!({"uri": "alp:x", "expires_in": 300}),
     )));
     assert!(ui.tick.borrow().is_none() && ui.cells.borrow().is_none());
+
+    // Remote access saved while the code shows: a new code is asked for.
+    stack.set_visible_child_name("pair-qr");
+    ui.left.set_label("old");
+    ui.remote_changed();
+    assert_eq!(ui.left.label(), ui.texts.t("pair.qr.making"));
+    ui.close_qr();
+    // Elsewhere it opens nothing.
+    stack.set_visible_child_name("home");
+    ui.remote_changed();
+    assert_eq!(page(), "home");
 }

@@ -126,6 +126,8 @@ struct Ui {
     gallery_stuck: Cell<bool>,
     /// Why there is no gallery yet (alpd's words), for the Photos page.
     gallery_why: RefCell<String>,
+    /// There was no gallery to open at the last look.
+    gallery_awaited: Cell<bool>,
     gallery: Rc<photos::PhotosUi>,
     /// The 0.3 Home tiles (`home_view`).
     tiles: Rc<home3::Home3>,
@@ -719,6 +721,13 @@ fn build(app: &adw::Application) {
         let p = pair.clone();
         set.phones.connect_phone.connect_clicked(move |_| p.open());
     }
+    // Remote access under "Advanced", after choosing the ALPArchive app
+    // (ADR 0033; owner 2026-12-30).
+    pair.remote_slot.append(&set.phones.pair_remote.root);
+    {
+        let p = pair.clone();
+        set.phones.pair_remote.on_saved(move || p.remote_changed());
+    }
     let start = welcome::StartUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
     start.set_ctx(ctx.clone());
     {
@@ -789,6 +798,7 @@ fn build(app: &adw::Application) {
         gallery_url: RefCell::new(None),
         gallery_stuck: Cell::new(false),
         gallery_why: RefCell::new(String::new()),
+        gallery_awaited: Cell::new(false),
         gallery: gallery.clone(),
         tiles,
         status,
@@ -1183,19 +1193,7 @@ fn build(app: &adw::Application) {
                     });
                     d.present(Some(&u.stack));
                 }
-                Go::SaveLog => {
-                    let (anchor, t) = (u.stack.clone(), u.texts.clone());
-                    let c2 = c.clone();
-                    c.post("live/report/save", json!({}), move |r| {
-                        let words = match r {
-                            Ok(_) => t.t("errs.saved"),
-                            Err(e) => c2.err_text(&e),
-                        };
-                        let d = adw::AlertDialog::new(Some(&words), None);
-                        d.add_responses(&[("ok", &t.t("common.close"))]);
-                        d.present(Some(&anchor));
-                    });
-                }
+                Go::SaveLog => notes_page::logsave::report_now(&c, &u.stack),
                 Go::Files => u.files3.open(),
                 Go::AddPhone => u.pair.open(),
                 Go::Settings(id) => {
@@ -1799,6 +1797,11 @@ fn handle(ui: &Ui, m: Msg) {
                 draw_alerts(ui);
                 ui.msgs.update(&w);
                 ui.files3.update(&w);
+                let kept = w["prefs"]["notes_cleared_at"].as_u64().unwrap_or(0);
+                if ui.errs.borrow_mut().clear_kept(kept, dialogs::now()) {
+                    ui.msgs.changed();
+                    ui.set.notes.changed();
+                }
                 ui.log.set_zone(dialogs::zone_of(&w));
                 ui.set.notes.set_zone(dialogs::zone_of(&w));
             }
@@ -1897,7 +1900,8 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.tiles.show(&view, t.show, &elsewhere);
                 let line = line.unwrap_or_default();
                 ui.status.show_state(&w, &view, (&title, &line), warn);
-                ui.status.show_msgs(&ui.errs.borrow().list, dialogs::now());
+                ui.status
+                    .show_msgs(&ui.errs.borrow().shown(), dialogs::now());
                 let url = model::gallery::url(&w);
                 // Photos is always there; without a gallery yet it opens a
                 // page that says why and opens the gallery once it is ready.
@@ -1922,7 +1926,25 @@ fn handle(ui: &Ui, m: Msg) {
                     (None, false) => ui.gallery.close(),
                     _ => {}
                 }
+                let ready = url.is_some();
                 *ui.gallery_url.borrow_mut() = url;
+                let awaited = ui.gallery_awaited.replace(
+                    !ready && view.gallery_state != alp_screen::home_view::GalleryState::NoDisk,
+                );
+                let page = ui.stack.visible_child_name();
+                match model::gallery::arrived(ready && awaited, page.as_deref(), ui.in_setup.get())
+                {
+                    Some(model::gallery::Arrived::Open) => ui.home.photos_btn.emit_clicked(),
+                    Some(model::gallery::Arrived::Tell) => {
+                        let words = ui.texts.t("home3.gallery.arrived");
+                        let m = alp_screen::set::Msg::new("", alp_screen::set::Lv::Info, &words);
+                        ui.errs.borrow_mut().add(m, dialogs::now());
+                        ui.msgs.changed();
+                        ui.status
+                            .show_msgs(&ui.errs.borrow().shown(), dialogs::now());
+                    }
+                    None => {}
+                }
                 ui.pair.show_pending(&model::pairing::pending(&w));
                 ui.set.about.update(&w);
                 ui.fileman.update(&w);
@@ -1941,7 +1963,10 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.set.net_ip.update(&w);
                 let (can_install, job) = model::install::state(&w);
                 ui.set.can_install.set(can_install);
-                ui.set.advanced.set_visible(can_install);
+                // The image keeps the installer: offered only from the stick.
+                ui.set
+                    .advanced
+                    .set_visible(can_install && ui.where_.on_stick());
                 ui.set.adv.update(&w);
                 ui.inst.show_job(&job);
                 // Setup over: also the setup's Where page ("Set up later"
@@ -2013,7 +2038,8 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Where(m) => ui.where_.handle(m),
         Msg::ErrorsChanged => {
             ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
-            ui.status.show_msgs(&ui.errs.borrow().list, dialogs::now());
+            ui.status
+                .show_msgs(&ui.errs.borrow().shown(), dialogs::now());
             draw_alerts(ui);
             ui.msgs.changed();
             ui.log.changed();
@@ -2119,8 +2145,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     // Phones.
     let phones = phones::PhonesUi::new(ctx);
     let phones_page = phones.page.clone();
-    // Remote access under "Advanced" on the setup phone step (ADR 0033).
-    setup.phone_advanced.append(&phones.setup_remote.root);
     let account = account::AccountUi::new(ctx, setup.clone());
     let password_page = account.page.clone();
     let disk = disk::DiskUi::new(ctx, account.clone());

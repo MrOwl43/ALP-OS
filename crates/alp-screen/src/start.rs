@@ -239,6 +239,8 @@ pub struct WifiNet {
     /// 0 to 4.
     pub signal: u8,
     pub connected: bool,
+    /// Its password is stored: no need to ask.
+    pub known: bool,
 }
 
 pub fn networks(v: &Value) -> Vec<WifiNet> {
@@ -253,6 +255,7 @@ pub fn networks(v: &Value) -> Vec<WifiNet> {
                         security: n["security"].as_str().unwrap_or("psk").to_string(),
                         signal: n["signal"].as_u64().unwrap_or(0).min(4) as u8,
                         connected: n["connected"].as_bool().unwrap_or(false),
+                        known: n["known"].as_bool().unwrap_or(false),
                     })
                 })
                 .collect()

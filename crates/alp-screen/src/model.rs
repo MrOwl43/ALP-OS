@@ -1939,6 +1939,27 @@ pub mod gallery {
             .map(str::to_string)
     }
 
+    /// What happens when a gallery that was waited for can be opened.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Arrived {
+        Open,
+        Tell,
+    }
+
+    /// Owner 2026-12-30: it opens by itself only for someone on Home; anyone
+    /// elsewhere gets a message. The Photos waiting page (`gallery`) opens
+    /// it anyway.
+    pub fn arrived(awaited: bool, page: Option<&str>, in_setup: bool) -> Option<Arrived> {
+        if !awaited || page == Some("gallery") {
+            return None;
+        }
+        Some(if page == Some("home") && !in_setup {
+            Arrived::Open
+        } else {
+            Arrived::Tell
+        })
+    }
+
     /// Why there is no gallery yet: a text key of ours, or alpd's words.
     #[derive(Debug, PartialEq, Eq)]
     pub enum Why {
@@ -2753,6 +2774,16 @@ mod tests {
             None
         );
         assert_eq!(url(&json!({})), None);
+    }
+
+    #[test]
+    fn a_waited_for_gallery_opens_only_from_home() {
+        use super::gallery::{Arrived, arrived};
+        assert_eq!(arrived(true, Some("home"), false), Some(Arrived::Open));
+        assert_eq!(arrived(true, Some("files"), false), Some(Arrived::Tell));
+        assert_eq!(arrived(true, Some("home"), true), Some(Arrived::Tell));
+        assert_eq!(arrived(true, Some("gallery"), false), None);
+        assert_eq!(arrived(false, Some("home"), false), None);
     }
 
     #[test]

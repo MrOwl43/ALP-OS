@@ -34,7 +34,6 @@ pub struct NotesPage {
     cats: Vec<(Category, gtk4::ToggleButton, gtk4::Label)>,
     history: gtk4::DropDown,
     clear: gtk4::Button,
-    heading: gtk4::Label,
     list: gtk4::Box,
     q: RefCell<Query>,
     zone: RefCell<Option<String>>,
@@ -165,9 +164,6 @@ impl NotesPage {
         body.append(&nav);
         let (save, saved) = logsave::button(ctx);
         body.append(&saved);
-        let heading = style::text(&ctx.t("notes3.history.heading"), &["heading"], false);
-        heading.set_visible(false);
-        body.append(&heading);
         let list = col(8);
         let events = style::scroll(&list);
         events.set_vexpand(true);
@@ -200,7 +196,6 @@ impl NotesPage {
             cats,
             history,
             clear,
-            heading,
             list,
             q: RefCell::new(Query::default()),
             zone: RefCell::new(None),
@@ -231,7 +226,7 @@ impl NotesPage {
         });
         let m = me.clone();
         me.clear.connect_clicked(move |_| {
-            m.q.borrow_mut().cleared_at = Some(now());
+            crate::messages::clear(&m.ctx);
             m.draw();
         });
         me.draw();
@@ -264,7 +259,7 @@ impl NotesPage {
         let zone = self.zone.borrow().clone();
         let offset =
             |t: u64| at(t as i64, zone.as_deref()).map_or(0, |d| d.utc_offset().as_seconds());
-        let list = self.ctx.errs.borrow().list.clone();
+        let list = self.ctx.errs.borrow().shown();
         let q = self.q.borrow().clone();
         let v = notes_view(&list, &q, t, &offset);
         for (c, _, count) in &self.cats {
@@ -272,7 +267,6 @@ impl NotesPage {
             count.set_label(&n.to_string());
         }
         self.clear.set_visible(v.can_clear);
-        self.heading.set_visible(v.history_heading);
         while let Some(c) = self.list.first_child() {
             self.list.remove(&c);
         }

@@ -96,14 +96,18 @@ pub fn state_json() -> Value {
 
 /// An install session exists (from the install until its restart): a
 /// planned restart then starts another disk, so it is never armed to open
-/// this stick's index, and a scheduled restart waits (ADR 0053).
+/// this stick's index (ADR 0053).
 pub fn active() -> bool {
     session().is_some()
 }
 
-/// The session was closed (`setup.place` `installed`: restart now).
-pub fn done() -> bool {
-    session().as_ref().is_some_and(|s| s.phase == Phase::Done)
+/// The archive is not closed yet: no restart or shutdown now. Not `Failed`
+/// (nothing runs) and not `Done` (the screen asks for the restart).
+pub fn unfinished() -> bool {
+    matches!(
+        session().as_ref().map(|s| s.phase),
+        Some(Phase::Running | Phase::Words | Phase::Ready)
+    )
 }
 
 /// May a new install start? Not while the helper holds the installed
@@ -555,6 +559,16 @@ mod tests {
         assert_eq!(state_json()["state"], "done");
         set_phase_for_test(Some(Phase::Failed));
         assert_eq!(finish().unwrap_err().key, "install.not_ready");
+        // Restart and shutdown: only while the archive is not closed. Same
+        // test as above: one session, so no second test may set it.
+        for p in [Phase::Running, Phase::Words, Phase::Ready] {
+            set_phase_for_test(Some(p));
+            assert!(unfinished(), "{p:?}");
+        }
+        for p in [None, Some(Phase::Failed), Some(Phase::Done)] {
+            set_phase_for_test(p);
+            assert!(!unfinished(), "{p:?}");
+        }
         set_phase_for_test(None);
     }
 

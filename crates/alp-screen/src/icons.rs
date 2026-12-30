@@ -224,6 +224,17 @@ const SYMBOLS: &[(&str, &str)] = &[
     ("pc", "laptop"),
 ];
 
+/// The bar's battery with its level inside (owner, 0.3.65: the empty
+/// outline read as an empty battery).
+pub fn battery(percent: u8) -> String {
+    let w = 12.0 * f32::from(percent.min(100)) / 100.0;
+    let fill =
+        format!(r#"<rect x="5" y="10" width="{w}" height="5" fill="currentColor" stroke="none"/>"#);
+    svg("bat", false)
+        .unwrap_or_default()
+        .replace("</svg>", &(fill + "</svg>"))
+}
+
 /// The id of the drawing the demo shows for `id` (its own `symbols` table
 /// first), or `None` for an id it does not have.
 pub fn known(id: &str) -> Option<&'static str> {
@@ -365,7 +376,15 @@ pub fn tinted(svg: &str, color: &str, px: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use std::path::PathBuf;
+
+    #[test]
+    fn the_battery_shows_its_level() {
+        assert!(battery(95).contains(r#"width="11.4""#));
+        assert!(battery(0).contains(r#"width="0""#));
+        assert!(battery(200).contains(r#"width="12""#));
+    }
 
     #[test]
     fn a_theme_name_gives_the_demos_drawing() {

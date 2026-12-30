@@ -283,7 +283,24 @@ pub fn connected_ssid(dev: &str) -> Option<String> {
     }
 }
 
-/// Check a connect request before anything is stored.
+/// A password for `net` is stored from an earlier join.
+pub fn saved(net: &Network) -> bool {
+    net.security == "psk"
+        && Path::new(IWD_DIR)
+            .join(iwd_file_name(&net.ssid, "psk"))
+            .exists()
+}
+
+/// Check a connect request before anything is stored. An empty password
+/// stands for the stored one, when there is one (`saved`).
+pub fn check_connect(security: &str, password: &str, saved: bool) -> Result<(), crate::fail::Fail> {
+    if saved && security == "psk" && password.is_empty() {
+        return Ok(());
+    }
+    check_request(security, password)
+}
+
+/// Check a password for a network.
 pub fn check_request(security: &str, password: &str) -> Result<(), crate::fail::Fail> {
     use crate::fail::Fail;
     // A raw WPA key: exactly 64 hexadecimal digits.
@@ -854,7 +871,13 @@ pub fn connect(
         }
         _ => None,
     };
-    let joined = join(dev, net, password, progress);
+    let joined = join(
+        dev,
+        net,
+        password,
+        kept.as_ref().map(|k| k.as_slice()),
+        progress,
+    );
     // It may have come through after the last look: then it is right.
     if joined.is_ok() || net.security != "psk" {
         return joined;
@@ -879,22 +902,24 @@ pub fn connect(
     joined
 }
 
-/// [`connect`] without putting the earlier password back.
+/// [`connect`] without putting the earlier password back. `kept`: the
+/// network's stored file, used as it is when no password is given.
 fn join(
     dev: &str,
     net: &Network,
     password: &str,
+    kept: Option<&[u8]>,
     progress: &dyn Fn(&str),
 ) -> Result<Option<String>, crate::fail::Fail> {
     use crate::fail::Fail;
-    check_request(&net.security, password)?;
+    check_connect(&net.security, password, kept.is_some())?;
     let stored = |e: std::io::Error| {
         Fail::new(
             "wifi.failed",
             format!("The password could not be stored ({e})."),
         )
     };
-    if net.security == "psk" {
+    if net.security == "psk" && !password.is_empty() {
         write_psk(&net.ssid, password).map_err(stored)?;
     }
     let settings = fs::read(IWD_QUIRKS);
@@ -934,7 +959,13 @@ fn join(
         }
         dev = restart_iwd(&dev);
         // iwd may have rewritten the network file after the failed try.
-        if let Err(e) = write_psk(&net.ssid, password) {
+        let again = match kept {
+            Some(k) if password.is_empty() => {
+                put_network(Path::new(IWD_DIR), &iwd_file_name(&net.ssid, "psk"), k)
+            }
+            _ => write_psk(&net.ssid, password),
+        };
+        if let Err(e) = again {
             put_settings_back(settings.as_deref());
             restart_iwd(&dev);
             return Err(stored(e));
@@ -1096,6 +1127,15 @@ fn put_network(dir: &Path, name: &str, body: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_stored_password_needs_no_typing() {
+        assert!(check_connect("psk", "", true).is_ok());
+        // Nothing stored, or a typed one that is too short: asked again.
+        assert!(check_connect("psk", "", false).is_err());
+        assert!(check_connect("psk", "short", true).is_err());
+        assert!(check_connect("8021x", "", true).is_err());
+    }
 
     #[test]
     fn an_answer_without_a_value_is_an_answer() {

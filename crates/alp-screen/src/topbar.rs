@@ -108,7 +108,9 @@ pub struct TopBar {
     bell_g: Glyph,
     kb_g: Glyph,
     net_g: Glyph,
-    bat_g: Glyph,
+    bat_img: gtk4::Image,
+    /// The level and look `bat_img` was last drawn with.
+    bat_drawn: Cell<Option<(u8, bool)>>,
     gear_g: Glyph,
     painted_dark: Cell<bool>,
 }
@@ -220,13 +222,15 @@ impl TopBar {
         net.append(&net_g.img);
         net.append(&ip);
         let net_btn = flat(&net);
-        let bat_g = Glyph::new("bat", 22);
+        let bat_img = gtk4::Image::new();
+        bat_img.set_halign(gtk4::Align::Center);
+        bat_img.set_valign(gtk4::Align::Center);
         let battery_text = gtk4::Label::builder().css_classes(["bat-text"]).build();
         let bolt = gtk4::Image::new();
         style::paint_drawing(&bolt, BOLT, 14, ink());
         bolt.set_visible(false);
         let bat = gtk4::Box::builder().spacing(style::px(4)).build();
-        bat.append(&bat_g.img);
+        bat.append(&bat_img);
         bat.append(&battery_text);
         bat.append(&bolt);
         let battery_btn = flat(&bat);
@@ -284,7 +288,8 @@ impl TopBar {
             bell_g,
             kb_g,
             net_g,
-            bat_g,
+            bat_img,
+            bat_drawn: Cell::new(None),
             gear_g,
             painted_dark: Cell::new(style::dark()),
         };
@@ -328,7 +333,6 @@ impl TopBar {
                 &self.bell_g,
                 &self.kb_g,
                 &self.net_g,
-                &self.bat_g,
                 &self.gear_g,
             ] {
                 g.paint();
@@ -442,6 +446,11 @@ impl TopBar {
                     (false, 0..=10) => self.battery_btn.add_css_class(Tone::Bad.class()),
                     (false, 11..=20) => self.battery_btn.add_css_class(Tone::Warn.class()),
                     _ => {}
+                }
+                let drawn = Some((p, style::dark()));
+                if self.bat_drawn.replace(drawn) != drawn {
+                    let svg = alp_screen::icons::battery(p);
+                    style::paint_drawing(&self.bat_img, &svg, 22, ink());
                 }
                 self.battery_text.set_label(&format!("{p}%"));
                 self.bolt.set_visible(charging);

@@ -1323,6 +1323,22 @@ impl ErrLog {
         res
     }
 
+    /// [`Self::window_rows`], owned.
+    pub fn shown(&self) -> Vec<Msg> {
+        self.window_rows().into_iter().cloned().collect()
+    }
+
+    /// The clear time alpd kept from before this screen started. A time ahead
+    /// of the clock is not taken: it would hide new messages. Returns whether
+    /// anything changed.
+    pub fn clear_kept(&mut self, kept: u64, now: u64) -> bool {
+        let take = kept > self.cleared && kept <= now;
+        if take {
+            self.cleared = kept;
+        }
+        take
+    }
+
     /// A Change message shows until it is closed. The one about replaced
     /// recovery words cannot be closed: it goes when alpd stops telling it,
     /// after 14 days (owner, 2026-12-23).
