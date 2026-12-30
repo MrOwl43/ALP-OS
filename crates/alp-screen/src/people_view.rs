@@ -206,6 +206,7 @@ pub enum Action {
     TurnOff,
     Answer {
         key: u64,
+        person: u64,
         reply: Reply,
     },
     NameGroup {
@@ -244,7 +245,10 @@ impl Action {
     pub fn body(&self) -> Value {
         match self {
             Action::TurnOn | Action::TurnOff => json!({}),
-            Action::Answer { key, reply } => json!({"key": key, "answer": reply.word()}),
+            // The person shown goes too: the question may have changed since.
+            Action::Answer { key, person, reply } => {
+                json!({"key": key, "person": person, "answer": reply.word()})
+            }
             Action::NameGroup { group, name } => json!({"group": group, "name": name}),
             Action::Rename { person, name } => json!({"person": person, "name": name}),
             Action::Merge { person, into } => json!({"person": person, "into": into}),
@@ -276,7 +280,12 @@ impl Action {
         match self {
             Action::TurnOn => vec![s("on")],
             Action::TurnOff => vec![s("off")],
-            Action::Answer { key, reply } => vec![s("answer"), key.to_string(), s(reply.word())],
+            Action::Answer { key, person, reply } => vec![
+                s("answer"),
+                key.to_string(),
+                s(reply.word()),
+                person.to_string(),
+            ],
             Action::NameGroup { group, name } => vec![s("name-group"), group.clone(), name.clone()],
             Action::Rename { person, name } => vec![s("rename"), person.to_string(), name.clone()],
             Action::Merge { person, into } => {
@@ -476,6 +485,7 @@ mod tests {
     fn actions_map_to_alpd_and_to_the_program() {
         let a = Action::Answer {
             key: 77,
+            person: 1,
             reply: Reply::NotAFace,
         };
         assert_eq!(a.path(), "live/faces/answer");
@@ -483,8 +493,11 @@ mod tests {
         for b in [Action::TurnOn, Action::TurnOff] {
             assert!(b.path().starts_with("live/faces/"));
         }
-        assert_eq!(a.body(), json!({"key": 77, "answer": "not-a-face"}));
-        assert_eq!(a.args(), ["answer", "77", "not-a-face"]);
+        assert_eq!(
+            a.body(),
+            json!({"key": 77, "person": 1, "answer": "not-a-face"})
+        );
+        assert_eq!(a.args(), ["answer", "77", "not-a-face", "1"]);
         let d = Action::Delete {
             person: 4,
             forget_faces: true,

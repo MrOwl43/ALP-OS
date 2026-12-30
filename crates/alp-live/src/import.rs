@@ -1600,6 +1600,11 @@ fn nameless(archive: &Path, at: &Path) -> bool {
             })
 }
 
+/// An edit file, which belongs to one photo.
+fn is_edit(at: &Path) -> bool {
+    Kind::of(&at.to_string_lossy()) == Kind::Sidecar
+}
+
 /// The finished copy `tmp` gets its name `at`, safely.
 fn put(p: &Places, tmp: &Path, at: &Path) -> std::io::Result<()> {
     let to = p.archive.join(at);
@@ -1869,6 +1874,12 @@ pub(crate) fn numbered(name: &str, n: u32) -> String {
     layout::with_number(name, n, layout::lead(name).len())
 }
 
+/// The number that [`numbered`] gave `name` in the archive's file `at`.
+fn number_of(name: &str, at: &Path) -> Option<u32> {
+    let there = at.file_name()?.to_string_lossy();
+    (1..1000).find(|n| numbered(name, *n) == there)
+}
+
 /// Removes a folder of unfinished copies ([`STAGING`], [`TAKING`]). With
 /// gocryptfs a power cut can leave a new folder in it, or itself, that
 /// cannot be listed; those are empty, and an empty one can be removed all
@@ -1976,6 +1987,9 @@ struct Work<'a> {
     unlisted: bool,
     /// By size: the photos that phones sent.
     sent: HashMap<u64, Vec<SentPhoto>>,
+    /// Folders of an earlier import with a file that did not read: they stay
+    /// on this one's note.
+    left: String,
 }
 
 /// Import everything on the list [`scan`] wrote. `free`: bytes free in the
@@ -2027,6 +2041,14 @@ fn run_by(
     if let Some(all) = p.notes.parent() {
         list_cut(all, &p.archive, &p.catalog, &|| false, cancel).map_err(start)?;
     }
+    // Stopped in there, some may be on no list still: their note stays.
+    if cancel.load(Ordering::Relaxed) {
+        return Err((Stop::Asked, at));
+    }
+    let left = match fs::read_to_string(notes.open()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(start(e)),
+        l => l.unwrap_or_default(),
+    };
     // Only ours, and only unfinished copies.
     let staging = p.archive.join(STAGING);
     clear_staging(&staging).map_err(start)?;
@@ -2043,6 +2065,7 @@ fn run_by(
         group,
         unlisted: false,
         sent: HashMap::new(),
+        left,
     };
     // Without that list a photo may be there twice, and none is missing.
     match (p.sent.list)(&sizes) {
@@ -2064,8 +2087,9 @@ fn run_by(
         let _ = fs::remove_file(notes.list());
     }
     match (res, kept) {
-        (Err(s), _) => Err((s, w.at)),
-        (Ok(()), Err(e)) => Err((Stop::Archive(e.to_string()), w.at)),
+        // A disk that takes no more is said first, also after a stop.
+        (_, Err(e)) => Err((Stop::Archive(e.to_string()), w.at)),
+        (Err(s), Ok(())) => Err((s, w.at)),
         (Ok(()), Ok(())) => Ok(w.at),
     }
 }
@@ -2082,6 +2106,8 @@ impl Work<'_> {
     ) -> Result<(), Stop> {
         let mut batch: Vec<Item> = Vec::new();
         let open = notes.open();
+        // The edit files last: their photos have their numbers by then.
+        let edit = |i: &Item| is_edit(&i.path);
         for i in items(&notes.list()) {
             let i = i.map_err(|e| Stop::Archive(e.to_string()))?;
             if known.has(&self.p.source, &i) {
@@ -2100,6 +2126,7 @@ impl Work<'_> {
             });
             // Names with many dots all look like one pair: not for ever.
             if batch.len() >= BATCH && (!pair || batch.len() >= 4 * BATCH) {
+                batch.sort_by_key(edit);
                 self.batch(&open, &batch, source, meta, day, say)?;
                 self.keep(notes).map_err(|e| Stop::Archive(e.to_string()))?;
                 batch.clear();
@@ -2107,6 +2134,7 @@ impl Work<'_> {
             batch.push(i);
         }
         if !batch.is_empty() {
+            batch.sort_by_key(edit);
             self.batch(&open, &batch, source, meta, day, say)?;
         }
         Ok(())
@@ -2117,7 +2145,7 @@ impl Work<'_> {
     fn keep(&mut self, notes: &Notes) -> std::io::Result<()> {
         self.catalog.keep()?;
         self.done.keep()?;
-        if self.unlisted {
+        if self.unlisted || !self.left.is_empty() {
             // They are looked for where this note says ([`list_cut`]).
             return Ok(());
         }
@@ -2173,8 +2201,9 @@ impl Work<'_> {
             .collect();
         let mut plan = layout::plan(source, &files, &months);
         let found = self.late_sidecars(items, &mut plan.placements)?;
-        let folders: std::collections::BTreeSet<String> =
+        let mut folders: std::collections::BTreeSet<String> =
             plan.placements.iter().map(|p| word(&p.folder)).collect();
+        folders.extend(self.left.lines().map(str::to_string));
         let list: String = folders.iter().map(|f| format!("{f}\n")).collect();
         fs::write(open, list)
             .and_then(|()| fs::File::open(open)?.sync_all())
@@ -2225,12 +2254,32 @@ impl Work<'_> {
                 bytes: self.at.bytes + waits,
                 ..self.at
             };
-            match self.fetch(i, pl, n, shown, say) {
-                Ok(Some(c)) => {
+            // Its photo is new, or there under a number: the edit file goes
+            // beside it, whatever else the archive has.
+            // Unless that place has another edit file: then this one may be
+            // there under the next number.
+            let key = pair(&pl.folder, i);
+            let name = i.path.file_name().unwrap_or_default().to_string_lossy();
+            let to = self.p.archive.join(&pl.folder);
+            let beside = is_edit(&i.path)
+                && (found.contains_key(&i.path)
+                    || numbers.get(&key).is_some_and(|n| {
+                        fs::symlink_metadata(to.join(numbered(&name, *n))).is_err()
+                    })
+                    || group.iter().any(|c| pair(&c.pl.folder, c.i) == key));
+            match self.fetch((i, pl, beside), n, shown, say) {
+                Ok(Ok(c)) => {
                     waits += i.size;
                     group.push(c);
                 }
-                Ok(None) => {
+                Ok(Err(at)) => {
+                    // Its new edit file goes beside it there.
+                    if !is_edit(&i.path)
+                        && at.parent() == Some(pl.folder.as_path())
+                        && let Some(n) = number_of(&name, &at)
+                    {
+                        numbers.entry(key).or_insert(n);
+                    }
                     self.at.same += 1;
                     self.at.files += 1;
                     self.at.bytes += i.size;
@@ -2260,27 +2309,37 @@ impl Work<'_> {
         }
         // Also when it stops: what was copied by then counts.
         let last = self.finish(&mut group, &pair, &wants, &found, &mut numbers);
-        res.and(last)?;
+        match (res, last) {
+            // A disk that takes no more is said first, also after a stop.
+            (_, Err(e @ Stop::Archive(_))) | (Ok(()), Err(e)) => return Err(e),
+            (res, _) => res?,
+        }
         say(self.at);
         Ok(())
     }
 
     /// One file, copied beside the archive's folders ([`STAGING`]) and not
-    /// safe on the disk yet ([`Work::finish`]). `None`: the archive has it.
+    /// safe on the disk yet ([`Work::finish`]), or where the archive has it.
     fn fetch<'a>(
         &mut self,
-        i: &'a Item,
-        pl: &'a layout::Placement,
+        (i, pl, beside): (&'a Item, &'a layout::Placement, bool),
         n: usize,
         mut at: At,
         say: &mut dyn FnMut(At),
-    ) -> Result<Option<Copied<'a>>, Copy> {
+    ) -> Result<Result<Copied<'a>, PathBuf>, Copy> {
         let mut src = open_file(&self.p.source, &i.path).map_err(|_| Copy::Unread)?;
         let m = src.metadata().map_err(|_| Copy::Unread)?;
         let done = i.done(mark(&mut src, m.len()).map_err(|_| Copy::Unread)?);
         let tmp = self.p.archive.join(STAGING).join(format!("copy{n}"));
-        let got = self.fetch_to(tmp.clone(), (i, pl), (&mut src, &m), done, &mut at, say);
-        if !matches!(got, Ok(Some(_))) {
+        let got = self.fetch_to(
+            tmp.clone(),
+            (i, pl, beside),
+            (&mut src, &m),
+            done,
+            &mut at,
+            say,
+        );
+        if !matches!(got, Ok(Ok(_))) {
             // Half of a very long video would take the room of the next ones.
             let _ = fs::remove_file(&tmp);
         }
@@ -2290,12 +2349,12 @@ impl Work<'_> {
     fn fetch_to<'a>(
         &mut self,
         tmp: PathBuf,
-        (i, pl): (&'a Item, &'a layout::Placement),
+        (i, pl, beside): (&'a Item, &'a layout::Placement, bool),
         (src, m): (&mut fs::File, &fs::Metadata),
         done: String,
         at: &mut At,
         say: &mut dyn FnMut(At),
-    ) -> Result<Option<Copied<'a>>, Copy> {
+    ) -> Result<Result<Copied<'a>, PathBuf>, Copy> {
         let mut out = fs::File::create(&tmp).map_err(Copy::written)?;
         let (sha, size) = copy(src, &mut out, self.cancel, &mut |n| {
             at.bytes += n;
@@ -2304,9 +2363,9 @@ impl Work<'_> {
         if size != m.len() {
             return Err(Copy::Unread);
         }
-        if self.has(&sha, size)? {
+        if !beside && let Some(at) = self.has(&i.path, &sha, size)? {
             self.done.add(&done).map_err(Copy::written)?;
-            return Ok(None);
+            return Ok(Err(at));
         }
         // Its own date: a photo without one inside has only this.
         if let Ok(t) = m.modified() {
@@ -2315,7 +2374,7 @@ impl Work<'_> {
         if let Some(o) = self.p.owner {
             std::os::unix::fs::fchown(&out, Some(o), Some(o)).map_err(Copy::written)?;
         }
-        Ok(Some(Copied {
+        Ok(Ok(Copied {
             i,
             pl,
             tmp,
@@ -2325,8 +2384,12 @@ impl Work<'_> {
         }))
     }
 
-    /// Does the archive have these bytes? Then they are wanted there now.
-    fn has(&mut self, sha: &str, size: u64) -> Result<bool, Copy> {
+    /// Where the archive has these bytes; they are wanted there now.
+    /// An edit file also needs its name: the same edit on another photo is
+    /// another file.
+    fn has(&mut self, from: &Path, sha: &str, size: u64) -> Result<Option<PathBuf>, Copy> {
+        let name = from.file_name().unwrap_or_default().to_string_lossy();
+        let edit = is_edit(from);
         let all = self
             .catalog
             .find(&self.p.archive, sha, size)
@@ -2334,14 +2397,21 @@ impl Work<'_> {
         // The list says what was put there once: the card may be emptied
         // after this, so the archive's file is read (K035-02). One that was
         // changed since does not hide a good one behind it.
-        for at in &all {
-            if !nameless(&self.p.archive, at)
-                && same_as(&self.p.archive, at, size, sha, self.cancel)?
+        for at in all {
+            if edit && number_of(&name, &at).is_none() {
+                continue;
+            }
+            if !nameless(&self.p.archive, &at)
+                && same_as(&self.p.archive, &at, size, sha, self.cancel)?
             {
                 // Before the file counts as done.
-                seen_again(&self.p.archive, at).map_err(Copy::written)?;
-                return Ok(true);
+                seen_again(&self.p.archive, &at).map_err(Copy::written)?;
+                return Ok(Some(at));
             }
+        }
+        // A phone sends photos, and an edit file belongs beside its own.
+        if edit {
+            return Ok(None);
         }
         // Compared byte by byte here too: the phone's cable may give another
         // version of the photo than its app.
@@ -2371,17 +2441,17 @@ impl Work<'_> {
                     // Not once more for every photo: they are copied then.
                     eprintln!("alpd: import: the photo service does not answer");
                     self.sent.clear();
-                    return Ok(false);
+                    return Ok(None);
                 }
             }
             // The card may be emptied after this, and the photo may have come
             // a moment ago: read as it is now, and safe on the disk.
             if same_as(&self.p.archive, &s.at, size, sha, self.cancel)? {
                 safe_there(&self.p.archive, &s.at).map_err(Copy::written)?;
-                return Ok(true);
+                return Ok(Some(s.at.clone()));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// The copies of a group become the archive's: all of them safe on the
@@ -2424,7 +2494,8 @@ impl Work<'_> {
         let above = make_folders(
             self.p,
             (group.iter().zip(&good))
-                .filter(|(c, good)| **good && once.insert((&c.sha, c.size)))
+                // The same edit file twice goes to two places.
+                .filter(|(c, good)| **good && (is_edit(&c.i.path) || once.insert((&c.sha, c.size))))
                 .map(|(c, _)| c.pl.folder.as_path()),
             &self.p.archive.join(STAGING),
         )
@@ -2453,9 +2524,11 @@ impl Work<'_> {
             let key = pair(&c.pl.folder, c.i);
             let names = wants.get(&key).map(Vec::as_slice).unwrap_or_default();
             let number = numbers.get(&key).or(found.get(&c.i.path)).copied();
-            // The same photo twice in this group.
+            // The same photo twice in this group. An edit file never is: the
+            // same edit on two photos, and each needs its own.
+            let edit = is_edit(&c.i.path);
             let twin = |(o, to): &(&Copied, Option<PathBuf>)| {
-                to.is_some() && (&o.sha, o.size) == (&c.sha, c.size)
+                !edit && to.is_some() && (&o.sha, o.size) == (&c.sha, c.size)
             };
             let placed = if new.iter().any(twin) {
                 let _ = fs::remove_file(&c.tmp);
@@ -2466,7 +2539,13 @@ impl Work<'_> {
             };
             let to = match placed {
                 Ok((Some(n), to)) => {
-                    numbers.insert(key, n);
+                    // An edit file that had to take another number does not
+                    // take the photo's next edit files with it.
+                    if edit {
+                        numbers.entry(key).or_insert(n);
+                    } else {
+                        numbers.insert(key, n);
+                    }
                     long |= to.as_deref().is_some_and(is_long);
                     named.insert(c.pl.folder.clone());
                     match Kind::of(&c.i.path.to_string_lossy()) {
@@ -2862,6 +2941,53 @@ mod tests {
         let at = t.run(ROOM).unwrap();
         assert_eq!((at.same, at.photos, at.failed), (0, 2, 0));
         assert_eq!(ASKED.load(Ordering::Relaxed), 2);
+    }
+
+    /// The photo is the phone's, its edit file is only here: it is kept, also
+    /// when the same edit goes to another folder, and never beside another
+    /// photo of that name.
+    #[test]
+    fn the_edit_file_of_a_photo_that_the_phone_sent_is_kept() {
+        let mut t = Disk::new("sent-edit");
+        fs::create_dir_all(t.p.archive.join("immich/upload")).unwrap();
+        for n in ["one", "two"] {
+            fs::write(t.p.archive.join(format!("immich/upload/{n}.jpg")), n).unwrap();
+        }
+        t.p.sent = Sent {
+            list: |_| {
+                Ok(["one", "two"]
+                    .map(|n| SentPhoto {
+                        id: n.into(),
+                        size: 3,
+                        at: format!("immich/upload/{n}.jpg").into(),
+                        sha: None,
+                    })
+                    .into())
+            },
+            shown: |_| Some(true),
+        };
+        t.put("a/IMG_1.jpg", "one");
+        t.put("a/IMG_1.aae", "the same edit");
+        t.put("b/LOST.aae", "the same edit");
+        t.scan();
+        let at = t.run(ROOM).unwrap();
+        assert_eq!((at.same, at.failed), (1, 0));
+        let has = t.has();
+        assert!(has.contains(&format!("{AUG}/IMG_1.aae")), "{has:?}");
+        assert!(has.iter().any(|f| f.ends_with("/LOST.aae")), "{has:?}");
+        assert_eq!(has.len(), 4, "{has:?}");
+        // Another photo has the name in the archive.
+        t.put("c/IMG_2.jpg", "xyz");
+        t.scan();
+        t.run(ROOM).unwrap();
+        t.put("d/IMG_2.jpg", "two");
+        t.put("d/IMG_2.aae", "another edit");
+        t.scan();
+        t.run(ROOM).unwrap();
+        let has = t.has();
+        assert!(has.contains(&format!("{AUG}/IMG_2.jpg")), "{has:?}");
+        assert!(has.contains(&format!("{AUG}/IMG_2 (2).aae")), "{has:?}");
+        assert_eq!(has.len(), 6, "{has:?}");
     }
 
     #[test]
@@ -3296,6 +3422,182 @@ mod tests {
             copy(&mut from, &mut full, &no, &mut |_| {}),
             Err(Copy::Stop(Stop::Full { .. }))
         ));
+    }
+
+    /// The same edit on two photos is two files, and a card that comes a
+    /// second time, also with its notes lost, makes no copies.
+    #[test]
+    fn each_photo_keeps_its_own_edit_file() {
+        let t = Disk::new("edits");
+        for n in ["IMG_1", "IMG_2"] {
+            t.put(&format!("a/{n}.jpg"), n);
+            t.put(&format!("a/{n}.aae"), "the same edit");
+        }
+        // The name of another one in another folder of the card: its own too.
+        t.put("b/IMG_1.jpg", "another");
+        t.put("b/IMG_1.aae", "the same edit");
+        t.scan();
+        t.run(ROOM).unwrap();
+        let has = t.has();
+        for n in ["IMG_1.aae", "IMG_1 (2).aae", "IMG_2.aae"] {
+            assert!(has.contains(&format!("{AUG}/{n}")), "{n}: {has:?}");
+        }
+        assert_eq!(has.len(), 6, "{has:?}");
+        // The same name and edit once more, in a later import.
+        t.put("c/IMG_1.jpg", "a third");
+        t.put("c/IMG_1.aae", "the same edit");
+        t.scan();
+        t.run(ROOM).unwrap();
+        let has = t.has();
+        assert!(has.contains(&format!("{AUG}/IMG_1 (3).aae")), "{has:?}");
+        // One more edit file for a photo that is there.
+        t.put("a/IMG_2.xmp", "the same edit");
+        t.scan();
+        t.run(ROOM).unwrap();
+        assert!(t.has().contains(&format!("{AUG}/IMG_2.xmp")));
+        fs::remove_file(t.p.notes.join("done")).unwrap();
+        t.scan();
+        assert_eq!(t.run(ROOM).unwrap().same, 9);
+        assert_eq!(t.has().len(), 9, "{:?}", t.has());
+        // A photo the archive has under a number, on another card: its new
+        // edit files go beside it, or under the next number.
+        t.put("d/IMG_1.jpg", "another");
+        t.put("d/IMG_1.xmp", "a new edit");
+        t.put("d/IMG_1.aae", "edited again");
+        t.scan();
+        t.run(ROOM).unwrap();
+        let has = t.has();
+        // The card's folders come in any order: `b` may have had the name first.
+        let it = has
+            .iter()
+            .find(|p| p.ends_with(".jpg") && fs::read(t.p.archive.join(p)).unwrap() == b"another");
+        let xmp = it.unwrap().replace(".jpg", ".xmp");
+        assert!(has.contains(&xmp), "{xmp}: {has:?}");
+        assert_eq!(has.len(), 11, "{has:?}");
+        fs::remove_file(t.p.notes.join("done")).unwrap();
+        t.scan();
+        assert_eq!(t.run(ROOM).unwrap().same, 12);
+        assert_eq!(t.has(), has);
+    }
+
+    /// Stopped while the files of a power cut are looked for: the note that
+    /// says where they are stays for the next time.
+    #[test]
+    fn stopping_early_keeps_the_note_about_files_on_no_list() {
+        let t = Disk::new("stop-note");
+        t.put("IMG_1.jpg", "one");
+        t.scan();
+        t.run(ROOM).unwrap();
+        fs::write(&t.p.catalog, "").unwrap();
+        let open = t.p.notes.join("into");
+        fs::write(&open, format!("{}\n", word(Path::new(AUG)))).unwrap();
+        t.put("IMG_2.jpg", "two");
+        t.scan();
+        let cancel = AtomicBool::new(false);
+        let res = run(
+            &t.p,
+            &Source::Inbox,
+            &mut Canon,
+            &|| Ok(ROOM),
+            &|_| Day::new(2024, 1, 5).unwrap(),
+            &cancel,
+            &mut |_| cancel.store(true, Ordering::Relaxed),
+        );
+        assert_eq!(res.unwrap_err().0, Stop::Asked);
+        assert!(open.exists(), "the note is gone");
+        t.run(ROOM).unwrap();
+        let list = fs::read_to_string(&t.p.catalog).unwrap();
+        assert!(list.contains("IMG_1.jpg"), "{list}");
+        assert!(!open.exists());
+    }
+
+    /// A file that did not read stays on the note through a whole import.
+    #[test]
+    fn an_unfinished_note_is_kept_by_the_next_import() {
+        let t = Disk::new("left-note");
+        fs::create_dir_all(&t.p.notes).unwrap();
+        let (open, cancel) = (t.p.notes.join("into"), AtomicBool::new(false));
+        let notes = Notes {
+            dir: t.p.notes.clone(),
+        };
+        let mut w = Work {
+            p: &t.p,
+            cancel: &cancel,
+            catalog: Catalog::open(&t.p.catalog).unwrap(),
+            done: List::open(&notes.done()).unwrap(),
+            at: At::default(),
+            free: &|| Ok(ROOM),
+            group: GROUP,
+            unlisted: false,
+            sent: HashMap::new(),
+            left: "old\n".into(),
+        };
+        let day = |_| Day::new(2024, 1, 5).unwrap();
+        w.batch(&open, &[], &Source::Inbox, &mut Canon, &day, &mut |_| {})
+            .unwrap();
+        w.keep(&notes).unwrap();
+        assert_eq!(fs::read_to_string(&open).unwrap(), "old\n");
+        w.left.clear();
+        w.keep(&notes).unwrap();
+        assert!(!open.exists());
+    }
+
+    /// Stopped by the person, and the disk fails at the same time: the disk
+    /// is what they hear about.
+    #[test]
+    fn a_disk_error_is_said_before_the_stop() {
+        let mut t = Disk::new("stop-error");
+        let long = format!("{}.jpg", "x".repeat(LONG_NAME));
+        t.put(&format!("a/{long}"), "one");
+        t.put("b/IMG_2.jpg", "two");
+        t.scan();
+        // In a fixed order: the long name is there when the second is read.
+        let mut lines: Vec<String> = fs::read_to_string(t.p.notes.join("list"))
+            .unwrap()
+            .lines()
+            .map(|l| format!("{l}\n"))
+            .collect();
+        lines.sort_by_key(|l| !l.contains("xxx"));
+        fs::write(t.p.notes.join("list"), lines.concat()).unwrap();
+        static AT: Mutex<Option<PathBuf>> = Mutex::new(None);
+        *AT.lock().unwrap() = Some(t.p.archive.join(AUG).join(&long));
+        t.p.settle = || match &*AT.lock().unwrap() {
+            Some(p) if p.exists() => Err(std::io::Error::other("test")),
+            _ => Ok(()),
+        };
+        let stopped = |t: &Disk, also: &dyn Fn()| {
+            let (cancel, mut one) = (AtomicBool::new(false), 0);
+            run(
+                &t.p,
+                &Source::Import {
+                    from: "CARD".into(),
+                    by_cable_camera: false,
+                },
+                &mut Canon,
+                &|| Ok(ROOM),
+                &|_| Day::new(2024, 1, 5).unwrap(),
+                &cancel,
+                &mut |at| {
+                    one += u32::from(at.bytes == 3);
+                    if one == 2 {
+                        also();
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                },
+            )
+            .unwrap_err()
+            .0
+        };
+        let stop = stopped(&t, &|| {});
+        assert!(matches!(stop, Stop::Archive(_)), "{stop:?}");
+        // The same when only the end of the notes fails.
+        *AT.lock().unwrap() = None;
+        let open = t.p.notes.join("into");
+        let stop = stopped(&t, &|| {
+            let _ = fs::remove_file(&open);
+            fs::create_dir(&open).unwrap();
+        });
+        assert!(matches!(stop, Stop::Archive(_)), "{stop:?}");
     }
 
     /// The names are there, and then the disk fails before they are listed.

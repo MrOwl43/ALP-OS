@@ -20,6 +20,11 @@ Backups pause while the Secret folder is made (ADR 0057), and an import skips wh
 "Destroy archive" ends with a choice, safe or quick; every other disk is only formatted quickly (ADR 0097, demo 0.48, T-SAFEDEL-01). Times on real disks are not measured.
 Demo 0.47 (phone by cable, details of a photo, merging people) waits for the owner; the merge itself is in alp-faces already.
 
+**Audit of 0.3.65 (2026-12-29, `M/0.3.65-audited`, merged into 0.3.7 on 2026-12-30, no new version):** all 20 findings and the 12 points of its code review are
+fixed: setup and erase survive a power cut (ADR 0101), one address may hold 128 web connections, a photo's edit file goes beside it,
+removing a person with very many faces is finished by the next run, a damaged gallery backup is not read again and again.
+CI: all green at `0280abc4` (run 52412494692, all 12 VM groups; no image kept). Open: no end-to-end test for a damaged gallery backup; a `data` folder that lost its id before this (ADR 0101).
+
 **Audit of 0.3.6 (2026-12-27, `M/0.3.6-audited`):** a list of files that could not be read to its end now says so instead of
 looking complete; a revoked phone is cut off at once by a restart of the web server, other settings let a running upload finish;
 unused code is out (Health screen, sample pages, `spikes/`). An installed computer still takes no new version (`docs/plans/installed-updates.md`);

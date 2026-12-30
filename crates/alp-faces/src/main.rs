@@ -11,7 +11,7 @@
 //! alp-faces review
 //! alp-faces rename ID NAME
 //! alp-faces name-group GROUP NAME
-//! alp-faces answer FACE yes|no|not-a-face
+//! alp-faces answer FACE yes|no|not-a-face [PERSON]
 //! ```
 //!
 //! `review` prints what the box's screen shows (people, suggested groups,
@@ -341,11 +341,24 @@ fn load_map() -> Result<immich::Map, String> {
 }
 
 fn load_state() -> Result<State, String> {
-    Ok(State {
+    let mut s = State {
         k: store::load(&at("knowledge.txt")).map_err(|e| e.to_string())?,
         p: photos::load(&at("photos.log")).map_err(|e| e.to_string())?,
         m: load_map()?,
-    })
+    };
+    immich::reserve_face_ids(&mut s.p, &s.k, &s.m);
+    Ok(s)
+}
+
+/// Finishes an `off` that could not reach the photo service.
+fn finish_off(m: &mut immich::Map, api: Option<&mut immich::Http>) -> Result<(), String> {
+    let r = immich::finish_off(api.map(|a| a as &mut dyn immich::Api), m, &dir());
+    if let Err(e) = r {
+        // What is still left, so the next run goes on from there.
+        save_map(m)?;
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 fn save_map(m: &immich::Map) -> Result<(), String> {
@@ -410,10 +423,19 @@ impl immich::Keep for Progress {
         told(photos::flush(&at("photos.log"), p));
     }
 
-    fn all(&mut self, k: &alp_faces::family::Knowledge, p: &mut photos::Photos, m: &immich::Map) {
-        told(store::save(&at("knowledge.txt"), k));
-        self.photos(p);
+    fn all(
+        &mut self,
+        k: &alp_faces::family::Knowledge,
+        p: &mut photos::Photos,
+        m: &immich::Map,
+    ) -> bool {
+        let knowledge = store::save(&at("knowledge.txt"), k);
+        let faces = photos::flush(&at("photos.log"), p);
+        let saved = knowledge.is_ok() && faces.is_ok();
+        told(knowledge);
+        told(faces);
         self.map(m, true);
+        saved
     }
 
     fn map(&mut self, m: &immich::Map, now: bool) {
@@ -558,11 +580,19 @@ fn sync(a: &Args) -> Result<(), String> {
     let mut s = load_state()?;
     let mut m = load(a)?;
     let mut api = api()?;
+    finish_off(&mut s.m, Some(&mut api))?;
     // Answers given on the screen since the last run go into this decision.
     let mut qs = load_questions()?;
     let before = inbox_take()?;
     let mut answered = at("answered").exists() || !before.is_empty();
-    inbox_back(&apply_pending(&mut s, &mut qs, Some(&mut api), before))?;
+    inbox_back(&apply_pending(
+        &mut s,
+        &mut qs,
+        Some(&mut api),
+        before,
+        None,
+        &mut Vec::new(),
+    ))?;
     // On the disk before the long part: they were taken out of the inbox.
     if answered {
         save_state(&mut s)?;
@@ -601,20 +631,20 @@ fn sync(a: &Args) -> Result<(), String> {
         !settled,
         &mut progress,
     );
-    if let Ok(r) = &result
-        && r.organised
-    {
-        qs.clone_from(&r.questions);
-        // The answers given before this run are now in the decision.
-        answered = false;
-    }
+    let decided = result
+        .as_ref()
+        .ok()
+        .filter(|r| r.organised)
+        .map(|r| r.questions.clone());
+    // The answers given before this run are now in the decision.
+    answered &= decided.is_none();
     // Answers given on the screen while this run worked: kept now, decided
     // at the next run.
     let during = inbox_take()?;
     if !during.is_empty() {
         answered = true;
     }
-    inbox_back(&apply_pending(&mut s, &mut qs, Some(&mut api), during))?;
+    inbox_back(&take_in(&mut s, &mut qs, decided, Some(&mut api), during))?;
     // Saved even after an error: the map must match what the photo service has.
     save_state(&mut s)?;
     save_text("questions.txt", &review::encode_questions(&qs))?;
@@ -715,15 +745,24 @@ fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
             }
             Pending::NameGroup(g.clone(), name(n)?)
         }
-        ("answer", [key, w]) => Pending::Answer(
+        ("answer", [key, w, person @ ..]) if person.len() <= 1 => Pending::Answer(
             num(key, "face")?,
             Answer::parse(w).ok_or("answer is yes, no or not-a-face")?,
+            person.first().map(|p| num(p, "person")).transpose()?,
         ),
         ("delete-person", [id]) => Pending::Delete(num(id, "person")?, a.forget_faces),
         ("merge", [from, into]) => Pending::Merge(num(from, "person")?, num(into, "person")?),
         _ => return Err(USAGE.to_owned()),
     };
     need_on()?;
+    // The question may have changed since the screen drew it: the answer is
+    // never given to another one.
+    if let Pending::Answer(key, _, Some(person)) = &p
+        && !review::asks(&load_questions()?, *key, Some(*person))
+    {
+        println!("{}", json!({"changed": true}));
+        return Ok(());
+    }
     let Some(_l) = try_lock()? else {
         let l = inbox_lock()?;
         need_on()?;
@@ -736,10 +775,14 @@ fn screen_answer(cmd: &str, a: &Args) -> Result<(), String> {
     let mut s = load_state()?;
     let mut qs = load_questions()?;
     let mut api = api().ok();
+    finish_off(&mut s.m, api.as_mut())?;
     // Older answers first, in the order they were given.
     let mut all = inbox_take()?;
     all.push(p.clone());
-    let left = apply_pending(&mut s, &mut qs, api.as_mut(), all);
+    // alpd stops this program after two minutes (ANSWER_SECS), and then
+    // nothing is saved: what takes longer is finished by the next run.
+    let until = std::time::Instant::now().checked_add(std::time::Duration::from_secs(60));
+    let left = apply_pending(&mut s, &mut qs, api.as_mut(), all, until, &mut Vec::new());
     save_state(&mut s)?;
     save_text("questions.txt", &review::encode_questions(&qs))?;
     mark_answered()?;
@@ -762,19 +805,51 @@ fn about(p: &review::Pending) -> (Option<u64>, Option<u64>, Option<&str>) {
         Pending::Rename(id, _) | Pending::Delete(id, _) | Pending::Merge(id, _) => {
             (Some(*id), None, None)
         }
-        Pending::Answer(key, _) => (None, Some(*key), None),
+        Pending::Answer(key, _, _) => (None, Some(*key), None),
         Pending::NameGroup(g, _) => (None, None, Some(g)),
     }
 }
 
+/// Takes in the answers given while a run worked.
+fn take_in(
+    s: &mut State,
+    qs: &mut Vec<alp_faces::family::Question>,
+    decided: Option<Vec<alp_faces::family::Question>>,
+    api: Option<&mut immich::Http>,
+    during: Vec<review::Pending>,
+) -> Vec<(review::Pending, String)> {
+    // First against the questions they were given for.
+    let mut merged = Vec::new();
+    let left = apply_pending(s, qs, api, during, None, &mut merged);
+    if let Some(mut d) = decided {
+        for q in &mut d {
+            q.person = review::now_is(&merged, q.person);
+        }
+        // What was just answered is not asked again.
+        d.retain(|q| {
+            !q.faces.is_empty()
+                && q.faces.iter().all(|f| {
+                    !s.k.confirmed.contains_key(f)
+                        && !s.k.not_faces.contains(f)
+                        && !s.k.rejected.contains(&(*f, q.person))
+                })
+        });
+        *qs = d;
+    }
+    left
+}
+
 /// Applies answers; returns those to try again later (the photo service
 /// did not answer) with the reason. Answers about something that is gone
-/// are dropped.
+/// are dropped. Removing a person stops at `until`. `merged` gets the people
+/// that became another one (from, into).
 fn apply_pending(
     s: &mut State,
     qs: &mut Vec<alp_faces::family::Question>,
     mut api: Option<&mut immich::Http>,
     all: Vec<review::Pending>,
+    until: Option<std::time::Instant>,
+    merged: &mut Vec<(u64, u64)>,
 ) -> Vec<(review::Pending, String)> {
     use review::{Pending, ReviewError};
     let mut left: Vec<(Pending, String)> = Vec::new();
@@ -791,10 +866,13 @@ fn apply_pending(
             continue;
         }
         let r: Result<(), String> = match &p {
-            Pending::Answer(k, w) => match review::answer(&mut s.k, qs, *k, *w) {
-                Ok(()) | Err(ReviewError::NoSuchQuestion(_)) => Ok(()),
-                Err(e) => Err(e.to_string()),
-            },
+            Pending::Answer(k, w, person) => {
+                let person = person.map(|p| review::now_is(merged, p));
+                match review::answer(&mut s.k, qs, *k, person, *w) {
+                    Ok(()) | Err(ReviewError::NoSuchQuestion(_)) => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                }
+            }
             Pending::NameGroup(g, n) => match api.as_deref_mut() {
                 None => Err("no key for the photo service".into()),
                 Some(api) => match review::name_group(api, &mut s.m, &mut s.k, g, n) {
@@ -812,6 +890,7 @@ fn apply_pending(
             Pending::Merge(from, into) => match api.as_deref_mut() {
                 None => Err("no key for the photo service".into()),
                 Some(api) => immich::merge_people(api, &mut s.m, &mut s.k, qs, *from, *into)
+                    .map(|done| merged.extend(done.then_some((*from, *into))))
                     .map_err(|e| e.to_string()),
             },
             Pending::Delete(id, forget) => {
@@ -821,7 +900,8 @@ fn apply_pending(
                     match api.as_deref_mut() {
                         None => Err("no key for the photo service".into()),
                         Some(api) => {
-                            immich::delete_person(api, &mut s.m, &mut s.k, &mut s.p, *id, *forget)
+                            let (m, k, p) = (&mut s.m, &mut s.k, &mut s.p);
+                            immich::delete_person(api, m, k, p, *id, *forget, until)
                                 .map(|()| qs.retain(|q| q.person != *id))
                                 .map_err(|e| e.to_string())
                         }
@@ -880,18 +960,7 @@ fn read_or_empty(name: &str) -> Result<String, String> {
 
 /// Adds a line; the caller holds the inbox's lock.
 fn inbox_write(p: &review::Pending) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(at("inbox.txt"))
-        .map_err(|e| format!("inbox.txt: {e}"))?;
-    f.write_all(format!("{}\n", p.encode()).as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| format!("inbox.txt: {e}"))?;
-    drop(f);
+    review::append(&at("inbox.txt"), p).map_err(|e| format!("inbox.txt: {e}"))?;
     give_to_folder_owner()
 }
 
@@ -907,6 +976,7 @@ fn inbox_take() -> Result<Vec<review::Pending>, String> {
     let new = read_or_empty("inbox.txt")?;
     let mut text = read_or_empty(INBOX_TAKEN)?;
     if !new.is_empty() {
+        review::end_line(&mut text);
         text.push_str(&new);
         save_text(INBOX_TAKEN, &text)?;
         remove(&at("inbox.txt"))?;
@@ -922,6 +992,7 @@ fn inbox_done() -> Result<(), String> {
 /// The inbox as it is, for the page (nothing is taken).
 fn inbox_peek() -> Result<Vec<review::Pending>, String> {
     let mut text = read_or_empty(INBOX_TAKEN)?;
+    review::end_line(&mut text);
     text.push_str(&read_or_empty("inbox.txt")?);
     Ok(review::Pending::decode_all(&text))
 }
@@ -967,4 +1038,80 @@ fn give_to_folder_owner() -> Result<(), String> {
             .map_err(|err| format!("{}: {err}", e.path().display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alp_faces::family::Question;
+    use review::{Answer, Pending};
+
+    /// The family answered what was on the screen, not what the run decided
+    /// meanwhile.
+    #[test]
+    fn answers_given_during_a_run_go_to_the_questions_they_saw() {
+        let mut s = State {
+            k: Default::default(),
+            p: Default::default(),
+            m: Default::default(),
+        };
+        let (dana, avi) = (s.k.new_person("Dana"), s.k.new_person("Avi"));
+        let of = |faces, person| Question {
+            faces,
+            person,
+            similarity: 0.4,
+        };
+        let q = |face, person| of(vec![face], person);
+        // Face 1 asked about Dana; face 2's question is gone afterwards.
+        let mut qs = vec![q(1, dana), q(2, dana)];
+        let during = vec![
+            Pending::Answer(1, Answer::Yes, None),
+            Pending::Answer(2, Answer::Yes, Some(dana)),
+        ];
+        let left = take_in(
+            &mut s,
+            &mut qs,
+            Some(vec![q(1, avi), of(vec![4, 2], avi), q(3, avi)]),
+            None,
+            during,
+        );
+        assert!(left.is_empty());
+        assert_eq!(
+            (s.k.confirmed.get(&1), s.k.confirmed.get(&2)),
+            (Some(&dana), Some(&dana))
+        );
+        // An answered face is not asked again, also not behind another one.
+        assert_eq!(qs, [q(3, avi)]);
+    }
+
+    /// Two people became one while a run worked: answers that still name the
+    /// first one count for the other, and so do the run's new questions.
+    #[test]
+    fn a_merge_during_a_run_reaches_answers_and_new_questions() {
+        let mut s = State {
+            k: Default::default(),
+            p: Default::default(),
+            m: Default::default(),
+        };
+        let (dana, other) = (s.k.new_person("Dana"), s.k.new_person("Dana B"));
+        let q = |face, person| Question {
+            faces: vec![face],
+            person,
+            similarity: 0.4,
+        };
+        let mut qs = vec![q(1, other), q(2, other)];
+        // Neither is in the photo service yet: nothing is sent to it.
+        let mut api = immich::Http::new("none");
+        let during = vec![
+            Pending::Merge(other, dana),
+            Pending::Answer(1, Answer::Yes, Some(other)),
+            Pending::Answer(2, Answer::No, Some(other)),
+        ];
+        let decided = Some(vec![q(2, other), q(3, other)]);
+        let left = take_in(&mut s, &mut qs, decided, Some(&mut api), during);
+        assert!(left.is_empty());
+        assert_eq!(s.k.confirmed.get(&1), Some(&dana));
+        assert!(s.k.rejected.contains(&(2, dana)));
+        assert_eq!(qs, [q(3, dana)]);
+    }
 }

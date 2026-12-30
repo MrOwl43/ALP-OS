@@ -90,6 +90,11 @@ impl Photos {
         id
     }
 
+    /// `id` is in use somewhere: new ids start above it.
+    pub(crate) fn reserve(&mut self, id: FaceId) {
+        self.next_face = self.next_face.max(id.saturating_add(1));
+    }
+
     #[must_use]
     pub fn get(&self, asset: &str) -> Option<&Photo> {
         self.photos.get(asset)

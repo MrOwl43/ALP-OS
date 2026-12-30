@@ -225,11 +225,22 @@ fn linked(from: &Path, to: &Path, name: &str) -> bool {
         && synced(to)
 }
 
-/// Can all of this file be read?
-fn readable(path: &Path) -> bool {
-    fs::File::open(path)
-        .and_then(|mut f| std::io::copy(&mut f, &mut std::io::sink()))
-        .is_ok_and(|n| n > 0)
+/// Is this backup known to be damaged? Unpacked to its end: one that was cut
+/// off reads without an error too. Only gzip's own "no" counts: a very big
+/// one that takes too long is not a bad one.
+fn damaged(path: &Path) -> bool {
+    let code = Command::new("timeout")
+        .args(["600", "gzip", "-t", "--"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    says_damaged(code.ok().and_then(|s| s.code()))
+}
+
+/// gzip(1): 1 is an error, 2 only a warning; timeout(1) says 124.
+fn says_damaged(code: Option<i32>) -> bool {
+    code == Some(1)
 }
 
 /// The restore is over (or not wanted): not pending any more, also after a
@@ -406,6 +417,7 @@ static TRIES: Mutex<Tries> = Mutex::new(Tries {
     ended: None,
     of: None,
     over: None,
+    sound: None,
 });
 
 struct Tries {
@@ -415,6 +427,10 @@ struct Tries {
     of: Option<String>,
     /// The backup that is back, while its marker could not be taken away.
     over: Option<String>,
+    /// The backup that was read whole and is not damaged. Reading it takes
+    /// minutes, and [`give_up`] comes back while its marker cannot be taken
+    /// away.
+    sound: Option<String>,
 }
 
 fn tries() -> std::sync::MutexGuard<'static, Tries> {
@@ -505,7 +521,7 @@ fn given_up() -> bool {
     tries().failed >= MAX_TRIES
 }
 
-/// Not for ever: an older backup when this one cannot be read, else the
+/// Not for ever: an older backup when this one is damaged, else the
 /// gallery starts empty. The backup stays on the disk, outside Immich's
 /// rotation, or the empty gallery's own backups would push out the only one
 /// of the real gallery (K034-04). What cannot even get a second or another
@@ -519,10 +535,11 @@ fn give_up() {
         if !keep_copy(&all, &n) && real_file(&all.join(&n)) && real_dir(&kept) {
             let _ = fs::rename(all.join(&n), kept.join(&n));
         }
-        if !readable(&kept.join(&n))
-            && let Some(older) = older_backup(all_backups(&all), &n)
-        {
-            eprintln!("alpd: gallery: the backup cannot be read; an older one is tried ({older})");
+        let sound = tries().sound.as_ref() == Some(&n) || !damaged(&kept.join(&n));
+        if sound {
+            tries().sound = Some(n);
+        } else if let Some(older) = older_backup(all_backups(&all), &n) {
+            eprintln!("alpd: gallery: the backup is damaged; an older one is tried ({older})");
             keep_copy(&all, &older);
             match immich::write_secret(&mark_path(), &format!("{older}\n")) {
                 Ok(()) => return,
@@ -1181,10 +1198,32 @@ mod tests {
         assert!(linked(&d, &d.join(KEPT), n));
         // The photo service's rotation takes only its own name.
         fs::remove_file(d.join(n)).unwrap();
-        assert!(real_file(&d.join(KEPT).join(n)) && readable(&d.join(KEPT).join(n)));
-        assert!(!readable(&d.join("nothing")));
+        assert!(real_file(&d.join(KEPT).join(n)));
         assert_eq!(older_backup(all_backups(&d), n).as_deref(), Some(old));
         assert_eq!(older_backup(all_backups(&d), old), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A backup cut off half way reads without an error, and is no backup.
+    #[test]
+    fn a_cut_off_backup_counts_as_damaged() {
+        let d = std::env::temp_dir().join(format!("alp-cut-backup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let (sql, good) = (d.join("x.sql"), d.join("x.sql.gz"));
+        fs::write(&sql, "create table asset (id uuid);\n".repeat(999)).unwrap();
+        assert!(Command::new("gzip").arg(&sql).status().unwrap().success());
+        assert!(!damaged(&good));
+        let all = fs::read(&good).unwrap();
+        fs::write(&good, &all[..all.len() / 2]).unwrap();
+        assert!(damaged(&good), "cut off");
+        fs::write(&good, b"").unwrap();
+        assert!(damaged(&good), "empty");
+        assert!(damaged(&d.join("nothing")));
+        // It took too long, was ended, or gzip only warned: not known to be bad.
+        for code in [None, Some(0), Some(2), Some(124), Some(127), Some(137)] {
+            assert!(!says_damaged(code), "{code:?}");
+        }
         let _ = fs::remove_dir_all(&d);
     }
 

@@ -265,6 +265,8 @@ jobs:
           "$RUNNER_TEMP/pip/bin/pip" download -q onnxruntime==1.21.1 --no-deps --only-binary=:all: --python-version 3.13 -d "$RUNNER_TEMP/ort"
           (cd "$RUNNER_TEMP/ort" && python3 -m zipfile -e ./*.whl .)
           echo "ALP_ORT=$(ls "$RUNNER_TEMP"/ort/onnxruntime/capi/libonnxruntime.so.1.21*)" >>"$GITHUB_ENV"
+      # The program is only built with this feature: the workspace tests skip it.
+      - run: cargo test --locked -p alp-faces --features onnx
       - run: npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.63.0 && "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
       - run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" tests/ci/t-gallery-01.sh
 
@@ -302,6 +304,13 @@ jobs:
         group: ${{ fromJSON(inputs.vm_groups || '["base", "ui", "immich", "storage", "update", "installed", "installed-b", "installed-c", "installed-d", "installed-e", "installed-f", "installed-g"]') }}
     name: image (${{ matrix.group }})
     steps:
+      # The test build is made by the group "installed" only: without it the
+      # run would be green and hold no image.
+      - name: A test build needs the group "installed"
+        if: inputs.test_build != '' && !contains(fromJSON(inputs.vm_groups || '["installed"]'), 'installed')
+        run: |
+          echo '::error::test_build is set, but vm_groups does not name "installed": no image would be kept'
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install image build and VM test tools (exact versions)
         run: |

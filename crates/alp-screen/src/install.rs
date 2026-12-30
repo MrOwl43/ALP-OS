@@ -56,10 +56,10 @@ use crate::style::{self, Tone};
 
 pub enum InstallMsg {
     Disks(u64, Result<Value, ApiError>),
-    Plan(Result<Value, ApiError>),
+    Plan(u64, Result<Value, ApiError>),
     Started(Result<Value, ApiError>),
     /// `archive/test-old` said which disks an old archive is on.
-    Old(Result<Value, ApiError>),
+    Old(u64, Result<Value, ApiError>),
 }
 
 /// The user's choice, as alpd's `install/plan` takes it.
@@ -274,6 +274,8 @@ pub struct InstallUi {
     stick_first: RefCell<Option<StickPick>>,
     /// Which question for the disks was the last one.
     disks_seq: std::cell::Cell<u64>,
+    /// Which plan (or old archive) was asked for last.
+    plan_seq: std::cell::Cell<u64>,
     /// "Erase" was pressed; alpd has not answered yet.
     starting: std::cell::Cell<bool>,
     /// "Use two hard disks" under More options; also what "Find the best
@@ -927,6 +929,7 @@ impl InstallUi {
             pending_card: RefCell::new(None),
             stick_first: RefCell::new(None),
             disks_seq: std::cell::Cell::default(),
+            plan_seq: std::cell::Cell::default(),
             starting: std::cell::Cell::default(),
             two: two.clone(),
             stick_kind: std::cell::Cell::new(None),
@@ -1154,8 +1157,9 @@ impl InstallUi {
                 }
                 u.next.set_sensitive(false);
                 u.choose_note.set_label("");
+                let my = u.new_plan();
                 let body = u.body();
-                u.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+                u.call(move |c| InstallMsg::Plan(my, c.post("live/install/plan", &body)));
             }
         }
     }
@@ -1244,8 +1248,9 @@ impl InstallUi {
         // hold; an encrypted one says it once its secret is typed.
         if p.reopen && !p.encrypted {
             let body = json!({"disk": p.disk.disk});
+            let my = self.new_plan();
             *self.pending_old.borrow_mut() = Some(p);
-            self.call(move |c| InstallMsg::Old(c.post("live/archive/test-old", &body)));
+            self.call(move |c| InstallMsg::Old(my, c.post("live/archive/test-old", &body)));
             return;
         }
         let known = self.old_group.borrow().clone();
@@ -1292,10 +1297,23 @@ impl InstallUi {
         }
     }
 
+    /// The number of a new question about a plan or an old archive. What
+    /// waited for the one before is forgotten: its answer comes too late.
+    pub fn new_plan(&self) -> u64 {
+        self.pending_card.borrow_mut().take();
+        self.pending_old.borrow_mut().take();
+        self.pending_erase.borrow_mut().take();
+        self.pending_reopen.borrow_mut().take();
+        let my = self.plan_seq.get().wrapping_add(1);
+        self.plan_seq.set(my);
+        my
+    }
+
     fn plan_card(self: &Rc<Self>, p: StickPick) {
         let body = disk_cards::stick_plan_body(&p);
+        let my = self.new_plan();
         *self.pending_card.borrow_mut() = Some(p);
-        self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+        self.call(move |c| InstallMsg::Plan(my, c.post("live/install/plan", &body)));
     }
 
     /// "Add a second hard disk?" answered while running from the stick.
@@ -1930,9 +1948,10 @@ impl InstallUi {
             all_space,
             ..Choice::default()
         };
+        let my = self.new_plan();
         *self.pending_erase.borrow_mut() = Some(disks.to_vec());
         let body = self.body();
-        self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+        self.call(move |c| InstallMsg::Plan(my, c.post("live/install/plan", &body)));
     }
 
     /// Another card, picked after the password was saved (the first disk
@@ -1941,7 +1960,7 @@ impl InstallUi {
     fn ask_erase(self: &Rc<Self>, p: &StickPick) {
         self.mode.set(Mode::Pool);
         self.pre.set(false);
-        self.pending_erase.borrow_mut().take();
+        let my = self.new_plan();
         self.card_erase.set(true);
         self.stick_kind.set(Some(false));
         *self.choice.borrow_mut() = Choice {
@@ -1952,7 +1971,7 @@ impl InstallUi {
             ..Choice::default()
         };
         let body = self.body();
-        self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+        self.call(move |c| InstallMsg::Plan(my, c.post("live/install/plan", &body)));
     }
 
     /// The restore picked on a stick card, after the password was sent:
@@ -1974,11 +1993,12 @@ impl InstallUi {
             reopen: disks.clone(),
             ..Choice::default()
         };
+        let my = self.new_plan();
         *self.pending_reopen.borrow_mut() = Some(disks);
         self.stick_kind.set(Some(true));
         self.stick_enc.set(Some(p.encrypted));
         let body = self.body();
-        self.call(move |c| InstallMsg::Plan(c.post("live/install/plan", &body)));
+        self.call(move |c| InstallMsg::Plan(my, c.post("live/install/plan", &body)));
     }
 
     /// A stick card's pick, checked with its plan: on to the password (or,
@@ -2484,13 +2504,15 @@ impl InstallUi {
                 self.show_disks(&[]);
                 self.choose_note.set_label(&err(e));
             }
-            InstallMsg::Old(r) => {
+            // About a card or a choice that is not the last one any more.
+            InstallMsg::Plan(my, _) | InstallMsg::Old(my, _) if my != self.plan_seq.get() => {}
+            InstallMsg::Old(_, r) => {
                 let waiting = self.pending_old.borrow_mut().take();
                 if let Some(p) = waiting {
                     self.old_found(p, r);
                 }
             }
-            InstallMsg::Plan(Ok(w)) if self.pending_card.borrow().is_some() => {
+            InstallMsg::Plan(_, Ok(w)) if self.pending_card.borrow().is_some() => {
                 let p = install::plan(&w);
                 let Some(card) = self.pending_card.borrow_mut().take() else {
                     return;
@@ -2502,12 +2524,12 @@ impl InstallUi {
                     }
                 }
             }
-            InstallMsg::Plan(Err(e)) if self.pending_card.borrow().is_some() => {
+            InstallMsg::Plan(_, Err(e)) if self.pending_card.borrow().is_some() => {
                 self.pending_card.borrow_mut().take();
                 self.sync_next();
                 self.choose_note.set_label(&err(e));
             }
-            InstallMsg::Plan(Ok(w)) if self.pending_reopen.borrow().is_some() => {
+            InstallMsg::Plan(_, Ok(w)) if self.pending_reopen.borrow().is_some() => {
                 let p = install::plan(&w);
                 let disks = self.pending_reopen.borrow_mut().take().unwrap_or_default();
                 if install::reopen_starts_unasked(&p, &disks) {
@@ -2526,7 +2548,7 @@ impl InstallUi {
                     ));
                 }
             }
-            InstallMsg::Plan(Ok(w)) => {
+            InstallMsg::Plan(_, Ok(w)) => {
                 let p = install::plan(&w);
                 let pending = self.pending_erase.borrow_mut().take();
                 match pending {
@@ -2547,7 +2569,7 @@ impl InstallUi {
                     None => self.show_plan(&p),
                 }
             }
-            InstallMsg::Plan(Err(e)) => {
+            InstallMsg::Plan(_, Err(e)) => {
                 let reopen = self.pending_reopen.borrow_mut().take().is_some();
                 if self.pending_erase.borrow_mut().take().is_some() || reopen {
                     self.erase_failed(err(e));

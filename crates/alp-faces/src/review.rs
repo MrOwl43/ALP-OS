@@ -16,8 +16,8 @@
 //! q <person> <similarity in thousandths> <face>,<face>,...
 //! ```
 //!
-//! A question is named by its first face, so an answer still finds the
-//! right one after the list changed.
+//! A question is named by its first face and its person, so an answer still
+//! finds the right one after the list changed, and never another one.
 //!
 //! While a sync runs (up to half an hour), the screen's answers do not wait
 //! for it: they are added to `inbox.txt` ([`Pending`]), one line each, and
@@ -329,17 +329,39 @@ impl Answer {
     }
 }
 
+/// Is the question about `key` still the one about `person`? `None`: whoever
+/// it is about (an older inbox line, or the program run by hand).
+fn is_about(q: &Question, key: FaceId, person: Option<PersonId>) -> bool {
+    q.faces.first() == Some(&key) && person.is_none_or(|p| q.person == p)
+}
+
+/// Whether that question is asked at all.
+#[must_use]
+pub fn asks(questions: &[Question], key: FaceId, person: Option<PersonId>) -> bool {
+    questions.iter().any(|q| is_about(q, key, person))
+}
+
+/// Who `person` is after these merges (from, into): an answer names the
+/// person that the screen still showed.
+#[must_use]
+pub fn now_is(merged: &[(PersonId, PersonId)], person: PersonId) -> PersonId {
+    merged
+        .iter()
+        .fold(person, |p, (from, into)| if p == *from { *into } else { p })
+}
+
 /// Applies an answer to every face of the question named by `key` and
-/// removes the question.
+/// `person`, and removes the question.
 pub fn answer(
     k: &mut Knowledge,
     questions: &mut Vec<Question>,
     key: FaceId,
+    person: Option<PersonId>,
     a: Answer,
 ) -> Result<(), ReviewError> {
     let i = questions
         .iter()
-        .position(|q| q.faces.first() == Some(&key))
+        .position(|q| is_about(q, key, person))
         .ok_or(ReviewError::NoSuchQuestion(key))?;
     // The question stays when it could not be answered.
     if a == Answer::Yes && !k.people.contains_key(&questions[i].person) {
@@ -414,7 +436,9 @@ pub fn decode_questions(text: &str) -> Result<Vec<Question>, StoreError> {
 /// An answer given while the face files were busy, kept in `inbox.txt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pending {
-    Answer(FaceId, Answer),
+    /// The face, the answer and the person the question asked about (none
+    /// in a line written by an older version).
+    Answer(FaceId, Answer, Option<PersonId>),
     NameGroup(String, String),
     Rename(PersonId, String),
     Delete(PersonId, bool),
@@ -442,13 +466,16 @@ impl Pending {
     #[must_use]
     pub fn encode(&self) -> String {
         match self {
-            Self::Answer(k, a) => {
+            Self::Answer(k, a, person) => {
                 let w = match a {
                     Answer::Yes => "yes",
                     Answer::No => "no",
                     Answer::NotAFace => "not-a-face",
                 };
-                format!("answer {k} {w}")
+                match person {
+                    Some(p) => format!("answer {k} {w} {p}"),
+                    None => format!("answer {k} {w}"),
+                }
             }
             Self::NameGroup(g, n) => format!("name {g} {}", hex(n)),
             Self::Rename(p, n) => format!("rename {p} {}", hex(n)),
@@ -467,7 +494,12 @@ impl Pending {
     fn decode(l: &str) -> Option<Self> {
         let f: Vec<&str> = l.split(' ').collect();
         match f.as_slice() {
-            ["answer", k, w] => Some(Self::Answer(k.parse().ok()?, Answer::parse(w)?)),
+            ["answer", k, w] => Some(Self::Answer(k.parse().ok()?, Answer::parse(w)?, None)),
+            ["answer", k, w, p] => Some(Self::Answer(
+                k.parse().ok()?,
+                Answer::parse(w)?,
+                Some(p.parse().ok()?),
+            )),
             ["name", g, n] if is_uuid(g) => Some(Self::NameGroup(
                 (*g).to_owned(),
                 clean_name(&unhex(n)?).ok()?,
@@ -480,12 +512,46 @@ impl Pending {
     }
 }
 
+/// Ends a half line (a power cut), so that what follows is not joined to it.
+pub fn end_line(text: &mut String) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
+/// Adds a line to the inbox.
+pub fn append(path: &std::path::Path, p: &Pending) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    let mut line = format!("{}\n", p.encode());
+    if f.metadata()?.len() > 0 {
+        let mut last = [0];
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        // A power cut left half a line: this one starts its own.
+        if last != *b"\n" {
+            line.insert(0, '\n');
+        }
+    }
+    f.write_all(line.as_bytes())?;
+    f.sync_all()
+}
+
 /// Hides from the page what waits in the inbox: answered questions, named
 /// groups, removed people; a renamed person shows the new name.
 pub fn hide_pending(r: &mut Review, pending: &[Pending]) {
+    let mut merged = Vec::new();
     for p in pending {
         match p {
-            Pending::Answer(k, _) => r.questions.retain(|q| q.key != *k),
+            Pending::Answer(k, _, person) => r
+                .questions
+                .retain(|q| q.key != *k || person.is_some_and(|p| q.person != now_is(&merged, p))),
             Pending::NameGroup(g, _) => r.groups.retain(|x| x.id != *g),
             Pending::Rename(id, n) => {
                 for x in r.people.iter_mut().filter(|x| x.id == *id) {
@@ -505,7 +571,11 @@ pub fn hide_pending(r: &mut Review, pending: &[Pending]) {
                 else {
                     continue;
                 };
+                let before = r.people.len();
                 r.people.retain(|x| x.id != *from || from == into);
+                if r.people.len() < before {
+                    merged.push((*from, *into));
+                }
                 for q in r.questions.iter_mut().filter(|q| q.person == *from) {
                     q.person = *into;
                     q.name.clone_from(&name);
@@ -753,15 +823,15 @@ mod tests {
             similarity: 0.4,
         };
         let mut qs = vec![q(vec![1, 2]), q(vec![3]), q(vec![4])];
-        answer(&mut k, &mut qs, 1, Answer::Yes).unwrap();
-        answer(&mut k, &mut qs, 3, Answer::No).unwrap();
-        answer(&mut k, &mut qs, 4, Answer::NotAFace).unwrap();
+        answer(&mut k, &mut qs, 1, None, Answer::Yes).unwrap();
+        answer(&mut k, &mut qs, 3, None, Answer::No).unwrap();
+        answer(&mut k, &mut qs, 4, None, Answer::NotAFace).unwrap();
         assert!(qs.is_empty());
         assert_eq!((k.confirmed[&1], k.confirmed[&2]), (avi, avi));
         assert!(k.rejected.contains(&(3, avi)));
         assert!(k.not_faces.contains(&4));
         assert!(matches!(
-            answer(&mut k, &mut qs, 1, Answer::Yes),
+            answer(&mut k, &mut qs, 1, None, Answer::Yes),
             Err(ReviewError::NoSuchQuestion(1))
         ));
         assert_eq!(Answer::parse("not-a-face"), Some(Answer::NotAFace));
@@ -771,7 +841,7 @@ mod tests {
     #[test]
     fn the_inbox_round_trips_and_skips_damaged_lines() {
         let all = vec![
-            Pending::Answer(7, Answer::NotAFace),
+            Pending::Answer(7, Answer::NotAFace, Some(2)),
             Pending::NameGroup(G.into(), "σβΓα Ακρε".into()),
             Pending::Rename(3, "Avi Cohen".into()),
             Pending::Delete(4, true),
@@ -806,7 +876,7 @@ mod tests {
         hide_pending(
             &mut r,
             &[
-                Pending::Answer(2, Answer::Yes),
+                Pending::Answer(2, Answer::Yes, Some(avi)),
                 Pending::NameGroup(G.into(), "Rina".into()),
                 Pending::Rename(avi, "Avraham".into()),
                 Pending::Delete(dana, false),
@@ -815,6 +885,42 @@ mod tests {
         assert!(r.questions.is_empty() && r.groups.is_empty());
         assert_eq!(r.people.len(), 1);
         assert_eq!(r.people[0].name, "Avraham");
+    }
+
+    /// An answer is for the person it was asked about, whoever the face's
+    /// question names now.
+    #[test]
+    fn an_answer_about_another_person_is_refused() {
+        let mut k = Knowledge::default();
+        let dana = k.new_person("Dana");
+        let avi = k.new_person("Avi");
+        let mut qs = vec![Question {
+            faces: vec![1],
+            person: avi,
+            similarity: 0.4,
+        }];
+        assert!(answer(&mut k, &mut qs, 1, Some(dana), Answer::Yes).is_err());
+        assert!(k.confirmed.is_empty() && qs.len() == 1);
+        let line = Pending::Answer(1, Answer::Yes, Some(dana));
+        assert_eq!(line.encode(), format!("answer 1 yes {dana}"));
+        assert_eq!(Pending::decode_all(&(line.encode() + "\n")), [line]);
+        // A line an older version wrote still reads.
+        assert_eq!(
+            Pending::decode_all("answer 1 no\n"),
+            [Pending::Answer(1, Answer::No, None)]
+        );
+    }
+
+    /// After a power cut the inbox can end in half a line.
+    #[test]
+    fn a_half_line_does_not_swallow_the_next_answer() {
+        let path = std::env::temp_dir().join(format!("alp-faces-inbox-{}", std::process::id()));
+        std::fs::write(&path, "answer 9 y").unwrap();
+        let p = Pending::Delete(4, true);
+        append(&path, &p).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(Pending::decode_all(&text), [p]);
     }
 
     #[test]
@@ -837,6 +943,11 @@ mod tests {
         // The other one is gone: nobody disappears.
         hide_pending(&mut r, &[Pending::Merge(dana, other)]);
         assert_eq!(r.people.len(), 1);
+        // Answered before the page was read again: it still named the other.
+        let mut r = review(&k, &Map::default(), &photos(), &qs);
+        let answer = Pending::Answer(2, Answer::Yes, Some(other));
+        hide_pending(&mut r, &[Pending::Merge(other, dana), answer]);
+        assert!(r.questions.is_empty());
     }
 
     #[test]
