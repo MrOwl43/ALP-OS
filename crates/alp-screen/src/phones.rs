@@ -75,7 +75,7 @@ pub struct RemoteUi {
     /// Changes with every edit and every end of the flow: the answer to an
     /// earlier check says nothing about the address there now.
     attempt: Cell<u32>,
-    saved_hook: RefCell<Option<Box<dyn Fn()>>>,
+    saved_hook: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 fn device_icon(kind: &str) -> &'static str {
@@ -436,11 +436,12 @@ impl RemoteUi {
 
     /// Called after alpd saved a change (on, off or another relay).
     pub fn on_saved(&self, f: impl Fn() + 'static) {
-        *self.saved_hook.borrow_mut() = Some(Box::new(f));
+        *self.saved_hook.borrow_mut() = Some(Rc::new(f));
     }
 
     fn was_saved(&self) {
-        if let Some(f) = self.saved_hook.borrow().as_ref() {
+        let hook = self.saved_hook.borrow().clone();
+        if let Some(f) = hook {
             f();
         }
     }
