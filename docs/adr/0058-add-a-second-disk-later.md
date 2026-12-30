@@ -36,7 +36,7 @@ terabytes, so a copy takes hours to days, on a computer that people use, turn of
    without that wish it is never converted. Not offered: two disks already, and an archive that is a
    folder on a disk (ALP-OS Live).
 5. **Which disks.** What setup offers for an archive's disk (`alp-installer disks`), without USB
-   sticks, memory cards, the disk of ALP-OS and the archive's own. It must hold what is in the
+   sticks (what counts as one: last update), memory cards, the disk of ALP-OS and the archive's own. It must hold what is in the
    archive now and 5% more. A smaller disk than the first is fine then: the archive has the room of
    the smaller one, which is said before the start.
 6. **Erasing.** As in setup: a disk with files or an old archive goes through the warning, STOP and
@@ -108,3 +108,25 @@ says that the computer then starts only from the stick.
 The check before the format can find a system the list did not name (files of Windows or Linux). Settings
 then shows the red pages with the name of that system and sends `os_erase` only after them. An old ALP-OS
 that is not the running one is erased the same way (ADR 0064, same date).
+
+## Update 2026-12-30: hard disks and SSDs on USB
+
+Owner decision: a USB hard disk or USB SSD may hold the second copy, a USB stick may not. This holds for
+"Add hard disk" and "Replace the broken disk" in Settings, and for two disks in the setup (ADR 0049), where
+neither of the two may be a stick. The disk ALP-OS runs from and the start stick stay out as before.
+
+How a stick is told apart, both must be true for a disk on USB:
+
+1. The kernel does not call its medium removable. Most sticks and all card readers do.
+2. The disk itself answers the question of `smartctl -i` in the language of hard disks and SSDs: ATA with its
+   turning speed or its name, or NVMe. A stick speaks neither.
+
+Not used as proof: the word SSD in the name, and the kernel's "does not turn".
+
+**When it is not certain, it is refused**: also a real USB hard disk whose case passes no answer on, or one that
+sleeps. The page says to unplug it and plug it in again, which wakes it. alpd checks the same again for the plan,
+before the start of the setup, and right before "Add hard disk" erases anything, so the page is not trusted.
+
+- A stick with a real SSD inside (some are sold as "SSD stick") answers as an SSD and is allowed.
+- A disk on USB is easier to unplug. Item 10 covers that: the archive works on with one disk, and the copy is
+  checked when it is back.

@@ -123,6 +123,8 @@ pub struct Card {
     pub locked: Option<String>,
     /// An old archive: whether it is encrypted (`None` for other disks).
     pub encrypted: Option<bool>,
+    /// May be one of two disks ([`Disk::for_copy`]).
+    pub for_copy: bool,
     /// Plugged in from outside (its picture has a cable).
     pub outside: bool,
 }
@@ -283,6 +285,7 @@ fn plain_cards(disks: &[Disk], page: Page) -> Cards {
             },
             kind: kind_word(&d.kind),
             usb_ssd: d.usb_ssd,
+            for_copy: d.for_copy(),
             size: d.size.clone(),
             chips: chips(d, page),
             buttons: d
@@ -394,17 +397,15 @@ fn installer_takes(d: &Disk, page: Page, action: &Value) -> bool {
 }
 
 /// "Add a second hard disk?" (demo 0.28, full install only): the other
-/// disks inside the computer the archive could also use, the empty ones
-/// first. One that is not empty has a red button and goes through the delete
-/// wizard like the first disk (owner 2026-12-30). Never a USB disk, the first
-/// archive disk or the disk chosen for ALP-OS.
+/// disks the archive could also use, inside or a hard disk or SSD on USB
+/// (owner 2026-12-30), the empty ones first. One that is not empty has a red
+/// button and goes through the delete wizard like the first disk. Never a USB
+/// stick, the first archive disk or the disk chosen for ALP-OS.
 pub fn second_disks(disks: &[Disk], first: &str, system: Option<&str>) -> Vec<Card> {
-    // Inside the computer only: an external hard disk (its kind says "HDD")
-    // is plugged in from outside too (audit K060-01).
+    if !disks.iter().any(|d| d.name == first && d.for_copy()) {
+        return Vec::new();
+    }
     second_ones(cards_for(disks, Page::FullArchive, system), first)
-        .into_iter()
-        .filter(|c| !c.outside)
-        .collect()
 }
 
 /// The cards a new archive can be made on, but `first`: each with the one
@@ -414,7 +415,7 @@ fn second_ones(cards: Cards, first: &str) -> Vec<Card> {
         .disks
         .into_iter()
         .chain(cards.old_archives)
-        .filter(|c| c.disk != first && c.kind != "USB" && c.kind != "Card")
+        .filter(|c| c.disk != first && c.for_copy)
         .filter_map(|mut c| {
             c.chips.retain(|ch| *ch != Chip::Recommended);
             c.buttons
@@ -434,7 +435,7 @@ pub fn stick_second_disks(disks: &[Disk], way: StickWay, first: &str) -> Vec<Car
     let Some(one) = disks.iter().find(|d| d.name == first) else {
         return Vec::new();
     };
-    if way == StickWay::Restore {
+    if way == StickWay::Restore || !one.for_copy() {
         return Vec::new();
     }
     // Both inside or both outside: the installer is told one of them. The
@@ -1206,35 +1207,43 @@ mod tests {
     #[test]
     fn second_disk_other_internal_disks_the_empty_ones_first() {
         let mut d = home();
-        // Another empty hard disk, and an empty USB disk (never offered).
+        // Another empty hard disk, and an empty USB stick (never offered).
         let mut extra = d[1].clone();
         extra.name = "sde".into();
         let mut usb = d[1].clone();
         usb.name = "sdf".into();
         usb.kind = "usb".into();
-        // An empty external hard disk: its kind is "hdd", but it is on USB.
-        let mut outside = d[1].clone();
-        outside.name = "sdg".into();
+        // On USB and not known as a hard disk or SSD: not offered either.
+        let mut unknown = d[1].clone();
+        unknown.name = "sdg".into();
+        unknown.usb = true;
+        d.push(unknown);
+        // A USB hard disk or SSD is.
+        let mut outside = usb.clone();
+        outside.name = "sdh".into();
         outside.usb = true;
+        outside.usb_drive = true;
         d.push(extra);
         d.push(usb);
         d.push(outside);
         let names = |v: Vec<Card>| v.into_iter().map(|c| c.disk).collect::<Vec<_>>();
-        let full = ["nvme0n1", "sdb", "sdd"];
+        let full = ["sdh", "nvme0n1", "sdb", "sdd"];
         let and = |first: &'static str| [&[first][..], &full].concat();
         assert_eq!(names(second_disks(&d, "sda", None)), and("sde"));
         assert_eq!(names(second_disks(&d, "sde", None)), and("sda"));
+        // Beside a stick as the first disk there is no second one.
+        assert!(second_disks(&d, "sdf", None).is_empty());
         // Never the disk for ALP-OS.
         assert_eq!(names(second_disks(&d, "sde", Some("sda"))), full);
         assert_eq!(
             names(second_disks(&d, "sde", Some("nvme0n1"))),
-            ["sda", "sdb", "sdd"]
+            ["sda", "sdh", "sdb", "sdd"]
         );
         let all = second_disks(&d, "sda", None);
         assert!(all[0].chips == [Chip::Empty] && !all[0].buttons[0].deletes());
         // One that is not empty has only the button that deletes, and that
         // one opens the wizard: an old archive is not restored here.
-        for c in &all[1..] {
+        for c in &all[2..] {
             assert_eq!(c.buttons.len(), 1, "{}", c.disk);
             assert!(c.buttons[0].deletes(), "{}", c.disk);
             let action = &c.buttons[0].action;
@@ -1278,6 +1287,7 @@ mod tests {
         for x in d.iter_mut() {
             x.internal = Some(x.name == "nvme0n1");
             x.usb = x.name != "nvme0n1";
+            x.usb_drive = x.usb;
             x.size_bytes = 512_000_000_000;
         }
         d[1].offers["live_archive"] = json!({"show": "pick", "group": "disks",
@@ -1487,6 +1497,18 @@ mod tests {
             ["sde", "sdb", "sdd"]
         );
         assert!(stick_second_disks(&d, StickWay::Restore, "sda").is_empty());
+        // Not beside a stick, and not a stick.
+        let mut stick = d.clone();
+        stick
+            .iter_mut()
+            .find(|d| d.name == "sda")
+            .unwrap()
+            .usb_drive = false;
+        assert!(stick_second_disks(&stick, StickWay::Live, "sda").is_empty());
+        assert_eq!(
+            names(stick_second_disks(&stick, StickWay::Live, "sde")),
+            ["sdb", "sdd"]
+        );
         let use_it = json!({"do": "use"});
         let one = stick_pick(&d, StickWay::Live, "sda", &json!({"do": "use"})).unwrap();
         // Also not one with files without the button that deletes them.

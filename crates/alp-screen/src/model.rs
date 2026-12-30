@@ -252,6 +252,9 @@ pub mod install {
         ///
         /// [`kind`]: Disk::kind
         pub usb_ssd: bool,
+        /// A USB disk that answered as a hard disk or an SSD, so not a
+        /// stick: it may hold a second copy.
+        pub usb_drive: bool,
         /// The kernel calls it removable: a USB stick or a card, not a disk
         /// in a USB case.
         pub removable: bool,
@@ -264,6 +267,13 @@ pub mod install {
     }
 
     impl Disk {
+        /// May it be one of two disks that both keep everything? Never a
+        /// USB stick or a memory card, or a USB disk that did not say what
+        /// it is (owner 2026-12-30; alpd checks it too).
+        pub fn for_copy(&self) -> bool {
+            self.usb_drive || !self.usb && !matches!(self.kind.as_str(), "usb" | "card")
+        }
+
         /// What a setup page may do with this disk: the actions (`use`,
         /// `delete`, `folder`, `restore`, `destroy`) when it may be
         /// picked, none when hidden or locked. A `delete` or `destroy`
@@ -385,6 +395,7 @@ pub mod install {
                                 && d["old_encrypted"].as_bool().unwrap_or(true),
                             kind: kind(d),
                             usb_ssd: d["ssd"] == true,
+                            usb_drive: d["usb_drive"] == true,
                             removable: d["removable"] == true,
                             small: d["size_bytes"]
                                 .as_u64()

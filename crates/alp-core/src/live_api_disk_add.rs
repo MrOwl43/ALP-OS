@@ -332,7 +332,7 @@ fn cards(
             .any(|p| ours.iter().any(|o| p.partuuid.eq_ignore_ascii_case(o)))
         {
             offer = locked("this_archive");
-        } else if matches!(d["kind"].as_str(), Some("usb" | "card")) {
+        } else if matches!(d["kind"].as_str(), Some("usb" | "card")) && d["usb_drive"] != true {
             offer = locked("usb_stick");
         } else if own.is_empty() || !matches!(offer["show"].as_str(), Some("pick" | "locked")) {
             offer = locked(d["reason"]["key"].as_str().unwrap_or("not_usable"));
@@ -458,6 +458,10 @@ impl Live {
             return Err(refused(why));
         }
         self.disk_add_free()?;
+        let name = archive::disk_of_id(disk_id).unwrap_or_default().to_string();
+        if self.require_index && disks::no_copy_disk(&[name]).is_some() {
+            return Err(Fail::new("disk.stick", live_install::NO_STICK));
+        }
         let warnings = format::disk_warnings(disk_id, shown).map_err(format_refusal)?;
         let fit = diskadd::check(disk_id, shown).map_err(format_refusal)?;
         if !fit.big_enough() {
@@ -739,6 +743,8 @@ mod tests {
     #[test]
     fn the_cards_offer_only_disks_that_may_join() {
         let wiz = json!(["popup", "stop", "last_chance"]);
+        let mut usb_hdd = disk("sdn", "usb", 4, pick(json!([{"do": "use"}])));
+        usb_hdd["usb_drive"] = json!(true);
         let list = json!({"disks": [
             disk("sda", "ssd", 1, pick(json!([{"do": "use"}]))),
             disk("sdb", "hdd", 2, pick(json!([{"do": "use"}]))),
@@ -751,13 +757,14 @@ mod tests {
             disk("sdh", "hdd", 4, json!({"show": "locked", "why": "holds_windows"})),
             disk("sdi", "hdd", 4, Value::Null),
             disk("sdj", "card", 0, Value::Null),
+            usb_hdd,
             disk("sdk", "hdd", 4, json!({"show": "hidden"})),
             disk("sdl", "hdd", 4, pick(json!([{"do": "use"}]))),
             json!({"name": "sdm", "kind": "hdd", "size_bytes": 4_000_000_000_000u64,
                 "reason": {"key": "read_only"}, "offers": {"full_archive": {"show": "hidden"}}}),
         ]});
         let parts: Vec<Part> = [
-            "sda", "sdb", "sdc", "sdd", "sde", "sdf", "sdg", "sdh", "sdi", "sdk",
+            "sda", "sdb", "sdc", "sdd", "sde", "sdf", "sdg", "sdh", "sdi", "sdk", "sdn",
         ]
         .iter()
         .map(|d| part(d, 1, &format!("u-{d}"), "ext4"))
@@ -784,6 +791,8 @@ mod tests {
         // sdl has no partition the system can read.
         let why = |n: &str| of(n).unwrap()["why"].as_str().map(str::to_string);
         assert_eq!(why("sdd").as_deref(), Some("usb_stick"));
+        // A USB disk that answered as a hard disk or SSD may join.
+        assert_eq!(of("sdn").unwrap()["show"], "pick");
         for no in ["sdi", "sdk", "sdl"] {
             assert_eq!(why(no).as_deref(), Some("not_usable"), "{no}");
         }

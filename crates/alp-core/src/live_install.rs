@@ -297,8 +297,11 @@ pub fn disks() -> Result<Value, Fail> {
     // For the picture and its word only; asked here, not by the installer,
     // so that the answer is kept and a slow disk hides no other.
     let ssds = alp_live::disks::usb_ssds();
+    // A hard disk or SSD on USB for certain: it may hold a second copy.
+    let drives = alp_live::disks::usb_drives();
     for d in v["disks"].as_array_mut().into_iter().flatten() {
         d["ssd"] = ssds.iter().any(|n| d["name"] == n.as_str()).into();
+        d["usb_drive"] = drives.iter().any(|n| d["name"] == n.as_str()).into();
     }
     Ok(v)
 }
@@ -357,10 +360,24 @@ fn first_start_rule(first: bool, choose: bool) -> Result<(), Fail> {
     }
 }
 
+/// No USB stick or memory card is one of two disks (owner 2026-12-30), also
+/// when the page did not know it.
+fn no_stick_of_two(b: &Value) -> Result<(), Fail> {
+    let data = names(&b["data"])?;
+    if data.len() > 1 && alp_live::disks::no_copy_disk(&data).is_some() {
+        return Err(Fail::new("disk.stick", NO_STICK));
+    }
+    Ok(())
+}
+
+/// Said for a stick, and for a USB disk that did not say what it is.
+pub(crate) const NO_STICK: &str = "One of these disks is a USB stick or a memory card, or it did not say that it is a hard disk or SSD. Unplug a USB hard disk or SSD, plug it in again, and choose it once more.";
+
 /// `POST install/plan`.
 pub fn plan(b: &Value) -> Result<Value, Fail> {
     let args = choice_args("plan", b)?;
     first_start_allowed(b)?;
+    no_stick_of_two(b)?;
     run_json(&args)
 }
 
@@ -384,6 +401,7 @@ fn apply_line(j: &mut Job, line: &str) {
 pub fn start(b: &Value) -> Result<Value, Fail> {
     let mut args = choice_args("install", b)?;
     first_start_allowed(b)?;
+    no_stick_of_two(b)?;
     let confirm = names(&b["confirm_erase"])?;
     // Keeping the stick and the first start may erase nothing (an old
     // archive, or the system disk's own room for photos); an install

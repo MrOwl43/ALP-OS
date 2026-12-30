@@ -22,6 +22,7 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use alp_hw::inspect::blockdev::UsbDrive;
 use alp_hw::{DiskInfo, DiskTransport};
 use serde_json::{Value, json};
 
@@ -672,7 +673,7 @@ fn ask_all(disks: &[(&alp_hw::DiskInfo, Class)]) {
     });
 }
 
-type Media = HashMap<String, (Instant, Option<bool>)>;
+type Media = HashMap<String, (Instant, Option<UsbDrive>)>;
 /// What USB disks said about their medium, per plug-in ([`archive::disk_key`]).
 /// `None`: asked, no answer (yet).
 static MEDIA: Mutex<Option<Media>> = Mutex::new(None);
@@ -687,40 +688,88 @@ fn media<T>(f: impl FnOnce(&mut Media) -> T) -> T {
 }
 
 /// Asked again: never once it answered, else after a minute (it slept).
-fn ask_medium_now(last: Option<(Duration, Option<bool>)>) -> bool {
+fn ask_medium_now(last: Option<(Duration, Option<UsbDrive>)>) -> bool {
     last.is_none_or(|(age, answer)| answer.is_none() && age >= SMART_TTL)
 }
 
 /// Asks the disk what it is (once more through the ATA translation), without
 /// waking it.
-fn ask_medium(name: &str) -> Option<bool> {
-    use alp_hw::inspect::blockdev::{medium_probe_args, medium_says_ssd};
+fn ask_medium(name: &str) -> Option<UsbDrive> {
+    use alp_hw::inspect::blockdev::{medium_probe_args, usb_drive};
     let no = AtomicBool::new(false);
     [false, true].into_iter().find_map(|sat| {
         let a = medium_probe_args(name, sat);
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
         let (_, out) =
             crate::job::run_code("smartctl", &a, &no, Some(Duration::from_secs(5))).ok()?;
-        medium_says_ssd(&out)
+        usb_drive(&out)
     })
 }
 
 /// A USB disk whose medium stays in; a stick or a card reader says that it
 /// is removable.
-fn may_be_usb_ssd(d: &alp_hw::DiskInfo) -> bool {
+fn may_be_usb_drive(d: &alp_hw::DiskInfo) -> bool {
     d.transport == DiskTransport::Usb && !d.removable
 }
 
 /// The kernel names of the USB disks with an SSD inside, for their picture
-/// and one word only: no rule asks for it (ADR 0098). A slow disk holds
-/// nobody up: its thread goes on, and until it answers the kernel's flag and
-/// the name count.
+/// and one word only: no rule asks for it (ADR 0098).
 pub fn usb_ssds() -> Vec<String> {
     usb_ssds_in(&alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system()))
 }
 
 fn usb_ssds_in(r: &alp_hw::inspect::HwReport) -> Vec<String> {
-    let all: Vec<_> = r.disks.iter().filter(|d| may_be_usb_ssd(d)).collect();
+    usb_answers(r)
+        .into_iter()
+        .filter(|(d, a)| alp_hw::inspect::blockdev::usb_ssd(*a, d.rotational, &d.model))
+        .map(|(d, _)| d.id.0.clone())
+        .collect()
+}
+
+/// The USB disks that are a hard disk or an SSD for certain: the medium stays
+/// in, and the disk itself answered as one. Only these may hold a second copy
+/// (owner 2026-12-30, ADR 0058). A stick, a card reader and a disk that does
+/// not answer (yet) are not here.
+pub fn usb_drives() -> Vec<String> {
+    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+    usb_answers(&r)
+        .into_iter()
+        .filter(|(_, a)| a.is_some())
+        .map(|(d, _)| d.id.0.clone())
+        .collect()
+}
+
+/// The first of `names` that may not be one of two disks with a copy: a USB
+/// stick, a memory card, or a disk that is not known (any more).
+pub fn no_copy_disk(names: &[String]) -> Option<String> {
+    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+    no_copy_disk_in(&r.disks, &usb_drives(), names)
+}
+
+fn no_copy_disk_in(disks: &[DiskInfo], drives: &[String], names: &[String]) -> Option<String> {
+    let good = |n: &String| {
+        disks.iter().any(|d| {
+            d.id.0 == *n
+                && !d.removable
+                && !is_card(n)
+                && (d.transport != DiskTransport::Usb || drives.contains(n))
+        })
+    };
+    names.iter().find(|n| !good(n)).cloned()
+}
+
+/// A memory card in a slot of the computer itself; its built-in storage
+/// (eMMC) has the same kernel name.
+fn is_card(name: &str) -> bool {
+    name.starts_with("mmcblk")
+        && std::fs::read_to_string(format!("/sys/block/{name}/device/type"))
+            .is_ok_and(|t| t.trim() != "MMC")
+}
+
+/// Every USB disk whose medium stays in, with its own answer. A slow disk
+/// holds nobody up: its thread goes on, and until then it has no answer.
+fn usb_answers(r: &alp_hw::inspect::HwReport) -> Vec<(&alp_hw::DiskInfo, Option<UsbDrive>)> {
+    let all: Vec<_> = r.disks.iter().filter(|d| may_be_usb_drive(d)).collect();
     let (tell, told) = std::sync::mpsc::channel();
     for d in &all {
         let name = d.id.0.clone();
@@ -749,12 +798,10 @@ fn usb_ssds_in(r: &alp_hw::inspect::HwReport) -> Vec<String> {
         .is_ok()
     {}
     all.into_iter()
-        .filter(|d| {
+        .map(|d| {
             let key = archive::disk_key(&d.id.0);
-            let answer = media(|m| m.get(&key).and_then(|(_, a)| *a));
-            alp_hw::inspect::blockdev::usb_ssd(answer, d.rotational, &d.model)
+            (d, media(|m| m.get(&key).and_then(|(_, a)| *a)))
         })
-        .map(|d| d.id.0.clone())
         .collect()
 }
 
@@ -1340,6 +1387,29 @@ mod tests {
     }
 
     #[test]
+    fn a_second_copy_never_goes_on_a_stick_or_an_unknown_disk() {
+        let mut stick = disk("sdb", DiskTransport::Usb, false);
+        stick.removable = true;
+        let all = [
+            disk("sda", DiskTransport::Sata, false),
+            stick,
+            disk("sdc", DiskTransport::Usb, false),
+            disk("sdd", DiskTransport::Usb, false),
+        ];
+        // Only sdc answered as a hard disk; sdb says so too, but its medium
+        // comes out.
+        let drives = ["sdb".to_string(), "sdc".to_string()];
+        let no = |n: &[&str]| {
+            let n: Vec<String> = n.iter().map(|s| s.to_string()).collect();
+            no_copy_disk_in(&all, &drives, &n)
+        };
+        assert_eq!(no(&["sda", "sdc"]), None);
+        assert_eq!(no(&["sda", "sdb"]).as_deref(), Some("sdb"), "a stick");
+        assert_eq!(no(&["sdd", "sda"]).as_deref(), Some("sdd"), "no answer");
+        assert_eq!(no(&["sda", "sdz"]).as_deref(), Some("sdz"), "gone");
+    }
+
+    #[test]
     fn a_removable_disk_is_not_external_by_that_alone() {
         let mut sd = disk("mmcblk0", DiskTransport::Other, false);
         sd.removable = true;
@@ -1391,17 +1461,17 @@ mod tests {
         assert!(ask_medium_now(None));
         assert!(!ask_medium_now(Some((s(5), None))), "still being asked");
         assert!(ask_medium_now(Some((s(61), None))), "it may have slept");
-        assert!(!ask_medium_now(Some((s(9999), Some(false)))));
+        assert!(!ask_medium_now(Some((s(9999), Some(UsbDrive::Turning)))));
     }
 
     #[test]
     fn a_stick_is_never_asked_whether_it_is_an_ssd() {
         let mut d = disk("sdb", DiskTransport::Usb, false);
         d.removable = false;
-        assert!(may_be_usb_ssd(&d));
+        assert!(may_be_usb_drive(&d));
         d.removable = true;
-        assert!(!may_be_usb_ssd(&d));
-        assert!(!may_be_usb_ssd(&disk("sda", DiskTransport::Sata, false)));
+        assert!(!may_be_usb_drive(&d));
+        assert!(!may_be_usb_drive(&disk("sda", DiskTransport::Sata, false)));
     }
 
     #[test]

@@ -1,5 +1,16 @@
 # Stream B notes: storage and keys
 
+## The owner's second round on 0.3.65 (branch M/0.3.7-notes, 2026-12-30)
+
+- **Safe delete** writes every byte, also where the disk reads as zeros (ADR 0097 point 6). Slower on an empty stick.
+- **Second copy on USB:** a hard disk or SSD may, a stick may not. Proof is the disk's own ATA or NVMe answer
+  (`alp_live::disks::usb_drives`); without it the disk is refused (ADR 0058). Checked by alpd, not only by the page.
+- **Check health** checks the files of unused disks inside too (ADR 0022).
+- **File manager:** `closing` from the moment its window is gone; the result is the event `file_manager` (ADR 0085).
+- **"alp:go" at the start:** 0.3.65 has it; fixed on 2026-12-29 (`00efecb4`), no newer image was built yet.
+- Open: real USB cases (which pass the answer on), the real file manager on a slow disk, and why the start menu was not
+  seen: the 0.3.65 image has it (rEFInd is its start file, 10 seconds).
+
 ## What the owner saw with disks in 0.3.65 (branch M/0365-disks, 2026-12-30)
 
 - **An emptied archive disk was still "the archive":** the format page started with the old name `alp-pool`, and

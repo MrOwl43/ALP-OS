@@ -42,5 +42,6 @@ Owner decision after field report 0.3.65: setup may erase a disk that is not emp
 and LAST CHANCE pages, except the start stick and the disk of the running system. "Add a second hard
 disk?" listed empty disks only and now lists every disk the archive can use, empty ones first. A disk
 that is not empty says what is on it and is picked only through the delete pages. The first disk and
-the disk of ALP-OS stay out. A disk on USB and a memory card stay out as before.
+the disk of ALP-OS stay out. A USB stick and a memory card stay
+out; a hard disk or SSD on USB may be used (owner, the same day; how it is told apart: ADR 0058).
 "The disk of ALP-OS" is the running one: an old ALP-OS on another disk can be erased (ADR 0064, same date).

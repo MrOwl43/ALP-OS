@@ -282,15 +282,33 @@ pub fn medium_probe_args(name: &str, sat: bool) -> Vec<String> {
     a
 }
 
-/// Does `smartctl -j -i` say that the disk is an SSD? `None`: it did not say.
+/// What a USB disk is, by its own answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsbDrive {
+    Ssd,
+    Turning,
+    /// A hard disk or an SSD that does not say which.
+    Either,
+}
+
+/// What `smartctl -j -i` says. `None`: no hard disk or SSD answered. A USB
+/// stick and a card reader know neither ATA nor NVMe.
 /// An ATA disk gives its turning speed, 0 for an SSD; NVMe has no turning
 /// ones. The 0 of a SCSI answer may also mean "not reported" (smartmontools
 /// 7.4, scsiprint.cpp), so that one is no answer.
-pub fn medium_says_ssd(json: &str) -> Option<bool> {
+pub fn usb_drive(json: &str) -> Option<UsbDrive> {
     let v: Value = serde_json::from_str(json).ok()?;
     match v["device"]["protocol"].as_str()? {
-        "NVMe" => Some(true),
-        "ATA" => v["rotation_rate"].as_u64().map(|rpm| rpm == 0),
+        "NVMe" => Some(UsbDrive::Ssd),
+        "ATA" => match v["rotation_rate"].as_u64() {
+            Some(0) => Some(UsbDrive::Ssd),
+            Some(_) => Some(UsbDrive::Turning),
+            // The protocol alone is only how it was asked.
+            None => v["model_name"]
+                .as_str()
+                .is_some_and(|m| !m.trim().is_empty())
+                .then_some(UsbDrive::Either),
+        },
         _ => None,
     }
 }
@@ -299,11 +317,15 @@ pub fn medium_says_ssd(json: &str) -> Option<bool> {
 /// the kernel's flag, but only its "does not turn": most USB adapters say
 /// nothing and the kernel then calls every disk turning (that is how an SSD
 /// was shown as a hard disk, field report 0.3.6). Else the name.
-pub fn usb_ssd(answer: Option<bool>, rotational: bool, model: &str) -> bool {
-    answer.unwrap_or_else(|| {
-        let m = model.to_ascii_uppercase();
-        !rotational || m.contains("SSD") || m.contains("NVME")
-    })
+pub fn usb_ssd(answer: Option<UsbDrive>, rotational: bool, model: &str) -> bool {
+    match answer {
+        Some(UsbDrive::Ssd) => true,
+        Some(UsbDrive::Turning) => false,
+        Some(UsbDrive::Either) | None => {
+            let m = model.to_ascii_uppercase();
+            !rotational || m.contains("SSD") || m.contains("NVME")
+        }
+    }
 }
 
 /// `KEY=value` lines of `blkid -o export`.
@@ -1421,27 +1443,31 @@ mod tests {
     #[test]
     fn an_ssd_on_usb_is_known_by_its_answer_its_flag_or_its_name() {
         let ata = |r: &str| format!(r#"{{"device":{{"type":"sat","protocol":"ATA"}}{r}}}"#);
-        assert_eq!(medium_says_ssd(&ata(r#","rotation_rate":0"#)), Some(true));
+        use UsbDrive::{Either, Ssd, Turning};
+        assert_eq!(usb_drive(&ata(r#","rotation_rate":0"#)), Some(Ssd));
+        assert_eq!(usb_drive(&ata(r#","rotation_rate":5400"#)), Some(Turning));
+        // It said its name, but not whether it turns.
+        assert_eq!(usb_drive(&ata(r#","model_name":"WDC WD20""#)), Some(Either));
+        // Asked the ATA way, and nobody answered: a USB stick.
+        assert_eq!(usb_drive(&ata("")), None);
         assert_eq!(
-            medium_says_ssd(&ata(r#","rotation_rate":5400"#)),
-            Some(false)
-        );
-        assert_eq!(medium_says_ssd(&ata("")), None);
-        assert_eq!(
-            medium_says_ssd(r#"{"device":{"type":"sntjmicron","protocol":"NVMe"}}"#),
-            Some(true)
+            usb_drive(r#"{"device":{"type":"sntjmicron","protocol":"NVMe"}}"#),
+            Some(Ssd)
         );
         // "0" from SCSI may mean "not reported".
         assert_eq!(
-            medium_says_ssd(r#"{"device":{"protocol":"SCSI"},"rotation_rate":0}"#),
+            usb_drive(
+                r#"{"device":{"protocol":"SCSI"},"rotation_rate":0,"model_name":"SanDisk Ultra"}"#
+            ),
             None
         );
-        assert_eq!(medium_says_ssd("not JSON"), None);
+        assert_eq!(usb_drive("not JSON"), None);
         // The kernel calls it turning, the disk knows better.
-        assert!(usb_ssd(Some(true), true, "USB3.0 Adapter"));
-        assert!(!usb_ssd(Some(false), true, "SSD/HDD Dock"));
+        assert!(usb_ssd(Some(Ssd), true, "USB3.0 Adapter"));
+        assert!(!usb_ssd(Some(Turning), true, "SSD/HDD Dock"));
         // No answer.
         assert!(usb_ssd(None, false, "Portable"));
+        assert!(usb_ssd(Some(Either), false, "Portable"));
         assert!(usb_ssd(None, true, "Samsung Portable SSD T7"));
         assert!(!usb_ssd(None, true, "Elements 25A2"));
     }

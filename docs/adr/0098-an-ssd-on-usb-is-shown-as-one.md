@@ -19,7 +19,8 @@ disk turns, and the kernel then calls it turning.
    0; NVMe: always; the 0 of a SCSI answer is not trusted, it may mean "not reported"),
    the kernel's flag if it says "does not turn", the words SSD or NVMe in the name.
 2. It is for the picture and the word under the name only. `kind` stays `usb`: no rule, advice or
-   recommendation changes, and no disk becomes choosable by it.
+   recommendation changes by it. Since 2026-12-30 the disk's own answer (not the flag, not the name)
+   also decides whether a USB disk may hold a second copy: ADR 0058, `usb_drive` in `GET install/disks`.
 3. alpd asks, not the installer: all disks at once, a sleeping one is not woken, and the answer is
    kept until the disk is unplugged. A list waits 3 seconds at most for it; a slow disk is asked
    on in the background and its picture is right the next time the list is read.
@@ -27,6 +28,6 @@ disk turns, and the kernel then calls it turning.
 ## Consequences
 
 - A disk that does not answer, says that it turns and has no telling name still looks like a hard
-  disk. The installed system has no smartctl, so there only the flag and the name count.
+  disk.
 - Checked with sample answers only. Whether a given USB case passes on the answer shows only on
   the real device.
