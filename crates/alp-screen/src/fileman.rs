@@ -341,7 +341,12 @@ impl FileManUi {
             self.covered.set(true);
         } else if self.covered.replace(false) {
             self.spin.set_spinning(true);
-            self.note.wait(&self.ctx.t("fileman.ending"));
+            if self.changing.get() {
+                let k = view::many("fileman.closing", self.chosen.borrow().len());
+                self.note.say("warn", &self.ctx.t(&k));
+            } else {
+                self.note.wait(&self.ctx.t("fileman.ending"));
+            }
         }
         self.ask(None);
     }

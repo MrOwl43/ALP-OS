@@ -55,7 +55,8 @@ pub fn available() -> bool {
 
 /// `file_manager` in the state: `off`, `running`, or `closing` until every
 /// disk is let go. `ended`: how the disks that were changed were
-/// left: `written` (they can be unplugged now), `unwritten` (one may not have
+/// left: `written` (they can be unplugged now), `saved` (written, all of them
+/// inside the computer), `unwritten` (one may not have
 /// everything) or `pulled` (one was unplugged while open).
 pub fn state_json() -> Value {
     json!({
@@ -74,7 +75,7 @@ fn place_json(p: &Place) -> Value {
     json!({
         "id": p.id, "name": p.name, "kind": p.kind, "fs": p.fs_type,
         "size_bytes": p.size_bytes, "refused": p.refused, "look_only": p.look_only,
-        "ssd": p.ssd,
+        "ssd": p.ssd, "stick": p.stick,
     })
 }
 
@@ -215,14 +216,15 @@ fn watch(mut open: Opened, c: &Console) {
     }
     // Without `TURN`: a disk may need minutes to write everything, and the
     // console's lock must not wait for it. `RUNNING` keeps a start away.
-    let external = open.changes_external();
+    let (external, changes) = (open.changes_external(), open.changes());
     pulled |= open.pulled_at_the_end();
     let clean = open.close();
     *lock(&ENDED) = match (pulled, clean) {
         // First: that disk is still plugged in, and must stay so.
         (_, false) => Some("unwritten"),
         (true, _) => Some("pulled"),
-        _ => external.then_some("written"),
+        _ if external => Some("written"),
+        _ => changes.then_some("saved"),
     };
     RUNNING.store(false, Ordering::SeqCst);
     CLOSING.store(false, Ordering::SeqCst);

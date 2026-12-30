@@ -54,6 +54,8 @@ pub struct Place {
     pub kind: &'static str,
     /// On an SSD in a USB case: for its picture.
     pub ssd: bool,
+    /// A stick or a card: its medium can be taken out.
+    pub stick: bool,
     pub fs_type: String,
     pub size_bytes: u64,
     /// Why it cannot be shown (`text fileman.why.<word>`).
@@ -109,6 +111,7 @@ pub fn places_of(parts: &[Part], archive_disks: &[String]) -> Vec<Place> {
                 name: display_safe(p.label.trim(), 64),
                 kind: if p.external { "external" } else { "internal" },
                 ssd: false,
+                stick: false,
                 fs_type: p.fs_type.clone(),
                 size_bytes: p.size_bytes,
                 refused,
@@ -128,15 +131,21 @@ fn archive_disks(parts: &[Part]) -> Vec<String> {
     archive::disks_holding(parts, &archive::archive_partuuids())
 }
 
+fn sys_is(disk: &str, file: &str, value: &str) -> bool {
+    fs::read_to_string(format!("/sys/block/{disk}/{file}")).is_ok_and(|s| s.trim() == value)
+}
+
 /// Everything the page lists now. Nothing is mounted for it.
 pub fn list() -> Vec<Place> {
     let parts = archive::partitions();
     let mut list = list_with(&parts);
     let ssds = crate::disks::usb_ssds();
     for p in &mut list {
-        p.ssd = parts
-            .iter()
-            .any(|x| ssds.contains(&x.disk) && id_of(x) == p.id);
+        if let Some(x) = parts.iter().find(|x| id_of(x) == p.id) {
+            p.ssd =
+                ssds.contains(&x.disk) || (!x.external && sys_is(&x.disk, "queue/rotational", "0"));
+            p.stick = x.external && sys_is(&x.disk, "removable", "1");
+        }
     }
     list
 }
@@ -149,6 +158,7 @@ fn list_with(parts: &[Part]) -> Vec<Place> {
             name: live::REPORT_LABEL.into(),
             kind: "report",
             ssd: false,
+            stick: false,
             fs_type: "vfat".into(),
             size_bytes: size,
             refused: None,
@@ -161,6 +171,7 @@ fn list_with(parts: &[Part]) -> Vec<Place> {
             name: ARCHIVE.into(),
             kind: "archive",
             ssd: false,
+            stick: false,
             fs_type: String::new(),
             size_bytes: 0,
             refused: None,
@@ -668,7 +679,7 @@ impl Opened {
 
     fn save_places(&self) -> Result<(), String> {
         let tmp = format!("{PLACES}.new");
-        fs::write(&tmp, places_file(&self.disks, "look only")).map_err(|e| e.to_string())?;
+        fs::write(&tmp, places_file(&self.disks, "read only")).map_err(|e| e.to_string())?;
         fs::rename(&tmp, PLACES).map_err(|e| e.to_string())
     }
 
@@ -745,6 +756,11 @@ impl Opened {
     /// One of the disks that may be changed can be unplugged.
     pub fn changes_external(&self) -> bool {
         self.disks.iter().any(|d| d.change && d.external)
+    }
+
+    /// Any disk may be changed, also one inside the computer.
+    pub fn changes(&self) -> bool {
+        self.disks.iter().any(|d| d.change)
     }
 
     fn end(&mut self) -> bool {
@@ -933,8 +949,8 @@ mod tests {
             external: true,
         };
         assert_eq!(
-            places_file(&[d("My disk", false), d("USB", true)], "look only"),
-            "file:///run/alp-files/disks/My%20disk My disk (look only)\n\
+            places_file(&[d("My disk", false), d("USB", true)], "read only"),
+            "file:///run/alp-files/disks/My%20disk My disk (read only)\n\
              file:///run/alp-files/disks/USB USB\n"
         );
     }
