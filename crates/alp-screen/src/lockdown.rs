@@ -112,6 +112,7 @@ mod tests {
             assert_eq!(text, "");
         }
         a_late_answer_shows_no_page(&win);
+        crate::style::a_why_line_stands_in_the_middle(&win);
     }
 
     /// Pages with a password are removed; one opened after the lock is not
