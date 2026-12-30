@@ -15,7 +15,7 @@
 //! Partitions take the class of their disk. If the stick is not found,
 //! every disk is Internal ([`classes`]): nothing is offered for writing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -282,16 +282,73 @@ fn empty_of(mine: &[&Part], mounts: &str) -> Option<bool> {
         .collect();
     let mounts = whole.join("\n");
     for p in mine {
-        let mut names = fs::read_dir(mounted_at(p, &mounts)?).ok()?;
-        empty &= names.all(|e| {
-            e.is_ok_and(|e| {
-                let n = e.file_name();
-                let n = n.to_string_lossy();
-                n != archive::DIR && archive::only_leftovers(&[n])
-            })
-        });
+        let top = PathBuf::from(mounted_at(p, &mounts)?);
+        empty &= within(&top.clone(), EMPTY_WITHIN, move || nothing_in(&top))??;
     }
     (!mine.is_empty()).then_some(empty)
+}
+
+/// How long the look at the first folders of a partition may take.
+const EMPTY_WITHIN: Duration = Duration::from_secs(2);
+
+/// What `look` says about `at`, or `None` when it takes longer than `limit`:
+/// a stuck disk must not hold up the list. Its thread ends when the disk
+/// lets it; until then no other look starts there.
+fn within<T: Send + 'static>(
+    at: &Path,
+    limit: Duration,
+    look: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    static STARTED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+    let started = || STARTED.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut s = started();
+        if s.get(at).is_some_and(|t| t.elapsed() >= limit) {
+            return None;
+        }
+        s.insert(at.to_path_buf(), Instant::now());
+    }
+    let (tell, told) = std::sync::mpsc::channel();
+    let key = at.to_path_buf();
+    std::thread::spawn(move || {
+        let said = look();
+        started().remove(&key);
+        let _ = tell.send(said);
+    });
+    told.recv_timeout(limit).ok()
+}
+
+/// Nothing but what a file system or Windows puts there itself, or `None`
+/// when it cannot be read. Files in a trash folder are still files.
+fn nothing_in(top: &Path) -> Option<bool> {
+    let mut names = fs::read_dir(top).ok()?;
+    Some(names.all(|e| {
+        e.is_ok_and(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n != archive::DIR
+                && archive::only_leftovers(&[&n])
+                && (n == "System Volume Information" || only_folders(&e.path(), 3))
+        })
+    }))
+}
+
+/// Only folders (at most `depth` deep) and `desktop.ini`, as in an emptied
+/// trash.
+fn only_folders(dir: &Path, depth: u32) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut l| {
+        l.all(|e| {
+            e.is_ok_and(|e| {
+                e.file_type().is_ok_and(|t| {
+                    if t.is_dir() {
+                        depth > 0 && only_folders(&e.path(), depth - 1)
+                    } else {
+                        t.is_file() && e.file_name().eq_ignore_ascii_case("desktop.ini")
+                    }
+                })
+            })
+        })
+    })
 }
 
 /// Partitions smaller than this (boot, reserved) do not count.
@@ -888,7 +945,7 @@ fn health_words(s: Smart) -> &'static str {
         }
         Some(_) => "Disk health: failing. Copy what is on it to another disk now, then replace it.",
         None if s.asleep => "Disk health: not known, because the disk is asleep.",
-        None => "Disk health: not known. This disk does not report it, as many USB disks.",
+        None => "Disk health: not known. This disk does not report it.",
     }
 }
 
@@ -911,7 +968,7 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
     let mut lines = vec![health_words(smart(&name, disk_id, true)).to_string()];
     if !is_external(&name) || in_use_now(&name).is_some() {
         lines.push(
-            "File check: not done. ALP-OS does it only on a plugged-in disk that is not in use."
+            "File check: not done. ALP-OS checks files only on an external disk that is not in use."
                 .into(),
         );
         say(&Update::step("done", "The check is finished.", 100));
@@ -1566,12 +1623,35 @@ mod tests {
         let folder = mounts.replace(" / ", " /Photos ");
         assert_eq!(empty_of(&[&a], &folder), None, "only a folder of it");
         assert_eq!(empty_of(&[], &mounts), None);
+        // An emptied trash is nothing; a deleted file is still a file.
+        let bin = t.join("$RECYCLE.BIN/S-1-5-21");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("desktop.ini"), "x").unwrap();
+        assert_eq!(empty_of(&[&a], &mounts), Some(true));
+        fs::write(bin.join("$R1.jpg"), "x").unwrap();
+        assert_eq!(empty_of(&[&a], &mounts), Some(false), "in the trash");
+        fs::remove_dir_all(t.join("$RECYCLE.BIN")).unwrap();
         fs::create_dir(t.join(archive::DIR)).unwrap();
         assert_eq!(empty_of(&[&a], &mounts), Some(false), "an archive folder");
         fs::remove_dir(t.join(archive::DIR)).unwrap();
         fs::write(t.join("a.jpg"), "x").unwrap();
         assert_eq!(empty_of(&[&a], &mounts), Some(false));
         let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_stuck_disk_does_not_hold_up_the_list() {
+        let (at, limit) = (Path::new("/stuck"), Duration::from_millis(50));
+        let (free, stuck) = std::sync::mpsc::channel::<()>();
+        let look = move || stuck.recv().unwrap_or(());
+        assert_eq!(within(at, limit, look), None);
+        assert_eq!(within(at, limit, || ()), None, "no second look beside it");
+        assert_eq!(within(Path::new("/other"), EMPTY_WITHIN, || 7), Some(7));
+        drop(free);
+        let end = Instant::now() + Duration::from_secs(20);
+        while within(at, limit, || ()).is_none() {
+            assert!(Instant::now() < end, "looked at again once it answers");
+        }
     }
 
     #[test]
