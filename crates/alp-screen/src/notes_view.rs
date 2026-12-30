@@ -95,9 +95,6 @@ pub struct Query {
     pub search: String,
     /// "Show history" (every day) or "Hide history" (today only).
     pub history: bool,
-    /// Clear was pressed at this time (seconds since 1970): older rows are
-    /// history from then on, and gone while history is hidden.
-    pub cleared_at: Option<u64>,
 }
 
 impl Default for Query {
@@ -106,7 +103,6 @@ impl Default for Query {
             category: Category::All,
             search: String::new(),
             history: true,
-            cleared_at: None,
         }
     }
 }
@@ -150,9 +146,7 @@ pub struct NotesView<'a> {
     pub groups: Vec<Group<'a>>,
     /// Text key when there are no rows.
     pub empty_key: Option<&'static str>,
-    /// Show the "Notification history" heading (after Clear, history on).
-    pub history_heading: bool,
-    /// Show the Clear button (not after a Clear).
+    /// Show the Clear button.
     pub can_clear: bool,
 }
 
@@ -215,7 +209,6 @@ pub fn notes_view<'a>(
     let base: Vec<&Msg> = list
         .iter()
         .filter(|m| q.history || local(m.time) >= today)
-        .filter(|m| q.history || q.cleared_at.is_none_or(|c| m.time > c))
         .filter(|m| found(m, &words))
         .collect();
     let counts = Category::ALL
@@ -241,19 +234,16 @@ pub fn notes_view<'a>(
             _ => groups.push(Group { day, rows: vec![m] }),
         }
     }
-    let empty_key = groups
-        .is_empty()
-        .then_some(if q.cleared_at.is_some() && !q.history {
-            "notes3.empty.new"
-        } else {
-            "notes3.empty"
-        });
+    let empty_key = groups.is_empty().then_some(if list.is_empty() {
+        "notes3.empty.new"
+    } else {
+        "notes3.empty"
+    });
     NotesView {
         counts,
         groups,
         empty_key,
-        history_heading: q.cleared_at.is_some() && q.history,
-        can_clear: q.cleared_at.is_none(),
+        can_clear: !list.is_empty(),
     }
 }
 
@@ -410,7 +400,7 @@ mod tests {
         assert_eq!(days, [&Day::Today, &Day::Yesterday, &Day::Ago("3".into())]);
         let today: Vec<&str> = v.groups[0].rows.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(today, ["a", "b", "c", "f"]);
-        assert!(v.can_clear && !v.history_heading && v.empty_key.is_none());
+        assert!(v.can_clear && v.empty_key.is_none());
     }
 
     #[test]
@@ -453,23 +443,30 @@ mod tests {
     }
 
     #[test]
-    fn hide_history_keeps_today_and_clear_empties_it() {
+    fn hide_history_keeps_today() {
         let l = list();
-        let mut q = Query {
+        let q = Query {
             history: false,
             ..Query::default()
         };
-        let v = notes_view(&l, &q, NOW, &|_| 0);
-        assert_eq!(count(&v, Category::All), 4);
-        q.cleared_at = Some(NOW - 30);
-        let v = notes_view(&l, &q, NOW, &|_| 0);
+        assert_eq!(count(&notes_view(&l, &q, NOW, &|_| 0), Category::All), 4);
+    }
+
+    #[test]
+    fn clear_empties_the_page_and_the_time_is_taken_back() {
+        let mut log = crate::set::ErrLog::default();
+        log.add(msg("old", 0, Lv::Info, None, "old"), NOW - 60);
+        log.clear(NOW - 30);
+        let shown = log.shown();
+        let v = notes_view(&shown, &Query::default(), NOW, &|_| 0);
         assert_eq!(v.empty_key, Some("notes3.empty.new"));
         assert!(!v.can_clear);
-        // With history shown, everything is still there under its heading.
-        q.history = true;
-        let v = notes_view(&l, &q, NOW, &|_| 0);
-        assert_eq!(count(&v, Category::All), 6);
-        assert!(v.history_heading);
+        // After a restart of the screen: the kept time, unless it is ahead of
+        // the clock.
+        let mut log = crate::set::ErrLog::default();
+        log.add(msg("old", 0, Lv::Info, None, "old"), NOW - 60);
+        assert!(!log.clear_kept(NOW + 60, NOW));
+        assert!(log.clear_kept(NOW - 30, NOW) && log.shown().is_empty());
     }
 
     #[test]

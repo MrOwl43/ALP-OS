@@ -1196,19 +1196,7 @@ fn build(app: &adw::Application) {
                     });
                     d.present(Some(&u.stack));
                 }
-                Go::SaveLog => {
-                    let (anchor, t) = (u.stack.clone(), u.texts.clone());
-                    let c2 = c.clone();
-                    c.post("live/report/save", json!({}), move |r| {
-                        let words = match r {
-                            Ok(_) => t.t("errs.saved"),
-                            Err(e) => c2.err_text(&e),
-                        };
-                        let d = adw::AlertDialog::new(Some(&words), None);
-                        d.add_responses(&[("ok", &t.t("common.close"))]);
-                        d.present(Some(&anchor));
-                    });
-                }
+                Go::SaveLog => notes_page::logsave::report_now(&c, &u.stack),
                 Go::Files => u.files3.open(),
                 Go::AddPhone => u.pair.open(),
                 Go::Settings(id) => {
@@ -1812,6 +1800,11 @@ fn handle(ui: &Ui, m: Msg) {
                 draw_alerts(ui);
                 ui.msgs.update(&w);
                 ui.files3.update(&w);
+                let kept = w["prefs"]["notes_cleared_at"].as_u64().unwrap_or(0);
+                if ui.errs.borrow_mut().clear_kept(kept, dialogs::now()) {
+                    ui.msgs.changed();
+                    ui.set.notes.changed();
+                }
                 ui.log.set_zone(dialogs::zone_of(&w));
                 ui.set.notes.set_zone(dialogs::zone_of(&w));
             }
@@ -1910,7 +1903,7 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.tiles.show(&view, t.show, &elsewhere);
                 let line = line.unwrap_or_default();
                 ui.status.show_state(&w, &view, (&title, &line), warn);
-                ui.status.show_msgs(&ui.errs.borrow().list, dialogs::now());
+                ui.status.show_msgs(&ui.errs.borrow().shown(), dialogs::now());
                 let url = model::gallery::url(&w);
                 // Photos is always there; without a gallery yet it opens a
                 // page that says why and opens the gallery once it is ready.
@@ -2029,7 +2022,7 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Where(m) => ui.where_.handle(m),
         Msg::ErrorsChanged => {
             ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
-            ui.status.show_msgs(&ui.errs.borrow().list, dialogs::now());
+            ui.status.show_msgs(&ui.errs.borrow().shown(), dialogs::now());
             draw_alerts(ui);
             ui.msgs.changed();
             ui.log.changed();

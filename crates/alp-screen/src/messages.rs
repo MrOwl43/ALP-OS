@@ -305,11 +305,7 @@ impl MessagesUi {
             .build();
         clear_btn.set_halign(gtk4::Align::End);
         clear_btn.connect_clicked(move |_| {
-            let now = crate::dialogs::now();
-            {
-                let mut errs = me.ctx.errs.borrow_mut();
-                errs.clear(now);
-            }
+            clear(&me.ctx);
             me.draw();
         });
         self.body.append(&clear_btn);
@@ -613,6 +609,15 @@ impl Reminders {
             },
         );
     }
+}
+
+/// Clear: the rows leave the notifications page, this window and the status
+/// window, and alpd keeps the time. The log keeps everything (ADR 0035).
+pub fn clear(ctx: &Ctx) {
+    let now = crate::dialogs::now();
+    ctx.errs.borrow_mut().clear(now);
+    ctx.post("live/prefs", json!({"notes_cleared_at": now}), |_| {});
+    let _ = ctx.tx.send(crate::Msg::ErrorsChanged);
 }
 
 /// Called by the one test with a display (`lockdown`).

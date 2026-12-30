@@ -4405,7 +4405,7 @@ impl Live {
                     return live_media::report_save(&b, zone.as_deref());
                 }
                 alp_live::live::report_save()
-                    .map(|()| Response::json(200, &json!({})))
+                    .map(|file| Response::json(200, &json!({ "file": file })))
                     .map_err(|e| log_fail(&e))
             }),
             // "Save log to USB": the screen's messages as a text file.
