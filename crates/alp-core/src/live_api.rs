@@ -5936,8 +5936,12 @@ impl Live {
                 Some("The gallery didn't start after 10 minutes. Press Restart gallery. If it happens again, save the log for help.".to_string())
             } else if st == immich::State::Ready && immich::family_key().is_none() {
                 Some(lock(&self.family.last_error).clone().map_or_else(
-                    || "Preparing the gallery for the family. This takes a moment.".to_string(),
-                    |e| format!("Preparing the gallery for the family. Trying again: {e}"),
+                    || "Almost ready: making the gallery's sign-in. This takes a moment.".to_string(),
+                    |e| {
+                        format!(
+                            "Almost ready: waiting for the photo service to accept the gallery's sign-in. Trying again every 30 seconds. Last answer: {e}"
+                        )
+                    },
                 ))
             } else if st == immich::State::Off && index::is_open() {
                 Some("The photo service is waiting for the archive disk to open. If the disk is locked or not plugged in, unlock or connect it.".to_string())
