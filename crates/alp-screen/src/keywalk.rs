@@ -331,6 +331,7 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
 
     start.open_zone(false);
     page("time zone", &mut bad);
+    start.test_zone_by_keyboard();
 
     inst.open_setup();
     inst.handle(crate::install::InstallMsg::Disks(

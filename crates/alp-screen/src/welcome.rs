@@ -733,6 +733,29 @@ impl StartUi {
             wifi_list.connect_row_activated(move |_, r| u.choose(r.index()));
             let u = ui.clone();
             zone_search.connect_search_changed(move |_| u.filter_zones());
+            // From the search by keyboard (owner, 0.3.65): Enter takes the
+            // first place found, Down goes into the list.
+            let (u, card) = (ui.clone(), zone_card.clone());
+            zone_search.connect_activate(move |e| {
+                if let Some(r) = u.found_zone().filter(|_| !e.text().is_empty()) {
+                    u.zone_list.select_row(Some(&r));
+                    card.set_active(false);
+                    card.grab_focus();
+                }
+            });
+            let down = gtk4::EventControllerKey::new();
+            down.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            let u = ui.clone();
+            down.connect_key_pressed(move |_, key, _, _| {
+                match u.found_zone().filter(|_| key == gtk4::gdk::Key::Down) {
+                    Some(r) => {
+                        r.grab_focus();
+                        glib::Propagation::Stop
+                    }
+                    None => glib::Propagation::Proceed,
+                }
+            });
+            zone_search.add_controller(down);
             {
                 // While the list is open the picture steps aside (demo).
                 let (menu, search) = (zone_menu.clone(), zone_search.clone());
@@ -1407,6 +1430,41 @@ impl StartUi {
             let name = format!("{z} {}", self.place(Some(z)));
             r.set_visible(start::zone_matches(&name, &hint.label(), &q));
         }
+    }
+
+    /// The first place the search leaves. The list is filtered now: the
+    /// entry says "changed" a moment after the last key.
+    fn found_zone(&self) -> Option<gtk4::ListBoxRow> {
+        self.filter_zones();
+        let rows = self.zone_rows.borrow();
+        let row = rows.iter().find(|(_, r, _)| r.get_visible());
+        row.map(|(_, r, _)| r.clone())
+    }
+
+    /// Keyboard test (keywalk.rs): a place searched for and taken with
+    /// Enter, and reached with Down. The zone page is open.
+    #[cfg(test)]
+    pub fn test_zone_by_keyboard(&self) {
+        self.zone_card.set_active(true);
+        self.zone_search.set_text("tokyo");
+        self.zone_search.emit_by_name::<()>("activate", &[]);
+        assert_eq!(self.zone_chosen.borrow().as_deref(), Some("Asia/Tokyo"));
+        assert!(!self.zone_card.is_active(), "the list stayed open");
+        self.zone_card.set_active(true);
+        self.zone_search.set_text("paris");
+        let all = self.zone_search.observe_controllers();
+        let down = (0..all.n_items())
+            .filter_map(|i| all.item(i).and_downcast::<gtk4::EventControllerKey>())
+            .any(|c| {
+                let none = gtk4::gdk::ModifierType::empty();
+                c.emit_by_name::<bool>("key-pressed", &[&gtk4::gdk::Key::Down, &116u32, &none])
+            });
+        assert!(down, "Down did not leave the search");
+        let at = self.zone_list.focus_child();
+        assert_eq!(at.map(|r| r.widget_name()).as_deref(), Some("Europe/Paris"));
+        self.zone_card.set_active(false);
+        self.zone_search.set_text("");
+        self.filter_zones();
     }
 
     /// The hardware clock read back as it came (before an earlier
