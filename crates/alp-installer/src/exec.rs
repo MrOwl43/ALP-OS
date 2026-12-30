@@ -119,12 +119,12 @@ pub struct ExecConfig {
     pub profile: String,
     /// When the user confirmed (RFC 3339, UTC).
     pub confirmed_at: String,
-    /// The disk with Windows or macOS confirmed in the delete wizard
-    /// (`--delete-os`); the fresh discovery before writing must see it the
+    /// The disks with Windows or macOS confirmed in the delete wizard
+    /// (`--delete-os`); the fresh discovery before writing must see them the
     /// same way the plan did.
-    pub delete_os: Option<String>,
-    /// The old archive disk confirmed for destroying (`--destroy-archive`).
-    pub destroy_archive: Option<String>,
+    pub delete_os: Vec<String>,
+    /// The old archive disks confirmed for destroying (`--destroy-archive`).
+    pub destroy_archive: Vec<String>,
     /// `/sys` of the running system: which disks are in use now.
     pub sys_dir: String,
     /// Partition UUIDs of the archive this system has on record
@@ -156,8 +156,8 @@ impl ExecConfig {
             installer_version: env!("CARGO_PKG_VERSION").into(),
             profile: "generic-x86_64".into(),
             confirmed_at: String::new(),
-            delete_os: None,
-            destroy_archive: None,
+            delete_os: Vec::new(),
+            destroy_archive: Vec::new(),
             sys_dir: "/sys".into(),
             archive_parts: Vec::new(),
         }
@@ -783,8 +783,8 @@ fn disks_now(x: &mut Exec<'_>) -> Result<Vec<Assessed>, ExecError> {
     let list = x.run(CODE_DISK_LIST, "lsblk", &owned(LSBLK_LIST_ARGS), None)?;
     let cfg = x.cfg;
     let ctx = Context {
-        delete_os: cfg.delete_os.as_deref(),
-        destroy_archive: cfg.destroy_archive.as_deref(),
+        delete_os: &cfg.delete_os,
+        destroy_archive: &cfg.destroy_archive,
         ours: Ours {
             sys: Some(std::path::Path::new(&cfg.sys_dir)),
             archive_parts: &cfg.archive_parts,
@@ -1248,8 +1248,8 @@ mod tests {
         discover(
             HOME,
             &Context {
-                delete_os: None,
-                destroy_archive: None,
+                delete_os: &[],
+                destroy_archive: &[],
                 ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: Some("sdc"),
                 sd_cards: &[],
@@ -1812,8 +1812,8 @@ mod tests {
         let found = discover(
             &list,
             &Context {
-                delete_os: None,
-                destroy_archive: None,
+                delete_os: &[],
+                destroy_archive: &[],
                 ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: Some("sdc"),
                 sd_cards: &[],
@@ -1969,8 +1969,8 @@ mod tests {
     #[test]
     fn windows_disk_is_written_only_with_the_same_confirmation() {
         let ctx = Context {
-            delete_os: Some("nvme0n1"),
-            destroy_archive: None,
+            delete_os: &["nvme0n1".to_string()],
+            destroy_archive: &[],
             ours: alp_hw::inspect::blockdev::Ours::default(),
             boot_disk: Some("sdc"),
             sd_cards: &[],
@@ -2005,7 +2005,7 @@ mod tests {
         // A confirmation for another disk does not count either.
         let mut m = mock();
         let mut c = cfg();
-        c.delete_os = Some("sdb".into());
+        c.delete_os = vec!["sdb".into()];
         let e = execute(&p, &ids(), &c, &mut m, &TestDigest(true), &mut |_| {}).unwrap_err();
         assert_eq!((e.code, e.step), (CODE_CHANGED, 0));
         assert_eq!(writes(&m), 0);
@@ -2014,7 +2014,7 @@ mod tests {
         let mut m = mock();
         m.layout.push(("nvme0n1".into(), SYSTEM.to_vec()));
         let mut c = cfg();
-        c.delete_os = Some("nvme0n1".into());
+        c.delete_os = vec!["nvme0n1".into()];
         execute(&p, &ids(), &c, &mut m, &TestDigest(true), &mut |_| {}).unwrap();
         assert!(device_args(&m).iter().any(|a| a.contains("nvme0n1")));
     }
@@ -2086,8 +2086,8 @@ mod tests {
         let found = discover(
             &list,
             &Context {
-                delete_os: None,
-                destroy_archive: None,
+                delete_os: &[],
+                destroy_archive: &[],
                 ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: Some("sdc"),
                 sd_cards: &[],
@@ -2247,8 +2247,8 @@ mod tests {
         let list = HOME.replace("sde", "mmcblk1");
         let cards = vec!["mmcblk1".to_string()];
         let ctx = Context {
-            delete_os: None,
-            destroy_archive: None,
+            delete_os: &[],
+            destroy_archive: &[],
             ours: alp_hw::inspect::blockdev::Ours::default(),
             boot_disk: Some("sdc"),
             sd_cards: &cards,
@@ -2289,8 +2289,8 @@ mod tests {
         let mut m = mock();
         m.list = v.to_string();
         let ctx = Context {
-            delete_os: None,
-            destroy_archive: None,
+            delete_os: &[],
+            destroy_archive: &[],
             ours: alp_hw::inspect::blockdev::Ours::default(),
             boot_disk: Some("sdc"),
             sd_cards: &[],

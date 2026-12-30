@@ -612,8 +612,8 @@ mod tests {
         discover(
             json,
             &Context {
-                delete_os: None,
-                destroy_archive: None,
+                delete_os: &[],
+                destroy_archive: &[],
                 ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: boot,
                 sd_cards: &[],
@@ -884,8 +884,8 @@ mod tests {
         let l = discover(
             HOME,
             &Context {
-                delete_os: Some("nvme0n1"),
-                destroy_archive: None,
+                delete_os: &["nvme0n1".to_string()],
+                destroy_archive: &[],
                 ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: Some("sdc"),
                 sd_cards: &[],
@@ -904,8 +904,8 @@ mod tests {
         let l2 = discover(
             HOME,
             &Context {
-                delete_os: Some("sdb"),
-                destroy_archive: None,
+                delete_os: &["sdb".to_string()],
+                destroy_archive: &[],
                 ours: alp_hw::inspect::blockdev::Ours::default(),
                 boot_disk: Some("sdc"),
                 sd_cards: &[],

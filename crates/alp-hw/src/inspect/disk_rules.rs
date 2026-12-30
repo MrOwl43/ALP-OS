@@ -14,7 +14,8 @@
 //!   (Cancel or Continue, "back up first"), then LAST CHANCE! (two ticks and
 //!   the slide). Nothing is confirmed again after "Ready to set up".
 //! - A full install may delete Windows or macOS on the disk chosen for
-//!   ALP-OS.
+//!   ALP-OS and, since the owner's decision of 2026-12-30, on any other disk
+//!   chosen for the archive ("erase with a warning").
 //! - Windows or macOS on a disk plugged in from outside may be deleted for
 //!   the archive, in a full install and in Live, after the same wizard
 //!   (owner 2026-12-24).
@@ -23,7 +24,9 @@
 //!   with the ALP-OS USB stick.
 //! - Portable never deletes: files go into a folder next to what is there.
 //! - An old ALP-Archive is offered for restore; destroying it is offered only
-//!   in a full install or Live, never in Restore or Portable.
+//!   in a full install or Live, never in Restore or Portable. The computer's
+//!   own disk with one may also become the disk for ALP-OS (owner
+//!   2026-12-30); restoring is then offered in the archive step.
 //! - The USB stick ALP-OS runs from is never offered.
 
 /// How the user chose to use ALP-OS on the "How do you want to use
@@ -300,8 +303,14 @@ fn system_disk(mode: Mode, d: Facts) -> Offer {
                 caution,
             )
         }
-        // External disks with something on them, and old archives, are
-        // never offered for the system (they belong to the archive step).
+        (Place::Internal, Found::OldArchive) => pick(
+            vec![Action::DestroyArchive {
+                confirm: wizard(false),
+            }],
+            None,
+        ),
+        // External disks with something on them are never offered for the
+        // system (they belong to the archive step).
         _ => Offer::Hidden,
     }
 }
@@ -358,22 +367,19 @@ fn archive_disk(mode: Mode, d: Facts) -> Offer {
                     caution,
                 )
             }
-            (Place::External | Place::StartStick, found) => outside(found),
+            (Place::External | Place::StartStick, found) => with_warning(found),
         },
         Mode::Full => match (d.place, d.found) {
             (_, Found::Empty) => pick(vec![Action::Use], None),
-            // In a full install Windows or macOS on the computer's own
-            // disk is deleted only in step 1, for ALP-OS itself.
-            (Place::Internal, Found::Os(os)) => Offer::Locked(Locked::HoldsOs(os)),
-            (_, found) => outside(found),
+            (_, found) => with_warning(found),
         },
     }
 }
 
 /// A disk with something on it, deleted for the archive after the wizard.
-/// Windows or macOS on a disk plugged in from outside too (owner
-/// 2026-12-24: never greyed without asking); the red bubble names it.
-fn outside(found: Found) -> Offer {
+/// Windows or macOS too (owner 2026-12-24 and 2026-12-30: never greyed
+/// without asking); the red bubble names it.
+fn with_warning(found: Found) -> Offer {
     let caution = match found {
         Found::Os(os) => Some(os),
         _ => None,
@@ -479,10 +485,12 @@ mod tests {
                                 }
                             }
                             // Old archives are never deleted without being
-                            // offered for restore too.
-                            if acts
-                                .iter()
-                                .any(|a| matches!(a, Action::DestroyArchive { .. }))
+                            // offered for restore too; step 1 of a full
+                            // install cannot restore, the next step can.
+                            if s == ArchiveDisk
+                                && acts
+                                    .iter()
+                                    .any(|a| matches!(a, Action::DestroyArchive { .. }))
                             {
                                 assert!(acts.contains(&Action::Restore), "{ctx}");
                             }
@@ -542,7 +550,14 @@ mod tests {
                 Offer::Hidden,
             ),
             (
-                "full sys old archive hidden",
+                "full sys old archive inside (field report 0.3.65)",
+                Full,
+                SystemDisk,
+                f(Internal, OldArchive),
+                pick(vec![destroy.clone()], None),
+            ),
+            (
+                "full sys old archive outside hidden",
                 Full,
                 SystemDisk,
                 f(External, OldArchive),
@@ -626,7 +641,7 @@ mod tests {
                 Full,
                 ArchiveDisk,
                 f(Internal, Os(Windows)),
-                Offer::Locked(Locked::HoldsOs(Windows)),
+                pick(vec![del(Loss::Os(Windows), false)], Some(Windows)),
             ),
             (
                 "live: files on external",

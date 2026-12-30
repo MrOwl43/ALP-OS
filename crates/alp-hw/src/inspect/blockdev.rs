@@ -862,17 +862,17 @@ pub struct Context<'a> {
     /// lsblk cannot tell them from built-in eMMC.
     pub sd_cards: &'a [String],
     pub limits: Limits,
-    /// 0.3: the one disk with Windows or macOS on the computer's own disk
-    /// that the person confirmed in the delete wizard (popup, STOP, LAST
-    /// CHANCE; `alp-installer --delete-os`). Only that disk becomes usable,
+    /// 0.3: the computer's own disks with Windows or macOS that the person
+    /// confirmed, one by one, in the delete wizard (popup, STOP, LAST
+    /// CHANCE; `alp-installer --delete-os`). Only those become usable,
     /// after the same warnings as any other system; every other such disk
     /// stays refused.
-    pub delete_os: Option<&'a str>,
-    /// The one disk with an old ALP-Archive that the person confirmed
+    pub delete_os: &'a [String],
+    /// The disks with an old ALP-Archive that the person confirmed
     /// destroying in the same wizard (`alp-installer --destroy-archive`).
     /// Only a disk that is nothing but an old archive ([`reopenable`])
     /// becomes usable; every other archive disk stays refused.
-    pub destroy_archive: Option<&'a str>,
+    pub destroy_archive: &'a [String],
     /// What this system itself uses now, which the disk list cannot tell.
     pub ours: Ours<'a>,
 }
@@ -1128,7 +1128,7 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
         return no(Reason::ReadOnly);
     }
     let unfinished = unfinished_install(d) || unfinished_archive(d);
-    let destroy = ctx.destroy_archive == Some(d.name.as_str()) && reopenable(d) && !d.own_archive;
+    let destroy = ctx.destroy_archive.contains(&d.name) && reopenable(d) && !d.own_archive;
     // Owner 2026-12-12 (tests on real computers): a disk with some other
     // operating system may be erased after the warning screens; Windows or
     // macOS on the computer's own disk is not touched by first setup, and
@@ -1139,7 +1139,7 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
         // with a Linux partition of its own stays a start stick. Inside the
         // computer it is an old mark that a later system left on its disk.
         let found = systems(d);
-        let confirmed = ctx.delete_os == Some(d.name.as_str());
+        let confirmed = ctx.delete_os.contains(&d.name);
         if found.contains(&System::StartMedia) && s != System::AlpOs && !d.is_internal() {
             return no(Reason::HoldsSystem(System::StartMedia));
         }
@@ -1241,7 +1241,7 @@ pub fn usable_if_os_deleted(d: &Disk, ctx: &Context) -> bool {
 /// What [`usable_if_os_deleted`] could then be used for.
 pub fn roles_if_os_deleted(d: &Disk, ctx: &Context) -> Option<Vec<Role>> {
     let ctx = Context {
-        delete_os: Some(d.name.as_str()),
+        delete_os: std::slice::from_ref(&d.name),
         ..*ctx
     };
     match verdict(d, &ctx, true) {
@@ -1258,14 +1258,17 @@ pub fn encrypted(d: &Disk) -> bool {
 }
 
 /// Would this old archive disk be usable once the person confirms
-/// destroying the archive in the wizard? (As [`usable_if_os_deleted`].)
-pub fn usable_if_archive_destroyed(d: &Disk, ctx: &Context) -> bool {
+/// destroying the archive in the wizard, and for what? (As
+/// [`roles_if_os_deleted`]; no role: still refused.)
+pub fn roles_if_archive_destroyed(d: &Disk, ctx: &Context) -> Vec<Role> {
     let c = Context {
-        destroy_archive: Some(d.name.as_str()),
+        destroy_archive: std::slice::from_ref(&d.name),
         ..*ctx
     };
-    matches!(verdict(d, &c, ctx.boot_disk.is_some()),
-        Verdict::Usable { roles, .. } if roles.contains(&Role::Data))
+    match verdict(d, &c, ctx.boot_disk.is_some()) {
+        Verdict::Usable { roles, .. } => roles,
+        Verdict::NotUsable(_) => Vec::new(),
+    }
 }
 
 /// A verdict for every disk (plan (a)), in the order given.
@@ -1424,8 +1427,8 @@ mod tests {
 
     fn ctx(boot: Option<&str>) -> Context<'_> {
         Context {
-            delete_os: None,
-            destroy_archive: None,
+            delete_os: &[],
+            destroy_archive: &[],
             ours: Ours::default(),
             boot_disk: boot,
             sd_cards: &[],
@@ -1716,8 +1719,9 @@ mod tests {
             "pttype": "gpt", "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
             "partlabel": "alp-data", "fstype": fs, "label": label, "mountpoints": [null]}]},
         {"name": "sdz", "type": "disk", "size": 32 * GB, "model": "Stick", "tran": "usb"}]});
+        let destroy: Vec<String> = destroy.into_iter().map(str::to_string).collect();
         let c = Context {
-            destroy_archive: destroy,
+            destroy_archive: &destroy,
             ..ctx(Some("sdz"))
         };
         discover_looked(&j.to_string(), &c, &mut |_| None, &mut |_| None).unwrap()
@@ -1737,9 +1741,10 @@ mod tests {
             disk("sdb", "AAAA-1", "/run/alp/pool".into()),
             disk("sdc", "bbbb-2", serde_json::Value::Null),
             {"name": "sdz", "type": "disk", "size": 32 * GB, "model": "Stick", "tran": "usb"}]});
+        let destroy: Vec<String> = destroy.into_iter().map(str::to_string).collect();
         let c = Context {
             ours,
-            destroy_archive: destroy,
+            destroy_archive: &destroy,
             ..ctx(Some("sdz"))
         };
         discover_looked(&j.to_string(), &c, &mut |_| None, &mut |_| None).unwrap()
@@ -1760,7 +1765,7 @@ mod tests {
             assert_eq!(reason_of(&l, "sdb"), Reason::InUse);
             assert_eq!(reason_of(&l, "sdc"), Reason::InUse);
             assert!(!reopenable(&l[1].disk), "not offered as an old archive");
-            assert!(!usable_if_archive_destroyed(&l[1].disk, &ctx(Some("sdz"))));
+            assert!(roles_if_archive_destroyed(&l[1].disk, &ctx(Some("sdz"))).is_empty());
         }
         std::fs::remove_dir_all(&sys).unwrap();
     }
@@ -1776,7 +1781,7 @@ mod tests {
         let l = open_pair(ours, Some("sdc"));
         assert_eq!(reason_of(&l, "sdc"), Reason::AlpArchive);
         assert!(reopenable(&l[1].disk));
-        assert!(!usable_if_archive_destroyed(&l[1].disk, &ctx(Some("sdz"))));
+        assert!(roles_if_archive_destroyed(&l[1].disk, &ctx(Some("sdz"))).is_empty());
         // An archive of another computer: as before.
         usable(&open_pair(Ours::default(), Some("sdc")), "sdc");
     }
@@ -1787,7 +1792,9 @@ mod tests {
             for no in [None, Some("sdz"), Some("sda")] {
                 let l = old_archive_usb(fs, no, "alp-pool");
                 assert_eq!(reason_of(&l, "sdb"), Reason::AlpArchive, "{fs} {no:?}");
-                assert!(usable_if_archive_destroyed(&l[0].disk, &ctx(Some("sdz"))));
+                // On USB: for a new archive, never for ALP-OS itself.
+                let roles = roles_if_archive_destroyed(&l[0].disk, &ctx(Some("sdz")));
+                assert_eq!(roles, [Role::Data]);
             }
             let l = old_archive_usb(fs, Some("sdb"), "alp-pool");
             let (roles, contents) = usable(&l, "sdb");

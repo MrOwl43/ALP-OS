@@ -121,15 +121,32 @@ fn offer_json(o: &disk_rules::Offer) -> Value {
 /// `None` when the scan's greyed reason stands. The system disk of a full
 /// install is not chosen yet here; the screen asks again with it set.
 fn offers(a: &Assessed, ctx: &Context) -> Option<Value> {
-    use disk_rules::{Mode, Step, offer};
+    use alp_hw::inspect::blockdev::{roles_if_archive_destroyed, roles_if_os_deleted};
+    use disk_rules::{Action, Loss, Mode, Offer, Step, offer};
     let f = disk_rules::facts(a, ctx)?;
-    // Destroying an old archive is offered only when the installer would
-    // then take the disk (as for Windows in `facts`).
-    let destroys = alp_hw::inspect::blockdev::usable_if_archive_destroyed(&a.disk, ctx);
+    // Deleting an old archive, Windows or macOS is offered only when the
+    // installer would then take the disk for what this page asks.
+    let takes = |s, roles: &[Role]| {
+        roles.iter().any(|r| match s {
+            Step::SystemDisk => matches!(r, Role::System | Role::SystemAndData),
+            Step::ArchiveDisk => *r == Role::Data,
+        })
+    };
+    let destroyed = roles_if_archive_destroyed(&a.disk, ctx);
+    let os_deleted = roles_if_os_deleted(&a.disk, ctx).unwrap_or_default();
     let offer = |m, s, f| {
         let mut o = offer(m, s, f);
-        if let disk_rules::Offer::Pick { actions, .. } = &mut o {
-            actions.retain(|a| destroys || !matches!(a, disk_rules::Action::DestroyArchive { .. }));
+        if let Offer::Pick { actions, .. } = &mut o {
+            actions.retain(|a| match a {
+                Action::DestroyArchive { .. } => takes(s, &destroyed),
+                Action::Delete {
+                    loss: Loss::Os(_), ..
+                } => takes(s, &os_deleted),
+                _ => true,
+            });
+            if actions.is_empty() {
+                return Offer::Hidden;
+            }
         }
         o
     };
@@ -295,8 +312,8 @@ mod tests {
 
     fn ctx() -> Context<'static> {
         Context {
-            delete_os: None,
-            destroy_archive: None,
+            delete_os: &[],
+            destroy_archive: &[],
             ours: alp_hw::inspect::blockdev::Ours::default(),
             boot_disk: Some("sdc"),
             sd_cards: &[],
@@ -334,8 +351,8 @@ mod tests {
                 .map(|a| a.iter().map(|a| a["do"].as_str().unwrap().into()).collect())
                 .unwrap_or_default()
         };
-        // Windows on the laptop's own disk: deleted only for ALP-OS itself,
-        // with the full wizard and the red bubble.
+        // Windows on the laptop's own disk: deleted for ALP-OS or for the
+        // archive, with the full wizard and the red bubble.
         let w = o("nvme0n1", "full_system");
         assert_eq!(acts(&w), ["delete"]);
         assert_eq!(w["caution"], "windows");
@@ -344,7 +361,7 @@ mod tests {
             w["actions"][0]["confirm"],
             json!(["popup", "stop", "last_chance"])
         );
-        assert_eq!(o("nvme0n1", "full_archive")["why"], "holds_windows");
+        assert_eq!(o("nvme0n1", "full_archive"), w);
         // Live: the extra "starts only from the stick" screen first.
         assert_eq!(
             o("nvme0n1", "live_archive")["actions"][0]["confirm"][0],
@@ -372,6 +389,40 @@ mod tests {
         }
         // Restore lists only old archives.
         assert_eq!(o("sda", "restore")["show"], "hidden");
+    }
+
+    /// An old ALP-Archive never blocks a disk inside the computer (owner
+    /// 2026-12-30): it can be destroyed for ALP-OS or for a new archive.
+    /// ALP-OS never goes on a disk plugged in from outside.
+    #[test]
+    fn an_old_archive_can_be_destroyed_for_alp_os_and_for_a_new_archive() {
+        let old = |name: &str, tran: &str| {
+            json!({"name": name, "type": "disk", "size": 500 * GB, "model": "Old",
+                "tran": tran, "pttype": "gpt", "children": [
+                {"name": format!("{name}1"), "type": "part", "size": 499 * GB,
+                 "pttype": "gpt", "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+                 "partlabel": "alp-data", "fstype": "btrfs", "label": "alp-pool",
+                 "mountpoints": [null]}]})
+        };
+        let list = json!({"blockdevices": [old("sda", "sata"), old("sdb", "usb")]});
+        let v = disks(&discover(&list.to_string(), &ctx()).unwrap(), &ctx());
+        let acts = |name: &str, page: &str| -> Vec<String> {
+            by_name(&v, name)["offers"][page]["actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    let last = a["confirm"].as_array().and_then(|c| c.last().cloned());
+                    assert!(a["do"] == "restore" || last == Some(json!("last_chance")));
+                    a["do"].as_str().unwrap().into()
+                })
+                .collect()
+        };
+        assert_eq!(acts("sda", "full_system"), ["destroy"]);
+        assert_eq!(acts("sdb", "full_system"), [""; 0]);
+        for d in ["sda", "sdb"] {
+            assert_eq!(acts(d, "full_archive"), ["restore", "destroy"], "{d}");
+        }
     }
 
     /// A Windows disk the installer would refuse anyway (here: too small)
