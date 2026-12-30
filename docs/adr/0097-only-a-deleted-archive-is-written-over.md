@@ -39,11 +39,12 @@ details), which can hold up an installation for hours.
    archive's, so the delete can be tried again, also the quick way. When a
    safe delete stops between the disks and the stick, the next try still
    writes over the stick.
-6. **What is zero already is not written.** A block is read first; where data
-   follows data the reading is left out more and more often (up to 31 blocks),
-   so a full disk is not read and written both. The disk is told to discard
-   its blocks only after all of them were overwritten: discarded blocks read
-   as zeros, so after a partly failed try the next one would skip them.
+6. **Every byte is written** (changed 2026-12-30). First a block that read as
+   zeros was left as it was, to save time. After a quick delete the disk is
+   discarded, so all of it reads as zeros while a stick or SSD can still hold
+   the old data: a safe delete then wrote almost nothing and still said "full
+   overwrite". Nothing is read or skipped any more. The discard comes last,
+   and not at all when a part could not be written over.
 7. **The time is a guess and said as one.** A short read, half its speed for
    sticks, three quarters for spinning disks of 256 GB or more, never above
    200 MB/s, and at most 15 seconds of measuring. The running job shows the
@@ -51,6 +52,8 @@ details), which can hold up an installation for hours.
 
 ## Consequences
 
+- A safe delete of a big, mostly empty stick takes as long as writing all of
+  it: about an hour for 128 GB at 35 MB/s. Who has no time has the quick way.
 - After a quick delete, photos of an archive that was not encrypted, and what
   the index held, can be found with recovery tools. The screen says it.
 - On sticks and SSDs the spare blocks can keep old data after a safe delete

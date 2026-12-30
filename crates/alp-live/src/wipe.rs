@@ -6,18 +6,13 @@
 //! - **Quick:** `wipefs --all`, then `blkdiscard -f` where the device
 //!   supports it. Fast, but the old data can often still be recovered
 //!   with special tools.
-//! - **Secure:** every byte that is not zero is overwritten with zeros, then
-//!   `blkdiscard -f` where supported. Only a block that was read and is all
-//!   zeros already is left as it is: reading is much faster than writing on a
-//!   USB stick, and most of a big one was never used (owner, 2026-12-28: it
-//!   took an hour). Where data follows data the look is left out more and
-//!   more often, so a full disk is not read and written. The discard comes last on purpose: after it an SSD says
-//!   "zeros" about blocks whose old data it still holds. If a full
-//!   overwrite fails part-way, at least the first and last 16 MiB are
-//!   overwritten (where file-system headers and journals live), the result
-//!   says so, and nothing is discarded: the next try would skip those
-//!   blocks as already overwritten. The quick way discards last for the
-//!   same reason. The method used is always logged. On
+//! - **Secure:** every byte is overwritten with zeros, then `blkdiscard -f`
+//!   where supported. A block that reads as zeros is written too: after a
+//!   discard (a quick delete) an SSD or a stick says "zeros" about blocks
+//!   whose old data it still holds. If a full overwrite fails part-way, at
+//!   least the first and last 16 MiB are overwritten (where file-system
+//!   headers and journals live), the result says so, and nothing is
+//!   discarded. The method used is always logged. On
 //!   USB flash and SSDs, wear-levelling can keep old copies in spare
 //!   blocks: the overwrite makes the data very hard to recover, not
 //!   impossible. Screens must not claim more.
@@ -27,7 +22,6 @@
 
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -149,8 +143,8 @@ pub fn wipe(dev: &Path, mode: Mode, progress: Progress) -> Result<Method, String
 }
 
 /// What an overwrite of only the edges was. A device so small that they are
-/// all of it is done and discarded. A bigger one is not discarded: the next
-/// try would read zeros where the old data was never overwritten.
+/// all of it is done and discarded. A bigger one is not discarded: it is
+/// tried again.
 fn after_edges(size: u64, discard: impl FnOnce() -> bool) -> Method {
     if edges(size).len() == 1 {
         Method::Full {
@@ -161,56 +155,25 @@ fn after_edges(size: u64, discard: impl FnOnce() -> bool) -> Method {
     }
 }
 
-/// Does the block at `at` hold nothing but zeros? One that cannot be read
-/// does not: it is written.
-fn is_empty(f: &fs::File, at: u64, block: &mut [u8]) -> bool {
-    f.read_exact_at(block, at).is_ok() && block.iter().all(|b| *b == 0)
-}
-
-/// The most blocks written without a look: 31, or 124 MiB.
-const BLIND_MAX: u32 = 6;
-
-/// Blocks to write without looking after `full` looks in a row that found
-/// data: none after the first, then 1, 3, 7, 15 and 31.
-fn blind_after(full: u32) -> u32 {
-    (1 << full.saturating_sub(1).min(BLIND_MAX - 1)) - 1
-}
-
 /// On a slow stick the progress is told this often, also before the next
 /// [`SYNC_EVERY`] bytes are full.
 const TELL_EVERY: Duration = Duration::from_secs(10);
 
-/// Every byte is zero afterwards, with progress: what is not is overwritten.
+/// Writes zeros over every byte, with progress.
 pub fn zero_fill(dev: &Path, progress: Progress) -> Result<(), String> {
     let total = size_of(dev)?;
-    let f = fs::OpenOptions::new()
-        .read(true)
+    let mut f = fs::OpenOptions::new()
         .write(true)
         .open(dev)
         .map_err(|e| e.to_string())?;
     let zeros = vec![0u8; BLOCK];
-    let mut there = vec![0u8; BLOCK];
     let started = Instant::now();
     let mut told = started;
     let (mut done, mut since_sync) = (0u64, 0u64);
-    // How many looks in a row found data, and how many blocks are written
-    // without a look because of it.
-    let (mut full, mut blind) = (0u32, 0u32);
     while done < total {
         let n = BLOCK.min(usize::try_from(total - done).unwrap_or(BLOCK));
-        let empty = if blind > 0 {
-            blind -= 1;
-            false
-        } else {
-            let empty = is_empty(&f, done, &mut there[..n]);
-            full = if empty { 0 } else { (full + 1).min(BLIND_MAX) };
-            blind = blind_after(full);
-            empty
-        };
-        if !empty {
-            f.write_all_at(&zeros[..n], done)
-                .map_err(|e| format!("at byte {done}: {e}"))?;
-        }
+        f.write_all(&zeros[..n])
+            .map_err(|e| format!("at byte {done}: {e}"))?;
         done += n as u64;
         since_sync += n as u64;
         if since_sync >= SYNC_EVERY || done == total || told.elapsed() >= TELL_EVERY {
@@ -372,14 +335,6 @@ mod tests {
     }
 
     #[test]
-    fn a_full_disk_is_looked_at_less_and_less() {
-        assert_eq!(
-            (0..9).map(blind_after).collect::<Vec<_>>(),
-            [0, 0, 1, 3, 7, 15, 31, 31, 31]
-        );
-    }
-
-    #[test]
     fn write_speeds_are_guessed_from_read_speeds() {
         assert_eq!(write_speed(None, true), FALLBACK_BPS);
         assert_eq!(write_speed(Some(100_000_000), false), 50_000_000);
@@ -422,24 +377,18 @@ mod tests {
         let _ = fs::remove_file(p);
     }
 
+    /// Zeros after a discard say nothing about the old data (ADR 0097).
     #[test]
-    fn what_is_empty_already_is_not_written_again() {
+    fn what_reads_as_zeros_is_written_too() {
         use std::os::unix::fs::MetadataExt;
-        let p = std::env::temp_dir().join(format!("alp-wipe-skip-{}", std::process::id()));
-        let block = BLOCK as u64;
+        let p = std::env::temp_dir().join(format!("alp-wipe-holes-{}", std::process::id()));
+        let size = 5 * BLOCK as u64;
         let f = fs::File::create(&p).unwrap();
-        f.set_len(20 * block + 5).unwrap();
-        // One byte at the end of a block, and the very last one.
-        for at in [3 * block - 1, 20 * block + 4] {
-            f.write_all_at(b"x", at).unwrap();
-        }
-        f.sync_all().unwrap();
-        let mut last = 0;
-        zero_fill(&p, &mut |d, _, _| last = d).unwrap();
-        assert!(all_zero(&p));
-        assert_eq!(last, 20 * block + 5);
-        // Two blocks were written; the rest of the file has no room on disk.
-        assert!(f.metadata().unwrap().blocks() * 512 < 3 * block);
+        f.set_len(size).unwrap();
+        assert_eq!(f.metadata().unwrap().blocks(), 0);
+        zero_fill(&p, &mut |_, _, _| {}).unwrap();
+        // A hole gets room on the disk only when it is written.
+        assert!(f.metadata().unwrap().blocks() * 512 >= size);
         let _ = fs::remove_file(p);
     }
 
