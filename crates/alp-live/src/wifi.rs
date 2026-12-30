@@ -293,11 +293,7 @@ pub fn saved(net: &Network) -> bool {
 
 /// Check a connect request before anything is stored. An empty password
 /// stands for the stored one, when there is one (`saved`).
-pub fn check_connect(
-    security: &str,
-    password: &str,
-    saved: bool,
-) -> Result<(), crate::fail::Fail> {
+pub fn check_connect(security: &str, password: &str, saved: bool) -> Result<(), crate::fail::Fail> {
     if saved && security == "psk" && password.is_empty() {
         return Ok(());
     }
@@ -875,7 +871,13 @@ pub fn connect(
         }
         _ => None,
     };
-    let joined = join(dev, net, password, kept.as_ref().map(|k| k.as_slice()), progress);
+    let joined = join(
+        dev,
+        net,
+        password,
+        kept.as_ref().map(|k| k.as_slice()),
+        progress,
+    );
     // It may have come through after the last look: then it is right.
     if joined.is_ok() || net.security != "psk" {
         return joined;
@@ -958,11 +960,9 @@ fn join(
         dev = restart_iwd(&dev);
         // iwd may have rewritten the network file after the failed try.
         let again = match kept {
-            Some(k) if password.is_empty() => put_network(
-                Path::new(IWD_DIR),
-                &iwd_file_name(&net.ssid, "psk"),
-                k,
-            ),
+            Some(k) if password.is_empty() => {
+                put_network(Path::new(IWD_DIR), &iwd_file_name(&net.ssid, "psk"), k)
+            }
             _ => write_psk(&net.ssid, password),
         };
         if let Err(e) = again {
