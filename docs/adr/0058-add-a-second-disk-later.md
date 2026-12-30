@@ -95,3 +95,12 @@ terabytes, so a copy takes hours to days, on a computer that people use, turn of
   pause, restart, kill, unplug half way, back to one disk, join again, each file compared after every
   step and from the second disk alone; 14 power cuts at random moments; and on dm-crypt (2026-12-23). Not proven
   there: real disks and cables, and speed with terabytes.
+
+## Update 2026-12-30: disks that are not empty
+
+Owner decision after field report 0.3.65: setup may erase a disk that is not empty, with the warning
+and LAST CHANCE pages, except the start stick and the disk of the running system. Changes item 5: Settings
+lists every disk, and one that cannot join is grey with its reason (on USB or a memory card, too small,
+in use, holds this archive). Only the disk of the running system and an empty card reader are left out.
+While ALP-OS runs from the stick the rules of Live apply, so deleting Windows inside the computer first
+says that the computer then starts only from the stick.

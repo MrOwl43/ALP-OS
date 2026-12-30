@@ -56,3 +56,12 @@ Owner report 0.3.3: a disk with an old ALP-Archive could only be restored in set
 Full install and of Live now offers "Destroy ALP-Archive" beside "Restore", with the same three warnings as deleting
 Windows. The installer refuses such a disk unless its own name comes with `--destroy-archive`, so a plan that picks it by
 mistake stops. Portable and Restore do not offer it.
+
+## Update 2026-12-30: disks that are not empty
+
+Owner decision after field report 0.3.65: setup may erase a disk that is not empty, with the warning
+and LAST CHANCE pages, except the start stick and the disk of the running system. "Destroy
+ALP-Archive" is now also offered for a built-in disk in the step that picks the disk for ALP-OS, and
+for a built-in disk while running from the stick. A full install also offers to delete Windows or macOS
+on a built-in disk for the archive. `--delete-os` and `--destroy-archive` may be given once per disk;
+a disk that is not named is still refused.
