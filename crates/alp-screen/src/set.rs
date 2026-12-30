@@ -720,12 +720,14 @@ impl DiskItem {
             .max_by_key(|p| p.size_bytes)
     }
 
-    /// The label to start with: the first partition's, if it is valid.
+    /// The label to start with: the first partition's, if it is valid. An
+    /// archive's own name is not for a plain disk: `alp-pool` on an emptied
+    /// one was taken for the archive (owner, 0.3.65).
     pub fn start_label(&self) -> String {
         self.parts
             .first()
             .map(|p| p.label.clone())
-            .filter(|l| label_ok(l))
+            .filter(|l| label_ok(l) && !self.alp_archive && !l.starts_with("alp-"))
             .unwrap_or_default()
     }
 }
@@ -2672,6 +2674,12 @@ mod tests {
             lock: None,
         };
         assert_eq!(disk1.start_label(), "Backup", "first valid label");
+        let mut old = disk1.clone();
+        old.alp_archive = true;
+        assert_eq!(old.start_label(), "", "an archive's own name");
+        old.alp_archive = false;
+        old.parts[0].label = "alp-pool".into();
+        assert_eq!(old.start_label(), "", "what an older version left");
 
         // start_label with first label invalid, second valid
         let disk2 = DiskItem {
