@@ -949,9 +949,21 @@ fn health_words(s: Smart) -> &'static str {
     }
 }
 
+/// May the files of a disk be checked now? `known`: it is not the disk ALP-OS
+/// runs from, and that disk is known ([`may_write`]). A file system that is
+/// open changes during the check, so its result would be wrong.
+fn files_check(known: bool, in_use: bool) -> Result<(), &'static str> {
+    match (known, in_use) {
+        (false, _) => Err("File check: not done, because ALP-OS runs from this disk."),
+        (_, true) => Err("File check: not done, because the disk is in use."),
+        _ => Ok(()),
+    }
+}
+
 /// The job `disk.check` (T58): the disk's own health (SMART, read only), for
-/// every disk (owner, 2026-12-30). An external disk that is not open also
-/// gets a read-only file system check of every partition. Returns the result,
+/// every disk (owner, 2026-12-30). A disk that is not in use, also one inside
+/// the computer, gets a read-only file system check of every partition too
+/// ([`files_check`]). Returns the result,
 /// one line each: "Disk health: good.", "Photos (EXFAT): no problems found."
 pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<String, End> {
     let fail = |m: String| End::failed(CODE_CHECK, "checking", m);
@@ -966,11 +978,8 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         .to_string();
     // `true`: only a second question where the first had no answer.
     let mut lines = vec![health_words(smart(&name, disk_id, true)).to_string()];
-    if !is_external(&name) || in_use_now(&name).is_some() {
-        lines.push(
-            "File check: not done. ALP-OS checks files only on an external disk that is not in use."
-                .into(),
-        );
+    if let Err(why) = files_check(may_write(&name), in_use_now(&name).is_some()) {
+        lines.push(why.into());
         say(&Update::step("done", "The check is finished.", 100));
         return Ok(lines.join("\n"));
     }
@@ -1006,6 +1015,13 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         // It may have been opened while the one before was checked.
         if in_use_now(&name).is_some() {
             return Err(fail("the disk is open; eject it in Files first".into()));
+        }
+        // The check calls such a Windows damaged, and it is not.
+        if p.fs_type == "ntfs" && crate::media::windows_asleep(p).is_some() {
+            lines.push(format!(
+                "{shown} ({kind}): not checked. Windows on this disk may be asleep. Start Windows, hold Shift and click Shut down, then check again."
+            ));
+            continue;
         }
         begun += 1;
         let args = sandbox_args(&dev, &argv);
@@ -1312,6 +1328,15 @@ mod tests {
     fn without_the_stick_nothing_is_external() {
         let ds = vec![disk("sda", DiskTransport::Usb, false)];
         assert_eq!(classes(&ds)[0].1, Class::Internal);
+    }
+
+    #[test]
+    fn files_are_checked_on_every_disk_that_is_not_in_use() {
+        assert_eq!(files_check(true, false), Ok(()));
+        assert!(files_check(true, true).unwrap_err().contains("in use"));
+        for in_use in [false, true] {
+            assert!(files_check(false, in_use).is_err());
+        }
     }
 
     #[test]

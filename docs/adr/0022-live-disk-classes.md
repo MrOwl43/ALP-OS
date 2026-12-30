@@ -29,7 +29,7 @@ Before this ADR, the rule was written three times, slightly differently:
 |---|---|---|
 | **Stick** | the disk the running system booted from (`is_system_disk`: the disk under the root filesystem, followed through dm-verity) | nothing (only Start over erases it) |
 | **External** | a whole physical disk on the USB bus (its sysfs path goes through a USB device) that is not the stick | write the archive, format, check, open in Files and Import |
-| **Internal** | everything else | list it, read SMART health; nothing else |
+| **Internal** | everything else | list it, read SMART health, check its files while it is not in use (2026-12-30); nothing else |
 
 - **Partitions take the class of their disk.** A partition is never classed on its own.
 - **Virtual devices are never disks** (loop, dm, md, zram, nbd, ram). Live itself runs on loop and dm devices. The hardware report already skips devices without a `device` link, and the classifier also refuses these names (review R1).
@@ -55,5 +55,7 @@ The block layer is the second wall: `protect-disks` marks every non-stick disk r
 ## Addendum 2026-12-30: "Check health" on every disk (owner)
 
 The button works on every disk, also inside the computer and in use, and only reads what the disk reports about itself
-(SMART). The check of the file system stays for an External disk that is not open: on one in use its result would be
-wrong, and one inside the computer belongs to another system.
+(SMART). The files are also checked, read only, on every disk that is not in use, **also one inside the computer**
+(owner, later the same day). It is not done on the disk ALP-OS runs from, on an open one (its result would be wrong),
+or when ALP-OS cannot tell which disk it runs from. A Windows that is asleep or used Fast Startup looks damaged to the
+check, so its partition is not checked and the result says to shut Windows down fully first.

@@ -6736,8 +6736,8 @@ impl Live {
     }
 
     /// `POST disks/check` (T58): the job `disk.check`, a read-only check of
-    /// a disk: its own health for every disk, its file systems only on an
-    /// external one that is not open, in a sandbox (review R8).
+    /// a disk: its own health for every disk, its file systems only on one
+    /// that is not in use, in a sandbox (review R8).
     fn disks_check(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let disk_id = text_field(&b, "disk_id")?;
