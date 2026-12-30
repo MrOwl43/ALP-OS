@@ -8,8 +8,9 @@
 //!   (`alp-installer disks`).
 //! - `POST install/plan` `{"system": "sda" | null, "keep_running": bool,
 //!   "internal": bool, "data": ["sdb", ...], "space": "copy" | "all",
-//!   "delete_os": "nvme0n1", "destroy_archive": "sdb"}` (`internal`: keeping the stick with new
-//!   disks, scenario C `true` or Live `false`):
+//!   "delete_os": ["nvme0n1"], "destroy_archive": ["sdb"]}` (`internal`: keeping the stick with
+//!   new disks, scenario C `true` or Live `false`; the last two also take one
+//!   name instead of a list):
 //!   what would be erased, with what is on it now
 //!   (`alp-installer plan ...`). Writes nothing.
 //! - `POST install/start`: the same choice plus `"confirm_erase"`, the
@@ -203,17 +204,21 @@ fn choice_args(cmd: &str, b: &Value) -> Result<Vec<String>, Fail> {
         args.push("--data".into());
         args.push(d);
     }
-    // 0.3: the disk with Windows or macOS confirmed in the delete wizard
-    // (the installer checks it is the system disk or a Live archive disk).
-    if !b["delete_os"].is_null() {
-        args.push("--delete-os".into());
-        args.push(disk_name(&b["delete_os"])?);
-    }
-    // The disk whose old ALP-Archive was confirmed for destroying there
-    // (the installer checks that the new archive is made on it).
-    if !b["destroy_archive"].is_null() {
-        args.push("--destroy-archive".into());
-        args.push(disk_name(&b["destroy_archive"])?);
+    // The disks with Windows or macOS, and those with an old ALP-Archive,
+    // each confirmed in the delete wizard (the installer checks that each is
+    // one it writes to).
+    for (key, flag) in [
+        ("delete_os", "--delete-os"),
+        ("destroy_archive", "--destroy-archive"),
+    ] {
+        let disks = match &b[key] {
+            one @ Value::String(_) => vec![disk_name(one)?],
+            list => names(list)?,
+        };
+        for d in disks {
+            args.push(flag.into());
+            args.push(d);
+        }
     }
     // Two disks: a second copy of everything is the standard; "space":
     // "all" uses both disks' whole space instead (owner 2026-12-21).
@@ -634,6 +639,25 @@ mod tests {
             ]
         );
         assert!(choice_args("plan", &json!({"system": "sda", "destroy_archive": "-x"})).is_err());
+        // Two disks for the archive, each confirmed.
+        let two = json!({"system": "sda", "data": ["sdb", "sdc"],
+                         "delete_os": ["sda", "sdc"], "destroy_archive": ["sdb"]});
+        let a = choice_args("plan", &two).unwrap();
+        assert_eq!(
+            a[7..],
+            [
+                "--delete-os",
+                "sda",
+                "--delete-os",
+                "sdc",
+                "--destroy-archive",
+                "sdb"
+            ]
+        );
+        for bad in [json!(["sda", "-x"]), json!(["sda", 1]), json!(true)] {
+            let b = json!({"system": "sda", "destroy_archive": bad});
+            assert!(choice_args("plan", &b).is_err(), "{b}");
+        }
 
         let a = choice_args(
             "plan",
