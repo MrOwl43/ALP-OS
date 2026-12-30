@@ -41,7 +41,9 @@ details), which can hold up an installation for hours.
    writes over the stick.
 6. **What is zero already is not written.** A block is read first; where data
    follows data the reading is left out more and more often (up to 31 blocks),
-   so a full disk is not read and written both.
+   so a full disk is not read and written both. The disk is told to discard
+   its blocks only after all of them were overwritten: discarded blocks read
+   as zeros, so after a partly failed try the next one would skip them.
 7. **The time is a guess and said as one.** A short read, half its speed for
    sticks, three quarters for spinning disks of 256 GB or more, never above
    200 MB/s, and at most 15 seconds of measuring. The running job shows the

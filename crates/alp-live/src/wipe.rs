@@ -3,8 +3,8 @@
 //! 2026-12-28, ADR 0097). Every other disk is only ever emptied the quick
 //! way, so nobody waits for an overwrite they did not ask for.
 //!
-//! - **Quick:** `blkdiscard -f` where the device supports it, then
-//!   `wipefs --all`. Fast, but the old data can often still be recovered
+//! - **Quick:** `wipefs --all`, then `blkdiscard -f` where the device
+//!   supports it. Fast, but the old data can often still be recovered
 //!   with special tools.
 //! - **Secure:** every byte that is not zero is overwritten with zeros, then
 //!   `blkdiscard -f` where supported. Only a block that was read and is all
@@ -12,9 +12,12 @@
 //!   USB stick, and most of a big one was never used (owner, 2026-12-28: it
 //!   took an hour). Where data follows data the look is left out more and
 //!   more often, so a full disk is not read and written. The discard comes last on purpose: after it an SSD says
-//!   "zeros" about blocks whose old data it still holds. If a full overwrite fails part-way, at least the first and
-//!   last 16 MiB are overwritten (where file-system headers and journals
-//!   live) and the result says so. The method used is always logged. On
+//!   "zeros" about blocks whose old data it still holds. If a full
+//!   overwrite fails part-way, at least the first and last 16 MiB are
+//!   overwritten (where file-system headers and journals live), the result
+//!   says so, and nothing is discarded: the next try would skip those
+//!   blocks as already overwritten. The quick way discards last for the
+//!   same reason. The method used is always logged. On
 //!   USB flash and SSDs, wear-levelling can keep old copies in spare
 //!   blocks: the overwrite makes the data very hard to recover, not
 //!   impossible. Screens must not claim more.
@@ -111,7 +114,6 @@ fn discard(dev: &Path) -> bool {
 pub fn wipe(dev: &Path, mode: Mode, progress: Progress) -> Result<Method, String> {
     let m = match mode {
         Mode::Quick => {
-            let discarded = discard(dev);
             let o = Command::new("wipefs")
                 .args(["--all", "--quiet"])
                 .arg(dev)
@@ -123,7 +125,9 @@ pub fn wipe(dev: &Path, mode: Mode, progress: Progress) -> Result<Method, String
                     String::from_utf8_lossy(&o.stderr).trim()
                 ));
             }
-            Method::Quick { discarded }
+            Method::Quick {
+                discarded: discard(dev),
+            }
         }
         Mode::Secure => match zero_fill(dev, progress) {
             Ok(()) => Method::Full {
@@ -136,18 +140,25 @@ pub fn wipe(dev: &Path, mode: Mode, progress: Progress) -> Result<Method, String
                 );
                 zero_edges(dev)
                     .map_err(|e| format!("it could not be overwritten ({full}; edges: {e})"))?;
-                let discarded = discard(dev);
-                if edges(size_of(dev)?).len() == 1 {
-                    // So small that the edges are all of it.
-                    Method::Full { discarded }
-                } else {
-                    Method::Edges { discarded }
-                }
+                after_edges(size_of(dev)?, || discard(dev))
             }
         },
     };
     eprintln!("ALP-OS Live: wipe: {}: {}", dev.display(), m.describe());
     Ok(m)
+}
+
+/// What an overwrite of only the edges was. A device so small that they are
+/// all of it is done and discarded. A bigger one is not discarded: the next
+/// try would read zeros where the old data was never overwritten.
+fn after_edges(size: u64, discard: impl FnOnce() -> bool) -> Method {
+    if edges(size).len() == 1 {
+        Method::Full {
+            discarded: discard(),
+        }
+    } else {
+        Method::Edges { discarded: false }
+    }
 }
 
 /// Does the block at `at` hold nothing but zeros? One that cannot be read
@@ -349,6 +360,15 @@ mod tests {
         let mut b = Vec::new();
         fs::File::open(p).unwrap().read_to_end(&mut b).unwrap();
         b.iter().all(|&x| x == 0)
+    }
+
+    #[test]
+    fn a_partly_failed_overwrite_does_not_discard() {
+        let m = after_edges(2 * EDGE + 1, || panic!("discarded"));
+        assert_eq!(m, Method::Edges { discarded: false });
+        assert!(!m.complete());
+        let m = after_edges(2 * EDGE, || true);
+        assert_eq!(m, Method::Full { discarded: true });
     }
 
     #[test]
