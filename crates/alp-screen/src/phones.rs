@@ -30,7 +30,7 @@ pub struct PhonesUi {
     away: Rc<RemoteUi>,
     /// The same switch under "Advanced" on the setup phone step (placed by
     /// main.rs), so phones paired during setup can already use it.
-    pub setup_remote: Rc<RemoteUi>,
+    pub pair_remote: Rc<RemoteUi>,
     /// Opens the pairing pages (wired in main.rs).
     pub connect_phone: gtk4::Button,
     /// "What a phone needs": says why "Add a phone" waits without an
@@ -76,6 +76,7 @@ pub struct RemoteUi {
     /// Changes with every edit and every end of the flow: the answer to an
     /// earlier check says nothing about the address there now.
     attempt: Cell<u32>,
+    saved_hook: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 fn device_icon(kind: &str) -> &'static str {
@@ -131,7 +132,7 @@ impl PhonesUi {
             rows: RefCell::new(Vec::new()),
             empty,
             away,
-            setup_remote: RemoteUi::new(ctx, true),
+            pair_remote: RemoteUi::new(ctx, true),
             connect_phone,
             add: add.clone(),
             last: RefCell::new(None),
@@ -175,7 +176,7 @@ impl PhonesUi {
         if rows {
             if !all {
                 self.away.update(&p);
-                self.setup_remote.update(&p);
+                self.pair_remote.update(&p);
                 *self.last.borrow_mut() = Some((p, zone));
             }
             return;
@@ -256,7 +257,7 @@ impl PhonesUi {
             self.rows.borrow_mut().push(r.upcast());
         }
         self.away.update(&p);
-        self.setup_remote.update(&p);
+        self.pair_remote.update(&p);
         *self.last.borrow_mut() = Some((p, zone));
     }
 
@@ -300,7 +301,7 @@ impl PhonesUi {
 }
 
 impl RemoteUi {
-    /// `advanced`: inside a closed "Advanced" part (the setup phone step).
+    /// `advanced`: inside a closed "Advanced" part (the QR pairing page).
     pub fn new(ctx: &Ctx, advanced: bool) -> Rc<Self> {
         let remote = adw::SwitchRow::builder()
             .title(ctx.t("remote.title"))
@@ -371,6 +372,7 @@ impl RemoteUi {
             checking: Cell::new(false),
             attempt: Cell::new(0),
             saved: RefCell::new((false, String::new())),
+            saved_hook: RefCell::default(),
         });
         let me = Rc::downgrade(&ui);
         ui.remote.connect_unmap(move |_| {
@@ -430,6 +432,17 @@ impl RemoteUi {
             "confirm.remoteon.repair"
         } else {
             "confirm.remoteon"
+        }
+    }
+
+    /// Called after alpd saved a change (on, off or another relay).
+    pub fn on_saved(&self, f: impl Fn() + 'static) {
+        *self.saved_hook.borrow_mut() = Some(Box::new(f));
+    }
+
+    fn was_saved(&self) {
+        if let Some(f) = self.saved_hook.borrow().as_ref() {
+            f();
         }
     }
 
@@ -644,6 +657,7 @@ impl RemoteUi {
                         me.end_entry();
                         me.ctx.note.set("");
                         me.ctx.refresh();
+                        me.was_saved();
                     }
                     Err(e) => {
                         me.flow.borrow_mut().reset();
@@ -669,6 +683,7 @@ impl RemoteUi {
                 Ok(_) => {
                     me.ctx.note.set("");
                     me.ctx.refresh();
+                    me.was_saved();
                 }
                 Err(e) => {
                     me.reset_remote(true);

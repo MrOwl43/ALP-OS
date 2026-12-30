@@ -449,9 +449,6 @@ pub struct SetupUi {
     home_enc: style::LockPill,
     home_gallery: gtk4::Label,
     home_note: style::Note,
-    /// "Advanced" on the phone step: remote access, so phones paired now
-    /// can already use it (ADR 0033; the block is placed by main.rs).
-    pub phone_advanced: gtk4::Box,
     /// The recovery pages were opened from Settings (a code made or
     /// replaced later), not by first-start setup.
     standalone: Cell<bool>,
@@ -1557,7 +1554,6 @@ impl SetupUi {
         phone_nav.append(&finish);
         phone_nav.append(&phone_connect);
         phone_nav.append(&phone_done);
-        let phone_advanced = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         stack.add_named(
             &page(
                 t,
@@ -1576,7 +1572,6 @@ impl SetupUi {
                     )
                     .upcast_ref(),
                     phone_note.root.upcast_ref(),
-                    phone_advanced.upcast_ref(),
                     phone_nav.upcast_ref(),
                 ],
                 crate::style::SETUP_W,
@@ -1774,7 +1769,6 @@ impl SetupUi {
             home_enc,
             home_gallery,
             home_note,
-            phone_advanced,
             open_install: std::cell::RefCell::new(None),
             show_where: std::cell::RefCell::new(None),
             kept_stick: Cell::new(false),

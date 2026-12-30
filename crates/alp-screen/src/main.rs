@@ -719,6 +719,13 @@ fn build(app: &adw::Application) {
         let p = pair.clone();
         set.phones.connect_phone.connect_clicked(move |_| p.open());
     }
+    // Remote access under "Advanced", after choosing the ALPArchive app
+    // (ADR 0033; owner 2026-12-30).
+    pair.remote_slot.append(&set.phones.pair_remote.root);
+    {
+        let p = pair.clone();
+        set.phones.pair_remote.on_saved(move || p.remote_changed());
+    }
     let start = welcome::StartUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
     start.set_ctx(ctx.clone());
     {
@@ -2128,8 +2135,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     // Phones.
     let phones = phones::PhonesUi::new(ctx);
     let phones_page = phones.page.clone();
-    // Remote access under "Advanced" on the setup phone step (ADR 0033).
-    setup.phone_advanced.append(&phones.setup_remote.root);
     let account = account::AccountUi::new(ctx, setup.clone());
     let password_page = account.page.clone();
     let disk = disk::DiskUi::new(ctx, account.clone());

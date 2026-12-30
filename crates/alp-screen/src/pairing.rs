@@ -83,6 +83,8 @@ pub struct PairUi {
     left: gtk4::Label,
     again: gtk4::Button,
     qr_note: gtk4::Label,
+    /// Under the QR: remote access (ADR 0033), put there by main.rs.
+    pub remote_slot: gtk4::Box,
     secs: Cell<u64>,
     tick: RefCell<Option<glib::SourceId>>,
     // Approve page.
@@ -114,12 +116,14 @@ pub struct PairUi {
     visit: Cell<u32>,
     /// Its last question about the sign-in.
     immich_asked: Cell<u32>,
-    /// On the "Phone connected" page: the password box, and the line that
-    /// replaces it when the photo service cannot give a password yet.
-    pw_box: gtk4::Box,
+    /// On the "Phone connected" page: the line shown when the photo service
+    /// cannot give a password yet.
     pw_wait: gtk4::Label,
     pw_title: gtk4::Label,
-    pw_sub: gtk4::Label,
+    /// The "?" and what it shows: only an older app asks for the password
+    /// (owner, 2026-12-30).
+    pw_ask: gtk4::Button,
+    pw_more: gtk4::Box,
 }
 
 fn label(text: &str, classes: &[&str]) -> gtk4::Label {
@@ -199,6 +203,9 @@ impl PairUi {
         let grid = gtk4::Box::builder().spacing(style::px(22)).build();
         grid.append(&code_side);
         grid.append(&steps);
+        let remote_slot = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .build();
         // Back stays in view under the code (a 768 px screen cut it off).
         let qr_foot = gtk4::Box::builder().build();
         qr_foot.append(&back);
@@ -209,6 +216,7 @@ impl PairUi {
                 label(&t("pair.wifi"), &["lead"]).upcast_ref(),
                 grid.upcast_ref(),
                 qr_note.upcast_ref(),
+                remote_slot.upcast_ref(),
             ],
             qr_foot.upcast_ref(),
             760,
@@ -333,13 +341,30 @@ impl PairUi {
         let pw_sub = label(&t("pair.pw.sub"), &["lead"]);
         let pw_wait = label("", &["lead"]);
         pw_wait.set_visible(false);
+        let pw_ask = gtk4::Button::builder()
+            .label("?")
+            .halign(gtk4::Align::Center)
+            .css_classes(["help-btn"])
+            .build();
+        style::name(&pw_ask, &t("pair.pw.help"));
+        let pw_more = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(12))
+            .visible(false)
+            .build();
+        pw_more.append(&pw_sub);
+        pw_more.append(&pw_box);
+        {
+            let more = pw_more.clone();
+            pw_ask.connect_clicked(move |_| more.set_visible(!more.is_visible()));
+        }
         let pp = style::scroll(&style::panel(
             &[
                 style::hero("object-select-symbolic", Tone::Ok).upcast_ref(),
                 pw_title.upcast_ref(),
-                pw_sub.upcast_ref(),
                 pw_wait.upcast_ref(),
-                pw_box.upcast_ref(),
+                pw_ask.upcast_ref(),
+                pw_more.upcast_ref(),
                 pw_done.upcast_ref(),
             ],
             560,
@@ -357,6 +382,7 @@ impl PairUi {
             left,
             again: again.clone(),
             qr_note,
+            remote_slot,
             secs: Cell::new(0),
             tick: RefCell::new(None),
             title,
@@ -376,10 +402,10 @@ impl PairUi {
             locks: Cell::new(0),
             visit: Cell::new(0),
             immich_asked: Cell::new(0),
-            pw_box,
             pw_wait,
             pw_title,
-            pw_sub,
+            pw_ask,
+            pw_more,
         });
         *me.borrow_mut() = Rc::downgrade(&ui);
         {
@@ -445,6 +471,13 @@ impl PairUi {
         self.again.set_visible(false);
         self.stack.set_visible_child_name("pair-qr");
         let _ = self.window.send(true);
+    }
+
+    /// Remote access was saved: the code on the page lacks it, so a new one.
+    pub fn remote_changed(self: &Rc<Self>) {
+        if self.on_qr() {
+            self.open_qr();
+        }
     }
 
     fn stop_tick(&self) {
@@ -575,9 +608,9 @@ impl PairUi {
                 if let Some(pw) = pw {
                     self.pw_code.set_label(&pw);
                     self.pw_title.set_label(&t.t("pair.pw.title"));
-                    self.pw_sub.set_visible(true);
                     self.pw_wait.set_visible(false);
-                    self.pw_box.set_visible(true);
+                    self.pw_ask.set_visible(true);
+                    self.pw_more.set_visible(false);
                 } else {
                     let why = match &r {
                         Ok(v) => v["immich"]["reason"]
@@ -590,9 +623,9 @@ impl PairUi {
                     self.pw_title.set_label(&t.t("pair.pw.wait.title"));
                     self.pw_wait
                         .set_label(&t.fill("pair.pw.wait.sub", &[("why", &why)]));
-                    self.pw_sub.set_visible(false);
                     self.pw_wait.set_visible(true);
-                    self.pw_box.set_visible(false);
+                    self.pw_ask.set_visible(false);
+                    self.pw_more.set_visible(false);
                 }
                 self.stack.set_visible_child_name("pair-password");
             }
