@@ -130,3 +130,5 @@ before the start of the setup, and right before "Add hard disk" erases anything,
 - A stick with a real SSD inside (some are sold as "SSD stick") answers as an SSD and is allowed.
 - A disk on USB is easier to unplug. Item 10 covers that: the archive works on with one disk, and the copy is
   checked when it is back.
+- "Add hard disk" in Settings checks only the new disk. The disk that already holds the archive is not asked and not
+  touched, also when it is a USB stick from before this rule: the second copy makes that archive safer, not less safe.

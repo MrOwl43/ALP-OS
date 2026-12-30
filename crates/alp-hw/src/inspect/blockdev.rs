@@ -298,16 +298,16 @@ pub enum UsbDrive {
 /// 7.4, scsiprint.cpp), so that one is no answer.
 pub fn usb_drive(json: &str) -> Option<UsbDrive> {
     let v: Value = serde_json::from_str(json).ok()?;
+    // The protocol alone is only how it was asked.
+    let named = v["model_name"]
+        .as_str()
+        .is_some_and(|m| !m.trim().is_empty());
     match v["device"]["protocol"].as_str()? {
-        "NVMe" => Some(UsbDrive::Ssd),
+        "NVMe" => named.then_some(UsbDrive::Ssd),
         "ATA" => match v["rotation_rate"].as_u64() {
             Some(0) => Some(UsbDrive::Ssd),
             Some(_) => Some(UsbDrive::Turning),
-            // The protocol alone is only how it was asked.
-            None => v["model_name"]
-                .as_str()
-                .is_some_and(|m| !m.trim().is_empty())
-                .then_some(UsbDrive::Either),
+            None => named.then_some(UsbDrive::Either),
         },
         _ => None,
     }
@@ -1450,10 +1450,11 @@ mod tests {
         assert_eq!(usb_drive(&ata(r#","model_name":"WDC WD20""#)), Some(Either));
         // Asked the ATA way, and nobody answered: a USB stick.
         assert_eq!(usb_drive(&ata("")), None);
-        assert_eq!(
-            usb_drive(r#"{"device":{"type":"sntjmicron","protocol":"NVMe"}}"#),
-            Some(Ssd)
-        );
+        let nvme =
+            |r: &str| format!(r#"{{"device":{{"type":"sntjmicron","protocol":"NVMe"}}{r}}}"#);
+        assert_eq!(usb_drive(&nvme(r#","model_name":"WDS500G""#)), Some(Ssd));
+        assert_eq!(usb_drive(&nvme("")), None);
+        assert_eq!(usb_drive(&nvme(r#","model_name":" ""#)), None);
         // "0" from SCSI may mean "not reported".
         assert_eq!(
             usb_drive(

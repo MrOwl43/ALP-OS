@@ -558,6 +558,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_disks_need_an_answer_from_both_and_one_does_not() {
+        // Neither is there, so neither said that it is a hard disk or SSD.
+        let two = json!({ "data": ["sdzy", "sdzz"] });
+        assert_eq!(no_stick_of_two(&two).unwrap_err().key, "disk.stick");
+        assert!(no_stick_of_two(&json!({ "data": ["sdzy"] })).is_ok());
+    }
+
+    #[test]
     fn an_ok_result_with_a_failed_exit_is_an_error() {
         assert_eq!(failure_code(Some("ok")), "ALP-INST-400");
         assert_eq!(failure_code(None), "ALP-INST-400");
