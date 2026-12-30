@@ -721,7 +721,7 @@ fn build(app: &adw::Application) {
         let p = pair.clone();
         set.phones.connect_phone.connect_clicked(move |_| p.open());
     }
-    // Remote access under "Advanced", after choosing the ALPArchive app
+    // Remote access on the QR page, after choosing the ALPArchive app
     // (ADR 0033; owner 2026-12-30).
     pair.remote_slot.append(&set.phones.pair_remote.root);
     {
@@ -1861,8 +1861,7 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.inst.show_job(&model::install::state(&w).1);
                 if s.open {
                     ui.pair.show_pending(&model::pairing::pending(&w));
-                    // Also the remote-access part under "Advanced" on the
-                    // setup phone step: it shows only once this has read the
+                    // Also the remote-access part on the QR page: it shows only once this has read the
                     // state (it was updated only after setup, so it never
                     // appeared there; owner report 0.2.92).
                     ui.set.phones.update(&w);

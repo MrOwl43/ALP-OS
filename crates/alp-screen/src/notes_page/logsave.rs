@@ -5,6 +5,7 @@
 //! (owner 2026-12-30), and the answer names the file. The log holds only
 //! ALP-OS's own sentences and codes, so a password cannot be in it.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use alp_screen::export_view::disks;
@@ -53,6 +54,7 @@ pub fn report_now(ctx: &Ctx, from: &impl IsA<gtk4::Widget>) {
         button: from.upcast_ref().downgrade(),
         place: None,
         report: true,
+        busy: RefCell::default(),
     })
     .press();
 }
@@ -68,6 +70,7 @@ fn saver(ctx: &Ctx, b: &gtk4::Button, report: bool) -> gtk4::Box {
         button: b.upcast_ref::<gtk4::Widget>().downgrade(),
         place: Some(place.downgrade()),
         report,
+        busy: RefCell::default(),
     });
     b.connect_clicked(move |_| me.press());
     place
@@ -81,6 +84,8 @@ struct Saver {
     place: Option<glib::WeakRef<gtk4::Box>>,
     /// The report, not the messages.
     report: bool,
+    /// The window that says it is being saved, where there is no place.
+    busy: RefCell<Option<adw::AlertDialog>>,
 }
 
 impl Saver {
@@ -100,12 +105,20 @@ impl Saver {
     fn say(&self, kind: &str, words: &str) {
         if self.place.is_some() {
             self.show(&[style::Note::new(kind, words).root.upcast_ref()]);
-        } else if !kind.is_empty() {
-            // No "saving" window: only the answer.
-            let d = adw::AlertDialog::new(Some(words), None);
-            d.add_response("ok", &self.ctx.t("common.close"));
-            d.present(self.button.upgrade().as_ref());
+            return;
         }
+        if let Some(d) = self.busy.take() {
+            d.force_close();
+        }
+        let d = adw::AlertDialog::new(Some(words), None);
+        if kind.is_empty() {
+            // Only the answer closes it.
+            d.set_can_close(false);
+            self.busy.replace(Some(d.clone()));
+        } else {
+            d.add_response("ok", &self.ctx.t("common.close"));
+        }
+        d.present(self.button.upgrade().as_ref());
     }
 
     fn free(&self, on: bool) {

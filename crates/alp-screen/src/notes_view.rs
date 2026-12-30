@@ -467,6 +467,12 @@ mod tests {
         log.add(msg("old", 0, Lv::Info, None, "old"), NOW - 60);
         assert!(!log.clear_kept(NOW + 60, NOW));
         assert!(log.clear_kept(NOW - 30, NOW) && log.shown().is_empty());
+        // Cleared while the clock was ahead: a new message still shows.
+        let mut log = crate::set::ErrLog::default();
+        log.clear(5000);
+        assert!(log.clear_kept(5000, 1000));
+        log.add(msg("new", 0, Lv::Info, None, "new"), 1001);
+        assert_eq!(log.shown().len(), 1);
     }
 
     #[test]

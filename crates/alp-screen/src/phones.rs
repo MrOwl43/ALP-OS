@@ -28,8 +28,7 @@ pub struct PhonesUi {
     rows: RefCell<Vec<gtk4::Widget>>,
     empty: adw::ActionRow,
     away: Rc<RemoteUi>,
-    /// The same switch under "Advanced" on the setup phone step (placed by
-    /// main.rs), so phones paired during setup can already use it.
+    /// The same switch under the QR code (placed by main.rs), so phones paired during setup can already use it.
     pub pair_remote: Rc<RemoteUi>,
     /// Opens the pairing pages (wired in main.rs).
     pub connect_phone: gtk4::Button,
