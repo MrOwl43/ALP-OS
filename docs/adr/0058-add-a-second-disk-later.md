@@ -104,3 +104,7 @@ lists every disk, and one that cannot join is grey with its reason (on USB or a 
 in use, holds this archive). Only the disk of the running system and an empty card reader are left out.
 While ALP-OS runs from the stick the rules of Live apply, so deleting Windows inside the computer first
 says that the computer then starts only from the stick.
+
+The check before the format can find a system the list did not name (files of Windows or Linux). Settings
+then shows the red pages with the name of that system and sends `os_erase` only after them. An old ALP-OS
+that is not the running one is erased the same way (ADR 0064, same date).

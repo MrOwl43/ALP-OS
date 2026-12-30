@@ -17,6 +17,8 @@ confirmation, except the start stick and the disk of the running system" (branch
 5. Screen words: the page after the disk choice names the kind of disk; the bottom line of
    "Setting up ALP-OS" stands in the middle.
 6. Tests: unit tests in each crate and the GTK test. No disk is written outside the VM harness.
+7. Review fixes: an old ALP-OS that is not running can be erased when named (`--delete-os`); Settings
+   sends `os_erase` for every system the check names, after the red pages.
 
 0.2.87 `contract:` change CCR-F-01 (ADR 0032, photos disks chosen at the
 first start of the installed system), branch `contract-archive-choose`:

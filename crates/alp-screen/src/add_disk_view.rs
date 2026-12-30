@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::delete_wizard::Wizard;
+use crate::delete_wizard::{Loss, Wizard};
 use crate::disk_cards::{self, Cards, Page};
 use crate::i18n::Texts;
 use crate::model::{home::size, install};
@@ -174,7 +174,7 @@ impl Look {
             },
             size: text("size"),
             erase: matches!(action["do"].as_str(), Some("delete" | "destroy")),
-            os_erase: matches!(action["loss"].as_str(), Some("windows" | "macos")),
+            os_erase: disk_cards::deletes_system(action),
             replaces: self.replaces.clone(),
         })
     }
@@ -189,6 +189,7 @@ pub struct Pick {
     pub size: String,
     /// STOP and LAST CHANCE were confirmed for what is on it.
     erase: bool,
+    /// The same, and the pages named the system (alpd's `os_erase`).
     os_erase: bool,
     /// The broken disk the cards named.
     pub replaces: Option<String>,
@@ -200,6 +201,9 @@ pub struct Checked {
     confirm: String,
     /// alpd found something on the disk.
     erases: bool,
+    /// The system whose marks alpd's warnings name. It then takes the disk
+    /// only with `os_erase`, also one with files only (NTFS, Linux).
+    os: Option<&'static str>,
     room: u64,
     room_after: u64,
     used: u64,
@@ -209,7 +213,17 @@ pub struct Checked {
 impl Checked {
     pub fn read(v: &Value) -> Checked {
         let n = |k: &str| v[k].as_u64().unwrap_or(0);
+        let warns = |w: &str| {
+            v["warnings"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == w))
+        };
         Checked {
+            os: if warns("windows") || warns("bitlocker") {
+                Some("Windows or a Mac")
+            } else {
+                warns("system").then_some("Linux or another system")
+            },
             confirm: v["confirm"].as_str().unwrap_or_default().into(),
             erases: v["erases"] == true,
             room: n("room_bytes"),
@@ -251,21 +265,27 @@ impl Checked {
 }
 
 impl Pick {
-    /// The disk was shown as empty and alpd found something on it: the
-    /// delete pages it still has to go through.
+    /// The delete pages it still has to go through: alpd found something on
+    /// a disk shown as empty, or a system the pages did not name.
     pub fn wizard(&self, c: &Checked) -> Option<Wizard> {
-        if self.erase || !c.erases {
+        let os = c.os.filter(|_| !self.os_erase);
+        if os.is_none() && (self.erase || !c.erases) {
             return None;
         }
         let all = json!({"do": "delete", "loss": "unknown",
                          "confirm": ["popup", "stop", "last_chance"]});
-        Wizard::from_offer(&all, &self.title)
+        let mut w = Wizard::from_offer(&all, &self.title)?;
+        if let Some(os) = os {
+            w.loss = Loss::FromSystem(os);
+        }
+        Some(w)
     }
 
-    /// The same disk after LAST CHANCE was confirmed.
-    pub fn erased(&self) -> Pick {
+    /// The same disk after LAST CHANCE of [`Pick::wizard`] was confirmed.
+    pub fn erased(&self, c: &Checked) -> Pick {
         Pick {
             erase: true,
+            os_erase: self.os_erase || c.os.is_some(),
             ..self.clone()
         }
     }
@@ -518,7 +538,7 @@ mod tests {
         assert!(p.wizard(&k).is_none());
         let found = Checked::read(&json!({"erases": true}));
         assert!(p.wizard(&found).is_some());
-        assert!(p.erased().wizard(&found).is_none());
+        assert!(p.erased(&found).wizard(&found).is_none());
         // Only a disk that went through the red pages says "erase".
         let p = l.picked(&full.disk, &full.buttons[0].action).unwrap();
         let b = p.start_body(&k, &z("pw"), &z("a b"), &z(""));
@@ -528,6 +548,37 @@ mod tests {
         );
         assert_eq!(b["partuuids"], json!(["disk-sdc"]));
         assert!(l.picked("nope", &Value::Null).is_none());
+    }
+
+    /// alpd refuses a disk with the marks of a system without `os_erase`,
+    /// also when the card said only "files" (review 2026-12-30).
+    #[test]
+    fn a_disk_with_files_from_windows_or_linux_names_the_system() {
+        let l = Look::read(&sample());
+        let full = &l.cards().disks[1];
+        assert_eq!(full.buttons[0].action["loss"], "files");
+        let z = || Zeroizing::new(String::new());
+        for (warning, system) in [
+            ("windows", "Windows"),
+            ("bitlocker", "Windows"),
+            ("system", "Linux"),
+        ] {
+            let c = Checked::read(&json!({"erases": true, "warnings": [warning]}));
+            let p = l.picked(&full.disk, &full.buttons[0].action).unwrap();
+            assert_eq!(p.start_body(&c, &z(), &z(), &z())["os_erase"], false);
+            let (_, said) = p.wizard(&c).unwrap().popup();
+            assert!(
+                said.contains(system) && said.contains("WD Elements"),
+                "{said}"
+            );
+            let p = p.erased(&c);
+            assert!(p.wizard(&c).is_none(), "asked once");
+            assert_eq!(p.start_body(&c, &z(), &z(), &z())["os_erase"], true);
+        }
+        // Files only (exFAT): nothing more is asked.
+        let c = Checked::read(&json!({"erases": true, "warnings": []}));
+        let p = l.picked(&full.disk, &full.buttons[0].action).unwrap();
+        assert!(p.wizard(&c).is_none());
     }
 
     #[test]

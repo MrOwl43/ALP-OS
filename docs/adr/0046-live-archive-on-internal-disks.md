@@ -94,4 +94,5 @@ Owner decision after field report 0.3.65: setup may erase a disk that is not emp
 and LAST CHANCE pages, except the start stick and the disk of the running system. From the stick, a built-in
 disk with an old ALP-Archive can now be destroyed for a new one, also beside a disk with Windows: the
 whole disk is erased and holds nothing Windows opens, and restoring that archive there was already
-allowed. The rule for every other built-in disk beside Windows stays.
+allowed. The rule for every other built-in disk beside Windows stays. An old ALP-OS that is not the
+running one can be erased too, with its archive (ADR 0064, same date).

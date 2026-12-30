@@ -862,11 +862,12 @@ pub struct Context<'a> {
     /// lsblk cannot tell them from built-in eMMC.
     pub sd_cards: &'a [String],
     pub limits: Limits,
-    /// 0.3: the computer's own disks with Windows or macOS that the person
-    /// confirmed, one by one, in the delete wizard (popup, STOP, LAST
-    /// CHANCE; `alp-installer --delete-os`). Only those become usable,
-    /// after the same warnings as any other system; every other such disk
-    /// stays refused.
+    /// 0.3: the computer's own disks with Windows or macOS, and the disks
+    /// with an old ALP-OS (owner 2026-12-30), that the person confirmed, one
+    /// by one, in the delete wizard (popup, STOP, LAST CHANCE;
+    /// `alp-installer --delete-os`). Only those become usable, after the
+    /// same warnings as any other system; every other such disk stays
+    /// refused. The disk ALP-OS runs from is refused whatever is in here.
     pub delete_os: &'a [String],
     /// The disks with an old ALP-Archive that the person confirmed
     /// destroying in the same wizard (`alp-installer --destroy-archive`).
@@ -939,7 +940,7 @@ pub enum OsPolicy {
 /// into the computer (not USB or removable), `from_settings` is true when
 /// the request comes from Settings > Advanced instead of first setup.
 pub fn os_policy(found: &[System], internal: bool, from_settings: bool) -> OsPolicy {
-    // The ALP-OS system disk of the running system is never offered.
+    // ALP-OS itself and start media are not decided here: see `verdict`.
     if found.is_empty() {
         return OsPolicy::Free;
     }
@@ -1131,9 +1132,11 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     let destroy = ctx.destroy_archive.contains(&d.name) && reopenable(d) && !d.own_archive;
     // Owner 2026-12-12 (tests on real computers): a disk with some other
     // operating system may be erased after the warning screens; Windows or
-    // macOS on the computer's own disk is not touched by first setup, and
-    // ALP-OS itself or start media never are.
+    // macOS on the computer's own disk only once it was confirmed by name,
+    // and start media never.
     let mut os_line: Option<String> = None;
+    // An ALP-OS that does not run now, confirmed by name (owner 2026-12-30).
+    let mut old_alp_os = false;
     if !unfinished && let Some(s) = find_system(d) {
         // All of them count, not only the one that is named: a start stick
         // with a Linux partition of its own stays a start stick. Inside the
@@ -1143,8 +1146,21 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
         if found.contains(&System::StartMedia) && s != System::AlpOs && !d.is_internal() {
             return no(Reason::HoldsSystem(System::StartMedia));
         }
-        let erasable = !matches!(s, System::AlpOs | System::StartMedia)
-            && os_policy(&found, d.is_internal(), confirmed) == OsPolicy::AfterWarnings;
+        // Only while the running system's own disk is known, or this could
+        // be it. Nor one with Windows or macOS as well, or a start stick:
+        // the warning names only the old ALP-OS.
+        let desktop = |s: &System| matches!(s, System::Windows | System::MacOs);
+        old_alp_os = s == System::AlpOs
+            && confirmed
+            && stick_found
+            && !d.own_archive
+            && !found.iter().any(desktop)
+            && (d.is_internal() || !found.contains(&System::StartMedia));
+        let erasable = match s {
+            System::AlpOs => old_alp_os,
+            System::StartMedia => false,
+            _ => os_policy(&found, d.is_internal(), confirmed) == OsPolicy::AfterWarnings,
+        };
         if !erasable {
             return no(Reason::HoldsSystem(s));
         }
@@ -1157,11 +1173,20 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
                 .next()
                 .unwrap_or("")
         ));
+        if old_alp_os {
+            let archive = d.partitions.iter().any(|p| p.label == "alp-data");
+            os_line = Some(if archive {
+                "an old ALP-OS system and its ALP-Archive, with all photos and files".into()
+            } else {
+                "an old ALP-OS system".into()
+            });
+        }
     }
     if is_group_fstype(&d.fstype) || d.partitions.iter().any(is_group_member) {
         return no(Reason::DiskGroup);
     }
-    if !unfinished && !destroy && d.partitions.iter().any(|p| p.label == "alp-data") {
+    if !unfinished && !destroy && !old_alp_os && d.partitions.iter().any(|p| p.label == "alp-data")
+    {
         return no(Reason::AlpArchive);
     }
     // Encrypted by another system: like a disk with files, after the warning
@@ -1169,7 +1194,7 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
     // but does not look like one: there may be photos in it. Nor one with
     // Windows or macOS as well: that system's warning would not say that
     // there is more.
-    if !destroy && encrypted(d) {
+    if !destroy && !old_alp_os && encrypted(d) {
         let ours = |l: &str| l == "alp-pool";
         if ours(&d.fs_label)
             || d.partitions.iter().any(|p| ours(&p.fs_label))
@@ -1229,11 +1254,10 @@ fn verdict(d: &Disk, ctx: &Context, stick_found: bool) -> Verdict {
 }
 
 /// 0.3: would this disk, refused now for Windows or macOS on the
-/// computer's own disk, be usable once the person confirms deleting that
-/// system in the wizard? False when another reason (too small, disk group,
-/// encrypted data beside it, ...) would still refuse it, so the screen never offers a
-/// delete the installer would then reject. Such a disk is always internal,
-/// so whether the start stick was found does not matter here.
+/// computer's own disk or for an old ALP-OS, be usable once the person
+/// confirms deleting that system in the wizard? False when another reason
+/// (too small, disk group, encrypted data beside it, ...) would still refuse
+/// it, so the screen never offers a delete the installer would then reject.
 pub fn usable_if_os_deleted(d: &Disk, ctx: &Context) -> bool {
     roles_if_os_deleted(d, ctx).is_some()
 }
@@ -1244,7 +1268,7 @@ pub fn roles_if_os_deleted(d: &Disk, ctx: &Context) -> Option<Vec<Role>> {
         delete_os: std::slice::from_ref(&d.name),
         ..*ctx
     };
-    match verdict(d, &ctx, true) {
+    match verdict(d, &ctx, ctx.boot_disk.is_some()) {
         Verdict::Usable { roles, .. } => Some(roles),
         Verdict::NotUsable(_) => None,
     }
@@ -1968,11 +1992,81 @@ mod tests {
     }
 
     #[test]
-    fn alp_disks_are_never_erased() {
+    fn alp_disks_are_never_erased_unasked() {
         let l = run("alp", Some("sdc"));
         assert_eq!(reason_of(&l, "sda"), Reason::HoldsSystem(System::AlpOs));
         // alp-data holds LUKS: the archive reason wins over "encrypted".
         assert_eq!(reason_of(&l, "sdb"), Reason::AlpArchive);
+    }
+
+    /// Owner 2026-12-30: any disk may be erased after the warnings, except
+    /// the one ALP-OS runs from.
+    #[test]
+    fn an_old_alp_os_is_erased_only_when_named_and_not_running() {
+        let stick = |d: &Disk| Disk {
+            name: "sdc".into(),
+            partitions: vec![],
+            ..d.clone()
+        };
+        let sda = run("alp", Some("sdc"))
+            .into_iter()
+            .find(|a| a.disk.name == "sda")
+            .unwrap()
+            .disk;
+        let at = |d: &Disk, boot: Option<&str>, named: &str| {
+            let named = [named.to_string()];
+            let c = Context {
+                delete_os: &named,
+                ..ctx(boot)
+            };
+            let sdc = stick(d);
+            (
+                assess(vec![d.clone(), sdc], &c),
+                usable_if_os_deleted(d, &ctx(boot)),
+            )
+        };
+        let refused = |d: &Disk, boot: Option<&str>, named: &str, why: Reason| {
+            let (l, _) = at(d, boot, named);
+            assert_eq!(reason_of(&l, "sda"), why);
+        };
+        let old = Reason::HoldsSystem(System::AlpOs);
+        let (l, offered) = at(&sda, Some("sdc"), "sda");
+        let (roles, what) = usable(&l, "sda");
+        assert!(offered && roles.contains(&Role::SystemAndData));
+        assert!(matches!(&what, Contents::Files(v) if v[0] == "an old ALP-OS system"));
+        // Its archive is on the same disk: the screens name both.
+        let mut both = sda.clone();
+        let mut data = both.partitions.last().unwrap().clone();
+        data.label = "alp-data".into();
+        both.partitions.push(data);
+        let (l, offered) = at(&both, Some("sdc"), "sda");
+        assert!(offered);
+        assert!(
+            matches!(usable(&l, "sda").1, Contents::Files(v) if v[0].contains("system and its ALP-Archive"))
+        );
+        // Another disk was named; the running system; a disk in use; the
+        // running system's disk is not known; its archive is this disk's.
+        refused(&both, Some("sdc"), "sdb", old);
+        refused(&both, Some("sda"), "sda", Reason::BootStick);
+        refused(&both, None, "sda", old);
+        assert!(!at(&both, None, "sda").1);
+        let used = Disk {
+            mounted: true,
+            ..both.clone()
+        };
+        refused(&used, Some("sdc"), "sda", Reason::InUse);
+        let own = Disk {
+            own_archive: true,
+            ..both.clone()
+        };
+        refused(&own, Some("sdc"), "sda", old);
+        // Windows beside it: the warning would not say so.
+        let mut windows = both.clone();
+        let mut p = windows.partitions[0].clone();
+        p.fstype = "BitLocker".into();
+        p.label = String::new();
+        windows.partitions.push(p);
+        refused(&windows, Some("sdc"), "sda", old);
     }
 
     #[test]
@@ -2158,7 +2252,8 @@ mod tests {
         );
         let l = discover(&luks, &ctx(Some("sdc"))).unwrap();
         assert_eq!(reason_of(&l, "sda"), Reason::HoldsSystem(System::AlpOs));
-        // A finished system (ESP labelled esp) stays greyed.
+        // A finished system (ESP labelled esp): only once confirmed by name
+        // (`an_old_alp_os_is_erased_only_when_named_and_not_running`).
         let l = run("alp", Some("sdc"));
         assert_eq!(reason_of(&l, "sda"), Reason::HoldsSystem(System::AlpOs));
     }

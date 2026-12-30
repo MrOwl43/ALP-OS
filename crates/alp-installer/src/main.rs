@@ -32,7 +32,7 @@
 use std::process::ExitCode;
 
 use alp_hw::inspect::blockdev::{
-    Assessed, Context, Limits, Ours, Reason, Verdict, discover_looked, reopenable,
+    self, Assessed, Context, Limits, Ours, Reason, Verdict, discover_looked, reopenable,
 };
 use alp_installer::exec::{
     ContractDigest, ExecConfig, LSBLK_ID_ARGS, LSBLK_LIST_ARGS, execute, parse_identities,
@@ -163,7 +163,7 @@ fn written(path: &StartPath, data: &[String], disk: &str) -> bool {
         || data.iter().any(|d| d == disk)
 }
 
-/// Windows or macOS is deleted only on a disk that this plan writes: for
+/// Windows, macOS or an old ALP-OS is deleted only on a disk that this plan writes: for
 /// ALP-OS itself or for the archive (owner 2026-12-30: "erase with a
 /// warning", each disk confirmed by itself). Never at the first start.
 fn delete_os_fits(path: &StartPath, data: &[String], disk: &str) -> bool {
@@ -228,7 +228,7 @@ fn main() -> ExitCode {
         Err(e) => return fail("ALP-INST-400", &e),
     };
     let (boot, boot_unclear) = boot_disk();
-    // The disks with Windows or macOS that the person confirmed in the
+    // The disks with Windows, macOS or an old ALP-OS that the person confirmed in the
     // delete wizard (0.3): read before the discovery, which uses them.
     // The loop below checks that each stood once, as an option of its own;
     // the disk lists (`list`, `disks`) ignore them.
@@ -427,8 +427,14 @@ fn main() -> ExitCode {
         }
     };
     // An install erases a disk and copies from the one that started: never
-    // while it is a guess which one that is.
-    if boot_unclear && matches!(path, StartPath::InstallTo { .. }) {
+    // while it is a guess which one that is. Nor is an old ALP-OS deleted
+    // then: it could be the running one.
+    let old_alp_os = delete_os.iter().any(|n| {
+        disks.iter().any(|a| {
+            a.disk.name == *n && blockdev::find_system(&a.disk) == Some(blockdev::System::AlpOs)
+        })
+    });
+    if boot_unclear && (old_alp_os || matches!(path, StartPath::InstallTo { .. })) {
         return fail(
             alp_installer::exec::CODE_UNCLEAR,
             "two disks with the same ALP-OS are connected: leave only the one you start from connected",

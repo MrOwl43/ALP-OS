@@ -491,7 +491,7 @@ impl AddDisk {
                     let c = Checked::read(&v);
                     match pick.wizard(&c) {
                         None => me.confirm(&look, pick, c),
-                        Some(w) => me.delete_first(&look, pick, w),
+                        Some(w) => me.delete_first(&look, pick.erased(&c), w),
                     }
                 }
                 Err(e) => {
@@ -502,12 +502,12 @@ impl AddDisk {
         );
     }
 
-    /// STOP and LAST CHANCE for a disk that only alpd saw something on.
+    /// STOP and LAST CHANCE for what only alpd saw; `pick`: as confirmed.
     fn delete_first(self: &Rc<Self>, look: &Rc<Look>, pick: Pick, w: Wizard) {
         let (me, look) = (self.clone(), look.clone());
         let page = DeletePage::new(w, self.ctx.texts.clone(), move |ok| {
             if ok {
-                me.check(&look, pick.erased());
+                me.check(&look, pick.clone());
             } else {
                 me.open();
             }
@@ -658,8 +658,9 @@ impl AddDisk {
             move |r| match r {
                 Ok(v) => {
                     let c = Checked::read(&v);
-                    // Not the disk the page named: ask again.
-                    if c.replaces != pick.replaces {
+                    // Not the disk the page named, or not what the red pages
+                    // said: ask again.
+                    if c.replaces != pick.replaces || pick.wizard(&c).is_some() {
                         me.open();
                         return;
                     }

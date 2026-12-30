@@ -1680,7 +1680,7 @@
  "install.reason.in_use": "in use right now",
  "install.reason.no_medium": "no card or disk inserted",
  "install.reason.read_only": "write-protected (check the lock switch on the card)",
- "install.reason.holds_alp_os": "has an ALPArchive system on it; never erased here",
+ "install.reason.holds_alp_os": "has an ALPArchive system on it that cannot be erased here now",
  "install.reason.holds_windows": "has Windows on it; never erased",
  "install.reason.holds_macos": "has macOS on it; never erased",
  "install.reason.holds_linux": "has Linux on it; never erased",

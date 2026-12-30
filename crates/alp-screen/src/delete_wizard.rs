@@ -27,6 +27,11 @@ pub enum Loss {
     Os(String),
     Files,
     OldArchive,
+    /// An ALP-OS that does not run now, and any ALP-Archive beside it.
+    OldAlpOs,
+    /// Settings > Backup Disk: the disk has the marks of this system, which
+    /// may be on it or not (a disk with files only).
+    FromSystem(&'static str),
     /// Encrypted by another system: ALP-OS cannot say what is in it.
     Encrypted,
     Unknown,
@@ -120,7 +125,7 @@ pub fn about_time(secs: u64) -> String {
 }
 
 impl Loss {
-    /// From the offer's `loss` (`windows`, `macos`, `files`,
+    /// From the offer's `loss` (`windows`, `macos`, `alp_os`, `files`,
     /// `old_archive`, `encrypted`, `unknown`); `destroy` actions have none and lose an
     /// old archive.
     pub fn from_offer(action: &Value) -> Loss {
@@ -128,6 +133,7 @@ impl Loss {
             (Some("destroy"), _) => Loss::OldArchive,
             (_, Some("windows")) => Loss::Os("Windows".into()),
             (_, Some("macos")) => Loss::Os("macOS".into()),
+            (_, Some("alp_os")) => Loss::OldAlpOs,
             (_, Some("files")) => Loss::Files,
             (_, Some("old_archive")) => Loss::OldArchive,
             (_, Some("encrypted")) => Loss::Encrypted,
@@ -380,7 +386,10 @@ impl Wizard {
             Loss::Os(os) => format!("{os} from {}", self.disk),
             Loss::Files => format!("all files on {}", self.disk),
             Loss::OldArchive => format!("the old ALP-Archive on {}", self.disk),
-            Loss::Encrypted | Loss::Unknown => format!("everything on {}", self.disk),
+            Loss::OldAlpOs => format!("the old ALP-OS system and any ALP-Archive on {}", self.disk),
+            Loss::FromSystem(_) | Loss::Encrypted | Loss::Unknown => {
+                format!("everything on {}", self.disk)
+            }
             Loss::PhotoTrash(n) => Self::trash_words(*n),
             Loss::Archive => format!("your ALP-Archive from {}", self.disk),
         }
@@ -395,7 +404,12 @@ impl Wizard {
             Loss::Os(os) => format!("*{os}* from *{disk}*"),
             Loss::Files => format!("*all files* on *{disk}*"),
             Loss::OldArchive => format!("*the old ALP-Archive* on *{disk}*"),
-            Loss::Encrypted | Loss::Unknown => format!("*everything* on *{disk}*"),
+            Loss::OldAlpOs => {
+                format!("*the old ALP-OS system and any ALP-Archive* on *{disk}*")
+            }
+            Loss::FromSystem(_) | Loss::Encrypted | Loss::Unknown => {
+                format!("*everything* on *{disk}*")
+            }
             Loss::PhotoTrash(n) => format!("*{}*", Self::trash_words(*n)),
             Loss::Archive => format!("*your ALP-Archive* from *{disk}*"),
         }
@@ -406,6 +420,18 @@ impl Wizard {
     pub fn popup(&self) -> (String, String) {
         let disk = self.disk.replace('*', " ");
         match &self.loss {
+            Loss::OldAlpOs => (
+                "ALP-OS found on this hard disk".into(),
+                format!(
+                    "You are about to delete *everything on {disk}*: the old ALP-OS system and any ALP-Archive on it, with all its photos and files. This cannot be undone."
+                ),
+            ),
+            Loss::FromSystem(os) => (
+                format!("Disk from {os}"),
+                format!(
+                    "This hard disk comes from *{os}*, and the system itself may be on it. You are about to delete *everything on {disk}*. This cannot be undone."
+                ),
+            ),
             Loss::Os(os) => (
                 format!("{} found on this hard disk", os.to_uppercase()),
                 if self.whole_disk {
@@ -640,6 +666,16 @@ mod tests {
         assert_eq!(w.what(), "everything on Internal disk");
         assert_eq!(w.popup().0, "ENCRYPTED DATA found on this hard disk");
         assert!(w.popup().1.contains("*everything on Internal disk*"));
+    }
+
+    #[test]
+    fn an_old_alp_os_names_the_system_and_its_archive() {
+        let del = json!({"do": "delete", "loss": "alp_os",
+            "confirm": ["popup", "stop", "last_chance"]});
+        let w = Wizard::from_offer(&del, "Old PC disk").unwrap();
+        for said in [w.popup().1, w.what()] {
+            assert!(said.contains("the old ALP-OS system and any ALP-Archive"));
+        }
     }
 
     #[test]

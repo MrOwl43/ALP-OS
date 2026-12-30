@@ -50,6 +50,8 @@ pub enum Chip {
     Encrypted,
     HasWindows,
     HasMacOs,
+    /// An ALP-OS that does not run now, with any archive beside it.
+    HasAlpOs,
     OldArchive,
     NotAvailable,
 }
@@ -64,14 +66,15 @@ impl Chip {
             Chip::Encrypted => "Encrypted",
             Chip::HasWindows => "Has Windows",
             Chip::HasMacOs => "macOS Found",
+            Chip::HasAlpOs => "Has ALP-OS",
             Chip::OldArchive => "ALP-ARCHIVE",
             Chip::NotAvailable => "Not available",
         }
     }
 
-    /// Windows or macOS is on the disk: the card has the warning edge.
+    /// A system is on the disk: the card has the warning edge.
     pub fn system(self) -> bool {
-        matches!(self, Chip::HasWindows | Chip::HasMacOs)
+        matches!(self, Chip::HasWindows | Chip::HasMacOs | Chip::HasAlpOs)
     }
 }
 
@@ -147,6 +150,7 @@ fn os_name(loss: &str) -> &'static str {
     match loss {
         "macos" => "macOS",
         "windows" => "Windows",
+        "alp_os" => "the old ALP-OS",
         "encrypted" => "everything",
         _ => "files",
     }
@@ -234,6 +238,7 @@ fn chips(d: &Disk, page: Page) -> Vec<Chip> {
     match (caution, loss) {
         (Some("windows"), _) | (_, Some("windows")) => vec![Chip::HasWindows],
         (Some("macos"), _) | (_, Some("macos")) => vec![Chip::HasMacOs],
+        (_, Some("alp_os")) => vec![Chip::HasAlpOs],
         (_, Some("encrypted")) => vec![Chip::Encrypted],
         _ if does("use") => vec![Chip::Empty],
         _ if d.contents.is_empty() && o["show"] == "locked" => vec![Chip::NotAvailable],
@@ -362,15 +367,24 @@ pub fn cards_for(disks: &[Disk], page: Page, system: Option<&str>) -> Cards {
     out
 }
 
+/// The red button that deletes Windows, macOS or an old ALP-OS: the request
+/// names the disk for it (`delete_os`, `os_erase`).
+pub fn deletes_system(action: &Value) -> bool {
+    action["do"] == "delete"
+        && matches!(
+            action["loss"].as_str(),
+            Some("windows" | "macos" | "alp_os")
+        )
+}
+
 /// Whether alp-installer accepts this pick (the disk rules offer by what
 /// was found on a disk; the installer also checks its size, its kind and
-/// what it can open): the disk can hold ALP-OS or the archive, a Windows
-/// or macOS delete was confirmed for it (`delete_os`), or it is an old
+/// what it can open): the disk can hold ALP-OS or the archive, a system
+/// on it may be deleted ([`deletes_system`]), or it is an old
 /// archive to open again. A pick it would refuse is not offered, so no
 /// one goes through the delete screens for nothing.
 fn installer_takes(d: &Disk, page: Page, action: &Value) -> bool {
-    let os_delete =
-        action["do"] == "delete" && matches!(action["loss"].as_str(), Some("windows" | "macos"));
+    let os_delete = deletes_system(action);
     match (page, action["do"].as_str()) {
         (Page::FullSystem, Some("use" | "delete")) => d.can_be_system || os_delete,
         (_, Some("restore" | "destroy")) => d.reopenable,
@@ -465,7 +479,7 @@ pub struct Picked {
     pub data: Option<String>,
     /// An old archive to open again (never erased).
     pub reopen: Option<String>,
-    /// The disk whose Windows or macOS the person confirmed deleting in
+    /// The disk whose Windows, macOS or old ALP-OS the person confirmed deleting in
     /// the wizard (`delete_os`; alp-installer refuses it for any other
     /// disk or page).
     pub delete_os: Option<String>,
@@ -478,8 +492,7 @@ pub struct Picked {
 /// button). `None` for an action the setup does not carry out here.
 pub fn picked(page: Page, disk: &str, action: &Value) -> Option<Picked> {
     let d = Some(disk.to_string());
-    let os = matches!(action["loss"].as_str(), Some("windows" | "macos"));
-    let delete_os = (action["do"] == "delete" && os).then(|| disk.to_string());
+    let delete_os = deletes_system(action).then(|| disk.to_string());
     Some(match (page, action["do"].as_str()?) {
         (Page::FullSystem, "use" | "delete") => Picked {
             system: d,
@@ -964,6 +977,25 @@ mod tests {
 
     fn labels(c: &Card) -> Vec<&str> {
         c.buttons.iter().map(|b| b.label.as_str()).collect()
+    }
+
+    /// Owner 2026-12-30: an old ALP-OS is deleted like Windows, by name.
+    #[test]
+    fn an_old_alp_os_is_named_and_sent() {
+        let del = json!({"do": "delete", "loss": "alp_os",
+            "confirm": ["popup", "stop", "last_chance"]});
+        let pick = json!({"show": "pick", "group": "disks", "actions": [del]});
+        let list = install::disks(&json!({"disks": [
+            {"name": "sda", "model": "Old PC disk", "kind": "ssd", "size": "500 GB",
+             "usable": false, "contents": [],
+             "offers": {"full_system": pick, "full_archive": pick, "live_archive": pick}}]}));
+        for page in [Page::FullSystem, Page::FullArchive, Page::LiveArchive] {
+            let c = cards(&list, page);
+            assert_eq!(c.disks[0].chips, [Chip::HasAlpOs]);
+            assert!(labels(&c.disks[0])[0].starts_with("Delete the old ALP-OS and "));
+            let p = picked(page, "sda", &c.disks[0].buttons[0].action).unwrap();
+            assert_eq!(p.delete_os.as_deref(), Some("sda"));
+        }
     }
 
     #[test]

@@ -65,3 +65,8 @@ ALP-Archive" is now also offered for a built-in disk in the step that picks the 
 for a built-in disk while running from the stick. A full install also offers to delete Windows or macOS
 on a built-in disk for the archive. `--delete-os` and `--destroy-archive` may be given once per disk;
 a disk that is not named is still refused.
+
+An old ALP-OS that is not the running one may be erased the same way: its disk is named with
+`--delete-os` and the red pages name the old system and its archive. Refused as before: the disk of the
+running system, the start stick, the archive in use, and every ALP-OS disk when it is not certain which
+one is running (for example two with the same ids).

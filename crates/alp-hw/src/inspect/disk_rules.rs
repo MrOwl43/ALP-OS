@@ -27,7 +27,9 @@
 //!   in a full install or Live, never in Restore or Portable. The computer's
 //!   own disk with one may also become the disk for ALP-OS (owner
 //!   2026-12-30); restoring is then offered in the archive step.
-//! - The USB stick ALP-OS runs from is never offered.
+//! - An old ALP-OS that does not run now may be deleted like Windows or
+//!   macOS; its ALP-Archive goes with it (owner 2026-12-30).
+//! - The disk ALP-OS runs from is never offered.
 
 /// How the user chose to use ALP-OS on the "How do you want to use
 /// ALP-OS?" page.
@@ -80,6 +82,8 @@ pub enum Found {
     Files,
     /// Windows or macOS.
     Os(DesktopOs),
+    /// An ALP-OS that does not run now, with any ALP-Archive beside it.
+    AlpOs,
     /// An ALP-Archive made earlier (here or on another computer).
     OldArchive,
     /// Encrypted by something else (BitLocker, another system's LUKS):
@@ -114,6 +118,8 @@ pub enum Confirm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Loss {
     Os(DesktopOs),
+    /// The old ALP-OS and any ALP-Archive on the same disk.
+    AlpOs,
     Files,
     OldArchive,
     /// Something ALP-OS cannot look inside (encrypted by another system).
@@ -151,7 +157,7 @@ pub enum Locked {
     ChosenForSystem,
     /// Holds Windows or macOS; this page does not delete it.
     HoldsOs(DesktopOs),
-    /// Portable cannot keep a folder here (macOS or encrypted disk); only a
+    /// Portable cannot keep a folder here (macOS, ALP-OS or encrypted disk); only a
     /// full installation could use it, after deleting everything.
     NeedsFullInstall,
     /// An old ALP-Archive while Portable is chosen: go back and choose
@@ -187,7 +193,7 @@ pub enum Group {
 /// The [`Facts`] of a disk from the disk scan ([`super::blockdev`]), or
 /// `None` for a disk setup cannot use for any reason these rules decide
 /// (in use, no medium, write-protected, too small, part of another
-/// system's disk group, ALP-OS itself, a start-up disc of another system,
+/// system's disk group, the running ALP-OS, a start-up disc of another system,
 /// a USB disk while the start stick is unknown): those keep their greyed
 /// reason from the scan. `chosen_for_system` is filled in by the caller.
 ///
@@ -195,7 +201,8 @@ pub enum Group {
 /// (`Contents::Empty`: no partition table entries and no file system).
 pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> Option<Facts> {
     use super::blockdev::{
-        Contents, Reason, System, Verdict, encrypted, find_system, reopenable, usable_if_os_deleted,
+        Contents, Reason, System, Verdict, encrypted, find_system, reopenable, unfinished_install,
+        usable_if_os_deleted,
     };
     let d = &a.disk;
     let place = if d.is_internal() {
@@ -217,9 +224,10 @@ pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> O
             });
         }
         // Offered for delete only when the installer would then take it.
-        Verdict::NotUsable(Reason::HoldsSystem(s)) if usable_if_os_deleted(d, ctx) => {
-            Found::Os(desktop(Some(*s))?)
-        }
+        Verdict::NotUsable(Reason::HoldsSystem(s)) if usable_if_os_deleted(d, ctx) => match s {
+            System::AlpOs => Found::AlpOs,
+            _ => Found::Os(desktop(Some(*s))?),
+        },
         Verdict::NotUsable(Reason::HoldsSystem(_)) => return None,
         Verdict::NotUsable(Reason::AlpArchive) => Found::OldArchive,
         Verdict::NotUsable(Reason::Encrypted) if reopenable(d) => Found::OldArchive,
@@ -230,6 +238,7 @@ pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> O
         } => Found::Empty,
         Verdict::Usable { .. } => match desktop(find_system(d)) {
             Some(os) => Found::Os(os),
+            None if find_system(d) == Some(System::AlpOs) && !unfinished_install(d) => Found::AlpOs,
             None if encrypted(d) => Found::Encrypted,
             None => Found::Files,
         },
@@ -255,6 +264,7 @@ fn wizard(live_internal: bool) -> Vec<Confirm> {
 fn loss(found: Found) -> Loss {
     match found {
         Found::Os(os) => Loss::Os(os),
+        Found::AlpOs => Loss::AlpOs,
         Found::OldArchive => Loss::OldArchive,
         Found::Encrypted => Loss::Encrypted,
         Found::Empty | Found::Files => Loss::Files,
@@ -290,7 +300,10 @@ fn system_disk(mode: Mode, d: Facts) -> Offer {
         (Place::Internal, Found::Empty) | (Place::External, Found::Empty) => {
             pick(vec![Action::Use], None)
         }
-        (Place::Internal, found @ (Found::Os(_) | Found::Files | Found::Encrypted)) => {
+        (
+            Place::Internal,
+            found @ (Found::Os(_) | Found::AlpOs | Found::Files | Found::Encrypted),
+        ) => {
             let caution = match found {
                 Found::Os(os) => Some(os),
                 _ => None,
@@ -347,7 +360,7 @@ fn archive_disk(mode: Mode, d: Facts) -> Offer {
         Mode::Restore => Offer::Hidden,
         Mode::LivePortable => match (d.place, d.found) {
             (Place::External, Found::Os(os)) => Offer::Locked(Locked::HoldsOs(os)),
-            (_, Found::Os(DesktopOs::MacOs)) | (_, Found::Encrypted) => {
+            (_, Found::Os(DesktopOs::MacOs) | Found::AlpOs | Found::Encrypted) => {
                 Offer::Locked(Locked::NeedsFullInstall)
             }
             _ => pick(vec![Action::Folder], None),
@@ -425,7 +438,15 @@ mod tests {
         let modes = [Full, LiveArchive, LivePortable, Restore];
         let steps = [SystemDisk, ArchiveDisk];
         let places = [Internal, External, StartStick];
-        let founds = [Empty, Files, Os(Windows), Os(MacOs), OldArchive, Encrypted];
+        let founds = [
+            Empty,
+            Files,
+            Os(Windows),
+            Os(MacOs),
+            AlpOs,
+            OldArchive,
+            Encrypted,
+        ];
         for m in modes {
             for s in steps {
                 for p in places {
@@ -562,6 +583,34 @@ mod tests {
                 SystemDisk,
                 f(External, OldArchive),
                 Offer::Hidden,
+            ),
+            (
+                "full sys old ALP-OS inside (owner 2026-12-30)",
+                Full,
+                SystemDisk,
+                f(Internal, AlpOs),
+                pick(vec![del(Loss::AlpOs, false)], None),
+            ),
+            (
+                "full arch: old ALP-OS on a second disk",
+                Full,
+                ArchiveDisk,
+                f(External, AlpOs),
+                pick(vec![del(Loss::AlpOs, false)], None),
+            ),
+            (
+                "live: old ALP-OS inside",
+                LiveArchive,
+                ArchiveDisk,
+                f(Internal, AlpOs),
+                pick(vec![del(Loss::AlpOs, true)], None),
+            ),
+            (
+                "portable: old ALP-OS inside",
+                LivePortable,
+                ArchiveDisk,
+                f(Internal, AlpOs),
+                Offer::Locked(Locked::NeedsFullInstall),
             ),
             // Full install, step 2.
             (

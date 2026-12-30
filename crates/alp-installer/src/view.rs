@@ -106,6 +106,7 @@ fn offer_json(o: &disk_rules::Offer) -> Value {
                     "do": "delete",
                     "loss": match loss {
                         Loss::Os(os) => os_name(*os),
+                        Loss::AlpOs => "alp_os",
                         Loss::Files => "files",
                         Loss::OldArchive => "old_archive",
                         Loss::Encrypted => "encrypted",
@@ -124,7 +125,7 @@ fn offers(a: &Assessed, ctx: &Context) -> Option<Value> {
     use alp_hw::inspect::blockdev::{roles_if_archive_destroyed, roles_if_os_deleted};
     use disk_rules::{Action, Loss, Mode, Offer, Step, offer};
     let f = disk_rules::facts(a, ctx)?;
-    // Deleting an old archive, Windows or macOS is offered only when the
+    // Deleting an old archive, Windows, macOS or an old ALP-OS is offered only when the
     // installer would then take the disk for what this page asks.
     let takes = |s, roles: &[Role]| {
         roles.iter().any(|r| match s {
@@ -140,7 +141,8 @@ fn offers(a: &Assessed, ctx: &Context) -> Option<Value> {
             actions.retain(|a| match a {
                 Action::DestroyArchive { .. } => takes(s, &destroyed),
                 Action::Delete {
-                    loss: Loss::Os(_), ..
+                    loss: Loss::Os(_) | Loss::AlpOs,
+                    ..
                 } => takes(s, &os_deleted),
                 _ => true,
             });
@@ -423,6 +425,27 @@ mod tests {
         for d in ["sda", "sdb"] {
             assert_eq!(acts(d, "full_archive"), ["restore", "destroy"], "{d}");
         }
+    }
+
+    /// An old ALP-OS is offered like Windows (owner 2026-12-30), but never
+    /// the one that runs, nor while it is not known which one runs.
+    #[test]
+    fn an_old_alp_os_is_offered_unless_it_is_the_running_one() {
+        let text = include_str!("../../alp-hw/tests/fixtures/lsblk/alp.json");
+        let offers = |boot| {
+            let c = Context {
+                boot_disk: boot,
+                ..ctx()
+            };
+            by_name(&disks(&discover(text, &c).unwrap(), &c), "sda")["offers"].clone()
+        };
+        let o = offers(Some("sdc"));
+        for page in ["full_system", "full_archive", "live_archive"] {
+            assert_eq!(o[page]["actions"][0]["loss"], "alp_os", "{page}");
+            assert!(o[page].to_string().contains("last_chance"), "{page}");
+        }
+        assert_eq!(offers(Some("sda"))["full_archive"]["why"], "start_stick");
+        assert!(offers(None).is_null());
     }
 
     /// A Windows disk the installer would refuse anyway (here: too small)
