@@ -1,4 +1,4 @@
-//! "Add a second hard disk?" as demo 0.28 draws it: one line per empty disk
+//! "Add a second hard disk?" as demo 0.28 draws it: one line per disk
 //! with "Selected" on the picked one, and the two ways to use it as cards.
 
 use super::*;
@@ -6,21 +6,29 @@ use crate::setup::summary;
 use gtk4::glib;
 
 /// One disk that could be the second one. Click it to pick it, again to
-/// take it away; the check button holds the answer and is not drawn.
-pub(super) fn row(t: &Texts, c: &disk_cards::Card) -> (adw::ActionRow, gtk4::CheckButton) {
+/// take it away; the check button holds the answer and is not drawn. One
+/// that is not empty says what is on it, and a click asks (`ask`) first.
+pub(super) fn row(
+    t: &Texts,
+    c: &disk_cards::Card,
+    ask: impl Fn() + 'static,
+) -> (adw::ActionRow, gtk4::CheckButton) {
+    let deletes = c.buttons.first().is_some_and(|b| b.deletes());
+    let mut line = vec![c.kind.clone(), c.size.clone()];
+    line.extend(c.chips.iter().map(|ch| ch.text().to_string()));
+    if deletes {
+        line.push(t.t("install.two.deletes"));
+    }
+    line.retain(|w| !w.is_empty());
     let row = adw::ActionRow::builder()
         .title(&c.title)
         .use_markup(false)
-        .subtitle(format!("{} \u{b7} {}", c.kind, c.size))
+        .subtitle(line.join(" \u{b7} "))
         .activatable(true)
         .css_classes(["pick-row"])
         .build();
-    let icon = if c.kind == "SSD" {
-        "alp:ssd"
-    } else {
-        "alp:hdd"
-    };
-    row.add_prefix(&style::chip(icon, Tone::Blue, 20));
+    let tone = if deletes { Tone::Warn } else { Tone::Blue };
+    row.add_prefix(&style::chip(crate::disk_page::drive_name(c), tone, 20));
     let chip = summary::chip(&t.t("install.two.selected"), Tone::Ok);
     chip.set_visible(false);
     row.add_suffix(&chip);
@@ -28,7 +36,13 @@ pub(super) fn row(t: &Texts, c: &disk_cards::Card) -> (adw::ActionRow, gtk4::Che
     row.connect_activated(glib::clone!(
         #[weak]
         check,
-        move |_| check.set_active(!check.is_active())
+        move |_| {
+            if deletes && !check.is_active() {
+                ask();
+            } else {
+                check.set_active(!check.is_active());
+            }
+        }
     ));
     check.connect_toggled(glib::clone!(
         #[weak]

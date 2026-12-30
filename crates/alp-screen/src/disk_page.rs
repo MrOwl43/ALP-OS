@@ -69,7 +69,7 @@ fn pill(words: &str, class: &str, icon: Option<(&str, style::Tone)>) -> gtk4::Bo
 
 /// The demo's picture of a disk: by kind, with a cable when it is plugged
 /// in from outside.
-fn drive_name(c: &Card) -> &'static str {
+pub fn drive_name(c: &Card) -> &'static str {
     match (c.kind_shown(), c.outside) {
         _ if matches!(c.locked.as_deref(), Some("start_stick" | "boot_stick")) => "alp:usb",
         ("Card", _) => "alp:sd",
@@ -710,10 +710,9 @@ impl DiskPage {
         let card = c.clone();
         let action = b.action.clone();
         let deletes = b.deletes();
-        let drive = drive_name(c);
         btn.connect_clicked(move |_| {
             if deletes {
-                me.confirm_delete(&card, drive, &action);
+                me.confirm_delete(&card, &action);
             } else {
                 (me.on_pick)(&disk, &action);
             }
@@ -810,19 +809,39 @@ impl DiskPage {
     }
 
     /// Runs the delete wizard over the cards; reports the pick only once
-    /// it is confirmed. A list alpd sent without LAST CHANCE! is refused
-    /// by the wizard, and nothing is reported.
-    fn confirm_delete(self: &Rc<Self>, card: &Card, icon: &'static str, action: &Value) {
+    /// it is confirmed.
+    fn confirm_delete(self: &Rc<Self>, card: &Card, action: &Value) {
+        let me = self.clone();
+        let was = card.clone();
+        let what = action.clone();
+        // ALP-OS goes only on the disk of the first step.
+        let whole = self.page.get() != Page::FullSystem;
+        self.ask_delete(card, action, whole, self.root.upcast_ref(), move |ok| {
+            // Not for a disk that went, or changed, behind the wizard.
+            if ok && me.offers(&was, &what) {
+                (me.on_pick)(&was.disk, &what);
+            }
+        });
+    }
+
+    /// The delete wizard for `card`, over the whole window; `done` gets the
+    /// answer. It goes, with nothing confirmed, once `under`, the page that
+    /// asked, is off the screen. A list alpd sent without LAST CHANCE! is
+    /// refused by the wizard, and nothing is reported.
+    pub fn ask_delete(
+        &self,
+        card: &Card,
+        action: &Value,
+        whole_disk: bool,
+        under: &gtk4::Widget,
+        done: impl Fn(bool) + 'static,
+    ) {
         let Some(mut w) = alp_screen::delete_wizard::Wizard::from_offer(action, &card.title) else {
             return;
         };
-        w.icon = icon;
-        // ALP-OS goes only on the disk of the first step.
-        w.whole_disk = self.page.get() != Page::FullSystem;
+        w.icon = drive_name(card);
+        w.whole_disk = whole_disk;
         let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
-        let me = self.clone();
-        let card = card.clone();
-        let action = action.clone();
         let shade2 = shade.clone();
         let host = self
             .host
@@ -830,7 +849,7 @@ impl DiskPage {
             .clone()
             .unwrap_or_else(|| self.root.clone());
         let host2 = host.clone();
-        let window = self.root.root();
+        let window = under.root();
         let before = window.as_ref().and_then(|w| w.focus());
         let page = DeletePage::new(w, self.texts.clone(), move |ok| {
             host2.remove_overlay(&shade2);
@@ -841,10 +860,7 @@ impl DiskPage {
             if let Some(w) = &window {
                 w.set_focus(before.as_ref().filter(|b| b.is_mapped()));
             }
-            // Not for a disk that went, or changed, behind the wizard.
-            if ok && me.offers(&card, &action) {
-                (me.on_pick)(&card.disk, &action);
-            }
+            done(ok);
         });
         page.root.set_hexpand(true);
         shade.append(&page.root);
@@ -855,7 +871,7 @@ impl DiskPage {
         let (host, shade) = (host.downgrade(), shade.downgrade());
         let gone = Rc::new(std::cell::RefCell::new(None));
         let gone2 = gone.clone();
-        let id = self.root.connect_unmap(move |page| {
+        let id = under.connect_unmap(move |page| {
             if let (Some(h), Some(s)) = (host.upgrade(), shade.upgrade())
                 && s.parent().as_ref() == Some(h.upcast_ref())
             {

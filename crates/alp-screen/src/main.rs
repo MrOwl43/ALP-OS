@@ -908,17 +908,11 @@ fn build(app: &adw::Application) {
             // changed meanwhile). Two disks: the second copy (a mirror).
             // The old Where list is the Live way: never an internal disk
             // (the installer refuses one; owner 2026-12-17).
-            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, false, Some(false)),
+            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, Some(false)),
             // 0.3 stick cards: the delete (if any) was confirmed in the
             // wizard; the plan is checked again before anything starts.
             Some(where_page::Pick::Card(c)) if c.reopen => i.reopen_picked(&c),
-            Some(where_page::Pick::Card(c)) => i.erase_card(
-                &c.disks(),
-                c.delete_os,
-                c.destroy,
-                Some(c.internal),
-                c.all_space,
-            ),
+            Some(where_page::Pick::Card(c)) => i.erase_card(&c),
             Some(where_page::Pick::Later) => w.skip_picked(),
             // Installed (ADR 0032): the disks confirmed before the password.
             Some(where_page::Pick::Disks(d)) => i.start_first(&d),

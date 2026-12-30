@@ -3048,7 +3048,9 @@ impl SetupUi {
                     },
                     tag: match (&system, &chosen) {
                         (Some(s), Some(Pick::Disks(d)))
-                            if d.choice["delete_os"].as_str() == Some(s) =>
+                            if d.choice["delete_os"]
+                                .as_array()
+                                .is_some_and(|l| l.iter().any(|x| x == s.as_str())) =>
                         {
                             Some((t.t("summary.os.deleted"), Tone::Bad))
                         }
@@ -3099,14 +3101,9 @@ impl SetupUi {
             // A stick card: any delete was confirmed in the wizard; here
             // it is only named (owner 2026-12-15: nothing after Ready).
             Some(Pick::Card(c)) if c.reopen => Some((c.titles(), Some(restored()))),
-            Some(Pick::Card(c)) => Some((
-                c.titles(),
-                Some(if c.disk.holds_files() || c.delete_os || c.destroy {
-                    will()
-                } else {
-                    blank()
-                }),
-            )),
+            Some(Pick::Card(c)) => {
+                Some((c.titles(), Some(if c.deletes() { will() } else { blank() })))
+            }
             None => None,
         };
         if let Some((value, tag)) = archive {

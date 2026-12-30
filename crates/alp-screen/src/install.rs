@@ -73,11 +73,11 @@ struct Choice {
     /// First start of the installed system (ADR 0032): only the photos
     /// disks; none ticked keeps them on the disk ALPArchive runs from.
     first_start: bool,
-    /// The disk whose Windows or macOS the person confirmed deleting in
+    /// The disks whose Windows or macOS the person confirmed deleting in
     /// the delete wizard (0.3; alp-installer refuses any other disk).
-    delete_os: Option<String>,
-    /// The disk whose old ALP-Archive was confirmed for destroying there.
-    destroy: Option<String>,
+    delete_os: Vec<String>,
+    /// The disks whose old ALP-Archive was confirmed for destroying there.
+    destroy: Vec<String>,
     /// Two archive disks as one big space instead of a second copy
     /// (owner 2026-12-21: the second copy is the default).
     all_space: bool,
@@ -110,12 +110,18 @@ impl Choice {
         if !self.reopen.is_empty() {
             v["reopen"] = json!(self.reopen);
         }
-        if let Some(d) = &self.delete_os {
-            v["delete_os"] = json!(d);
-        }
-        // Only with the disk it was confirmed for.
-        if let Some(d) = self.destroy.as_ref().filter(|d| self.data.contains(d)) {
-            v["destroy_archive"] = json!(d);
+        // Only with the disks they were confirmed for.
+        for (key, disks) in [
+            ("delete_os", &self.delete_os),
+            ("destroy_archive", &self.destroy),
+        ] {
+            let used: Vec<&String> = disks
+                .iter()
+                .filter(|d| self.system.as_ref() == Some(*d) || self.data.contains(d))
+                .collect();
+            if !used.is_empty() {
+                v[key] = json!(used);
+            }
         }
         if self.all_space && self.data.len() == 2 {
             v["space"] = json!("all");
@@ -323,11 +329,11 @@ pub struct InstallUi {
     scenario: scenario::Page,
     after_scenario: RefCell<Option<After>>,
     cards_on: std::cell::Cell<bool>,
-    /// The system disk picked with "Delete Windows and install ALP-OS"
-    /// (kept for the photos question after the password). Never cleared:
-    /// it is only used for the same disk (`fresh_choice`, `card_picked`,
-    /// `show_view`), and a new step 1 pick replaces it.
-    system_delete: RefCell<Option<String>>,
+    /// The pick of step 1, with the delete confirmed for it (kept for the
+    /// photos question after the password). Never cleared: it is only used
+    /// for the same disk (`only_system_deletes`), and a new step 1 pick
+    /// replaces it.
+    system_pick: RefCell<disk_cards::Picked>,
     /// "Add a second hard disk?": the disks, and the two ways to use them.
     second_group: adw::PreferencesGroup,
     /// The picture and the line under it ("Your first disk is …").
@@ -336,7 +342,7 @@ pub struct InstallUi {
     second_hero: gtk4::Image,
     /// Under the list: what the second disk is for, or that none is there.
     second_why: style::Note,
-    second_rows: RefCell<Vec<(String, adw::ActionRow, gtk4::CheckButton)>>,
+    second_rows: RefCell<Vec<(disk_cards::Card, adw::ActionRow, gtk4::CheckButton)>>,
     space_group: adw::PreferencesGroup,
     mirror: gtk4::ToggleButton,
     all_space: gtk4::ToggleButton,
@@ -948,7 +954,7 @@ impl InstallUi {
             scenario,
             after_scenario: RefCell::new(None),
             cards_on: std::cell::Cell::new(false),
-            system_delete: RefCell::new(None),
+            system_pick: RefCell::default(),
             second_group,
             second_head,
             second_line,
@@ -1131,7 +1137,17 @@ impl InstallUi {
                             .second_rows
                             .borrow()
                             .iter()
-                            .find_map(|(n, _, c)| c.is_active().then(|| n.clone()));
+                            .find(|(_, _, on)| on.is_active())
+                            .map(|(c, _, _)| (c.disk.clone(), c.buttons[0].clone()));
+                        // What is on it goes only after LAST CHANCE!.
+                        if let Some((n, b)) = &two
+                            && b.deletes()
+                            && !u.agreed.borrow().contains(n)
+                        {
+                            u.changed_since();
+                            return;
+                        }
+                        let two = two.map(|(n, b)| (n, b.action));
                         if let Some(way) = u.stick_way() {
                             u.stick_two_picked(way, two);
                             return;
@@ -1139,10 +1155,21 @@ impl InstallUi {
                         let mut ch = u.choice.borrow_mut();
                         ch.data.truncate(1);
                         ch.all_space = false;
-                        if let Some(n) = two {
+                        // A second disk picked before is forgotten.
+                        let (mut os, mut old) = (ch.delete_os.clone(), ch.destroy.clone());
+                        for l in [&mut os, &mut old] {
+                            l.retain(|d| ch.system.as_ref() == Some(d) || ch.data.contains(d));
+                        }
+                        if let Some((n, a)) = two {
+                            let p = disk_cards::picked(Page::FullArchive, &n, &a);
+                            let p = p.unwrap_or_default();
+                            os.extend(p.delete_os);
+                            old.extend(p.destroy);
                             ch.data.push(n);
                             ch.all_space = u.all_space.is_active();
                         }
+                        ch.delete_os = os;
+                        ch.destroy = old;
                     }
                     View::Found => {
                         u.show_view(View::Best);
@@ -1204,15 +1231,15 @@ impl InstallUi {
             return;
         };
         // `disk_page` reports a delete only after LAST CHANCE!.
-        if matches!(action["do"].as_str(), Some("delete" | "destroy"))
-            && !self.agreed.borrow().iter().any(|d| d == disk)
-        {
-            self.agreed.borrow_mut().push(disk.to_string());
+        if matches!(action["do"].as_str(), Some("delete" | "destroy")) {
+            self.agree(disk);
         }
-        if let Some(sys) = p.system {
-            self.pick_system(Some(sys));
-            *self.system_delete.borrow_mut() = p.delete_os;
-            self.choice.borrow_mut().delete_os = self.system_delete.borrow().clone();
+        if p.system.is_some() {
+            self.pick_system(p.system.clone());
+            *self.system_pick.borrow_mut() = p;
+            let mut ch = self.choice.borrow_mut();
+            self.only_system_deletes(&mut ch);
+            drop(ch);
             self.advance();
             return;
         }
@@ -1220,12 +1247,10 @@ impl InstallUi {
             let mut ch = self.choice.borrow_mut();
             ch.data = p.data.into_iter().collect();
             ch.reopen = p.reopen.into_iter().collect();
-            ch.destroy = p.destroy;
             ch.all_space = false;
-            let kept = self.system_delete.borrow().clone();
-            ch.delete_os = p
-                .delete_os
-                .or(kept.filter(|k| ch.system.as_deref() == Some(k.as_str())));
+            self.only_system_deletes(&mut ch);
+            ch.delete_os.extend(p.delete_os);
+            ch.destroy.extend(p.destroy);
         }
         // Always asked for a new archive, also with no other disk there: two
         // disks are the way that survives a broken one, and it is chosen
@@ -1236,6 +1261,28 @@ impl InstallUi {
             return;
         }
         self.advance();
+    }
+
+    /// The delete screens were gone through for `disk`, to the last yes.
+    fn agree(&self, disk: &str) {
+        let mut agreed = self.agreed.borrow_mut();
+        if !agreed.iter().any(|d| d == disk) {
+            agreed.push(disk.to_string());
+        }
+    }
+
+    /// Of the confirmed deletes only the one on the disk picked for ALP-OS.
+    fn only_system_deletes(&self, ch: &mut Choice) {
+        let p = self.system_pick.borrow();
+        let system = ch.system.clone();
+        let of = |d: &Option<String>| {
+            d.iter()
+                .filter(|d| system.as_ref() == Some(*d))
+                .cloned()
+                .collect()
+        };
+        ch.delete_os = of(&p.delete_os);
+        ch.destroy = of(&p.destroy);
     }
 
     /// Checked with a plan first: what the installer would do must be this
@@ -1317,13 +1364,17 @@ impl InstallUi {
     }
 
     /// "Add a second hard disk?" answered while running from the stick.
-    fn stick_two_picked(self: &Rc<Self>, way: StickWay, two: Option<String>) {
+    fn stick_two_picked(self: &Rc<Self>, way: StickWay, two: Option<(String, Value)>) {
         // Kept: a plan that failed is asked for again with the same pair.
         let first = self.stick_first.borrow().clone();
         let pick = match (first, two) {
-            (Some(p), Some(n)) => {
-                p.with_second(&self.disks.borrow(), way, &n, self.all_space.is_active())
-            }
+            (Some(p), Some((n, a))) => p.with_second(
+                &self.disks.borrow(),
+                way,
+                &n,
+                &a,
+                self.all_space.is_active(),
+            ),
             (p, _) => p,
         };
         match pick {
@@ -1424,13 +1475,15 @@ impl InstallUi {
             "install.two.why"
         }));
         for c in list {
-            let (row, check) = second::row(t, &c);
+            // One that is not empty is picked through the delete screens.
+            let (u, card) = (self.clone(), c.clone());
+            let (row, check) = second::row(t, &c, move || u.ask_second(&card));
             let (u, name) = (self.clone(), c.disk.clone());
             check.connect_toggled(move |b| {
                 // One second disk at most; a second click takes it away.
                 if b.is_active() {
-                    for (n, _, other) in u.second_rows.borrow().iter() {
-                        if *n != name {
+                    for (c, _, other) in u.second_rows.borrow().iter() {
+                        if c.disk != name {
                             other.set_active(false);
                         }
                     }
@@ -1438,11 +1491,36 @@ impl InstallUi {
                 u.sync_second();
             });
             self.second_group.add(&row);
-            self.second_rows.borrow_mut().push((c.disk, row, check));
+            self.second_rows.borrow_mut().push((c, row, check));
         }
         // The second copy is the default each time (owner 2026-12-21).
         self.mirror.set_active(true);
         self.sync_second();
+    }
+
+    /// The delete screens for a second disk that is not empty; it is picked
+    /// only once they were gone through, and only while it is still that
+    /// very disk with that very offer.
+    fn ask_second(self: &Rc<Self>, card: &disk_cards::Card) {
+        let (u, was) = (self.clone(), card.clone());
+        self.cards.ask_delete(
+            card,
+            &card.buttons[0].action,
+            true,
+            self.second_group.upcast_ref(),
+            move |ok| {
+                let check = u
+                    .second_rows
+                    .borrow()
+                    .iter()
+                    .find(|(c, _, _)| *c == was)
+                    .map(|(_, _, check)| check.clone());
+                if let (true, Some(check)) = (ok, check) {
+                    u.agree(&was.disk);
+                    check.set_active(true);
+                }
+            },
+        );
     }
 
     /// The two ways show once a second disk is picked; the button says
@@ -1729,20 +1807,15 @@ impl InstallUi {
     }
 
     /// A fresh answer for this question: the system disk of setup v3's
-    /// photos page, and the Windows/macOS delete confirmed for it.
+    /// photos page, and the delete confirmed for it.
     fn fresh_choice(&self) -> Choice {
-        let system = self.photos_system();
-        let delete_os = self
-            .system_delete
-            .borrow()
-            .clone()
-            .filter(|d| system.as_deref() == Some(d.as_str()));
-        Choice {
+        let mut ch = Choice {
             first_start: self.mode.get() == Mode::FirstStart,
-            system,
-            delete_os,
+            system: self.photos_system(),
             ..Choice::default()
-        }
+        };
+        self.only_system_deletes(&mut ch);
+        ch
     }
 }
 
@@ -1894,19 +1967,31 @@ impl InstallUi {
     /// confirm token) and starts at once when the plan erases exactly those
     /// disks with the contents confirmed. Anything else (a disk changed
     /// meanwhile) shows the install confirm page instead, with the slide.
-    /// `delete_os`: the one disk's Windows or macOS was confirmed deleted
-    /// in the delete wizard of a stick card (alp-installer's `--delete-os`).
-    /// [`Self::erase_picked`] for a stick card's disk.
-    pub fn erase_card(
-        self: &Rc<Self>,
-        disks: &[Erasable],
-        delete_os: bool,
-        destroy: bool,
-        internal: Option<bool>,
-        all_space: bool,
-    ) {
-        self.erase_disks(disks, delete_os, destroy, internal, all_space);
+    pub fn erase_picked(self: &Rc<Self>, disks: &[Erasable], internal: Option<bool>) {
+        self.card_erase.set(false);
+        self.erase_disks(
+            disks,
+            Choice {
+                internal,
+                ..Choice::default()
+            },
+        );
+    }
+
+    /// [`Self::erase_picked`] for a stick card's disks, with the deletes
+    /// confirmed in the delete wizard.
+    pub fn erase_card(self: &Rc<Self>, p: &StickPick) {
         self.card_erase.set(true);
+        self.erase_disks(
+            &p.disks(),
+            Choice {
+                delete_os: p.delete_os.clone(),
+                destroy: p.destroy.clone(),
+                internal: Some(p.internal),
+                all_space: p.all_space,
+                ..Choice::default()
+            },
+        );
     }
 
     /// Whether the erase that failed came from a stick card.
@@ -1914,39 +1999,14 @@ impl InstallUi {
         self.card_erase.get()
     }
 
-    pub fn erase_picked(
-        self: &Rc<Self>,
-        disks: &[Erasable],
-        delete_os: bool,
-        internal: Option<bool>,
-    ) {
-        self.erase_disks(disks, delete_os, false, internal, false);
-    }
-
-    fn erase_disks(
-        self: &Rc<Self>,
-        disks: &[Erasable],
-        delete_os: bool,
-        destroy: bool,
-        internal: Option<bool>,
-        all_space: bool,
-    ) {
-        self.card_erase.set(false);
+    fn erase_disks(self: &Rc<Self>, disks: &[Erasable], choice: Choice) {
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
-        // Always the first: a second one is empty.
-        let first = || disks.first().map(|d| d.disk.clone());
-        let delete_os = delete_os.then(first).flatten();
-        let destroy = destroy.then(first).flatten();
         self.stick_kind.set(Some(false));
         *self.choice.borrow_mut() = Choice {
             data: disks.iter().map(|e| e.disk.clone()).collect(),
-            delete_os,
-            destroy,
-            internal,
-            all_space,
-            ..Choice::default()
+            ..choice
         };
         let my = self.new_plan();
         *self.pending_erase.borrow_mut() = Some(disks.to_vec());
@@ -1965,8 +2025,8 @@ impl InstallUi {
         self.stick_kind.set(Some(false));
         *self.choice.borrow_mut() = Choice {
             data: vec![p.disk.disk.clone()],
-            delete_os: p.delete_os.then(|| p.disk.disk.clone()),
-            destroy: p.destroy.then(|| p.disk.disk.clone()),
+            delete_os: p.delete_os.clone(),
+            destroy: p.destroy.clone(),
             internal: Some(p.internal),
             ..Choice::default()
         };
@@ -2182,7 +2242,12 @@ impl InstallUi {
             Some(d) => format!("{n}, {}", d.size),
             None => n.clone(),
         };
-        let full = |n: &String| disks.iter().any(|d| d.name == *n && !d.contents.is_empty());
+        // The list names nothing on a disk with a system or an old archive.
+        let full = |n: &String| {
+            c.delete_os.contains(n)
+                || c.destroy.contains(n)
+                || disks.iter().any(|d| d.name == *n && !d.contents.is_empty())
+        };
         DisksPick {
             system_files: c.system.as_ref().is_some_and(full),
             data_files: c.data.iter().any(full),
@@ -2409,10 +2474,8 @@ impl InstallUi {
         {
             ch.data.clear();
             ch.reopen.clear();
-            ch.destroy = None;
             ch.all_space = false;
-            let kept = self.system_delete.borrow().clone();
-            ch.delete_os = kept.filter(|k| ch.system.as_deref() == Some(k.as_str()));
+            self.only_system_deletes(&mut ch);
         }
         self.sync_cards(v);
         if matches!(v, View::Found | View::Best) {
@@ -3279,13 +3342,23 @@ mod tests {
         // "Delete Windows and install ALP-OS", confirmed in the wizard.
         let c = Choice {
             system: Some("nvme0n1".into()),
-            delete_os: Some("nvme0n1".into()),
+            delete_os: vec!["nvme0n1".into()],
             ..Choice::default()
         };
         assert_eq!(
             c.json(),
-            json!({"system": "nvme0n1", "data": [], "delete_os": "nvme0n1"})
+            json!({"system": "nvme0n1", "data": [], "delete_os": ["nvme0n1"]})
         );
+        // Each delete goes only with a disk that is in the plan.
+        let c = Choice {
+            system: Some("sda".into()),
+            data: vec!["sdb".into(), "sdc".into()],
+            delete_os: vec!["sdc".into(), "sdx".into()],
+            destroy: vec!["sda".into(), "sdb".into(), "sdy".into()],
+            ..Choice::default()
+        };
+        assert_eq!(c.json()["delete_os"], json!(["sdc"]));
+        assert_eq!(c.json()["destroy_archive"], json!(["sda", "sdb"]));
         // Two disks: the second copy unless "Use all the space".
         let mut c = Choice {
             system: Some("nvme0n1".into()),
