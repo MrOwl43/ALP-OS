@@ -1258,11 +1258,15 @@ impl StartUi {
             });
         }
         d.dialog.present(Some(&self.stack));
-        if n.security != "open" {
+        let saved = d.saved.get();
+        if n.security != "open" && !saved {
             d.entry.grab_focus();
         }
         *self.chosen.borrow_mut() = Some(n);
         self.dlg.replace(Some(d));
+        if saved {
+            self.join();
+        }
     }
 
     /// Connect: the typed password stays in its field (shown greyed while
@@ -1278,8 +1282,9 @@ impl StartUi {
         if self.attempt.borrow().is_some() {
             return;
         }
+        let saved = d.saved.get();
         let pw = Zeroizing::new(d.entry.text().to_string());
-        if n.security != "open" && pw.is_empty() {
+        if n.security != "open" && pw.is_empty() && !saved {
             d.entry.grab_focus();
             return;
         }
@@ -1289,7 +1294,7 @@ impl StartUi {
         std::thread::spawn(move || {
             let r = c.post(
                 "live/wifi/connect",
-                &json!({"ssid": n.ssid, "password": pw.as_str()}),
+                &json!({"ssid": n.ssid, "password": pw.as_str(), "saved": saved}),
             );
             let _ = tx.send(Msg::Start(StartMsg::Joined(r)));
         });
@@ -1717,11 +1722,15 @@ struct WifiDlg {
     status: gtk4::Label,
     work: gtk4::Box,
     note: style::Note,
+    /// The password box, hidden while the stored password is tried.
+    field: gtk4::Box,
+    saved: Cell<bool>,
 }
 
 impl WifiDlg {
     fn new(t: &Texts, n: &WifiNet) -> Rc<Self> {
         let open = n.security == "open";
+        let saved = !open && n.known && !n.connected;
         let title = t.fill("net.wifi.open.title", &[("name", &n.ssid)]);
         let entry = gtk4::PasswordEntry::builder()
             .show_peek_icon(true)
@@ -1738,10 +1747,13 @@ impl WifiDlg {
             .margin_end(style::px(24))
             .build();
         col.append(&style::text(&title, &["title-3"], false));
+        let field = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        field.set_visible(!saved);
         if open {
             col.append(&style::Note::new("warn", &t.t("net.wifi.open.note")).root);
         } else {
-            col.append(&style::field(&t.t("net.wifi.password.label"), &entry));
+            field.append(&style::field(&t.t("net.wifi.password.label"), &entry));
+            col.append(&field);
             col.append(&style::text(
                 &text(
                     t,
@@ -1800,6 +1812,8 @@ impl WifiDlg {
             status,
             work,
             note,
+            field,
+            saved: Cell::new(saved),
         })
     }
 
@@ -1820,10 +1834,30 @@ impl WifiDlg {
         self.entry.set_sensitive(true);
         self.go.set_sensitive(true);
         self.note.say("bad", msg);
+        // The stored password did not work: ask for it.
+        if self.saved.replace(false) {
+            self.field.set_visible(true);
+        }
         if self.entry.is_visible() {
             self.entry.grab_focus();
         }
     }
+}
+
+/// A stored password is tried without asking; when it fails, the field comes.
+#[cfg(test)]
+pub(crate) fn test_saved_network(t: &Texts) {
+    let n = WifiNet {
+        ssid: "Home".into(),
+        security: "psk".into(),
+        signal: 4,
+        connected: false,
+        known: true,
+    };
+    let d = WifiDlg::new(t, &n);
+    assert!(d.saved.get() && !d.field.get_visible());
+    d.failed("no");
+    assert!(!d.saved.get() && d.field.get_visible());
 }
 
 #[cfg(test)]

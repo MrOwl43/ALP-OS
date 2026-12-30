@@ -6006,7 +6006,8 @@ impl Live {
         Ok(Response::json(
             200,
             &json!({"networks": nets.iter().map(|n| json!({
-                "ssid": n.ssid, "security": n.security, "signal": n.signal, "connected": n.connected
+                "ssid": n.ssid, "security": n.security, "signal": n.signal, "connected": n.connected,
+                "known": wifi::saved(n)
             })).collect::<Vec<_>>()}),
         ))
     }
@@ -6023,12 +6024,16 @@ impl Live {
                 .unwrap_or("")
                 .to_string(),
         );
+        // Join with the password stored from an earlier time.
+        let saved = password.is_empty() && b.get("saved").and_then(Value::as_bool) == Some(true);
         let dev = wifi::device().ok_or_else(no_wifi)?;
         // Of two networks with one name: a password is for the one that asks
         // for it, never for an open one that calls itself the same.
         let pick = |l: &[wifi::Network]| {
             let named = l.iter().filter(|n| n.ssid == ssid);
             named
+                // A stored password: only the network that asks for it.
+                .filter(|n| !saved || n.security == "psk")
                 .min_by_key(|n| (n.security == "open") != password.is_empty())
                 .cloned()
         };
@@ -6044,7 +6049,7 @@ impl Live {
                 "This network is not in range any more. Please look again.",
             )
         })?;
-        wifi::check_request(&net.security, &password)?;
+        wifi::check_connect(&net.security, &password, saved && wifi::saved(&net))?;
         let job = {
             let mut j = lock(&self.wifi_job);
             if Job::running(&j) {
