@@ -1314,7 +1314,7 @@
  "card3.pw": "Change the graphics card's driver",
  "card3.offer": "No driver yet. The scan of your photos waits for it.",
  "card3.offer.amd": "Not in use yet. The scan of your photos waits for it.",
- "card3.not_supported": "ALP-OS cannot use this card. The processor looks at your photos instead.",
+ "card3.not_supported": "ALP-OS cannot use this NVIDIA card: it is too old, or unknown to the driver ALP-OS uses, which works with GTX 16, RTX 20 and newer cards. A 900-series card such as the 940MX is too old. The processor looks at your photos instead.",
  "card3.step.driver": "Downloading the driver",
  "card3.step.driver.n": "Downloading the driver: {n}%",
  "card3.step.unpack": "Unpacking the driver",
