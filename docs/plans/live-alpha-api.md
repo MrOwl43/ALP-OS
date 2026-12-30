@@ -899,7 +899,7 @@ Body `{"disk_id": "sdb-12"}`.
   - only that partition, read-only (`DevicePolicy=closed`, `DeviceAllow=<dev> r`);
   - no capabilities;
   - memory, task and time limits.
-- **Output.** The fsck output is never logged or shown. The done job's `message` gives the result in words, one line each: first "Disk health: good.", then each partition, e.g. "Photos (EXFAT): no problems found.", or that the files were not checked. A problem is reported as "problems found. Nothing was changed; …".
+- **Output.** The fsck output is never logged or shown. The done job's `message` gives the result in words, one line each: first "Disk health: good.", then each partition, e.g. "Photos (EXFAT): no problems found.", or that the files were not checked and why (in use, ALP-OS runs from it, Windows asleep, BitLocker, not shut down cleanly). A problem is reported as "problems found. Nothing was changed; …".
 - **Stopping:** it can be stopped with `archive/cancel`.
 - **Errors:**
   - `404 disk.not_found`;
@@ -1292,7 +1292,7 @@ the archive. The index on the stick:
   key slots are gone already).
 - **Unprotected (levels 1, 2):** the gallery database and thumbnails are
   plain on it, so the partition is erased for real (owner, 2026-11-03):
-  every byte that is not zero yet is overwritten with zeros, then `blkdiscard` where supported;
+  every byte is overwritten with zeros, also one that reads as zero already (ADR 0097), then `blkdiscard` where supported;
   if that fails part-way, at least the first and last 16 MiB are, and the
   log says which. A power cut during it lands at setup, which finishes the
   erase first. On USB flash, wear-levelling can keep old copies in spare

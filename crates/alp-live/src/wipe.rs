@@ -89,10 +89,14 @@ impl Method {
 /// Progress: bytes done, bytes in all, bytes per second so far.
 pub type Progress<'a> = &'a mut dyn FnMut(u64, u64, u64);
 
-/// Size of a block device or file in bytes.
+/// Size of a block device or file in bytes. A size of 0 (a disk that went
+/// away, an empty reader) is an error: nothing of it can be overwritten.
 pub fn size_of(dev: &Path) -> Result<u64, String> {
     let mut f = fs::File::open(dev).map_err(|e| format!("{}: {e}", dev.display()))?;
-    f.seek(SeekFrom::End(0)).map_err(|e| e.to_string())
+    match f.seek(SeekFrom::End(0)).map_err(|e| e.to_string())? {
+        0 => Err(format!("{}: its size is 0", dev.display())),
+        n => Ok(n),
+    }
 }
 
 fn discard(dev: &Path) -> bool {
@@ -374,6 +378,14 @@ mod tests {
         assert!(all_zero(&p));
         assert_eq!(last.0, last.1, "progress reaches the end");
         assert_eq!(size_of(&p).unwrap(), 9 * (1 << 20) + 123, "size unchanged");
+        let _ = fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_disk_without_a_size_is_never_overwritten() {
+        let p = temp("empty", 0);
+        assert!(zero_fill(&p, &mut |_, _, _| {}).is_err());
+        assert!(wipe(&p, Mode::Secure, &mut |_, _, _| {}).is_err());
         let _ = fs::remove_file(p);
     }
 

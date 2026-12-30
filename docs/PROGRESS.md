@@ -4,9 +4,9 @@ Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
 **0.3.65 notes fixed (2026-12-30, branch `M/0.3.7-notes`; not pushed, not built):** setup may erase old archives and old ALP-OS installs, Disks
 screen, setup flow and messages, Secret folder waiting, review findings (partly failed Safe delete, second-disk add, CodeQL pins). Tests pass in
-Docker; no VM run, nothing on real hardware. **Open:** quick delete then Safe delete still skips zero blocks; no VM scenario for the new erase
-paths; `check-commit-messages.sh` fails on two older commits (14a4099, 7d452be); owner to decide: USB hard disk as second copy, file check on
-unused internal disks. Secret folder: to be confirmed on the owner's machine.
+Docker; no VM run, nothing on real hardware. **Open:** no VM scenario for the new erase
+paths; `check-commit-messages.sh` fails on two older commits (14a4099, 7d452be). Decided and
+in the code: a USB hard disk or SSD may hold the second copy (ADR 0058), files of unused internal disks are checked (ADR 0022). Secret folder: to be confirmed on the owner's machine.
 
 **0.3.7, state of 2026-12-29 (not built, the owner says when):** in the code since yesterday: the picture of an external SSD (ADR 0098), a faster
 import (ADR 0099), long texts with the rest behind a "?" (ADR 0100), Files coming back to where it was left (ADR 0077), the gallery search (ADR 0076),
