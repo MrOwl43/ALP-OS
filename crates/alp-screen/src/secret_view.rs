@@ -83,8 +83,12 @@ pub struct SecretView {
     /// It is being made, not opened.
     pub making: bool,
     pub taking: Taking,
-    /// Why making it came to nothing after nobody waited any more.
+    /// Why making it came to nothing, or why it is not open yet.
     pub failed: Option<String>,
+    /// How far making it came, and of how many steps.
+    pub part: Option<(u64, u64)>,
+    /// alpd said how it is with the folder.
+    pub known: bool,
     pub min_password: usize,
     pub moving: Option<Moving>,
     /// Moved photos that a phone sent again.
@@ -110,6 +114,25 @@ pub fn traces_key(encrypted: bool) -> &'static str {
     }
 }
 
+/// What the page shows after `old`. An answer without the folder's part
+/// (alpd could not look in time) is not "there is no folder": the form to
+/// make it would come up, and typed words would go.
+pub fn next_view(old: &SecretView, state: &Value) -> SecretView {
+    let new = secret_view(state);
+    if new.known || !new.ready {
+        return new;
+    }
+    // Nothing of an open folder stays on the screen on a guess.
+    if !old.known || old.phase == Phase::Open {
+        return SecretView {
+            phase: Phase::Working,
+            taking: Taking::Long,
+            ..new
+        };
+    }
+    old.clone()
+}
+
 pub fn secret_view(state: &Value) -> SecretView {
     let s = &state["secret"];
     let m = &s["move"];
@@ -131,6 +154,8 @@ pub fn secret_view(state: &Value) -> SecretView {
             Taking::read(n(&s["seconds"]))
         },
         failed: s["failed"].as_str().map(str::to_string),
+        part: s["part"].as_u64().map(|p| (p, n(&s["parts"]))),
+        known: !s.is_null(),
         min_password: usize::try_from(n(&s["min_password"])).unwrap_or(0).max(9),
         moving: match m["phase"].as_str() {
             Some("running") => Some(Moving::Running {
@@ -174,6 +199,21 @@ pub struct Form {
 }
 
 impl SecretView {
+    /// `words`, and which step of making it that is about: it is all that
+    /// tells where it hangs, as no saved report may name the folder.
+    pub fn with_part(&self, t: &Texts, words: &str) -> String {
+        match self.part {
+            Some((p, all)) => {
+                let of = t.fill(
+                    "secret.step",
+                    &[("n", &p.to_string()), ("all", &all.to_string())],
+                );
+                format!("{words} {of}")
+            }
+            None => words.to_string(),
+        }
+    }
+
     /// What the form still needs, as a text key; `None`: it can be sent.
     pub fn needs(&self, f: &Form) -> Option<&'static str> {
         if f.letters == 0 {
@@ -257,6 +297,8 @@ pub const KEYS: &[&str] = &[
     "secret.slow",
     "secret.slow.making",
     "secret.stuck",
+    "secret.step",
+    "err.secret.made_locked",
     "secret.forgot",
     "secret.forgot.sub",
     "secret.closing",
@@ -361,6 +403,26 @@ mod tests {
         assert!(secret_view(&json!({"secret": {"phase": "locked", "damaged": true}})).damaged);
         // A screen that is not signed in is told nothing.
         assert_eq!(secret_view(&json!({"secret": null})).phase, Phase::None);
+    }
+
+    /// Owner report 0.3.65: the page asked to make a folder that was there.
+    #[test]
+    fn not_known_is_not_no_folder() {
+        let ask = |phase: Value| json!({"archive": {"state": "open"}, "secret": phase});
+        let gone = ask(Value::Null);
+        let v = next_view(&SecretView::default(), &gone);
+        assert_eq!((v.phase, v.making), (Phase::Working, false));
+        for p in ["creating", "locked", "none"] {
+            let old = secret_view(&ask(json!({"phase": p})));
+            assert_eq!(next_view(&old, &gone), old);
+        }
+        // An open one never stays on the screen on a guess.
+        let old = secret_view(&ask(json!({"phase": "open"})));
+        assert_eq!(next_view(&old, &gone).phase, Phase::Working);
+        // What alpd says counts, and without an archive there is none.
+        let now = ask(json!({"phase": "none"}));
+        assert_eq!(next_view(&old, &now).phase, Phase::None);
+        assert_eq!(next_view(&old, &json!({})).phase, Phase::None);
     }
 
     #[test]

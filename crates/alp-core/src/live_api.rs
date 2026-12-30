@@ -702,6 +702,8 @@ pub struct Live {
     /// The state answers, for a locked and for a signed-in screen: looked
     /// up by one thread each, never by the request itself ([`Board`]).
     states: [Arc<Board<Whole>>; 2],
+    /// The Secret folder's part alone, for when the whole answer is late.
+    secret_now: Arc<Board<Whole>>,
     /// A new recovery code shown but not yet confirmed (T42): its words
     /// live only here, so a restart forgets it and the old code stays.
     pending_recovery: Mutex<Option<PendingRecovery>>,
@@ -782,12 +784,22 @@ static PREFS_WRITE: Mutex<()> = Mutex::new(());
 /// How long a request waits for the disks and services behind the state.
 /// Under the 20 s after which the screen gives up and asks again.
 const STATE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 8 });
+/// The Secret folder's part looks at far less.
+const SECRET_STATE_WAIT: Duration = Duration::from_secs(1);
 
 /// What [`Live::whole`] looked up.
 struct Whole {
     v: Value,
     /// The console session the Secret folder's part is for.
     by: Option<zeroize::Zeroizing<String>>,
+}
+
+/// Jobs in the Secret folder keep numbers only while it is not open.
+fn hide_secret_jobs(v: &mut Value) {
+    if v["secret"]["phase"] != "open" {
+        live_secret::hide(&mut v["import"]);
+        live_secret::hide(&mut v["export"]);
+    }
 }
 
 /// A screen mode change waiting for `display/mode/keep`.
@@ -961,7 +973,8 @@ pub(crate) fn status_for(key: &str) -> u16 {
         | "secret.busy" | "secret.nothing" | "secret.move_busy" | "secret.move_waits" => 409,
         "secret.password_short" | "secret.password_letters" | "secret.password_same" => 422,
         "secret.slow" => 503,
-        "secret.failed" | "secret.not_made" | "secret.not_deleted" | "secret.not_removed" => 500,
+        "secret.failed" | "secret.not_made" | "secret.made_locked" | "secret.not_deleted"
+        | "secret.not_removed" => 500,
         "archive.forget" | "format.confirm_stale" | "archive.critical" => 409,
         "immich.starting" | "state.slow" => 503,
         "locked" | "index.exists" | "state.not_ready" => 409,
@@ -1555,6 +1568,7 @@ impl Live {
             console: Mutex::new(Console::default()),
             recovery: Arc::default(),
             states: [Arc::default(), Arc::default()],
+            secret_now: Arc::default(),
             pending_recovery: Mutex::new(None),
             recovery_work: Mutex::new(()),
             recovery_expired: AtomicBool::new(false),
@@ -3498,8 +3512,9 @@ impl Live {
     /// a signed-in console (both checked before this).
     fn secret_route(self: &Arc<Self>, route: &str, req: &Request) -> Result<Response, Fail> {
         let r = self.secret_step(route, req);
-        // Why there is no folder: the saved report says it (never what was
-        // typed, only the name of the refusal).
+        // Why there is no folder, for the journal of this start: the lines of
+        // the folder are left out of every saved report (ADR 0057). Never what
+        // was typed, only the name of the refusal.
         if route == "secret/create"
             && let Err(f) = &r
         {
@@ -4990,8 +5005,35 @@ impl Live {
         let mut v = self.state_view(&c.value, open);
         if let Some(old) = c.old {
             v["stale_seconds"] = old.as_secs().into();
+            self.fresh_secret(&mut v);
         }
         Ok(Response::json(200, &v))
+    }
+
+    /// An old answer says that there is no Secret folder while it is being
+    /// made or there already, and the page asked to make it again (owner
+    /// report 0.3.65). That part is looked up anew; `null`: not known now.
+    fn fresh_secret(self: &Arc<Self>, v: &mut Value) {
+        // Not for this screen.
+        if v["secret"].is_null() {
+            return;
+        }
+        let me = Arc::clone(self);
+        let c = self
+            .secret_now
+            .ask(Duration::ZERO, SECRET_STATE_WAIT, move || {
+                let by = me.console_session();
+                Whole {
+                    v: secret::json(by.as_deref()),
+                    by: by.map(zeroize::Zeroizing::new),
+                }
+            })
+            .filter(|c| {
+                c.old.is_none()
+                    && self.console_session().as_deref() == c.value.by.as_ref().map(|b| b.as_str())
+            });
+        v["secret"] = c.map_or(Value::Null, |c| c.value.v.clone());
+        hide_secret_jobs(v);
     }
 
     #[cfg(test)]
@@ -5050,10 +5092,7 @@ impl Live {
         {
             v["secret"] = Value::Null;
         }
-        if v["secret"]["phase"] != "open" {
-            live_secret::hide(&mut v["import"]);
-            live_secret::hide(&mut v["export"]);
-        }
+        hide_secret_jobs(&mut v);
         v
     }
 
@@ -10142,6 +10181,7 @@ mod tests {
     #[test]
     fn a_hanging_disk_does_not_pile_up_state_questions() {
         static HANG: Mutex<()> = Mutex::new(());
+        static HANG2: Mutex<()> = Mutex::new(());
         use std::sync::atomic::AtomicU8;
         static ASKED: AtomicU8 = AtomicU8::new(0);
         fn hangs() -> bool {
@@ -10167,6 +10207,28 @@ mod tests {
             assert!(v["stale_seconds"].is_u64());
         }
         assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        // The Secret folder's part is of now: an old "none" made the page
+        // ask to make a folder that was there (owner report 0.3.65).
+        let mut old = json!({"secret": {"phase": "old"}});
+        l.fresh_secret(&mut old);
+        assert_eq!(old["secret"]["phase"], "none");
+        let mut other = json!({"secret": null});
+        l.fresh_secret(&mut other);
+        assert!(other["secret"].is_null(), "not for this screen");
+        // Nor is an old one passed off as new when that part hangs too.
+        let stuck = lock(&HANG2);
+        l.secret_now
+            .ask(Duration::ZERO, Duration::from_millis(1), || {
+                let _wait = lock(&HANG2);
+                Whole {
+                    v: Value::Null,
+                    by: None,
+                }
+            });
+        let mut old = json!({"secret": {"phase": "old"}});
+        l.fresh_secret(&mut old);
+        assert!(old["secret"].is_null());
+        drop(stuck);
         assert_eq!(ASKED.load(Ordering::SeqCst), 1);
         drop(hang);
         // On a busy machine the thread that hung needs a while to finish.

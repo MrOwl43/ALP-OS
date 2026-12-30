@@ -3110,11 +3110,52 @@ fn no_layer_on_top(mountinfo: &str) -> bool {
 /// a layer such as gocryptfs in between, only [`settle`] does that. Without
 /// one it is done already; a whole disk that the gallery is busy with takes
 /// minutes to settle (owner report 0.3.5).
-pub fn settle_synced() -> Result<(), String> {
-    if crate::mountinfo().is_ok_and(|m| no_layer_on_top(&m)) {
-        return Ok(());
+///
+/// `made`: the new folder, directly in the archive. Below an encrypted
+/// archive its own few files are looked for and synced: while something
+/// writes all the time, syncing the whole disk did not end (tried
+/// 2026-12-30). It is still done where they are not found.
+pub fn settle_synced(made: &Path) -> Result<(), String> {
+    if let Ok(m) = crate::mountinfo() {
+        if no_layer_on_top(&m) {
+            return Ok(());
+        }
+        if let Some(own) = below(&Path::new(HOST_MNT).join(DIR).join(DATA), made) {
+            return crate::secret::sync_all(&own).map_err(|e| format!("the new folder: {e}"));
+        }
     }
     settle()
+}
+
+/// More than this is no new folder.
+const BELOW_MOST: usize = 100;
+
+/// The encrypted files and folders of `made` in gocryptfs' folder `cipher`,
+/// and `cipher` itself, which has its name. The names say nothing there, but
+/// gocryptfs gives each file the number (inode) it has below.
+fn below(cipher: &Path, made: &Path) -> Option<Vec<PathBuf>> {
+    use std::os::unix::fs::MetadataExt;
+    let no = fs::symlink_metadata(made).ok()?.ino();
+    let top = fs::read_dir(cipher)
+        .ok()?
+        .flatten()
+        .find(|f| f.metadata().is_ok_and(|m| m.is_dir() && m.ino() == no))?;
+    let mut all = vec![top.path()];
+    let mut next = 0;
+    while let Some(at) = all.get(next).cloned() {
+        next += 1;
+        if !fs::symlink_metadata(&at).ok()?.is_dir() {
+            continue;
+        }
+        for f in fs::read_dir(&at).ok()? {
+            all.push(f.ok()?.path());
+        }
+        if all.len() > BELOW_MOST {
+            return None;
+        }
+    }
+    all.push(cipher.to_path_buf());
+    Some(all)
 }
 
 /// Everything that was written to the archive is on its disks, also what
@@ -4482,6 +4523,34 @@ mod tests {
         ] {
             assert!(!super::FIRST_SETUP_FORGETS.contains(&keep), "{keep}");
         }
+    }
+
+    /// What must be on the disk of a new folder in an encrypted archive: all
+    /// of it, and the folder that has its name. Found by number alone, as
+    /// both sides of gocryptfs show it.
+    #[test]
+    fn a_new_folder_is_found_below_the_encryption() {
+        let d = std::env::temp_dir().join(format!("alp-below-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("x/data/n")).unwrap();
+        fs::create_dir_all(d.join("other")).unwrap();
+        for f in ["x/key", "x/data/n/iv", "other/y"] {
+            fs::write(d.join(f), "x").unwrap();
+        }
+        let mut all = super::below(&d, &d.join("x")).unwrap();
+        all.sort();
+        let want = ["", "x", "x/data", "x/data/n", "x/data/n/iv", "x/key"];
+        assert_eq!(
+            all,
+            want.map(|w| if w.is_empty() { d.clone() } else { d.join(w) })
+        );
+        // Not there, or too much for a new one: the whole disk instead.
+        assert!(super::below(&d.join("other"), &d.join("x")).is_none());
+        for n in 0..super::BELOW_MOST {
+            fs::write(d.join(format!("x/{n}")), "").unwrap();
+        }
+        assert!(super::below(&d, &d.join("x")).is_none());
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use alp_screen::secret_view::{Form, Phase, SecretView, Taking, secret_view, traces_key};
+use alp_screen::secret_view::{Form, Phase, SecretView, Taking, next_view, traces_key};
 use gtk4::glib;
 use gtk4::prelude::*;
 use serde_json::{Value, json};
@@ -30,7 +30,7 @@ enum Show {
 }
 
 /// Which page, and all of the state that changes it.
-type Drawn = (Show, Phase, bool, bool, Taking);
+type Drawn = (Show, Phase, bool, bool, Taking, bool, Option<(u64, u64)>);
 
 pub struct SecretUi {
     ctx: Ctx,
@@ -242,7 +242,8 @@ impl SecretUi {
 
     /// alpd's state changed (every few seconds).
     pub fn update(self: &Rc<Self>, state: &Value) {
-        self.view.replace(secret_view(state));
+        let v = next_view(&self.view.borrow(), state);
+        self.view.replace(v);
         if !self.visible() {
             return;
         }
@@ -252,7 +253,7 @@ impl SecretUi {
         // Our question is not answered yet: say why.
         let v = self.view.borrow();
         if v.phase == Phase::Working && v.taking != Taking::Seconds {
-            let words = self.ctx.t(v.taking.words(v.making));
+            let words = self.taking(&v);
             if self.wait.get_visible() {
                 self.wait_words.set_label(&words);
                 self.wait_words.set_visible(true);
@@ -271,9 +272,26 @@ impl SecretUi {
         }
     }
 
+    /// Why it takes long, and at which step it is.
+    fn taking(&self, v: &SecretView) -> String {
+        let words = self.ctx.t(v.taking.words(v.making));
+        if v.taking == Taking::Seconds {
+            return words;
+        }
+        v.with_part(&self.ctx.texts, &words)
+    }
+
     fn draw(self: &Rc<Self>, again: bool) {
         let v = self.view.borrow().clone();
-        let now = (self.show.get(), v.phase, v.ready, v.damaged, v.taking);
+        let now = (
+            self.show.get(),
+            v.phase,
+            v.ready,
+            v.damaged,
+            v.taking,
+            v.failed.is_some(),
+            v.part,
+        );
         if !again && self.drawn.get() == Some(now) {
             return;
         }
@@ -303,15 +321,14 @@ impl SecretUi {
                 Phase::None => {
                     say("secret.title", "secret.lead");
                     self.draw_make(&v);
-                    if let Some(key) = &v.failed {
-                        self.note.say("bad", &self.ctx.texts.err(key, ""));
-                    }
+                    self.say_failed(&v);
                 }
                 // Nothing to type, and no hint to delete it: it can stay.
                 Phase::Locked if v.damaged => say("secret.damaged", "secret.damaged.sub"),
                 Phase::Locked => {
                     say("secret.locked", "secret.locked.sub");
                     self.draw_unlock();
+                    self.say_failed(&v);
                 }
                 Phase::Closing => {
                     say("secret.closing", "secret.closing.sub");
@@ -333,6 +350,9 @@ impl SecretUi {
                         "secret.title"
                     };
                     say(title, v.taking.words(v.making));
+                    if v.taking != Taking::Seconds {
+                        self.lead.set_label(&self.taking(&v));
+                    }
                     if v.taking != Taking::Stuck {
                         self.list.append(
                             &gtk4::Spinner::builder()
@@ -346,6 +366,14 @@ impl SecretUi {
                     }
                 }
             },
+        }
+    }
+
+    /// Why making it, or opening the new one, came to nothing.
+    fn say_failed(&self, v: &SecretView) {
+        if let Some(key) = &v.failed {
+            let words = v.with_part(&self.ctx.texts, &self.ctx.texts.err(key, ""));
+            self.note.say("bad", &words);
         }
     }
 

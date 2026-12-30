@@ -1,5 +1,18 @@
 # Stream B notes: storage and keys
 
+## The Secret folder that never got ready (branch M/0365-secret, 2026-12-30)
+
+ADR 0057, addendum "Making it does not wait for others". No new unit, dependency or error-code range. Plan and order:
+
+1. `alp-live` `vault.rs`: the folder's mount is not ordered before the photo service; the clean-up stop has a limit.
+2. `archive.rs`, `secret.rs`: below an encrypted archive only the new folder is synced; one that did not open stays;
+   making it is logged and shown in 7 steps.
+3. `alp-core`: a late answer looks its part up anew. `alp-screen`: "not known" is not "no folder"; "Step n of 7".
+4. Tried in a container with systemd, gocryptfs and a disk of 5 MB/s; numbers in the ADR.
+
+Open: not seen on the owner's machine; `t-secret-01.py` has no case with a stopping photo service; moves and imports into
+the folder still write the whole disk out (`settle`) and can wait as long on a busy encrypted archive.
+
 ## Audit I1 and P5: the gallery's first start (branch M/fix14-restore, 2026-12-24)
 
 - **I1** (ADR 0025): `archive::open_is_plain` counts pools too; Home's gallery tile asks yes or no; pairing says

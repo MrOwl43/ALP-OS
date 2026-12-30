@@ -57,11 +57,11 @@ const LET_GO: Duration = Duration::from_secs(20);
 /// Backups stand still so long at most while the folder is made.
 const STILL: Duration = Duration::from_secs(60);
 
-type Settle = fn() -> std::io::Result<()>;
+type Settle = fn(&Path) -> std::io::Result<()>;
 
 /// [`archive::settle_synced`] for [`Settle`].
-fn settle_synced() -> std::io::Result<()> {
-    archive::settle_synced().map_err(std::io::Error::other)
+fn settle_synced(made: &Path) -> std::io::Result<()> {
+    archive::settle_synced(made).map_err(std::io::Error::other)
 }
 
 fn sync(at: &Path) -> std::io::Result<()> {
@@ -98,7 +98,7 @@ fn fresh(data: &Path) -> std::io::Result<Vec<PathBuf>> {
 /// All of `at` is on the disk. Asked for together: one after the other, each
 /// waits anew behind all that a busy disk still has to write (measured: over
 /// four minutes for a new folder).
-fn sync_all(at: &[PathBuf]) -> std::io::Result<()> {
+pub(crate) fn sync_all(at: &[PathBuf]) -> std::io::Result<()> {
     std::thread::scope(|s| {
         let all: Vec<_> = at.iter().map(|p| s.spawn(move || sync(p))).collect();
         all.into_iter().try_for_each(|t| {
@@ -288,6 +288,7 @@ impl Folder {
             .map_err(io)?;
         private_dir(&new.at).map_err(io)?;
         private_dir(&new.data()).map_err(io)?;
+        part(2);
         // In memory first: gocryptfs waits for the disk after each file, and
         // the disk can be busy. The key file is wrapped already.
         let tmp = memory_dir("secret-new").map_err(io)?;
@@ -310,6 +311,7 @@ impl Folder {
                 "gocryptfs made a key file that ALP-OS does not know".into(),
             ));
         }
+        part(3);
         fs::copy(new.conf(), new.spare()).map_err(io)?;
         sync_all(&[
             new.conf(),
@@ -319,7 +321,9 @@ impl Folder {
             new.at.clone(),
         ])
         .map_err(io)?;
-        settle().map_err(io)?;
+        part(4);
+        settle(&new.at).map_err(io)?;
+        part(5);
         fs::rename(&new.at, &real.at).map_err(io)?;
         vault::sync_dir(files).map_err(Error::Failed)?;
         Ok(real)
@@ -571,8 +575,10 @@ struct Now {
     /// It is being opened, made or deleted, and since when.
     step: Option<&'static str>,
     since: Option<Instant>,
-    /// Why the last one that nobody waited for any more was not made.
+    /// Why the last one was not made, or not opened after it was made.
     failed: Option<&'static str>,
+    /// How far making it came: one of [`PARTS`], from 1.
+    part: usize,
     /// Jobs and requests that are in it.
     holds: usize,
     /// It could not be unmounted at the last try.
@@ -591,6 +597,7 @@ static NOW: Mutex<Now> = Mutex::new(Now {
     step: None,
     since: None,
     failed: None,
+    part: 0,
     holds: 0,
     stuck: false,
     shut: 0,
@@ -738,10 +745,35 @@ impl Step {
         }
         n.step = Some(name);
         n.since = Some(Instant::now());
-        if name != "checking" {
+        // Not when it is opened: a wrong password does not take away why.
+        if matches!(name, "creating" | "deleting") {
             n.failed = None;
+            n.part = 0;
         }
         Ok(Self)
+    }
+}
+
+/// What making it does, one after the other: the journal has when each one
+/// began, and the page shows the number of one that takes long.
+const PARTS: [&str; 7] = [
+    "backups stand still",
+    "its key",
+    "its files are saved",
+    "they are safe on the disk",
+    "it gets its name",
+    "it is opened",
+    "its own folders",
+];
+
+/// Making it is at this one of [`PARTS`] now. Not while it is only opened.
+fn part(number: usize) {
+    let mut n = now();
+    if n.step == Some("creating") {
+        n.part = number;
+        let all = PARTS.len();
+        let what = PARTS.get(number - 1).unwrap_or(&"");
+        eprintln!("alpd: secret folder: making it, step {number} of {all}: {what}");
     }
 }
 
@@ -810,6 +842,7 @@ fn mount(password: &str, look_only: bool) -> Result<(), Error> {
             })
             .map_err(|e| Error::Failed(e.to_string()))?;
     }
+    part(6);
     let conf = f.key(password)?;
     vault::secret_mount(&conf, &f.data(), at, password, look_only)?;
     if look_only {
@@ -827,6 +860,7 @@ fn mount(password: &str, look_only: bool) -> Result<(), Error> {
     for d in [import::TAKING, import::STAGING] {
         let _ = import::clear_staging(&files().join(d));
     }
+    part(7);
     let mut new = false;
     let mut res = Ok(());
     for d in [files(), notes()] {
@@ -838,7 +872,7 @@ fn mount(password: &str, look_only: bool) -> Result<(), Error> {
     if new {
         res = res
             .and_then(|()| sync_fresh(&f.data()))
-            .and_then(|()| settle_synced());
+            .and_then(|()| settle_synced(&f.at));
     } else if let Err(e) = import::mend_lists(&notes(), &catalog()) {
         eprintln!("alpd: secret folder: its lists: {}", e.kind());
     }
@@ -884,6 +918,7 @@ fn let_in(by: Option<String>, look_only: Option<LookOnly>, locks: u64) -> Result
         return Err(locked());
     }
     secret_move::may_look();
+    n.failed = None;
     n.access = Some(Access {
         by,
         used: Instant::now(),
@@ -921,10 +956,11 @@ pub fn create_within(
     let pw = zeroize::Zeroizing::new(password.to_string());
     patient(limit, move || {
         let r = create(&pw, by);
-        // Locked: it was made, and closed at once.
-        if r.as_ref()
-            .map_or_else(|f| f.key == "secret.locked", |()| true)
-        {
+        // Locked: it was made, and closed at once or not opened yet.
+        if r.as_ref().map_or_else(
+            |f| matches!(f.key, "secret.locked" | "secret.made_locked"),
+            |()| true,
+        ) {
             made();
         }
         r
@@ -974,14 +1010,16 @@ pub fn create(password: &str, by: Option<String>) -> Result<(), Fail> {
             "There is a Secret folder already.",
         ));
     }
-    let not_made = |e: Error| {
-        eprintln!("alpd: secret folder: not made: {e}");
-        Fail::new("secret.not_made", "The Secret folder could not be made.")
-    };
     // Behind a running backup it would wait for minutes (owner, 2026-12-28).
+    part(1);
     let _still = crate::breather::hold(STILL);
     let root = Path::new(archive::FILES_MNT);
-    let f = Folder::make(root, password, settle_synced).map_err(not_made)?;
+    // The page keeps why, and how far it came.
+    let failed = |f: Fail| {
+        now().failed = Some(f.key);
+        f
+    };
+    let f = Folder::make(root, password, settle_synced).map_err(|e| failed(not_made(e)))?;
     // It took long, and meanwhile it had to stay closed: it is there, locked.
     {
         let n = now();
@@ -990,13 +1028,35 @@ pub fn create(password: &str, by: Option<String>) -> Result<(), Fail> {
         }
     }
     // Opened with the password as the person typed it, before anything can
-    // go in: a folder that does not open is no folder.
+    // go in.
     if let Err(e) = mount(password, false) {
+        return Err(failed(not_opened(&f, root, e)));
+    }
+    let_in(by, None, locks)?;
+    eprintln!("alpd: secret folder: making it: done");
+    Ok(())
+}
+
+fn not_made(e: Error) -> Fail {
+    eprintln!("alpd: secret folder: not made: {e}");
+    Fail::new("secret.not_made", "The Secret folder could not be made.")
+}
+
+/// It is whole, but the first opening came to nothing. One that its own
+/// password does not open is no folder. A slow disk or a busy system says
+/// nothing against it: it stays, and its password opens it later (before,
+/// it was deleted, and the page asked to make it again; owner 0.3.65).
+fn not_opened(f: &Folder, root: &Path, e: Error) -> Fail {
+    if e == Error::WrongPassword {
         let _ = f.forget(root);
         clear_beside();
-        return Err(not_made(e));
+        return not_made(e);
     }
-    let_in(by, None, locks)
+    eprintln!("alpd: secret folder: made, but not opened: {e}");
+    Fail::new(
+        "secret.made_locked",
+        "Your Secret folder was made, but it could not be opened yet. Type its password to open it.",
+    )
 }
 
 /// Open it for `by`. `password.wrong` when that is not its password.
@@ -1259,7 +1319,7 @@ pub fn json(by: Option<&str>) -> Value {
     if !archive::is_open() {
         return json!({"phase": "none"});
     }
-    let (open, step, stuck, holds, since, failed) = {
+    let (open, step, stuck, holds, since, failed, part) = {
         let n = now();
         let open = n
             .access
@@ -1273,6 +1333,7 @@ pub fn json(by: Option<&str>) -> Value {
             n.holds,
             n.since.map(|t| t.elapsed().as_secs()),
             n.failed,
+            n.part,
         )
     };
     let is = mounted();
@@ -1297,8 +1358,11 @@ pub fn json(by: Option<&str>) -> Value {
     if step == Some(phase) {
         v["seconds"] = since.into();
     }
-    if phase == "none" {
-        v["failed"] = failed.into();
+    let failed = failed.filter(|_| matches!(phase, "none" | "locked"));
+    v["failed"] = failed.into();
+    if part > 0 && (phase == "creating" || failed.is_some()) {
+        v["part"] = part.into();
+        v["parts"] = PARTS.len().into();
     }
     if phase == "open" {
         v["move"] = secret_move::json();
@@ -1364,6 +1428,28 @@ mod tests {
         assert_eq!(now().failed.take(), Some("secret.not_made"));
     }
 
+    /// Owner report 0.3.65: a new folder that could not be opened in time was
+    /// deleted, and the page asked to make it again.
+    #[test]
+    fn a_new_folder_stays_when_only_opening_it_failed() {
+        if !there("gocryptfs") {
+            return;
+        }
+        let d = dir("not-opened");
+        let f = Folder::make(&d, PW, |_| Ok(())).unwrap();
+        for e in [Error::Timeout("slow".into()), Error::Failed("busy".into())] {
+            assert_eq!(not_opened(&f, &d, e).key, "secret.made_locked");
+            assert!(f.exists() && f.whole() && f.ours());
+            assert!(f.opens(PW).unwrap());
+        }
+        // One that does not open with its own password is none.
+        assert_eq!(
+            not_opened(&f, &d, Error::WrongPassword).key,
+            "secret.not_made"
+        );
+        assert!(!f.exists());
+    }
+
     #[test]
     fn a_password_of_nine_characters_is_enough() {
         assert_eq!(
@@ -1406,7 +1492,7 @@ mod tests {
         // What a power cut left while it was made is replaced.
         fs::create_dir_all(d.join(NEW).join("data")).unwrap();
         fs::write(d.join(NEW).join("data/gocryptfs.conf"), "half").unwrap();
-        let f = Folder::make(&d, PW, || Ok(())).unwrap();
+        let f = Folder::make(&d, PW, |_| Ok(())).unwrap();
         assert!(f.exists());
         assert!(!d.join(NEW).exists());
         // The key is not beside the files it opens.
@@ -1427,7 +1513,7 @@ mod tests {
         assert_eq!(names, ["data", "password.conf", "password.spare"]);
         assert_eq!(fs::read(f.conf()).unwrap(), fs::read(f.spare()).unwrap());
         // Never a second one over the first.
-        assert!(Folder::make(&d, PW, || Ok(())).is_err());
+        assert!(Folder::make(&d, PW, |_| Ok(())).is_err());
         let _ = fs::remove_dir_all(d);
     }
 
@@ -1437,7 +1523,7 @@ mod tests {
             return;
         }
         let d = dir("ours");
-        let f = Folder::make(&d, PW, || Ok(())).unwrap();
+        let f = Folder::make(&d, PW, |_| Ok(())).unwrap();
         assert!(f.whole() && f.ours());
         assert_eq!(sound(&f), Ok(None));
         let conf = fs::read_to_string(f.conf()).unwrap();
@@ -1473,7 +1559,7 @@ mod tests {
         fs::remove_file(f.spare()).unwrap();
         assert_eq!(sound(&f).unwrap_err().key, "secret.damaged");
         assert!(f.exists() && !f.whole() && f.damaged());
-        assert!(Folder::make(&d, PW, || Ok(())).is_err());
+        assert!(Folder::make(&d, PW, |_| Ok(())).is_err());
         f.forget(&d).unwrap();
         assert!(!f.exists());
         // A link is no folder of ours.
@@ -1488,7 +1574,7 @@ mod tests {
             return;
         }
         let d = dir("rewrap");
-        let f = Folder::make(&d, PW, || Ok(())).unwrap();
+        let f = Folder::make(&d, PW, |_| Ok(())).unwrap();
         assert_eq!(
             f.rewrap("not the one", "new password"),
             Err(Error::WrongPassword)
@@ -1516,7 +1602,7 @@ mod tests {
         }
         for hurt in ["password.conf", "password.spare"] {
             let d = dir("damaged-key");
-            let f = Folder::make(&d, PW, || Ok(())).unwrap();
+            let f = Folder::make(&d, PW, |_| Ok(())).unwrap();
             // One letter of the wrapped key, as a bad block or a disk
             // without checksums can change it: it still looks right.
             let at = f.at.join(hurt);
@@ -1549,7 +1635,7 @@ mod tests {
             return;
         }
         let d = dir("torn");
-        let f = Folder::make(&d, PW, || Ok(())).unwrap();
+        let f = Folder::make(&d, PW, |_| Ok(())).unwrap();
         let at = d.join("open");
         fs::create_dir(&at).unwrap();
         let mounted = |yes: bool| {
@@ -1630,7 +1716,7 @@ mod tests {
         let d = dir("forget");
         fs::create_dir_all(d.join("Cameras")).unwrap();
         fs::create_dir_all(d.join(".alp-secret.gone-not-ours")).unwrap();
-        let f = Folder::make(&d, PW, || Ok(())).unwrap();
+        let f = Folder::make(&d, PW, |_| Ok(())).unwrap();
         fs::write(f.data().join("abc"), "encrypted").unwrap();
         f.forget(&d).unwrap();
         assert!(!f.exists());
@@ -1638,7 +1724,7 @@ mod tests {
         assert!(gone.join("data/abc").exists());
         assert!(!gone.join("password.conf").exists());
         // A new one can be made while the old files go.
-        Folder::make(&d, PW, || Ok(())).unwrap();
+        Folder::make(&d, PW, |_| Ok(())).unwrap();
         // Also one whose key was still there when the power went.
         let cut = d.join(format!("{GONE}7"));
         private_dir(&cut).unwrap();
@@ -1658,7 +1744,7 @@ mod tests {
             return;
         }
         let d = dir("mount");
-        let f = Folder::make(&d, PW, || Ok(())).unwrap();
+        let f = Folder::make(&d, PW, |_| Ok(())).unwrap();
         let at = d.join("seen");
         private_dir(&at).unwrap();
         let args = vault::secret_mount_args(&f.conf(), &f.data(), &at, false);
