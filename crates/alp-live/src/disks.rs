@@ -249,6 +249,51 @@ pub fn link_in(sys: &Path, name: &str, transport: DiskTransport) -> (&'static st
     (kind, mbps.filter(|m| *m > 0))
 }
 
+/// Can the USB disk itself only do USB 2? From the same USB device as its
+/// speed: `version` is what the disk says of itself. One that can do more
+/// says 2.10 where it runs at USB 2 speed. None: not known.
+fn usb2_only(sys: &Path, name: &str) -> Option<bool> {
+    let path = fs::canonicalize(sys.join("block").join(name)).ok()?;
+    let port = path.ancestors().find(|d| d.join("busnum").exists())?;
+    let v = fs::read_to_string(port.join("version")).ok()?;
+    let v: f64 = v.trim().parse().ok()?;
+    (v > 0.0).then_some(v < 2.1)
+}
+
+/// Where the partition `p` is mounted.
+fn mounted_at(p: &Part, mounts: &str) -> Option<String> {
+    let dev = format!("/dev/{}", p.name);
+    // "36 35 98:0 / /mnt rw,noatime - ext4 /dev/sda1 rw"
+    mounts.lines().find_map(|l| {
+        let (left, right) = l.split_once(" - ")?;
+        (right.split(' ').nth(1)? == dev).then(|| left.split(' ').nth(4).map(unescape))?
+    })
+}
+
+/// Nothing of the person's is on the disk: `Some` only when every partition
+/// of it is open, and `true` only when each holds nothing but what a file
+/// system or Windows puts there itself.
+fn empty_of(mine: &[&Part], mounts: &str) -> Option<bool> {
+    let mut empty = true;
+    // A folder of it that is mounted elsewhere says nothing about the rest.
+    let whole: Vec<&str> = mounts
+        .lines()
+        .filter(|l| l.split(' ').nth(3) == Some("/"))
+        .collect();
+    let mounts = whole.join("\n");
+    for p in mine {
+        let mut names = fs::read_dir(mounted_at(p, &mounts)?).ok()?;
+        empty &= names.all(|e| {
+            e.is_ok_and(|e| {
+                let n = e.file_name();
+                let n = n.to_string_lossy();
+                n != archive::DIR && archive::only_leftovers(&[n])
+            })
+        });
+    }
+    (!mine.is_empty()).then_some(empty)
+}
+
 /// Partitions smaller than this (boot, reserved) do not count.
 const SMALL: u64 = 1 << 30;
 
@@ -261,13 +306,7 @@ fn free_of(
 ) -> Option<u64> {
     let mut sum = None;
     for p in mine.iter().filter(|p| p.size_bytes >= SMALL) {
-        let dev = format!("/dev/{}", p.name);
-        // "36 35 98:0 / /mnt rw,noatime - ext4 /dev/sda1 rw"
-        let at = mounts.lines().find_map(|l| {
-            let (left, right) = l.split_once(" - ")?;
-            (right.split(' ').nth(1)? == dev).then(|| left.split(' ').nth(4))?
-        })?;
-        sum = Some(sum.unwrap_or(0) + usage(&unescape(at))?.1);
+        sum = Some(sum.unwrap_or(0) + usage(&mounted_at(p, mounts)?)?.1);
     }
     sum
 }
@@ -704,7 +743,9 @@ pub fn list_json() -> Value {
             let lock = lock_reason(class, archive, write_protected, used.is_some());
             let s = smart(name, &key, d.transport == DiskTransport::Usb);
             let level = health_level(s.health, backup);
+            let usb = d.transport == DiskTransport::Usb;
             let (link, mbps) = link_in(Path::new("/sys"), name, d.transport);
+            let usb2 = usb.then(|| usb2_only(Path::new("/sys"), name)).flatten();
             let free = match role {
                 // A pool's members share their room: each says the same.
                 _ if backup => archive_free,
@@ -720,8 +761,10 @@ pub fn list_json() -> Value {
                 "model": crate::fail::display_safe(&d.model, 64),
                 "size_bytes": d.size_bytes,
                 "kind": class.kind(),
-                // An SSD in a USB case: for its picture.
-                "ssd": ssds.iter().any(|n| n == name),
+                // For its picture: an SSD (in a USB case or not), and a
+                // stick or a card, whose medium the disk calls removable.
+                "ssd": ssds.iter().any(|n| n == name) || (!usb && !d.rotational),
+                "stick": usb && d.removable,
                 "role": role,
                 "locked": lock.is_some(),
                 "lock": lock,
@@ -737,8 +780,9 @@ pub fn list_json() -> Value {
                 "hours": s.hours,
                 "damaged": s.damaged,
                 "asleep": s.asleep,
-                "link": {"kind": link, "mbps": mbps},
+                "link": {"kind": link, "mbps": mbps, "usb2_only": usb2},
                 "free_bytes": free,
+                "empty": if role == "other" { empty_of(&mine, &mounts) } else { None },
                 "level": level,
                 "parts": mine.iter().map(|p| part_json(p)).collect::<Vec<_>>(),
             })
@@ -835,9 +879,23 @@ fn sandbox(unit: &str, dev: &str, access: &str, seconds: u32, argv: &[String]) -
     a
 }
 
-/// The job `disk.check` (T58): a read-only file system check of every
-/// partition of an external disk that is not open. Returns the result in
-/// words, e.g. "Photos (exFAT): no problems found."
+/// The first line of the check's result: what the disk says of itself.
+fn health_words(s: Smart) -> &'static str {
+    match s.health {
+        Some("healthy") => "Disk health: good.",
+        Some("wear") => {
+            "Disk health: showing wear. It still works. Keep a second copy of what is on it and plan for a new disk."
+        }
+        Some(_) => "Disk health: failing. Copy what is on it to another disk now, then replace it.",
+        None if s.asleep => "Disk health: not known, because the disk is asleep.",
+        None => "Disk health: not known. This disk does not report it, as many USB disks.",
+    }
+}
+
+/// The job `disk.check` (T58): the disk's own health (SMART, read only), for
+/// every disk (owner, 2026-12-30). An external disk that is not open also
+/// gets a read-only file system check of every partition. Returns the result,
+/// one line each: "Disk health: good.", "Photos (EXFAT): no problems found."
 pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<String, End> {
     let fail = |m: String| End::failed(CODE_CHECK, "checking", m);
     say(&Update::step(
@@ -849,24 +907,23 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         .filter(|n| archive::disk_key(n) == disk_id)
         .ok_or_else(|| fail("the disk is not plugged in any more".into()))?
         .to_string();
-    if !is_external(&name) {
-        return Err(fail("this is the computer's own disk or the stick".into()));
-    }
-    match in_use_now(&name) {
-        Some("backup") => {
-            return Err(fail("this disk holds your archive and is in use".into()));
-        }
-        Some(_) => return Err(fail("the disk is open; eject it in Files first".into())),
-        None => {}
+    // `true`: only a second question where the first had no answer.
+    let mut lines = vec![health_words(smart(&name, disk_id, true)).to_string()];
+    if !is_external(&name) || in_use_now(&name).is_some() {
+        lines.push(
+            "File check: not done. ALP-OS does it only on a plugged-in disk that is not in use."
+                .into(),
+        );
+        say(&Update::step("done", "The check is finished.", 100));
+        return Ok(lines.join("\n"));
     }
     let parts: Vec<Part> = archive::partitions()
         .into_iter()
         .filter(|p| p.disk == name)
         .collect();
     if parts.is_empty() {
-        return Err(fail("there is nothing on this disk to check".into()));
+        lines.push("File check: there are no files on this disk to check.".into());
     }
-    let mut lines = Vec::new();
     // Checks that were started, and those that came to an end.
     let (mut begun, mut ended) = (0, 0);
     let n = parts.len();
@@ -924,10 +981,10 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         });
     }
     if begun > 0 && ended == 0 {
-        return Err(fail(lines.join(" ")));
+        return Err(fail(lines.join("\n")));
     }
     say(&Update::step("done", "The check is finished.", 100));
-    Ok(lines.join(" "))
+    Ok(lines.join("\n"))
 }
 
 /// The longest name a file system takes here. None: ALP-OS does not rename
@@ -1308,6 +1365,17 @@ mod tests {
         std::os::unix::fs::symlink(&usb, t.join("block/sdb")).unwrap();
         std::os::unix::fs::symlink(&ata, t.join("block/sda")).unwrap();
         assert_eq!(link_in(&t, "sdb", DiskTransport::Usb), ("usb", Some(5000)));
+        assert_eq!(usb2_only(&t, "sdb"), None, "it says nothing");
+        for (v, only) in [
+            (" 2.00\n", Some(true)),
+            (" 2.01\n", Some(true)),
+            (" 2.10\n", Some(false)),
+            (" 3.20\n", Some(false)),
+            ("?\n", None),
+        ] {
+            fs::write(port.join("version"), v).unwrap();
+            assert_eq!(usb2_only(&t, "sdb"), only, "{v}");
+        }
         assert_eq!(
             link_in(&t, "sda", DiskTransport::Sata),
             ("sata", Some(6000))
@@ -1477,6 +1545,69 @@ mod tests {
         assert_eq!(os_on(&[&msr, &ntfs]), None);
         assert_eq!(os_on(&[&esp, &exfat]), None);
         assert_eq!(os_on(&[]), None);
+    }
+
+    #[test]
+    fn a_disk_is_empty_only_when_every_part_was_seen() {
+        let t = std::env::temp_dir().join(format!("alp-empty {}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        fs::create_dir_all(t.join("System Volume Information")).unwrap();
+        let part = |name: &str| Part {
+            name: name.into(),
+            disk: "sdb".into(),
+            ..Default::default()
+        };
+        let (a, b) = (part("sdb1"), part("sdb2"));
+        let at = t.to_string_lossy().replace(' ', "\\040");
+        let mounts = format!("36 35 8:17 / {at} rw - exfat /dev/sdb1 rw\n");
+        assert_eq!(empty_of(&[&a], &mounts), Some(true));
+        assert_eq!(empty_of(&[&a, &b], &mounts), None, "one is not open");
+        assert_eq!(empty_of(&[&a], ""), None);
+        let folder = mounts.replace(" / ", " /Photos ");
+        assert_eq!(empty_of(&[&a], &folder), None, "only a folder of it");
+        assert_eq!(empty_of(&[], &mounts), None);
+        fs::create_dir(t.join(archive::DIR)).unwrap();
+        assert_eq!(empty_of(&[&a], &mounts), Some(false), "an archive folder");
+        fs::remove_dir(t.join(archive::DIR)).unwrap();
+        fs::write(t.join("a.jpg"), "x").unwrap();
+        assert_eq!(empty_of(&[&a], &mounts), Some(false));
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn the_check_says_the_health_first_in_plain_words() {
+        let s = |health| Smart {
+            health,
+            ..Smart::default()
+        };
+        assert_eq!(health_words(s(Some("healthy"))), "Disk health: good.");
+        assert!(health_words(s(Some("wear"))).contains("showing wear"));
+        assert!(health_words(s(Some("failing"))).contains("failing"));
+        // No answer is never "good".
+        assert!(health_words(s(None)).contains("not known"));
+        let asleep = Smart {
+            asleep: true,
+            ..Smart::default()
+        };
+        assert!(health_words(asleep).contains("asleep"));
+    }
+
+    #[test]
+    fn a_name_alone_is_no_pool() {
+        let part = |fs: &str, label: &str, part_label: &str| Part {
+            fs_type: fs.into(),
+            label: label.into(),
+            part_label: part_label.into(),
+            ..Default::default()
+        };
+        for fs in ["btrfs", "crypto_LUKS", ""] {
+            assert!(archive::pool_member(&part(fs, "alp-pool", "")), "{fs}");
+        }
+        assert!(archive::pool_member(&part("exfat", "", "alp-data")));
+        // Formatted as a plain disk that kept the old name (owner, 0.3.65).
+        for fs in ["exfat", "ext4", "ntfs", "vfat"] {
+            assert!(!archive::pool_member(&part(fs, "alp-pool", "")), "{fs}");
+        }
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod all;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use alp_screen::diskfacts;
 use alp_screen::model::home::size;
 use alp_screen::set::{self, DiskItem, Estimate};
 use gtk4::glib;
@@ -66,14 +67,22 @@ fn esc(s: &str) -> String {
     glib::markup_escape_text(s).to_string()
 }
 
-/// The demo's drawing for a kind of disk.
-fn kind_icon(d: &DiskItem) -> &'static str {
-    match alp_screen::diskfacts::kind_key(d) {
-        "disks.kind.internal" => "alp:disk",
-        "disks.kind.stick" => "alp:usb",
-        _ if d.facts.ssd => "alp:extssd",
-        _ => "alp:exthdd",
+/// The disk can be pulled out: "Safely remove" turns into a green word, and
+/// the disk's other buttons stay out of reach.
+fn removable_now(words: &str, acts: &gtk4::Widget, pressed: &gtk4::Button) {
+    let done = style::pill("alp:check", words, Tone::Ok).root;
+    // One by one: in a box that is out of reach the green word would be pale.
+    let mut c = acts.first_child();
+    while let Some(w) = c {
+        w.set_sensitive(false);
+        c = w.next_sibling();
     }
+    acts.set_sensitive(true);
+    if let Some(row) = pressed.parent().and_downcast::<gtk4::Box>() {
+        row.insert_child_after(&done, Some(pressed));
+    }
+    pressed.set_visible(false);
+    done.announce(words, gtk4::AccessibleAnnouncementPriority::Medium);
 }
 
 /// What the disk check says now; nothing once it ended without a word.
@@ -267,7 +276,7 @@ impl DisksUi {
 
     /// "External disk · 4 TB".
     fn kind_and_size(&self, d: &DiskItem) -> String {
-        let mut bits = vec![self.ctx.t(alp_screen::diskfacts::kind_key(d))];
+        let mut bits = vec![self.ctx.t(diskfacts::kind_key(d))];
         if d.size_bytes > 0 {
             bits.push(size(d.size_bytes));
         }
@@ -277,7 +286,7 @@ impl DisksUi {
     fn disk_row(&self, d: &DiskItem) -> gtk4::ListBoxRow {
         let ctx = &self.ctx;
         let line = gtk4::Box::builder().spacing(style::px(10)).build();
-        line.append(&style::glyph(kind_icon(d), Tone::Blue, 22));
+        line.append(&style::glyph(diskfacts::icon(d), Tone::Blue, 22));
         let names = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .hexpand(true)
@@ -327,7 +336,7 @@ impl DisksUi {
         *view.check.borrow_mut() = None;
         view.note.set("");
         let head = gtk4::Box::builder().spacing(style::px(10)).build();
-        head.append(&style::glyph(kind_icon(d), Tone::Blue, 38));
+        head.append(&style::glyph(diskfacts::icon(d), Tone::Blue, 38));
         let names = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .build();
@@ -369,7 +378,7 @@ impl DisksUi {
         };
         add(
             &ctx.t("dm.contents"),
-            words(&alp_screen::diskfacts::contents(t, d)).upcast_ref(),
+            words(&diskfacts::contents(t, d)).upcast_ref(),
         );
         let labels: Vec<&str> = d
             .parts
@@ -410,10 +419,10 @@ impl DisksUi {
                 style::pill(icon, &label, tone).root.upcast_ref(),
             );
         }
-        for (name, value) in alp_screen::diskfacts::table(t, d) {
+        for (name, value) in diskfacts::table(t, d) {
             add(&name, words(&value).upcast_ref());
         }
-        if let Some(n) = alp_screen::diskfacts::note(t, d) {
+        if let Some(n) = diskfacts::note(t, d) {
             let name = if d.facts.asleep {
                 "dh.sleeps"
             } else {
@@ -459,7 +468,8 @@ impl DisksUi {
         }
         if self.has("disk_check") {
             let b = style::button("alp:check", &ctx.t("disks.check"), &[]);
-            b.set_sensitive(d.kind == "external" && d.lock.is_none());
+            // For every disk (owner, 2026-12-30): it only reads.
+            b.set_sensitive(!d.id.is_empty());
             // Weak: the view keeps the pane this button is on.
             let (me, d2, r, v, a) = (
                 self.clone(),
@@ -485,14 +495,14 @@ impl DisksUi {
                 Rc::downgrade(view),
                 acts.downgrade(),
             );
-            b.connect_clicked(move |_| {
+            b.connect_clicked(move |b| {
                 // The line is the ejecting's now.
                 if let Some(v) = v.upgrade() {
                     *v.check.borrow_mut() = None;
                 }
                 me.checked.borrow_mut().clear();
                 if let Some(a) = a.upgrade() {
-                    me.eject(&d2, &r, a.upcast_ref());
+                    me.eject(&d2, &r, a.upcast_ref(), b);
                 }
             });
             acts.append(&b);
@@ -613,18 +623,27 @@ impl DisksUi {
     }
 
     /// `acts`: the disk's buttons (or the one pressed), out of reach meanwhile, and for good once
-    /// the disk may be unplugged.
-    fn eject(self: &Rc<Self>, d: &DiskItem, res: &gtk4::Label, acts: &gtk4::Widget) {
-        let acts = acts.clone();
+    /// the disk may be unplugged. Then `pressed` becomes a green word that is no button.
+    fn eject(
+        self: &Rc<Self>,
+        d: &DiskItem,
+        res: &gtk4::Label,
+        acts: &gtk4::Widget,
+        pressed: &gtk4::Button,
+    ) {
+        let (acts, pressed) = (acts.clone(), pressed.clone());
         acts.set_sensitive(false);
         res.set_visible(true);
         res.set_label(&self.ctx.t("disks.ejecting"));
-        let (me, r, name) = (self.clone(), res.clone(), d.title());
+        let (me, r) = (self.clone(), res.clone());
         self.ctx.post(
             "live/disks/eject",
             json!({"disk_id": d.id}),
             move |out| match out {
-                Ok(_) => r.set_label(&me.ctx.fill("disks.ejected", &[("name", &name)])),
+                Ok(_) => {
+                    r.set_visible(false);
+                    removable_now(&me.ctx.t("disks.removable"), &acts, &pressed);
+                }
                 Err(e) => {
                     acts.set_sensitive(true);
                     // The page's own note is not on screen here.
@@ -754,7 +773,7 @@ impl DisksUi {
             .css_classes(["flat", "pill"])
             .halign(gtk4::Align::Start)
             .build();
-        let hero = style::hero("drive-harddisk-symbolic", Tone::Blue);
+        let hero = style::hero(diskfacts::icon(d), Tone::Blue);
         let title = style::text(
             &ctx.fill("fmt.title.name", &[("name", &name)]),
             &["title-1"],
@@ -834,7 +853,7 @@ impl DisksUi {
             &name,
         ) {
             if d.kind == "external" {
-                w.icon = "alp:exthdd";
+                w.icon = diskfacts::icon(d);
             }
             self.format_wizard(w, d, est, fs, label, pw);
             return;
@@ -958,7 +977,7 @@ impl DisksUi {
 
     fn progress(self: &Rc<Self>, d: &DiskItem, name: &str) {
         let ctx = &self.ctx;
-        let hero = style::hero("drive-harddisk-symbolic", Tone::Blue);
+        let hero = style::hero(diskfacts::icon(d), Tone::Blue);
         let title = style::text(
             &ctx.fill("fmt.run.title", &[("name", name)]),
             &["title-1"],
@@ -1056,7 +1075,7 @@ impl DisksUi {
         if ok && self.has("disk_eject") && r.disk.can_eject() {
             let b = style::button("media-eject-symbolic", &ctx.t("disks.eject"), &["pill"]);
             let (me, d, rs) = (self.clone(), r.disk.clone(), res.clone());
-            b.connect_clicked(move |b| me.eject(&d, &rs, b.upcast_ref()));
+            b.connect_clicked(move |b| me.eject(&d, &rs, b.upcast_ref(), b));
             acts.append(&b);
         }
         let done = style::button(
@@ -1085,7 +1104,7 @@ fn live_use(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
         .css_classes(["disk-live"])
         .build();
     let head = gtk4::Box::builder().spacing(style::px(8)).build();
-    head.append(&style::glyph(kind_icon(d), Tone::Grey, 18));
+    head.append(&style::glyph(diskfacts::icon(d), Tone::Grey, 18));
     head.append(&style::text(&ctx.t("dm.live"), &["heading"], false));
     root.append(&head);
     if d.role == "other" || d.name.is_empty() {
@@ -1135,7 +1154,7 @@ fn clear(b: &gtk4::Box) {
 /// The bar of what is on the disk, words inside a block that has room for
 /// them, and the colours under it.
 fn block_bar(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
-    let blocks = alp_screen::diskfacts::blocks(&ctx.texts, d);
+    let blocks = diskfacts::blocks(&ctx.texts, d);
     let total = blocks.iter().map(|b| b.weight).sum::<u64>().max(1) as f64;
     let col = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -1150,7 +1169,7 @@ fn block_bar(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
         .accessible_role(gtk4::AccessibleRole::Img)
         .build();
     let mut at = 0;
-    let wide = alp_screen::diskfacts::columns(&blocks);
+    let wide = diskfacts::columns(&blocks);
     for (i, (b, wide)) in blocks.iter().zip(wide).enumerate() {
         let last = i + 1 == blocks.len();
         let share = b.weight as f64 / total;
@@ -1190,4 +1209,35 @@ fn block_bar(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
     }
     col.append(&keys);
     col
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Owner, 0.3.65: the result was a line of text beside a grey button.
+    #[test]
+    #[ignore = "needs a display"]
+    fn safely_removed_is_a_green_word_and_no_button() {
+        adw::init().unwrap();
+        let row = gtk4::Box::builder().build();
+        style::wrap(&row, 6);
+        let (check, eject) = (gtk4::Button::new(), gtk4::Button::new());
+        row.append(&check);
+        row.append(&eject);
+        row.set_sensitive(false);
+        removable_now("Gone", row.upcast_ref(), &eject);
+        let done = row.last_child().and_downcast::<gtk4::Box>().unwrap();
+        assert!(done.has_css_class(Tone::Ok.class()) && done.is_sensitive());
+        assert!(!eject.is_visible() && !check.is_sensitive());
+
+        // The page after a format: only the button itself is out of reach.
+        let row = gtk4::Box::builder().build();
+        let (eject, finish) = (gtk4::Button::new(), gtk4::Button::new());
+        row.append(&eject);
+        row.append(&finish);
+        removable_now("Gone", eject.upcast_ref(), &eject);
+        assert!(!eject.is_visible() && finish.is_sensitive());
+        assert!(eject.next_sibling().is_some_and(|w| w.is::<gtk4::Box>()));
+    }
 }

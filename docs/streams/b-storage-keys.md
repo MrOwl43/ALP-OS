@@ -1,5 +1,15 @@
 # Stream B notes: storage and keys
 
+## What the owner saw with disks in 0.3.65 (branch M/0365-disks, 2026-12-30)
+
+- **An emptied archive disk was still "the archive":** the format page started with the old name `alp-pool`, and
+  `archive::pool_member` believes that name. Now it is not offered, and a name on exFAT, FAT, NTFS or ext is no pool.
+- **"Check health"** works on every disk: SMART only, plus the file check where it was allowed before (ADR 0022).
+- **File check at 0%:** the percent was read once a minute only. `poolcheck::wait` reads it every 5 seconds while one runs.
+- **`GET live/disks`:** new `stick`, `empty`, `link.usb2_only`. `empty` is null for a disk that is not open (ADR 0059).
+- **File manager:** `ended: saved` when only disks inside the computer were changed; before, the page said nothing.
+- Open: a real USB disk for SMART, USB 2 and 3 sockets, and a long file check.
+
 ## Audit I1 and P5: the gallery's first start (branch M/fix14-restore, 2026-12-24)
 
 - **I1** (ADR 0025): `archive::open_is_plain` counts pools too; Home's gallery tile asks yes or no; pairing says
