@@ -1947,7 +1947,10 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.set.net_ip.update(&w);
                 let (can_install, job) = model::install::state(&w);
                 ui.set.can_install.set(can_install);
-                ui.set.advanced.set_visible(can_install);
+                // The image keeps the installer: offered only from the stick.
+                ui.set
+                    .advanced
+                    .set_visible(can_install && ui.where_.on_stick());
                 ui.set.adv.update(&w);
                 ui.inst.show_job(&job);
                 // Setup over: also the setup's Where page ("Set up later"
