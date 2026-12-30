@@ -126,6 +126,8 @@ struct Ui {
     gallery_stuck: Cell<bool>,
     /// Why there is no gallery yet (alpd's words), for the Photos page.
     gallery_why: RefCell<String>,
+    /// There was no gallery to open at the last look.
+    gallery_awaited: Cell<bool>,
     gallery: Rc<photos::PhotosUi>,
     /// The 0.3 Home tiles (`home_view`).
     tiles: Rc<home3::Home3>,
@@ -796,6 +798,7 @@ fn build(app: &adw::Application) {
         gallery_url: RefCell::new(None),
         gallery_stuck: Cell::new(false),
         gallery_why: RefCell::new(String::new()),
+        gallery_awaited: Cell::new(false),
         gallery: gallery.clone(),
         tiles,
         status,
@@ -1903,7 +1906,8 @@ fn handle(ui: &Ui, m: Msg) {
                 ui.tiles.show(&view, t.show, &elsewhere);
                 let line = line.unwrap_or_default();
                 ui.status.show_state(&w, &view, (&title, &line), warn);
-                ui.status.show_msgs(&ui.errs.borrow().shown(), dialogs::now());
+                ui.status
+                    .show_msgs(&ui.errs.borrow().shown(), dialogs::now());
                 let url = model::gallery::url(&w);
                 // Photos is always there; without a gallery yet it opens a
                 // page that says why and opens the gallery once it is ready.
@@ -1928,7 +1932,25 @@ fn handle(ui: &Ui, m: Msg) {
                     (None, false) => ui.gallery.close(),
                     _ => {}
                 }
+                let ready = url.is_some();
                 *ui.gallery_url.borrow_mut() = url;
+                let awaited = ui.gallery_awaited.replace(
+                    !ready && view.gallery_state != alp_screen::home_view::GalleryState::NoDisk,
+                );
+                let page = ui.stack.visible_child_name();
+                match model::gallery::arrived(ready && awaited, page.as_deref(), ui.in_setup.get())
+                {
+                    Some(model::gallery::Arrived::Open) => ui.home.photos_btn.emit_clicked(),
+                    Some(model::gallery::Arrived::Tell) => {
+                        let words = ui.texts.t("home3.gallery.arrived");
+                        let m = alp_screen::set::Msg::new("", alp_screen::set::Lv::Info, &words);
+                        ui.errs.borrow_mut().add(m, dialogs::now());
+                        ui.msgs.changed();
+                        ui.status
+                            .show_msgs(&ui.errs.borrow().shown(), dialogs::now());
+                    }
+                    None => {}
+                }
                 ui.pair.show_pending(&model::pairing::pending(&w));
                 ui.set.about.update(&w);
                 ui.fileman.update(&w);
@@ -2022,7 +2044,8 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Where(m) => ui.where_.handle(m),
         Msg::ErrorsChanged => {
             ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
-            ui.status.show_msgs(&ui.errs.borrow().shown(), dialogs::now());
+            ui.status
+                .show_msgs(&ui.errs.borrow().shown(), dialogs::now());
             draw_alerts(ui);
             ui.msgs.changed();
             ui.log.changed();

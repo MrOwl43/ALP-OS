@@ -1971,6 +1971,7 @@
  "home3.gallery.slow": "Taking longer than usual. The first start can be slow.",
  "home3.gallery.restart": "Restart gallery",
  "home3.gallery.log": "Save log to USB",
+ "home3.gallery.arrived": "Your gallery is ready. Open it from Home.",
  "home3.files.title": "Files",
  "home3.files.d": "Every file, sorted by device and date.",
  "home3.files.open": "Open Files",
