@@ -59,8 +59,31 @@ fn icon(d: Option<&Disk>) -> &'static str {
         (Some("ssd"), true) => "alp:ssd",
         (Some("ssd"), false) => "alp:extssd",
         (Some("card"), _) => "alp:sd",
+        (Some("usb"), _) if d.is_some_and(|d| d.removable) => "alp:usb",
         (_, true) => "alp:hdd",
         (_, false) => "alp:exthdd",
+    }
+}
+
+/// What these disks are called in a sentence: "drive" when it is not known,
+/// or when they are not the same.
+fn word(disks: &[Option<&Disk>]) -> &'static str {
+    let one = |d: &Option<&Disk>| match d {
+        Some(d) if d.usb_ssd => "scene.drive.ssd",
+        Some(d) => match d.kind.as_str() {
+            "ssd" => "scene.drive.ssd",
+            "hdd" => "scene.drive.hdd",
+            "card" => "scene.drive.card",
+            "usb" if d.removable => "scene.drive.stick",
+            _ => "scene.drive.any",
+        },
+        None => "scene.drive.any",
+    };
+    let first = disks.first().map_or("scene.drive.any", one);
+    if disks.iter().all(|d| one(d) == first) {
+        first
+    } else {
+        "scene.drive.any"
     }
 }
 
@@ -120,7 +143,14 @@ impl Page {
     /// The title of the page; the picture and its words are set.
     pub fn show(&self, t: &Texts, s: &Scenario, all: &[Disk]) -> String {
         let find = |n: &str| all.iter().find(|d| d.name == n);
-        let [title, d] = s.keys().map(|k| t.t(k));
+        let archive: Vec<_> = match s {
+            Scenario::Shared { disk } => vec![find(disk)],
+            Scenario::Apart { data: disks, .. }
+            | Scenario::Live { disks }
+            | Scenario::Restore { disks, .. } => disks.iter().map(|d| find(d)).collect(),
+        };
+        let drive = t.t(word(&archive));
+        let [title, d] = s.keys().map(|k| t.fill(k, &[("drive", &drive)]));
         self.words.set_label(&style::whole(&d));
         // A laptop shows the map of the disk pages, a desktop the way of
         // the photos (demo 0.28); from the stick both show how it starts.
@@ -220,5 +250,38 @@ impl Page {
             self.disks.append(&one);
         }
         title
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_is_called_what_it_is() {
+        let disk = |kind: &str, removable| Disk {
+            kind: kind.into(),
+            removable,
+            usb: kind == "usb",
+            ..Disk::default()
+        };
+        // Field report 0.3.65: "its own hard disk" for a USB stick.
+        let stick = disk("usb", true);
+        assert_eq!(word(&[Some(&stick)]), "scene.drive.stick");
+        assert_eq!(icon(Some(&stick)), "alp:usb");
+        for (kind, key) in [
+            ("ssd", "scene.drive.ssd"),
+            ("hdd", "scene.drive.hdd"),
+            ("card", "scene.drive.card"),
+            // A disk in a USB case says nothing about itself.
+            ("usb", "scene.drive.any"),
+            ("", "scene.drive.any"),
+        ] {
+            assert_eq!(word(&[Some(&disk(kind, false))]), key, "{kind}");
+        }
+        let (a, b) = (disk("hdd", false), disk("ssd", false));
+        assert_eq!(word(&[Some(&a), Some(&a)]), "scene.drive.hdd");
+        assert_eq!(word(&[Some(&a), Some(&b)]), "scene.drive.any");
+        assert_eq!(word(&[None]), "scene.drive.any");
     }
 }
