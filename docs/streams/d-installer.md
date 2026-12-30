@@ -3,6 +3,21 @@
 
 ## Plan
 
+0.3.65 field fixes, owner decision 2026-12-30 "setup may erase any disk with a warning and a second
+confirmation, except the start stick and the disk of the running system" (branch `M/0365-setup`):
+
+1. `alp_hw` disk rules: step 1 of a full install also offers a built-in disk with an old archive
+   (destroy); the archive step also offers a built-in disk with Windows or macOS (delete).
+2. `alp-installer`: `--delete-os` and `--destroy-archive` may be given once per disk. A disk not
+   named is refused as before; the plan digest, `confirm_token` and the recheck are unchanged.
+3. alpd: `delete_os` and `destroy_archive` are a name or a list. Settings "add a second disk" lists
+   every disk, grey with a reason when it cannot join.
+4. Screen: the second-disk step also shows disks that are not empty; picking one goes through the
+   delete screens. An old archive inside the computer can be destroyed from the stick too.
+5. Screen words: the page after the disk choice names the kind of disk; the bottom line of
+   "Setting up ALP-OS" stands in the middle.
+6. Tests: unit tests in each crate and the GTK test. No disk is written outside the VM harness.
+
 0.2.87 `contract:` change CCR-F-01 (ADR 0032, photos disks chosen at the
 first start of the installed system), branch `contract-archive-choose`:
 

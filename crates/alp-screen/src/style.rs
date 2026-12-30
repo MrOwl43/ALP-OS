@@ -2857,7 +2857,13 @@ pub fn foot_row(pins: &[&gtk4::Widget]) -> gtk4::Box {
         .build();
     let mut rest: Vec<&gtk4::Widget> = Vec::new();
     for p in pins {
-        if let Some(l) = p.downcast_ref::<gtk4::Label>() {
+        // A why line with its "?" is a box around the label ([`with_more`]).
+        let line = p
+            .downcast_ref::<gtk4::Label>()
+            .cloned()
+            .or_else(|| p.first_child().and_downcast::<gtk4::Label>())
+            .filter(|_| !p.is::<gtk4::Button>());
+        if let Some(l) = line {
             l.set_justify(gtk4::Justification::Center);
             l.set_halign(gtk4::Align::Center);
             // Never one letter wide: GTK may ask how high the line is at its
@@ -2896,15 +2902,59 @@ pub fn foot_row(pins: &[&gtk4::Widget]) -> gtk4::Box {
         return row;
     }
     // No Back: the same empty place on the left (demo: 120 px), so the
-    // why lines stay in the middle.
-    row.append(&gtk4::Box::builder().width_request(px(120)).build());
+    // why lines stay in the middle; none while no button shows.
+    let left = gtk4::Box::builder().width_request(px(120)).build();
+    row.append(&left);
     row.append(&why);
+    let buttons: Vec<_> = rest.iter().map(|w| w.downgrade()).collect();
+    let sync = move || {
+        let shows = |b: &glib::WeakRef<gtk4::Widget>| {
+            b.upgrade().is_some_and(|b| b.property::<bool>("visible"))
+        };
+        left.set_visible(buttons.iter().any(shows));
+    };
+    sync();
+    for p in &rest {
+        let sync = sync.clone();
+        p.connect_visible_notify(move |_| sync());
+    }
     for p in rest {
         p.set_hexpand(false);
         p.set_valign(gtk4::Align::Center);
         row.append(p);
     }
     row
+}
+
+/// "Setting up ALP-OS": the line with a "?" and no button in view stood at
+/// the right edge (field report 0.3.65; called by lockdown's one GTK test).
+#[cfg(test)]
+pub(crate) fn a_why_line_stands_in_the_middle(win: &adw::ApplicationWindow) {
+    let why = gtk4::Label::builder()
+        .label("Why")
+        .css_classes(["pin"])
+        .justify(gtk4::Justification::Center)
+        .build();
+    let line = with_more(&why);
+    let button = gtk4::Button::builder()
+        .label("Cancel")
+        .visible(false)
+        .build();
+    let row = foot_row(&[button.upcast_ref(), line.upcast_ref()]);
+    adw::prelude::AdwApplicationWindowExt::set_content(win, Some(&foot_bar(row.upcast_ref())));
+    let off = || {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while std::time::Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+        }
+        let b = line.compute_bounds(win).unwrap();
+        (b.x() + b.width() / 2.0 - win.width() as f32 / 2.0).abs()
+    };
+    assert!(win.width() > 300, "{}", win.width());
+    assert!(off() < 20.0, "{}", off());
+    // Beside Cancel it is still near the middle, not at an edge.
+    button.set_visible(true);
+    assert!(off() < 40.0, "{}", off());
 }
 
 /// The bottom bar (demo 0.28 `.foot`): the page's buttons, Back and "why"

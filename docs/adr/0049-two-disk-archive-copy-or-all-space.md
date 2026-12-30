@@ -35,3 +35,11 @@ standard.
   The total is the same.
 - The capacity shown before setup sums both disks and leaves out the small mirrored metadata, so
   it is slightly optimistic.
+
+## Update 2026-12-30: disks that are not empty
+
+Owner decision after field report 0.3.65: setup may erase a disk that is not empty, with the warning
+and LAST CHANCE pages, except the start stick and the disk of the running system. "Add a second hard
+disk?" listed empty disks only and now lists every disk the archive can use, empty ones first. A disk
+that is not empty says what is on it and is picked only through the delete pages. The first disk and
+the disk of ALP-OS stay out. A disk on USB and a memory card stay out as before.

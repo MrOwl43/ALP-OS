@@ -252,6 +252,9 @@ pub mod install {
         ///
         /// [`kind`]: Disk::kind
         pub usb_ssd: bool,
+        /// The kernel calls it removable: a USB stick or a card, not a disk
+        /// in a USB case.
+        pub removable: bool,
         /// Under 8 GB: the archive fills up fast (owner, 2026-11-29).
         pub small: bool,
         /// The 0.3 disk rules per setup page (`full_system`, `full_archive`,
@@ -382,6 +385,7 @@ pub mod install {
                                 && d["old_encrypted"].as_bool().unwrap_or(true),
                             kind: kind(d),
                             usb_ssd: d["ssd"] == true,
+                            removable: d["removable"] == true,
                             small: d["size_bytes"]
                                 .as_u64()
                                 .is_some_and(|b| b > 0 && b < super::SMALL_DISK_BYTES),

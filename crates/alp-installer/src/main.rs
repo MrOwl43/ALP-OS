@@ -23,6 +23,9 @@
 //! the Confirm screen), and `--confirm-token` the `confirm_token` that
 //! `plan` printed: a digest of the plan and of the erased disks' identity,
 //! recomputed here right before writing (ALP-INST-401 when it differs).
+//! `--delete-os <disk>` and `--destroy-archive <disk>` (once for each disk
+//! the person confirmed in the delete wizard) let a disk of this plan be
+//! erased although it holds Windows or macOS, or an old archive.
 //! Exit 0 on success; otherwise the `ALP-INST-*` code
 //! is printed and the exit status is 1.
 
@@ -154,22 +157,25 @@ fn choice_for(path: StartPath, data: Vec<String>, reopen: Vec<String>, all_space
     }
 }
 
-/// 0.3 disk rules: Windows or macOS is deleted only for ALP-OS itself (the
-/// system disk of an install) or, in Live, for the archive on the
-/// computer's own disk (scenario C). Never at the first start.
-fn delete_os_fits(path: &StartPath, data: &[String], disk: &str) -> bool {
-    match path {
-        StartPath::InstallTo { system_disk } => system_disk == disk,
-        StartPath::KeepRunning => data.iter().any(|d| d == disk),
-        _ => false,
-    }
+/// The plan writes a new ALP-OS or a new archive on this very disk.
+fn written(path: &StartPath, data: &[String], disk: &str) -> bool {
+    matches!(path, StartPath::InstallTo { system_disk } if system_disk == disk)
+        || data.iter().any(|d| d == disk)
 }
 
-/// An old archive is destroyed only to make the new one on that very disk.
-/// The name is one the kernel gave: the disk must hold an old archive now,
-/// or another disk came in its place since the person confirmed.
-fn destroy_fits(disks: &[Assessed], data: &[String], disk: &str) -> bool {
-    data.iter().any(|d| d == disk)
+/// Windows or macOS is deleted only on a disk that this plan writes: for
+/// ALP-OS itself or for the archive (owner 2026-12-30: "erase with a
+/// warning", each disk confirmed by itself). Never at the first start.
+fn delete_os_fits(path: &StartPath, data: &[String], disk: &str) -> bool {
+    *path != StartPath::FirstStart && written(path, data, disk)
+}
+
+/// An old archive is destroyed only to make ALP-OS or the new archive on
+/// that very disk. The name is one the kernel gave: the disk must hold an
+/// old archive now, or another disk came in its place since the person
+/// confirmed.
+fn destroy_fits(disks: &[Assessed], path: &StartPath, data: &[String], disk: &str) -> bool {
+    written(path, data, disk)
         && disks
             .iter()
             .any(|a| a.disk.name == disk && reopenable(&a.disk) && !a.disk.own_archive)
@@ -222,19 +228,22 @@ fn main() -> ExitCode {
         Err(e) => return fail("ALP-INST-400", &e),
     };
     let (boot, boot_unclear) = boot_disk();
-    // The disk with Windows or macOS that the person confirmed in the
-    // delete wizard (0.3): read before the discovery, which uses it.
-    // The loop below checks that it stood once, as an option of its own;
-    // the disk lists (`list`, `disks`) ignore it.
-    let confirmed_disk = |flag: &str| -> Option<String> {
+    // The disks with Windows or macOS that the person confirmed in the
+    // delete wizard (0.3): read before the discovery, which uses them.
+    // The loop below checks that each stood once, as an option of its own;
+    // the disk lists (`list`, `disks`) ignore them.
+    let confirmed_disks = |flag: &str| -> Vec<String> {
+        if matches!(args.first().map(String::as_str), Some("list" | "disks")) {
+            return Vec::new();
+        }
         args.windows(2)
-            .find(|w| w[0] == flag)
+            .filter(|w| w[0] == flag)
             .map(|w| w[1].clone())
-            .filter(|_| !matches!(args.first().map(String::as_str), Some("list" | "disks")))
+            .collect()
     };
-    let delete_os = confirmed_disk("--delete-os");
-    // The same for the disk whose old archive is destroyed.
-    let destroy_archive = confirmed_disk("--destroy-archive");
+    let delete_os = confirmed_disks("--delete-os");
+    // The same for the disks whose old archive is destroyed.
+    let destroy_archive = confirmed_disks("--destroy-archive");
     let sd_cards = alp_hw::inspect::sd_cards(&alp_hw::inspect::Roots::system().sys);
     // A disk of this system's own archive is never an "old archive" to
     // destroy, open or closed.
@@ -243,8 +252,8 @@ fn main() -> ExitCode {
         boot_disk: boot.as_deref(),
         sd_cards: &sd_cards,
         limits,
-        delete_os: delete_os.as_deref(),
-        destroy_archive: destroy_archive.as_deref(),
+        delete_os: &delete_os,
+        destroy_archive: &destroy_archive,
         ours: Ours {
             sys: Some(std::path::Path::new("/sys")),
             archive_parts: &archive_parts,
@@ -330,8 +339,7 @@ fn main() -> ExitCode {
     let mut first = false;
     let mut all_space = false;
     let mut internal: Option<bool> = None;
-    let mut delete_os_seen = false;
-    let mut destroy_seen = false;
+    let (mut delete_os_seen, mut destroy_seen) = (Vec::new(), Vec::new());
     let mut data = Vec::new();
     let mut reopen = Vec::new();
     let mut confirm = Vec::new();
@@ -376,18 +384,17 @@ fn main() -> ExitCode {
             "--data" => data.push(value.clone()),
             "--reopen" => reopen.push(value.clone()),
             // Read before the discovery (above); checked against the
-            // choice below.
-            "--delete-os" => {
-                if delete_os_seen || delete_os.as_ref() != Some(value) {
-                    return fail("ALP-INST-402", "--delete-os may be given only once");
+            // choice below. Once for each disk.
+            "--delete-os" | "--destroy-archive" => {
+                let seen = if flag == "--delete-os" {
+                    &mut delete_os_seen
+                } else {
+                    &mut destroy_seen
+                };
+                if seen.contains(value) {
+                    return fail("ALP-INST-402", &format!("{flag} may name a disk only once"));
                 }
-                delete_os_seen = true;
-            }
-            "--destroy-archive" => {
-                if destroy_seen || destroy_archive.as_ref() != Some(value) {
-                    return fail("ALP-INST-402", "--destroy-archive may be given only once");
-                }
-                destroy_seen = true;
+                seen.push(value.clone());
             }
             "--confirm-token" => token = value.clone(),
             "--confirm-erase" => {
@@ -400,10 +407,12 @@ fn main() -> ExitCode {
             _ => return fail("ALP-INST-402", &format!("unknown option {flag}")),
         }
     }
-    if delete_os.is_some() && !delete_os_seen {
+    // Exactly what the discovery was told: a flag that stood as another
+    // option's value counts for nothing.
+    if delete_os != delete_os_seen {
         return fail("ALP-INST-402", "--delete-os needs a disk name");
     }
-    if destroy_archive.is_some() && !destroy_seen {
+    if destroy_archive != destroy_seen {
         return fail("ALP-INST-402", "--destroy-archive needs a disk name");
     }
     let path = match (cmd.as_str(), system, keep, first) {
@@ -449,21 +458,20 @@ fn main() -> ExitCode {
     {
         return fail("ALP-INST-402", &e);
     }
-    if let Some(d) = &delete_os
-        && !delete_os_fits(&path, &data, d)
-    {
+    if let Some(d) = delete_os.iter().find(|d| !delete_os_fits(&path, &data, d)) {
         return fail(
             "ALP-INST-402",
-            &format!("--delete-os {d}: only the system disk of an install, or a Live archive disk"),
+            &format!("--delete-os {d}: only a disk that ALP-OS or the new archive is put on"),
         );
     }
-    if let Some(d) = &destroy_archive
-        && !destroy_fits(&disks, &data, d)
+    if let Some(d) = destroy_archive
+        .iter()
+        .find(|d| !destroy_fits(&disks, &path, &data, d))
     {
         return fail(
             "ALP-INST-402",
             &format!(
-                "--destroy-archive {d}: only a disk with an old archive that the new one is made on"
+                "--destroy-archive {d}: only a disk with an old archive that ALP-OS or the new one is put on"
             ),
         );
     }
@@ -582,16 +590,13 @@ mod tests {
     }
 
     #[test]
-    fn windows_is_deleted_only_for_the_system_or_a_live_archive() {
+    fn windows_is_deleted_only_on_a_disk_this_plan_writes() {
         let sys = StartPath::InstallTo {
             system_disk: "nvme0n1".into(),
         };
         assert!(delete_os_fits(&sys, &[], "nvme0n1"));
         assert!(!delete_os_fits(&sys, &["nvme0n1".into()], "sdb"));
-        assert!(
-            !delete_os_fits(&sys, &["sdb".into()], "sdb"),
-            "not an install's archive disk"
-        );
+        assert!(delete_os_fits(&sys, &["sdb".into()], "sdb"));
         assert!(delete_os_fits(
             &StartPath::KeepRunning,
             &["nvme0n1".into()],
@@ -625,17 +630,31 @@ mod tests {
                 system_and_data_bytes: 1,
                 data_bytes: 1,
             },
-            delete_os: None,
-            destroy_archive: Some("sdb"),
+            delete_os: &[],
+            destroy_archive: &["sdb".to_string()],
             ours: alp_hw::inspect::blockdev::Ours::default(),
         };
         let l = discover_looked(&j.to_string(), &ctx, &mut |_| None, &mut |_| None).unwrap();
-        assert!(destroy_fits(&l, &["sdb".into()], "sdb"));
-        assert!(!destroy_fits(&l, &["sdb".into()], "sdd"));
-        assert!(!destroy_fits(&l, &[], "sdb"));
+        let live = StartPath::KeepRunning;
+        let on = |disk: &str| StartPath::InstallTo {
+            system_disk: disk.into(),
+        };
+        assert!(destroy_fits(&l, &live, &["sdb".into()], "sdb"));
+        assert!(!destroy_fits(&l, &live, &["sdb".into()], "sdd"));
+        assert!(!destroy_fits(&l, &live, &[], "sdb"));
+        // Installing ALP-OS on it, or the archive's second disk.
+        assert!(destroy_fits(&l, &on("sdb"), &[], "sdb"));
+        assert!(destroy_fits(
+            &l,
+            &on("sda"),
+            &["sdb".into(), "sdd".into()],
+            "sdd"
+        ));
+        assert!(!destroy_fits(&l, &on("sda"), &[], "sdb"));
         // Another disk took the confirmed one's name.
-        assert!(!destroy_fits(&l, &["sdc".into()], "sdc"));
-        assert!(!destroy_fits(&l, &["sde".into()], "sde"));
+        assert!(!destroy_fits(&l, &live, &["sdc".into()], "sdc"));
+        assert!(!destroy_fits(&l, &on("sdc"), &[], "sdc"));
+        assert!(!destroy_fits(&l, &live, &["sde".into()], "sde"));
     }
 
     #[test]

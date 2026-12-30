@@ -302,12 +302,15 @@ pub(super) fn retry() -> Result<Response, Fail> {
 }
 
 /// The disks for the cards: alp-installer's list with its rules for an
-/// archive's disk, and what only the running system knows. Pure.
+/// archive's disk (`page`), and what only the running system knows. Pure.
 ///
-/// Out: USB sticks and memory cards, the disk ALP-OS runs from, and the
-/// ways that belong to the setup (opening an old archive again).
+/// Every disk is there, one that cannot be used in grey with its reason
+/// (owner 2026-12-30). Out: the disk ALP-OS runs from, a card reader without
+/// a card, and the ways that belong to the setup (opening an old archive
+/// again).
 fn cards(
     list: &Value,
+    page: &str,
     parts: &[Part],
     ours: &[String],
     needs: &Needs,
@@ -318,26 +321,22 @@ fn cards(
     for d in list["disks"].as_array().into_iter().flatten() {
         let name = d["name"].as_str().unwrap_or_default();
         let own: Vec<&Part> = parts.iter().filter(|p| p.disk == name).collect();
-        if name.is_empty()
-            || own.is_empty()
-            || matches!(d["kind"].as_str(), Some("usb" | "card"))
-            || system(name)
-        {
+        let size = d["size_bytes"].as_u64().unwrap_or(0);
+        if name.is_empty() || size == 0 || system(name) {
             continue;
         }
-        let mut offer = d["offers"]["full_archive"].clone();
+        let mut offer = d["offers"][page].clone();
         let locked = |why: &str| json!({"show": "locked", "why": why});
         if own
             .iter()
             .any(|p| ours.iter().any(|o| p.partuuid.eq_ignore_ascii_case(o)))
         {
             offer = locked("this_archive");
-        } else if offer.is_null() {
-            continue;
-        } else if d["size_bytes"]
-            .as_u64()
-            .is_none_or(|n| n < needs.needed_bytes)
-        {
+        } else if matches!(d["kind"].as_str(), Some("usb" | "card")) {
+            offer = locked("usb_stick");
+        } else if own.is_empty() || !matches!(offer["show"].as_str(), Some("pick" | "locked")) {
+            offer = locked(d["reason"]["key"].as_str().unwrap_or("not_usable"));
+        } else if size < needs.needed_bytes {
             offer = locked("too_small");
         } else if own.iter().any(|p| p.read_only) || held(name) {
             offer = locked("in_use");
@@ -354,7 +353,7 @@ fn cards(
         d["partuuids"] = json!(own.iter().map(|p| &p.partuuid).collect::<Vec<_>>());
         d["offers"] = json!({ "full_archive": offer });
         // The archive's largest size with this disk.
-        d["room_after_bytes"] = json!(d["size_bytes"].as_u64().map(|n| needs.room_after(n)));
+        d["room_after_bytes"] = json!(needs.room_after(size));
         out.push(d);
     }
     out
@@ -429,8 +428,15 @@ impl Live {
             v["needed_bytes"] = json!(n.needed_bytes);
             v["used_bytes"] = json!(n.used_bytes);
             v["room_bytes"] = json!(n.room_bytes);
+            // From the stick, deleting Windows inside the computer shows the
+            // page "starts only from the stick" first.
+            let page = match self.on_stick() {
+                Some(false) => "full_archive",
+                _ => "live_archive",
+            };
             v["disks"] = json!(cards(
                 &list,
+                page,
                 &archive::partitions(),
                 &archive::archive_partuuids(),
                 &n,
@@ -744,15 +750,21 @@ mod tests {
             disk("sdg", "hdd", 4, pick(json!([{"do": "use"}]))),
             disk("sdh", "hdd", 4, json!({"show": "locked", "why": "holds_windows"})),
             disk("sdi", "hdd", 4, Value::Null),
+            disk("sdj", "card", 0, Value::Null),
+            disk("sdk", "hdd", 4, json!({"show": "hidden"})),
+            disk("sdl", "hdd", 4, pick(json!([{"do": "use"}]))),
+            json!({"name": "sdm", "kind": "hdd", "size_bytes": 4_000_000_000_000u64,
+                "reason": {"key": "read_only"}, "offers": {"full_archive": {"show": "hidden"}}}),
         ]});
         let parts: Vec<Part> = [
-            "sda", "sdb", "sdc", "sdd", "sde", "sdf", "sdg", "sdh", "sdi",
+            "sda", "sdb", "sdc", "sdd", "sde", "sdf", "sdg", "sdh", "sdi", "sdk",
         ]
         .iter()
         .map(|d| part(d, 1, &format!("u-{d}"), "ext4"))
         .collect();
         let got = cards(
             &list,
+            "full_archive",
             &parts,
             &["U-SDB".into()],
             &Needs::of(1_500_000_000_000, 3_000_000_000_000),
@@ -764,11 +776,18 @@ mod tests {
                 .find(|d| d["name"] == n)
                 .map(|d| d["offers"]["full_archive"].clone())
         };
-        // ALP-OS' own disk, a stick, and a disk without a rule: not there.
-        for gone in ["sda", "sdd", "sdi"] {
+        // ALP-OS' own disk and an empty card reader: not there.
+        for gone in ["sda", "sdj"] {
             assert_eq!(of(gone), None, "{gone}");
         }
+        // Every other disk is, in grey with its reason when it cannot join:
+        // sdl has no partition the system can read.
         let why = |n: &str| of(n).unwrap()["why"].as_str().map(str::to_string);
+        assert_eq!(why("sdd").as_deref(), Some("usb_stick"));
+        for no in ["sdi", "sdk", "sdl"] {
+            assert_eq!(why(no).as_deref(), Some("not_usable"), "{no}");
+        }
+        assert_eq!(why("sdm").as_deref(), Some("read_only"));
         assert_eq!(why("sdb").as_deref(), Some("this_archive"));
         assert_eq!(why("sde").as_deref(), Some("too_small"));
         assert_eq!(why("sdg").as_deref(), Some("in_use"));
@@ -789,6 +808,24 @@ mod tests {
             got.iter().find(|d| d["name"] == "sdc").unwrap()["partuuids"],
             json!(["u-sdc"])
         );
+    }
+
+    #[test]
+    fn from_the_stick_windows_goes_only_after_the_page_about_the_stick() {
+        let warn = json!([{"do": "delete", "loss": "windows",
+            "confirm": ["live_stick_only", "popup", "stop", "last_chance"]}]);
+        let list = json!({"disks": [{"name": "sdb", "kind": "ssd", "size_bytes": 9,
+            "offers": {"live_archive": pick(warn.clone()), "full_archive": pick(json!([]))}}]});
+        let got = cards(
+            &list,
+            "live_archive",
+            &[part("sdb", 1, "u", "ntfs")],
+            &[],
+            &Needs::of(1, 1),
+            &|_| false,
+            &|_| false,
+        );
+        assert_eq!(got[0]["offers"]["full_archive"]["actions"], warn);
     }
 
     #[test]

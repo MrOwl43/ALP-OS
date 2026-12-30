@@ -87,3 +87,11 @@ box: the kernel says "hot-plug" for many ordinary internal ports, so that flag a
 Only the removable flag, or another connection such as USB, makes a disk outside (`alp-hw`
 `inspect/blockdev.rs` `disk`). The effect is on the careful side: Live never offers such a disk as an
 outside one.
+
+## Update 2026-12-30: disks that are not empty
+
+Owner decision after field report 0.3.65: setup may erase a disk that is not empty, with the warning
+and LAST CHANCE pages, except the start stick and the disk of the running system. From the stick, a built-in
+disk with an old ALP-Archive can now be destroyed for a new one, also beside a disk with Windows: the
+whole disk is erased and holds nothing Windows opens, and restoring that archive there was already
+allowed. The rule for every other built-in disk beside Windows stays.
