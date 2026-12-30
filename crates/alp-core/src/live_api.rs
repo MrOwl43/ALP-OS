@@ -7693,7 +7693,7 @@ impl Live {
         reboot_schedule::Busy {
             setup_unfinished: self.require_index && !archive::setup_done(),
             archive_job,
-            install: live_install::running() || live_target::active(),
+            install: live_install::running() || live_target::unfinished(),
             update: Job::running(&lock(&self.update).job),
             encrypting: index::encrypting(),
             copying: Self::copying() || immich_restore::working(),
@@ -7742,7 +7742,7 @@ impl Live {
             ));
         }
         // Half a system on the new disk starts nothing.
-        if live_install::running() || live_target::active() {
+        if live_install::running() || live_target::unfinished() {
             return Some(Fail::new(
                 "install.busy",
                 "ALP-OS is being installed. Shut down the system when it is finished.",
