@@ -87,8 +87,9 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev libvte-2.91-gtk4-dev xvfb xauth
       - run: cargo clippy -p alp-screen --features gui --all-targets --locked -- -D warnings
       - run: cargo test -p alp-screen --features gui --locked
-      # The tests that need a (virtual) display.
-      - run: xvfb-run -a cargo test -p alp-screen --features gui --locked --bin alp-screen -- --ignored
+      # The tests that need a (virtual) display, one per process: GTK stays on one thread.
+      - run: xvfb-run -a cargo test -p alp-screen --features gui --locked --bin alp-screen locking_closes -- --ignored
+      - run: xvfb-run -a cargo test -p alp-screen --features gui --locked --bin alp-screen safely_removed -- --ignored
       # T-WIDTH-01: every page fits the screen at every text size.
       # With the fonts of the image (a-kiosk.conf).
       - run: |
