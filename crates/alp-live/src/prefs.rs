@@ -920,7 +920,7 @@ mod tests {
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
                    "ui_dark": true, "less_motion": false, "screen_off_seconds": 300, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
-                   "work_panel": true, "status_window": true, "info_window": []})
+                   "work_panel": true, "status_window": true, "info_window": [], "notes_cleared_at": null})
         );
         // The lock screen's hidden items: only listed names, in one order.
         p.apply(&json!({"lock_hide": ["space", "phones", "space"]}))
