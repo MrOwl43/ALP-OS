@@ -893,7 +893,7 @@ partition the person saw, `partuuid` the one to rename.
 ### `POST /api/v1/live/disks/check` → 202 `{ "job": Job }` (feature `disk_check`, T58)
 
 Body `{"disk_id": "sdb-12"}`.
-- **What it does:** runs the job `disk.check`. For every disk it reads the health the disk reports itself (SMART; a disk that sleeps is not woken). An external disk that is not open also gets a read-only check of every partition: `fsck.exfat -n`, `e2fsck -n -f` or `ntfsfix -n`. Other kinds are reported as "cannot be checked here".
+- **What it does:** runs the job `disk.check`. For every disk it reads the health the disk reports itself (SMART; a disk that sleeps is not woken). Every disk that is not in use, also one inside the computer, but never the one ALP-OS runs from, also gets a read-only check of every partition: `fsck.exfat -n`, `e2fsck -n -f` or `ntfsfix -n`. Other kinds are reported as "cannot be checked here".
 - **The sandbox (review R8).** Each check runs in a `systemd-run` sandbox with:
   - no network;
   - only that partition, read-only (`DevicePolicy=closed`, `DeviceAllow=<dev> r`);
@@ -1769,6 +1769,10 @@ the computer usually helps.").
   restart; setup goes on on the installed disk), or `done`. Order on the
   stick: place, then password, then the archive, recovery code and phone.
   The install itself keeps using `install/disks|plan|start`.
+- `install/disks` gives each disk `usb_drive` (2026-12-30): a USB disk that says
+  itself that it is a hard disk or an SSD, so it may be one of two disks. With two
+  disks, `install/plan|start` and `archive/disk/add` (and its `check`) refuse a USB
+  stick, a memory card and a USB disk that does not say what it is: `disk.stick`.
 - `system.temperature_c`: the hottest hwmon or thermal-zone sensor in whole
   degrees Celsius, `null` without sensors. Also in the locked view.
 - Locked view: `phone.phones` (the count) always shows; hiding `phones`

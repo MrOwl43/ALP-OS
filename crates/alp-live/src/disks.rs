@@ -718,7 +718,7 @@ pub fn usb_ssds() -> Vec<String> {
     usb_ssds_in(&alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system()))
 }
 
-fn usb_ssds_in(r: &alp_hw::inspect::HwReport) -> Vec<String> {
+pub fn usb_ssds_in(r: &alp_hw::inspect::HwReport) -> Vec<String> {
     usb_answers(r)
         .into_iter()
         .filter(|(d, a)| alp_hw::inspect::blockdev::usb_ssd(*a, d.rotational, &d.model))
@@ -730,32 +730,30 @@ fn usb_ssds_in(r: &alp_hw::inspect::HwReport) -> Vec<String> {
 /// in, and the disk itself answered as one. Only these may hold a second copy
 /// (owner 2026-12-30, ADR 0058). A stick, a card reader and a disk that does
 /// not answer (yet) are not here.
-pub fn usb_drives() -> Vec<String> {
-    let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
-    usb_answers(&r)
+pub fn usb_drives_in(r: &alp_hw::inspect::HwReport) -> Vec<String> {
+    usb_answers(r)
         .into_iter()
         .filter(|(_, a)| a.is_some())
         .map(|(d, _)| d.id.0.clone())
         .collect()
 }
 
-/// The first of `names` that may not be one of two disks with a copy: a USB
-/// stick, a memory card, or a disk that is not known (any more).
-pub fn no_copy_disk(names: &[String]) -> Option<String> {
+/// May every one of `names` be one of two disks with a copy? Not a USB stick,
+/// a memory card, or a disk that is not known (any more).
+pub fn may_hold_copies(names: &[String]) -> bool {
     let r = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
-    no_copy_disk_in(&r.disks, &usb_drives(), names)
+    may_hold_copies_in(&r.disks, &usb_drives_in(&r), names)
 }
 
-fn no_copy_disk_in(disks: &[DiskInfo], drives: &[String], names: &[String]) -> Option<String> {
-    let good = |n: &String| {
+fn may_hold_copies_in(disks: &[DiskInfo], drives: &[String], names: &[String]) -> bool {
+    names.iter().all(|n| {
         disks.iter().any(|d| {
             d.id.0 == *n
                 && !d.removable
                 && !is_card(n)
                 && (d.transport != DiskTransport::Usb || drives.contains(n))
         })
-    };
-    names.iter().find(|n| !good(n)).cloned()
+    })
 }
 
 /// A memory card in a slot of the computer itself; its built-in storage
@@ -1016,56 +1014,32 @@ fn files_check(known: bool, system: bool, in_use: bool) -> Result<(), &'static s
     }
 }
 
-/// What a look at a partition said before its check. None: it could not be
-/// looked at, or the question is not for its kind.
-#[derive(Debug, Clone, Copy, Default)]
-struct Look {
-    /// A Windows sleeps on it (NTFS).
-    asleep: Option<bool>,
-    /// Its journal still holds changes (ext4, [`needs_recovery`]).
-    unclean: Option<bool>,
-}
-
-fn look(p: &Part, dev: &str) -> Look {
+/// Must the system that uses `p` finish its work first: a Windows sleeps on it
+/// (NTFS), or its journal still holds changes (ext3, ext4)? None: it could not
+/// be looked at, or the question is not for its kind.
+fn unfinished(p: &Part) -> Option<bool> {
     match p.fs_type.as_str() {
-        "ntfs" => Look {
-            asleep: archive::probe(p)
-                .inspect_err(|e| eprintln!("ALP-OS Live: disk.check: {}: {e}", p.name))
-                .ok()
-                .map(|l| l.hibernated),
-            ..Look::default()
-        },
-        "ext4" | "ext3" => {
-            use std::os::unix::fs::FileExt;
-            let mut sb = [0; 1024];
-            let read = std::fs::File::open(dev).and_then(|f| f.read_exact_at(&mut sb, 1024));
-            Look {
-                unclean: read.ok().and_then(|()| needs_recovery(&sb)),
-                ..Look::default()
-            }
-        }
-        _ => Look::default(),
+        "ntfs" => archive::probe(p)
+            .inspect_err(|e| eprintln!("ALP-OS Live: disk.check: {}: {e}", p.name))
+            .ok()
+            .map(|l| l.hibernated),
+        "ext4" | "ext3" => Some(archive::ext4_journal_pending(p)),
+        _ => None,
     }
-}
-
-/// Does an ext superblock say that its journal must be played back first?
-/// (`EXT4_FEATURE_INCOMPAT_RECOVER`.) None: not an ext superblock.
-fn needs_recovery(sb: &[u8; 1024]) -> Option<bool> {
-    (sb[0x38..0x3a] == [0x53, 0xef]).then(|| sb[0x60] & 0x4 != 0)
 }
 
 /// Why a partition is not checked: the check would call it damaged, and it is
 /// not, or only its own system can open it. Only for a sure answer: a damaged
 /// one often cannot be looked at, and that one needs the check.
-fn not_checked(fs: &str, l: Look) -> Option<&'static str> {
+fn not_checked(fs: &str, unfinished: Option<bool>) -> Option<&'static str> {
     match fs {
         "BitLocker" => {
             Some("not checked. It is locked with BitLocker, so only Windows can check it.")
         }
-        "ntfs" if l.asleep == Some(true) => Some(
+        "ntfs" if unfinished == Some(true) => Some(
             "not checked. The Windows on it is asleep. Start Windows, hold Shift and click Shut down, then check again.",
         ),
-        _ if l.unclean == Some(true) => Some(
+        _ if unfinished == Some(true) => Some(
             "not checked. It was not shut down cleanly. Start the system that uses it once, shut it down, then check again.",
         ),
         _ => None,
@@ -1074,8 +1048,8 @@ fn not_checked(fs: &str, l: Look) -> Option<&'static str> {
 
 /// The words for a check that found problems. A disk inside the computer is
 /// never told to be formatted: a system may start from it.
-fn problem_words(fs: &str, l: Look, external: bool) -> String {
-    let asleep = if fs == "ntfs" && l.asleep.is_none() {
+fn problem_words(fs: &str, unfinished: Option<bool>, external: bool) -> String {
+    let asleep = if fs == "ntfs" && unfinished.is_none() {
         " ALP-OS could not see whether a Windows on it is asleep; that looks like a problem too."
     } else {
         ""
@@ -1133,14 +1107,10 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         let pct = 5 + u8::try_from(i * 90 / n).unwrap_or(90);
         say(&Update::step("checking", format!("Checking {shown}…"), pct));
         let dev = format!("/dev/{}", p.name);
-        if let Some(why) = not_checked(&p.fs_type, Look::default()) {
-            lines.push(format!("{shown}: {why}"));
-            continue;
-        }
         let Some(argv) = check_command(&p.fs_type, &dev) else {
-            lines.push(format!(
-                "{shown}: this kind of disk cannot be checked here."
-            ));
+            let why = not_checked(&p.fs_type, None)
+                .unwrap_or("this kind of disk cannot be checked here.");
+            lines.push(format!("{shown}: {why}"));
             continue;
         };
         if archive::disk_key(&name) != disk_id {
@@ -1150,7 +1120,7 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         if in_use_now(&name).is_some() {
             return Err(fail("the disk is open; eject it in Files first".into()));
         }
-        let seen = look(p, &dev);
+        let seen = unfinished(p);
         if let Some(why) = not_checked(&p.fs_type, seen) {
             lines.push(format!("{shown} ({kind}): {why}"));
             continue;
@@ -1476,51 +1446,23 @@ mod tests {
 
     #[test]
     fn only_a_sure_answer_skips_the_file_check() {
-        let ntfs = |asleep| Look {
-            asleep,
-            ..Look::default()
-        };
-        let ext = |unclean| Look {
-            unclean,
-            ..Look::default()
-        };
-        assert!(
-            not_checked("ntfs", ntfs(Some(true)))
-                .unwrap()
-                .contains("asleep")
-        );
-        assert_eq!(not_checked("ntfs", ntfs(Some(false))), None);
-        assert_eq!(not_checked("ntfs", ntfs(None)), None, "damaged: check it");
-        assert!(
-            not_checked("BitLocker", Look::default())
-                .unwrap()
-                .contains("BitLocker")
-        );
-        assert!(
-            not_checked("ext4", ext(Some(true)))
-                .unwrap()
-                .contains("not shut down cleanly")
-        );
-        assert_eq!(not_checked("ext4", ext(Some(false))), None);
-        assert_eq!(not_checked("ext4", ext(None)), None);
-        assert_eq!(not_checked("exfat", Look::default()), None);
+        let why = |fs, unfinished| not_checked(fs, unfinished).unwrap();
+        assert!(why("ntfs", Some(true)).contains("asleep"));
+        assert!(why("ext4", Some(true)).contains("not shut down cleanly"));
+        assert!(why("BitLocker", None).contains("BitLocker"));
+        for (fs, unfinished) in [
+            ("ntfs", Some(false)),
+            ("ntfs", None), // damaged: check it
+            ("ext4", Some(false)),
+            ("exfat", None),
+        ] {
+            assert_eq!(not_checked(fs, unfinished), None, "{fs} {unfinished:?}");
+        }
         // The words when the check then finds problems.
-        assert!(problem_words("ntfs", ntfs(None), true).contains("asleep"));
-        assert!(!problem_words("ntfs", ntfs(Some(false)), true).contains("asleep"));
-        assert!(problem_words("ext4", ext(Some(false)), true).contains("format"));
-        assert!(!problem_words("ext4", ext(Some(false)), false).contains("format"));
-    }
-
-    #[test]
-    fn an_ext_disk_that_was_not_shut_down_cleanly_is_known() {
-        let mut sb = [0u8; 1024];
-        assert_eq!(needs_recovery(&sb), None, "no ext superblock");
-        sb[0x38..0x3a].copy_from_slice(&0xef53u16.to_le_bytes());
-        // FILETYPE | EXTENTS | 64BIT | FLEX_BG, as mke2fs makes it.
-        sb[0x60..0x64].copy_from_slice(&0x2c2u32.to_le_bytes());
-        assert_eq!(needs_recovery(&sb), Some(false));
-        sb[0x60..0x64].copy_from_slice(&0x2c6u32.to_le_bytes());
-        assert_eq!(needs_recovery(&sb), Some(true));
+        assert!(problem_words("ntfs", None, true).contains("asleep"));
+        assert!(!problem_words("ntfs", Some(false), true).contains("asleep"));
+        assert!(problem_words("ext4", Some(false), true).contains("format"));
+        assert!(!problem_words("ext4", Some(false), false).contains("format"));
     }
 
     #[test]
@@ -1546,12 +1488,12 @@ mod tests {
         let drives = ["sdb".to_string(), "sdc".to_string()];
         let no = |n: &[&str]| {
             let n: Vec<String> = n.iter().map(|s| s.to_string()).collect();
-            no_copy_disk_in(&all, &drives, &n)
+            !may_hold_copies_in(&all, &drives, &n)
         };
-        assert_eq!(no(&["sda", "sdc"]), None);
-        assert_eq!(no(&["sda", "sdb"]).as_deref(), Some("sdb"), "a stick");
-        assert_eq!(no(&["sdd", "sda"]).as_deref(), Some("sdd"), "no answer");
-        assert_eq!(no(&["sda", "sdz"]).as_deref(), Some("sdz"), "gone");
+        assert!(!no(&["sda", "sdc"]));
+        assert!(no(&["sda", "sdb"]), "a stick");
+        assert!(no(&["sdd", "sda"]), "no answer");
+        assert!(no(&["sda", "sdz"]), "gone");
     }
 
     #[test]

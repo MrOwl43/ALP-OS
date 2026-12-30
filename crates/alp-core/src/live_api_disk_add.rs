@@ -459,10 +459,11 @@ impl Live {
         }
         self.disk_add_free()?;
         let name = archive::disk_of_id(disk_id).unwrap_or_default().to_string();
-        if self.require_index && disks::no_copy_disk(&[name]).is_some() {
+        // First: a disk that was unplugged is told as that, not as a stick.
+        let warnings = format::disk_warnings(disk_id, shown).map_err(format_refusal)?;
+        if self.require_index && !disks::may_hold_copies(&[name]) {
             return Err(Fail::new("disk.stick", live_install::NO_STICK));
         }
-        let warnings = format::disk_warnings(disk_id, shown).map_err(format_refusal)?;
         let fit = diskadd::check(disk_id, shown).map_err(format_refusal)?;
         if !fit.big_enough() {
             return Err(too_small(&fit));

@@ -296,9 +296,10 @@ pub fn disks() -> Result<Value, Fail> {
     let mut v = run_json(&["disks".to_string()])?;
     // For the picture and its word only; asked here, not by the installer,
     // so that the answer is kept and a slow disk hides no other.
-    let ssds = alp_live::disks::usb_ssds();
+    let report = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+    let ssds = alp_live::disks::usb_ssds_in(&report);
     // A hard disk or SSD on USB for certain: it may hold a second copy.
-    let drives = alp_live::disks::usb_drives();
+    let drives = alp_live::disks::usb_drives_in(&report);
     for d in v["disks"].as_array_mut().into_iter().flatten() {
         d["ssd"] = ssds.iter().any(|n| d["name"] == n.as_str()).into();
         d["usb_drive"] = drives.iter().any(|n| d["name"] == n.as_str()).into();
@@ -364,7 +365,7 @@ fn first_start_rule(first: bool, choose: bool) -> Result<(), Fail> {
 /// when the page did not know it.
 fn no_stick_of_two(b: &Value) -> Result<(), Fail> {
     let data = names(&b["data"])?;
-    if data.len() > 1 && alp_live::disks::no_copy_disk(&data).is_some() {
+    if data.len() > 1 && !alp_live::disks::may_hold_copies(&data) {
         return Err(Fail::new("disk.stick", NO_STICK));
     }
     Ok(())

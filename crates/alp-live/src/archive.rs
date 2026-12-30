@@ -830,7 +830,7 @@ pub fn ext4_needs_recovery(sb: &[u8]) -> Option<bool> {
 }
 
 /// Does the ext4 volume on `p` need its journal replayed (power cut)?
-fn ext4_journal_pending(p: &Part) -> bool {
+pub(crate) fn ext4_journal_pending(p: &Part) -> bool {
     let mut sb = [0u8; 1024];
     fs::File::open(format!("/dev/{}", p.name))
         .and_then(|mut f| {
