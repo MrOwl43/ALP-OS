@@ -58,4 +58,7 @@ The button works on every disk, also inside the computer and in use, and only re
 (SMART). The files are also checked, read only, on every disk that is not in use, **also one inside the computer**
 (owner, later the same day). It is not done on the disk ALP-OS runs from, on an open one (its result would be wrong),
 or when ALP-OS cannot tell which disk it runs from. A Windows that is asleep or used Fast Startup looks damaged to the
-check, so its partition is not checked and the result says to shut Windows down fully first.
+check, so its partition is not checked and the result says to shut Windows down fully first. The same for a Linux
+(ext4) partition whose journal is not empty: start that system once first. Both only when the partition says so for
+sure; one that cannot be looked at may be damaged and is checked. BitLocker is named and not checked. Problems on a
+disk inside the computer never come with the advice to format it.

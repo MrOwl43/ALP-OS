@@ -761,9 +761,14 @@ fn no_copy_disk_in(disks: &[DiskInfo], drives: &[String], names: &[String]) -> O
 /// A memory card in a slot of the computer itself; its built-in storage
 /// (eMMC) has the same kernel name.
 fn is_card(name: &str) -> bool {
-    name.starts_with("mmcblk")
-        && std::fs::read_to_string(format!("/sys/block/{name}/device/type"))
-            .is_ok_and(|t| t.trim() != "MMC")
+    let kind = std::fs::read_to_string(format!("/sys/block/{name}/device/type"));
+    is_card_kind(name, kind.ok().as_deref())
+}
+
+/// `kind`: what the kernel calls it. Not readable counts as a card, which is
+/// refused.
+fn is_card_kind(name: &str, kind: Option<&str>) -> bool {
+    name.starts_with("mmcblk") && kind.is_none_or(|t| t.trim() != "MMC")
 }
 
 /// Every USB disk whose medium stays in, with its own answer. A slow disk
@@ -997,14 +1002,90 @@ fn health_words(s: Smart) -> &'static str {
 }
 
 /// May the files of a disk be checked now? `known`: it is not the disk ALP-OS
-/// runs from, and that disk is known ([`may_write`]). A file system that is
-/// open changes during the check, so its result would be wrong.
-fn files_check(known: bool, in_use: bool) -> Result<(), &'static str> {
-    match (known, in_use) {
-        (false, _) => Err("File check: not done, because ALP-OS runs from this disk."),
-        (_, true) => Err("File check: not done, because the disk is in use."),
+/// runs from, and that disk is known ([`may_write`]); `system`: it is that
+/// disk. A file system that is open changes during the check, so its result
+/// would be wrong.
+fn files_check(known: bool, system: bool, in_use: bool) -> Result<(), &'static str> {
+    match (known, system, in_use) {
+        (_, true, _) => Err("File check: not done, because ALP-OS runs from this disk."),
+        (false, ..) => {
+            Err("File check: not done, because ALP-OS cannot tell which disk it runs from.")
+        }
+        (.., true) => Err("File check: not done, because the disk is in use."),
         _ => Ok(()),
     }
+}
+
+/// What a look at a partition said before its check. None: it could not be
+/// looked at, or the question is not for its kind.
+#[derive(Debug, Clone, Copy, Default)]
+struct Look {
+    /// A Windows sleeps on it (NTFS).
+    asleep: Option<bool>,
+    /// Its journal still holds changes (ext4, [`needs_recovery`]).
+    unclean: Option<bool>,
+}
+
+fn look(p: &Part, dev: &str) -> Look {
+    match p.fs_type.as_str() {
+        "ntfs" => Look {
+            asleep: archive::probe(p)
+                .inspect_err(|e| eprintln!("ALP-OS Live: disk.check: {}: {e}", p.name))
+                .ok()
+                .map(|l| l.hibernated),
+            ..Look::default()
+        },
+        "ext4" | "ext3" => {
+            use std::os::unix::fs::FileExt;
+            let mut sb = [0; 1024];
+            let read = std::fs::File::open(dev).and_then(|f| f.read_exact_at(&mut sb, 1024));
+            Look {
+                unclean: read.ok().and_then(|()| needs_recovery(&sb)),
+                ..Look::default()
+            }
+        }
+        _ => Look::default(),
+    }
+}
+
+/// Does an ext superblock say that its journal must be played back first?
+/// (`EXT4_FEATURE_INCOMPAT_RECOVER`.) None: not an ext superblock.
+fn needs_recovery(sb: &[u8; 1024]) -> Option<bool> {
+    (sb[0x38..0x3a] == [0x53, 0xef]).then(|| sb[0x60] & 0x4 != 0)
+}
+
+/// Why a partition is not checked: the check would call it damaged, and it is
+/// not, or only its own system can open it. Only for a sure answer: a damaged
+/// one often cannot be looked at, and that one needs the check.
+fn not_checked(fs: &str, l: Look) -> Option<&'static str> {
+    match fs {
+        "BitLocker" => {
+            Some("not checked. It is locked with BitLocker, so only Windows can check it.")
+        }
+        "ntfs" if l.asleep == Some(true) => Some(
+            "not checked. The Windows on it is asleep. Start Windows, hold Shift and click Shut down, then check again.",
+        ),
+        _ if l.unclean == Some(true) => Some(
+            "not checked. It was not shut down cleanly. Start the system that uses it once, shut it down, then check again.",
+        ),
+        _ => None,
+    }
+}
+
+/// The words for a check that found problems. A disk inside the computer is
+/// never told to be formatted: a system may start from it.
+fn problem_words(fs: &str, l: Look, external: bool) -> String {
+    let asleep = if fs == "ntfs" && l.asleep.is_none() {
+        " ALP-OS could not see whether a Windows on it is asleep; that looks like a problem too."
+    } else {
+        ""
+    };
+    let then = if external {
+        "format the disk or repair it on a computer"
+    } else {
+        "repair it with the system that uses this disk"
+    };
+    format!("problems found.{asleep} Nothing was changed; copy what you need, then {then}.")
 }
 
 /// The job `disk.check` (T58): the disk's own health (SMART, read only), for
@@ -1025,7 +1106,9 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         .to_string();
     // `true`: only a second question where the first had no answer.
     let mut lines = vec![health_words(smart(&name, disk_id, true)).to_string()];
-    if let Err(why) = files_check(may_write(&name), in_use_now(&name).is_some()) {
+    let known = may_write(&name);
+    let system = !known && is_system(&name);
+    if let Err(why) = files_check(known, system, in_use_now(&name).is_some()) {
         lines.push(why.into());
         say(&Update::step("done", "The check is finished.", 100));
         return Ok(lines.join("\n"));
@@ -1050,6 +1133,10 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         let pct = 5 + u8::try_from(i * 90 / n).unwrap_or(90);
         say(&Update::step("checking", format!("Checking {shown}…"), pct));
         let dev = format!("/dev/{}", p.name);
+        if let Some(why) = not_checked(&p.fs_type, Look::default()) {
+            lines.push(format!("{shown}: {why}"));
+            continue;
+        }
         let Some(argv) = check_command(&p.fs_type, &dev) else {
             lines.push(format!(
                 "{shown}: this kind of disk cannot be checked here."
@@ -1063,11 +1150,9 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         if in_use_now(&name).is_some() {
             return Err(fail("the disk is open; eject it in Files first".into()));
         }
-        // The check calls such a Windows damaged, and it is not.
-        if p.fs_type == "ntfs" && crate::media::windows_asleep(p).is_some() {
-            lines.push(format!(
-                "{shown} ({kind}): not checked. Windows on this disk may be asleep. Start Windows, hold Shift and click Shut down, then check again."
-            ));
+        let seen = look(p, &dev);
+        if let Some(why) = not_checked(&p.fs_type, seen) {
+            lines.push(format!("{shown} ({kind}): {why}"));
             continue;
         }
         begun += 1;
@@ -1095,7 +1180,8 @@ pub fn check_disk(disk_id: &str, cancel: &AtomicBool, say: Progress) -> Result<S
         lines.push(match verdict {
             Some(true) => format!("{shown} ({kind}): no problems found."),
             Some(false) => format!(
-                "{shown} ({kind}): problems found. Nothing was changed; copy what you need, then format the disk or repair it on a computer."
+                "{shown} ({kind}): {}",
+                problem_words(&p.fs_type, seen, is_external(&name))
             ),
             None => format!("{shown} ({kind}): the check could not finish."),
         });
@@ -1379,11 +1465,70 @@ mod tests {
 
     #[test]
     fn files_are_checked_on_every_disk_that_is_not_in_use() {
-        assert_eq!(files_check(true, false), Ok(()));
-        assert!(files_check(true, true).unwrap_err().contains("in use"));
+        assert_eq!(files_check(true, false, false), Ok(()));
+        let why = |k, s, u| files_check(k, s, u).unwrap_err();
+        assert!(why(true, false, true).contains("in use"));
         for in_use in [false, true] {
-            assert!(files_check(false, in_use).is_err());
+            assert!(why(false, true, in_use).contains("runs from this disk"));
+            assert!(why(false, false, in_use).contains("cannot tell which disk"));
         }
+    }
+
+    #[test]
+    fn only_a_sure_answer_skips_the_file_check() {
+        let ntfs = |asleep| Look {
+            asleep,
+            ..Look::default()
+        };
+        let ext = |unclean| Look {
+            unclean,
+            ..Look::default()
+        };
+        assert!(
+            not_checked("ntfs", ntfs(Some(true)))
+                .unwrap()
+                .contains("asleep")
+        );
+        assert_eq!(not_checked("ntfs", ntfs(Some(false))), None);
+        assert_eq!(not_checked("ntfs", ntfs(None)), None, "damaged: check it");
+        assert!(
+            not_checked("BitLocker", Look::default())
+                .unwrap()
+                .contains("BitLocker")
+        );
+        assert!(
+            not_checked("ext4", ext(Some(true)))
+                .unwrap()
+                .contains("not shut down cleanly")
+        );
+        assert_eq!(not_checked("ext4", ext(Some(false))), None);
+        assert_eq!(not_checked("ext4", ext(None)), None);
+        assert_eq!(not_checked("exfat", Look::default()), None);
+        // The words when the check then finds problems.
+        assert!(problem_words("ntfs", ntfs(None), true).contains("asleep"));
+        assert!(!problem_words("ntfs", ntfs(Some(false)), true).contains("asleep"));
+        assert!(problem_words("ext4", ext(Some(false)), true).contains("format"));
+        assert!(!problem_words("ext4", ext(Some(false)), false).contains("format"));
+    }
+
+    #[test]
+    fn an_ext_disk_that_was_not_shut_down_cleanly_is_known() {
+        let mut sb = [0u8; 1024];
+        assert_eq!(needs_recovery(&sb), None, "no ext superblock");
+        sb[0x38..0x3a].copy_from_slice(&0xef53u16.to_le_bytes());
+        // FILETYPE | EXTENTS | 64BIT | FLEX_BG, as mke2fs makes it.
+        sb[0x60..0x64].copy_from_slice(&0x2c2u32.to_le_bytes());
+        assert_eq!(needs_recovery(&sb), Some(false));
+        sb[0x60..0x64].copy_from_slice(&0x2c6u32.to_le_bytes());
+        assert_eq!(needs_recovery(&sb), Some(true));
+    }
+
+    #[test]
+    fn a_card_is_known_by_its_kind_and_refused_without_one() {
+        assert!(is_card_kind("mmcblk0", Some("SD\n")));
+        assert!(is_card_kind("mmcblk0", None));
+        assert!(!is_card_kind("mmcblk0", Some("MMC\n")), "built in");
+        assert!(!is_card_kind("sda", None));
     }
 
     #[test]
