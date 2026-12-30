@@ -108,3 +108,21 @@ only. The gallery's window on this computer has a button that opens the same fol
 - What was already taken from the phone still has to reach the disk. At most 256 MB of it wait in memory now
   (`vm.dirty_bytes`), not a fifth of the memory. Measured with a disk of 20 MB/s: 105 s with 1.7 GB waiting, 8 s with
   the limit; at 80 MB/s 3 s. Such a limit on a real, slow USB disk still has to be seen.
+
+## Making it does not wait for others (2026-12-30, owner report 0.3.65)
+
+It took minutes, did not open, and the page asked to make it again. Two causes were reproduced; which one the owner's
+machine had is not known.
+
+- **The photo service.** The mount had `Before=alp-immich.service`, as the archive's own has. While that service stops or
+  starts again, systemd holds such a job back. Tried: 59 s behind a stop of 60 s; with a longer one it ended after 398 s,
+  and the finished folder was deleted. The photo service never uses the folder, so the order is gone (now 1.5 s).
+- **An encrypted archive.** Writing the whole disk out did not end while something wrote all the time (not in 500 s, disk
+  of 5 MB/s). Now the new folder's own encrypted files are found by their inode number, which gocryptfs passes through, and
+  synced, then the folder that has their names (now 62 s on ext4, 50 s on exFAT). Not found: the whole disk, as before.
+  A copy of the disk taken the moment it was done, as after a pulled plug, opened again on ext4, btrfs and exFAT.
+- **A new folder that only did not open stays**, locked, and says so (`secret.made_locked`). Only one that its own password
+  does not open is deleted.
+- **A state that is not known is not "no folder"**: the page keeps what it showed, and never offers to make one.
+- **Seven steps**, in the journal and on the page when it takes long. The logs that others get still leave these lines out
+  (decision 5), so a saved report cannot show them: the number on the page is what to ask for.

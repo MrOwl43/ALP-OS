@@ -316,8 +316,12 @@ fn mount_at(p: &Place, args: &[String], password: Option<&str>) -> Result<(), Er
     if is_mounted(p.at) {
         return Ok(());
     }
+    // With a limit: this job too can wait for one of the units it is ordered
+    // before, and it goes on in systemd when nobody waits any more.
     let stop = || {
-        let _ = Command::new("systemctl").args(["stop", p.scope]).status();
+        if let Ok(mut c) = Command::new("systemctl").args(["stop", p.scope]).spawn() {
+            let _ = wait(&mut c, Duration::from_secs(30));
+        }
     };
     if scope_active(p.scope) {
         stop();
@@ -417,6 +421,10 @@ fn unmount_at(p: &Place) -> Result<(), String> {
 pub const SECRET_SCOPE: &str = "alp-secret-folder.scope";
 const SECRET_UNIT: &str = "alp-secret-folder";
 const SECRET_LOG: &str = "/run/alp/gocryptfs-secret.log";
+/// Not the photo service: it never uses this folder, and while it stops or
+/// starts again systemd held the opening back until that was over, past our
+/// own limit (tried 2026-12-30: 59 s behind a stop of 60 s).
+const SECRET_BEFORE: &str = "alp-live-archive.service";
 
 /// Mount the Secret folder for root alone: no `-allow_other`, so the kernel
 /// keeps every other user out whatever the files' own rights are. The
@@ -435,7 +443,7 @@ pub fn secret_mount_args(
         format!("--unit={SECRET_UNIT}"),
         "--quiet".into(),
         "--collect".into(),
-        format!("--property=Before={ORDERED_BEFORE}"),
+        format!("--property=Before={SECRET_BEFORE}"),
         "--".into(),
         "gocryptfs".into(),
         "-q".into(),
@@ -536,6 +544,10 @@ mod tests {
         assert_eq!(m[6], "gocryptfs");
         assert!(m.contains(&"-allow_other".to_string()));
         assert!(m.contains(&"-noexec".to_string()));
+        // The Secret folder never waits for the photo service.
+        let s = secret_mount_args(Path::new("/x/password.conf"), d, Path::new("/s"), false);
+        assert!(s.contains(&"--property=Before=alp-live-archive.service".to_string()));
+        assert!(!s.iter().any(|a| a.contains("immich")));
         // The password is never on the command line, only the file's path.
         let pf = m.iter().position(|a| a == "-passfile").unwrap();
         assert_eq!(m[pf + 1], "/var/lib/alp-index/keys/archive.pass");
