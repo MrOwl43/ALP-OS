@@ -68,6 +68,28 @@ What the 0.2.92 screen taught us (2026-12-21):
   the image has no `sshd`, so it cannot be opened from a browser on the Mac. The screens are the
   native `alp-screen`, so screenshots are the way to look at them.
 
+## Drive erasing
+
+`tests/vm/local-erase-disks.py` checks by hand what setup and Safe delete leave on the raw
+disk images. It needs Docker and `qemu-img`, and only touches files in the VM state folder.
+
+1. Start the VM once to get a state folder, stop it, delete its `data*.qcow2`, then run
+   `tests/vm/local-erase-disks.py make <state>` (80G Windows-like, 80G old archive, 72G bystander).
+2. Start with `ALP_HEADLESS=1 ALP_DISKS="1 2 3"` and
+   `ALP_QEMU_ARGS="-set drive.data1.discard=unmap -set drive.data2.detect-zeroes=on"`
+   (data1 acts like an SSD with TRIM, data2 like a hard disk).
+3. Full installation: ALP-OS on the Windows disk, a new archive on the old-archive disk.
+   Never pick the third disk. Each red button must show popup, STOP and LAST CHANCE pages.
+4. Shut down from the screen, then run `scan <state>` and `keep <state>`.
+5. Safe delete works only when ALP-OS runs from the stick (0.3.7): set `system.qcow2` and
+   `vars.fd` aside, start again, restore the archive on data2, then Settings > Advanced >
+   Destroy archive > Safe delete. Before that, `plant <state> 2 <offset>` near the end of
+   the `alp-data` partition; afterwards `scan` must show no archive and no end markers.
+
+To boot the installed disk, give the stick drive a blank image
+(`-set drive.sys.file=<blank.qcow2>`) and, at the EFI shell, run `fs0:\EFI\BOOT\BOOTX64.EFI`.
+The mouse wheel does not scroll Settings; drag the scroll bar.
+
 ## Windows notes
 
 With "Windows Hypervisor Platform" turned on, QEMU uses it (WHPX, not tested yet); else it
