@@ -908,6 +908,25 @@ pub fn reset_running(w: &Value) -> bool {
     job(w, "reset").is_some_and(|j| matches!(j.state.as_str(), "running" | "cancelling"))
 }
 
+/// What the screen does while a reset runs.
+#[derive(Debug, PartialEq)]
+pub struct ResetShow {
+    /// alpd signed the console out as it took the reset.
+    pub lock: bool,
+    /// This screen has no page for it yet.
+    pub build: bool,
+}
+
+/// `None`: no reset runs. The page follows alpd's job, not the answer to the
+/// request: a state that says "locked" often comes before that answer, and
+/// hours of writing then ran behind the lock page and Home (VM test, 0.3.7).
+pub fn reset_show(w: &Value, open: bool, built: bool) -> Option<ResetShow> {
+    reset_running(w).then(|| ResetShow {
+        lock: open && !crate::model::Screen::from_state(w).open,
+        build: !built,
+    })
+}
+
 /// One block of the partition bar: `role` is `backup`, `system`, `other` or
 /// `free`; `part` points into the disk's partitions.
 #[derive(Debug, Clone, PartialEq)]
@@ -1805,6 +1824,38 @@ mod tests {
         let other =
             serde_json::json!({"archive": {"job": {"id": "archive.create", "state": "running"}}});
         assert!(!super::reset_running(&other));
+    }
+
+    #[test]
+    fn a_running_reset_is_shown_also_behind_the_lock() {
+        let w = |state: &str, console: &str| {
+            json!({"lock": {"state": "open"}, "console": {"state": console},
+                "archive": {"job": {"id": "reset", "state": state, "step": "overwriting"}}})
+        };
+        let show = |lock, build| Some(ResetShow { lock, build });
+        // "Locked" before the answer to the request: lock, and show it.
+        let run = w("running", "locked");
+        assert_eq!(reset_show(&run, true, false), show(true, true));
+        // Already locked, with and without a page.
+        assert_eq!(reset_show(&run, false, false), show(false, true));
+        assert_eq!(reset_show(&run, false, true), show(false, false));
+        // Signed in again while it runs.
+        assert_eq!(
+            reset_show(&w("running", "open"), true, true),
+            show(false, false)
+        );
+        for end in ["failed", "done"] {
+            assert_eq!(reset_show(&w(end, "locked"), false, true), None);
+        }
+    }
+
+    #[test]
+    fn the_reset_page_says_do_not_switch_off() {
+        let t =
+            crate::i18n::Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        for k in ["reset.run.sub", "reset.run.safe", "reset.run.safe.left"] {
+            assert!(t.t(k).contains("Do not switch off"), "{k}");
+        }
     }
 
     use super::*;

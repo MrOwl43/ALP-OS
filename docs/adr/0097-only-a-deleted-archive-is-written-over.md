@@ -49,6 +49,14 @@ details), which can hold up an installation for hours.
    sticks, three quarters for spinning disks of 256 GB or more, never above
    200 MB/s, and at most 15 seconds of measuring. The running job shows the
    real speed.
+8. **A quick delete never says the files are gone** (2026-12-31). The last
+   page said "cannot be restored" before every delete, which is not true for a
+   disk that is only emptied. It now says that ALP-OS cannot bring the files
+   back and that special recovery tools could. It does not point to the safe
+   way: that exists for the disks of the current archive only.
+9. **The reset page follows alpd's job** (2026-12-31), over the lock page too.
+   alpd signs the console out as it takes the reset; a state read before its
+   answer locked the screen, and hours of writing ran unseen.
 
 ## Consequences
 

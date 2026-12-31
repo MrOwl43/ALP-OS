@@ -403,6 +403,9 @@ impl DeletePage {
                     &["wiz-last"]
                 };
                 inner.append(&strong(&w.last_words(), last));
+                if let Some(note) = w.quick_note() {
+                    inner.append(&line(note, &["wiz-why"]));
+                }
                 let t1 = gtk4::CheckButton::with_label(text::TICK_UNDERSTAND);
                 let t2 = gtk4::CheckButton::with_label(w.tick_two());
                 let ticks = gtk4::Box::builder()
@@ -470,7 +473,7 @@ impl DeletePage {
             }
         }
         space(&inner);
-        if w.choice.is_some() {
+        if page == Page::LastChance {
             // The longest of these pages: where it does not fit, it scrolls
             // and Cancel is never cut off.
             let scroll = gtk4::ScrolledWindow::builder()

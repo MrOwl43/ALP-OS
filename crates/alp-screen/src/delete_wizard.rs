@@ -322,6 +322,12 @@ impl Wizard {
         }
     }
 
+    /// What LAST CHANCE! says about a disk that is only emptied. The deleted
+    /// archive says it with its two ways, and the recycle bin is no disk.
+    pub fn quick_note(&self) -> Option<&'static str> {
+        (self.choice.is_none() && !self.is_trash()).then_some(text::NOT_WRITTEN_OVER)
+    }
+
     /// The last line of STOP!
     pub fn stop_backup(&self) -> &'static str {
         if self.is_trash() {
@@ -481,14 +487,16 @@ pub mod text {
     pub const LAST_WHY: &str = "Why do we ask so many times?";
     pub const LAST_WHY_HELP: &str = "Deleted files often cannot be restored. The ALP-Archive Project recognises how important personal files are, and we do everything we can to prevent deleting them by mistake or by accident. Deleting a disk that holds valuable data is a serious event, so we prefer to confirm three times.";
     pub const TICK_UNDERSTAND: &str =
-        "I understand that everything will be deleted and cannot be restored";
+        "I understand that everything will be deleted and ALP-OS cannot bring it back";
+    /// Every disk but the deleted archive's is emptied the quick way (ADR 0097).
+    pub const NOT_WRITTEN_OVER: &str = "The old files are not written over, so someone with special recovery tools could still find them.";
     pub const TICK_NOT_BACKUP: &str = "This is NOT the disk I want to back up";
     pub const TICK_RIGHT_DISK: &str = "I have checked that this is the right disk";
     pub const HOW: &str = "How should it be deleted?";
     pub const NOT_CONNECTED: &str = "Not connected now, so not erased:";
     pub const TICK_TRASH_CHECKED: &str =
         "I have checked the recycle bin and there is nothing in it that I need";
-    pub const STOP_TRASH: &str = "Files deleted from the recycle bin can never be brought back.";
+    pub const STOP_TRASH: &str = "ALP-OS cannot bring back files deleted from the recycle bin.";
     pub const SLIDE: &str = "Slide to confirm";
     pub const HOLD_ENTER: &str = "Or hold Enter for two seconds";
     pub const LIVE_TITLE: &str = "This computer needs the ALP-OS USB stick to start";
@@ -575,6 +583,15 @@ mod tests {
         let w = Wizard::for_settings(&["windows".into()], false, "x").unwrap();
         assert_eq!(w.choice, None);
         assert_eq!(Wizard::photo_trash(None).choice, None);
+    }
+
+    #[test]
+    fn a_quick_delete_never_promises_that_files_are_gone() {
+        let disk = Wizard::from_offer(&windows(), "x").unwrap();
+        assert!(disk.quick_note().unwrap().contains("could still find"));
+        assert_eq!(Wizard::archive_last("x", choice()).quick_note(), None);
+        assert_eq!(Wizard::photo_trash(None).quick_note(), None);
+        assert!(!text::TICK_UNDERSTAND.contains("restored"));
     }
 
     #[test]

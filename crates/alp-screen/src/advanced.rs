@@ -54,8 +54,8 @@ use crate::termwin::TermWin;
 const GATE: Duration = Duration::from_secs(10 * 60);
 
 struct ResetRun {
-    /// The archive was erased too (the done page's words).
-    erase: bool,
+    /// The archive is erased too. `None`: not asked on this screen.
+    erase: Option<bool>,
     /// The archive is written over: hours, not a minute.
     safe: bool,
     /// How long it takes.
@@ -169,6 +169,8 @@ pub struct AdvancedUi {
     disks: Rc<DisksUi>,
     files: Rc<FilesUi>,
     reset: RefCell<Option<Rc<ResetRun>>>,
+    /// The reset asked here: is the archive erased, and the safe way.
+    asked: Cell<(Option<bool>, bool)>,
     term: RefCell<Option<Rc<Term>>>,
     term_answer: RefCell<String>,
     /// The terminal windows over the screen (ADR 0047).
@@ -538,6 +540,7 @@ impl AdvancedUi {
             disks,
             files,
             reset: RefCell::new(None),
+            asked: Cell::new((None, false)),
             term: RefCell::new(None),
             term_answer: RefCell::new("none".into()),
             admin_win: TermWin::new(ctx, TermKind::Admin),
@@ -1441,13 +1444,14 @@ impl AdvancedUi {
                 return me.ctx.back_to("advanced");
             };
             let m = me.clone();
+            me.ask_reset(true, way == Way::Safe);
             let body = json!({"password": pw.as_str(), "confirm": last.token,
                               "erase_archive": true, "way": way.word()});
             me.ctx.post("live/reset", body, move |r| match r {
                 Err(e) => m.destroy_failed(&e),
                 Ok(v) => {
                     m.close_gate();
-                    m.reset_progress(true, way == Way::Safe, v["job"]["message"].as_str());
+                    m.reset_progress(v["job"]["message"].as_str());
                 }
             });
         });
@@ -1611,6 +1615,7 @@ impl AdvancedUi {
                         let secret = Zeroizing::new(pw.as_str().to_string());
                         let token = token.clone();
                         let m = m.clone();
+                        m.ask_reset(erase, false);
                         m.ctx.clone().run(
                             move |c| {
                                 c.post(
@@ -1623,7 +1628,7 @@ impl AdvancedUi {
                                 Err(e) => h.fail(&e),
                                 Ok(v) => {
                                     m.close_gate();
-                                    m.reset_progress(erase, false, v["job"]["message"].as_str());
+                                    m.reset_progress(v["job"]["message"].as_str());
                                 }
                             },
                         );
@@ -1635,12 +1640,26 @@ impl AdvancedUi {
         dialogs::danger(ctx, d);
     }
 
+    /// Just before the request: its page may be made before the answer.
+    fn ask_reset(&self, erase: bool, safe: bool) {
+        self.asked.set((Some(erase), safe));
+        *self.reset.borrow_mut() = None;
+    }
+
+    pub fn has_reset_page(&self) -> bool {
+        self.reset.borrow().is_some()
+    }
+
     /// The reset job: erasing can take many minutes on a big stick. It is
     /// done when the lock state is `setup` again; alpd then restarts.
-    fn reset_progress(self: &Rc<Self>, erase: bool, safe: bool, first: Option<&str>) {
+    pub fn reset_progress(self: &Rc<Self>, first: Option<&str>) {
+        if self.has_reset_page() {
+            return;
+        }
+        let (erase, safe) = self.asked.get();
         let ctx = &self.ctx;
         let hero = style::hero("view-refresh-symbolic", Tone::Warn);
-        let run_title = if erase {
+        let run_title = if erase == Some(true) {
             "reset.run.title"
         } else {
             "reset.run.title.keep"
@@ -1691,14 +1710,9 @@ impl AdvancedUi {
         ctx.refresh();
     }
 
-    /// This screen's reset page follows a reset that still runs.
     /// A format to go back to after sign-in.
     pub fn formatting(&self) -> bool {
         self.disks.formatting()
-    }
-
-    pub fn resetting(&self, w: &Value) -> bool {
-        self.reset.borrow().is_some() && set::reset_running(w)
     }
 
     fn follow_reset(self: &Rc<Self>, r: &Rc<ResetRun>, w: &Value) {
@@ -1737,6 +1751,8 @@ impl AdvancedUi {
                 let c = ctx.clone();
                 b.connect_clicked(move |_| c.back_to("advanced"));
                 r.end.append(&b);
+                // It may have failed behind the lock page.
+                ctx.go("reset");
                 return;
             }
         }
@@ -1752,7 +1768,11 @@ impl AdvancedUi {
             // screen's old state (owner's 0.2.89 report).
             dialogs::done_page(
                 ctx,
-                &ctx.t(if r.erase { "reset.ok" } else { "reset.ok.keep" }),
+                &ctx.t(match r.erase {
+                    Some(true) => "reset.ok",
+                    Some(false) => "reset.ok.keep",
+                    None => "reset.run.title.keep",
+                }),
                 (!last.is_empty()).then_some(last.as_str()),
                 Some(&ctx.t("reset.go")),
                 move || crate::pages::power_off(&c, true),

@@ -2,6 +2,10 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+**Safe delete shows its progress, warnings corrected (2026-12-31, `M/0.3.7-notes`; not pushed, not built):** the reset page stays in front, also
+when the screen locks, and says not to switch off; a quick delete no longer says that files cannot be restored (ADR 0097). Not seen in a VM yet.
+**Open:** alpd does not refuse a shutdown while a delete runs.
+
 **0.3.65 notes fixed (2026-12-30, branch `M/0.3.7-notes`; not pushed, not built):** setup may erase old archives and old ALP-OS installs, Disks
 screen, setup flow and messages, Secret folder waiting, review findings (partly failed Safe delete, second-disk add, CodeQL pins). Tests pass in
 Docker; no VM run, nothing on real hardware. **Open:** no VM scenario for the new erase

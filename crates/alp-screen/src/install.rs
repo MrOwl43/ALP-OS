@@ -835,7 +835,7 @@ impl InstallUi {
             &text(
                 t,
                 "install.erase.files",
-                "Files on these disks will be deleted for good. Copy anything you need first.",
+                "Files on these disks will be deleted. Copy anything you need first.",
             ),
         );
         let slide = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);

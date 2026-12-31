@@ -1762,10 +1762,7 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::State(Ok(w)) if ui.power.update(&w) => redraw_bar(ui),
         // "Delete everything" erases, then waits for its restart: its page
         // stays in front of the setup and sign-in pages (review S2).
-        Msg::State(Ok(w)) if ui.set.adv.resetting(&w) => {
-            ui.set.adv.update(&w);
-            redraw_bar(ui);
-        }
+        Msg::State(Ok(w)) if alp_screen::set::reset_running(&w) => show_reset(ui, &w),
         Msg::State(Err(_)) if ui.power.active() => ui.power.gone(),
         Msg::PowerStart(restart) => ui.power.start(restart),
         Msg::Power(r) => ui.power.answer(r),
@@ -2088,6 +2085,29 @@ fn handle(ui: &Ui, m: Msg) {
             }
         }
     }
+}
+
+/// The reset page over every other page, the lock page too: it holds no
+/// secret, and a person who does not see it could switch the computer off.
+fn show_reset(ui: &Ui, w: &serde_json::Value) {
+    ui.seen_state.set(true);
+    let Some(s) = alp_screen::set::reset_show(w, ui.open.get(), ui.set.adv.has_reset_page()) else {
+        return;
+    };
+    if s.lock {
+        lock_down(ui);
+    }
+    if s.build {
+        ui.set
+            .adv
+            .reset_progress(w["archive"]["job"]["message"].as_str());
+    }
+    ui.set.adv.update(w);
+    if ui.saver.running() {
+        ui.saver.stop();
+    }
+    ui.stack.set_visible_child_name("reset");
+    redraw_bar(ui);
 }
 
 /// The signed-in screen locks (alpd says so, the photo frame, the lock

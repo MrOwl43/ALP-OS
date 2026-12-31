@@ -194,9 +194,9 @@ fn button(page: Page, a: &Value) -> Option<Button> {
                     format!("Delete {what} and use")
                 },
                 help: if system {
-                    "Permanently deletes everything on this hard disk so ALP-OS can be installed. We will ask you to confirm."
+                    "Deletes everything on this hard disk so ALP-OS can be installed. We will ask you to confirm."
                 } else {
-                    "Permanently deletes everything on this hard disk so it can keep your archive. We will ask you to confirm."
+                    "Deletes everything on this hard disk so it can keep your archive. We will ask you to confirm."
                 },
                 tone: Tone::Delete,
                 action: a.clone(),
@@ -210,9 +210,9 @@ fn button(page: Page, a: &Value) -> Option<Button> {
             }
             .into(),
             help: if system {
-                "Permanently destroys the old ALP-Archive on this hard disk so ALP-OS can be installed. We will ask you to confirm."
+                "Destroys the old ALP-Archive on this hard disk so ALP-OS can be installed. We will ask you to confirm."
             } else {
-                "Permanently destroys the old ALP-Archive so you can use this hard disk for a new one. We will ask you to confirm."
+                "Destroys the old ALP-Archive so you can use this hard disk for a new one. We will ask you to confirm."
             },
             tone: Tone::Delete,
             action: a.clone(),

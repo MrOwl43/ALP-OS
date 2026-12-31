@@ -3189,7 +3189,7 @@ impl SetupUi {
                     (false, true) => text(
                         t,
                         "summary.format.files",
-                        "Formatting prepares the disk for ALPArchive and deletes everything on it: all files, photos and folders, for good. This disk holds files.",
+                        "Formatting prepares the disk for ALPArchive and deletes everything on it: all files, photos and folders. This disk holds files.",
                     ),
                     (false, false) => text(
                         t,
@@ -3199,7 +3199,7 @@ impl SetupUi {
                     (true, true) => text(
                         t,
                         "summary.format.files2",
-                        "Formatting prepares both disks for ALPArchive and deletes everything on them: all files, photos and folders, for good. At least one of them holds files.",
+                        "Formatting prepares both disks for ALPArchive and deletes everything on them: all files, photos and folders. At least one of them holds files.",
                     ),
                     (true, false) => text(
                         t,
@@ -3225,7 +3225,7 @@ impl SetupUi {
                 text(
                     t,
                     "summary.files",
-                    "These disks hold files. Everything on them is erased for good.",
+                    "These disks hold files. Everything on them is erased.",
                 )
             } else {
                 String::new()
