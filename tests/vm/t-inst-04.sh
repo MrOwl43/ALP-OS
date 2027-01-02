@@ -24,6 +24,10 @@
 #    start never asks for recovery words (state pool is not "reopen");
 #    create-pool mounts the old archive as it is, the record says
 #    encrypted = false and the file is intact.
+# 5. An archive of two disks, made from the stick like part 1. On a new
+#    blank system disk a plan that opens one of them again is refused while
+#    the other one is connected and not named, and while it is away; with
+#    both named it is a plan (R06 7). Nothing is written by any of them.
 # Test data stays under 1 GB (owner rule until the beta).
 #
 # Usage: tests/vm/t-inst-04.sh <disk-image>
@@ -167,6 +171,43 @@ expect "no LUKS mapping" '^POOL-MAPPER=no' "$out"
 expect "seed removed" '^SEED=no' "$out"
 expect "record says not encrypted" '^RECORD-ENCRYPTED = false' "$out"
 expect "the test file from part 2 is intact" "^SUM=$sum" "$out"
+(( fail == 0 )) || { echo "FAIL: T-INST-04" >&2; exit 1; }
+
+# Part 5: an old archive of two disks is opened whole or not at all.
+unset ALP_OVERLAY ALP_OVERLAY_SIZE ALP_TPM ALP_TPM_STATE
+target3="$work/target3.raw" target4="$work/target4.raw" one="$work/one.raw" two="$work/two.raw"
+for f in "$target3" "$target4" "$one" "$two"; do truncate -s 40G "$f"; done
+disk() { # id, file, serial
+    printf ' -drive if=none,id=%s,format=raw,file=%s -device virtio-blk-pci,drive=%s,serial=%s' "$1" "$2" "$1" "$3"
+}
+out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$(setup3 console "$pw" ALPTARGET05 ALPDATA06 ALPDATA07)" ALP_PROBE_DELAY=10 \
+    ALP_QEMU_ARGS="$(disk t5 "$target3" ALPTARGET05)$(disk d6 "$one" ALPDATA06)$(disk d7 "$two" ALPDATA07)" \
+    "$here/run-vm.sh" "$image" 1200) || status=$?
+echo "$out"
+(( status == 0 )) || { echo "FAIL: T-INST-04 (two-disk setup failed)" >&2; exit 1; }
+expect "an archive on two disks" '^SETUP3-TARGET (ready|done)' "$out"
+expect "closed" '^SETUP3-FINISH \{\}' "$out"
+
+names='n() { basename $(readlink -f /dev/disk/by-id/virtio-$1); }; t=$(n ALPTARGET08); a=$(n ALPDATA06); b=$(n ALPDATA07)'
+blank='echo BLANK=$(blkid -p -o value -s PTTYPE /dev/$t)end'
+probe="-/bin/bash -c '$names; alp-installer plan --system \$t --reopen \$a 2>&1 | sed s/^/ONE=/; alp-installer plan --system \$t --reopen \$a --reopen \$b 2>&1 | sed s/^/BOTH=/; $blank'"
+out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=10 \
+    ALP_QEMU_ARGS="$(disk t8 "$target4" ALPTARGET08)$(disk d6 "$one" ALPDATA06)$(disk d7 "$two" ALPDATA07)" \
+    "$here/run-vm.sh" "$image" 900) || status=$?
+echo "$out"
+(( status == 0 )) || { echo "FAIL: T-INST-04 (two-disk plans failed)" >&2; exit 1; }
+expect "one of two named: refused" '^ONE=.*ALP-INST-402' "$out"
+expect "both named: a plan" '^BOTH=.*"confirm_token"' "$out"
+expect "nothing written" '^BLANK=end' "$out"
+
+probe="-/bin/bash -c '$names; alp-installer plan --system \$t --reopen \$a 2>&1 | sed s/^/AWAY=/; $blank'"
+out=$(ALP_RAM=${ALP_RAM:-2G} ALP_PROBE="$probe" ALP_PROBE_DELAY=10 \
+    ALP_QEMU_ARGS="$(disk t8 "$target4" ALPTARGET08)$(disk d6 "$one" ALPDATA06)" \
+    "$here/run-vm.sh" "$image" 900) || status=$?
+echo "$out"
+(( status == 0 )) || { echo "FAIL: T-INST-04 (plan without the other disk failed)" >&2; exit 1; }
+expect "the other one is away: refused" '^AWAY=.*ALP-INST-402' "$out"
+expect "nothing written" '^BLANK=end' "$out"
 
 (( fail == 0 )) || { echo "FAIL: T-INST-04" >&2; exit 1; }
 echo "PASS: T-INST-04"

@@ -67,9 +67,27 @@ pub fn share_json(list: &[&Disk], d: &Disk) -> Value {
     let others: Vec<Value> = list
         .iter()
         .filter(|o| s.others.contains(&o.name))
-        .map(|o| json!({"name": o.name, "model": o.model, "size": size_text(o.size_bytes)}))
+        .map(|o| {
+            let serial = serial_if_twin(list, o);
+            json!({"name": o.name, "model": o.model, "size": size_text(o.size_bytes),
+                "serial_end": serial})
+        })
         .collect();
     json!({"disks": s.disks, "others": others, "sure": s.sure})
+}
+
+/// The end of a disk's serial number, when another disk has the same model
+/// and size and a different number: nothing else tells the two apart.
+pub fn serial_if_twin<'a>(list: &[&Disk], d: &'a Disk) -> &'a str {
+    let size = size_text(d.size_bytes);
+    let mut twins = list
+        .iter()
+        .filter(|x| x.name != d.name && x.model == d.model && size_text(x.size_bytes) == size)
+        .peekable();
+    match twins.peek().is_some() && twins.all(|x| x.serial_end != d.serial_end) {
+        true => &d.serial_end,
+        false => "",
+    }
 }
 
 /// A disk of the archive that is open now is never half of an old one.
@@ -154,6 +172,28 @@ mod tests {
             first(three.to_vec(), Some(3)),
             sure(Some(3), &["sdb", "sdc"])
         );
+    }
+
+    /// R06 note 9: a mirror is often two disks of one model and size.
+    #[test]
+    fn two_equal_disks_are_told_apart_by_their_serial_number() {
+        let of = |model: &str, serials: [&str; 2]| {
+            let mut two = [disk("sda", "btrfs", "aa"), disk("sdb", "btrfs", "aa")];
+            for (d, s) in two.iter_mut().zip(serials) {
+                d["model"] = json!("WD Elements");
+                d["serial"] = json!(s);
+            }
+            two[1]["model"] = json!(model);
+            let list = json!({"blockdevices": two}).to_string();
+            let disks = parse_lsblk(&list, &[]).unwrap();
+            let all: Vec<_> = disks.iter().collect();
+            share_json(&all, all[0])["others"][0]["serial_end"].clone()
+        };
+        assert_eq!(of("WD Elements", ["WX-1111", "WX-22A9"]), "22A9");
+        // Two models need none; one number in every case says nothing.
+        assert_eq!(of("Seagate", ["WX-1111", "WX-22A9"]), "");
+        assert_eq!(of("WD Elements", ["0123456789", "0123456789"]), "");
+        assert_eq!(of("WD Elements", ["WX-1111", "00000000"]), "");
     }
 
     #[test]

@@ -13,6 +13,7 @@
 
 use alp_hw::inspect::blockdev::{Assessed, Contents, Disk, Role, Verdict, maybe_one_archive};
 use alp_hw::{HwError, Protection, RaidProfile, Result};
+use alp_live::pool::WholeOld;
 
 use crate::capacity;
 
@@ -206,6 +207,8 @@ pub struct Erase {
     pub disk: String,
     pub model: String,
     pub size_bytes: u64,
+    /// This plug-in of the disk ([`Disk::plugged`]).
+    pub plugged: String,
     /// What is on it now. `Files` means the strong warning naming it and
     /// the slide to confirm (owner decision 2026-11-24).
     pub contents: Contents,
@@ -341,19 +344,34 @@ fn protection(data: RaidProfile) -> Protection {
     }
 }
 
+/// The one plan that is shown and carried out: [`plan`], and for an old
+/// archive [`restore_is_whole`].
+pub fn checked_plan(
+    discovery: &[Assessed],
+    choice: &Choice,
+    whole: &dyn Fn(&str) -> std::result::Result<Option<WholeOld>, String>,
+) -> Result<InstallPlan> {
+    let p = plan(discovery, choice)?;
+    restore_is_whole(discovery, choice, whole)?;
+    Ok(p)
+}
+
 /// Before anything is erased: does `choice` open every connected disk of the
 /// old archive it names? `whole` reads from the disk itself which ones make
 /// up its archive ([`alp_live::pool::whole_old`]). An encrypted archive does
 /// not say that before its secret is typed, which an installed system asks
 /// for only after the restart: there every encrypted archive disk that is
-/// connected must be chosen. A disk left out would make the first start
-/// say that one is missing, with the system disk already erased.
-pub fn restore_is_whole(
+/// connected must be chosen. A disk left out, or one that is not connected
+/// (or not readable) now, would make the first start say that one is missing,
+/// with the system disk already erased: refused before that. With ALP-OS left
+/// on the stick nothing is erased, and the screen asks about a lost disk.
+fn restore_is_whole(
     discovery: &[Assessed],
     choice: &Choice,
-    whole: &dyn Fn(&str) -> std::result::Result<Vec<String>, String>,
+    whole: &dyn Fn(&str) -> std::result::Result<Option<WholeOld>, String>,
 ) -> Result<()> {
     use alp_hw::inspect::blockdev::{reopenable, reopenable_encrypted};
+    let installs = matches!(choice.path, StartPath::InstallTo { .. });
     let chosen = |n: &String| choice.reopen_disks.contains(n);
     let refuse_without = |disk: &str, other: &str| {
         Err(refuse(format!(
@@ -365,14 +383,20 @@ pub fn restore_is_whole(
             let other = discovery.iter().map(|a| &a.disk).find(|d| {
                 reopenable(d) && reopenable_encrypted(d) && !d.own_archive && !chosen(&d.name)
             });
-            if let (StartPath::InstallTo { .. }, Some(o)) = (&choice.path, other) {
+            if let (true, Some(o)) = (installs, other) {
                 return refuse_without(name, &o.name);
             }
             continue;
         }
-        let disks = whole(name).map_err(refuse)?;
-        if let Some(o) = disks.iter().find(|d| !chosen(d)) {
+        let old = whole(name).map_err(refuse)?;
+        if let Some(o) = old.iter().flat_map(|w| &w.disks).find(|d| !chosen(d)) {
             return refuse_without(name, o);
+        }
+        let missing = old.map_or(1, |w| w.missing);
+        if installs && missing > 0 {
+            return Err(refuse(format!(
+                "the archive on {name} has {missing} more disk(s) that could not be read: connect every disk of it first"
+            )));
         }
     }
     Ok(())
@@ -415,6 +439,7 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
         disk: d.name.clone(),
         model: d.model.clone(),
         size_bytes: d.size_bytes,
+        plugged: d.plugged.clone(),
         contents,
     };
 
@@ -815,7 +840,11 @@ pub(crate) mod tests {
                 }
             }
         };
-        let both = |_: &str| Ok(vec!["sde".to_string(), "sdf".to_string()]);
+        let of_disks = |disks: &[&str], missing| {
+            let disks = disks.iter().map(|d| d.to_string()).collect();
+            Ok(Some(WholeOld { disks, missing }))
+        };
+        let both = |_: &str| of_disks(&["sde", "sdf"], 0);
         let mut c = install("sda", &[], ProfileChoice::Auto);
         c.reopen_disks = vec!["sde".into()];
         of("btrfs", &mut l);
@@ -824,17 +853,37 @@ pub(crate) mod tests {
             CODE_REFUSED
         );
         // Another archive on the other disk; a disk that cannot be read.
-        restore_is_whole(&l, &c, &|_| Ok(vec!["sde".into()])).unwrap();
+        restore_is_whole(&l, &c, &|_| of_disks(&["sde"], 0)).unwrap();
         assert!(restore_is_whole(&l, &c, &|_| Err("unreadable".into())).is_err());
+        // R06-3: one of its disks is not there, or nobody can say: refused
+        // while ALP-OS goes on a disk, which would be erased for nothing.
+        let on_stick = Choice {
+            path: StartPath::KeepRunning,
+            ..c.clone()
+        };
+        for lost in [Some(1), None] {
+            let whole = |_: &str| match lost {
+                Some(n) => of_disks(&["sde"], n),
+                None => Ok(None),
+            };
+            assert_eq!(
+                restore_is_whole(&l, &c, &whole).unwrap_err().code,
+                CODE_REFUSED
+            );
+            restore_is_whole(&l, &on_stick, &whole).unwrap();
+        }
         // Encrypted: nobody can say that they are two archives.
         of("crypto_LUKS", &mut l);
-        let never = |_: &str| -> std::result::Result<Vec<String>, String> {
+        let never = |_: &str| -> std::result::Result<Option<WholeOld>, String> {
             panic!("an encrypted one says nothing")
         };
         assert_eq!(
             restore_is_whole(&l, &c, &never).unwrap_err().code,
             CODE_REFUSED
         );
+        // R06-7: the plan that the program makes asks it.
+        assert!(plan(&l, &c).is_ok());
+        assert_eq!(code(checked_plan(&l, &c, &never)), CODE_REFUSED);
         // From the stick its secret is asked right after the plan.
         let stick = Choice {
             path: StartPath::KeepRunning,

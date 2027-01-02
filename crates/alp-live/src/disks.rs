@@ -726,6 +726,17 @@ pub fn usb_ssds_in(r: &alp_hw::inspect::HwReport) -> Vec<String> {
         .collect()
 }
 
+/// The USB disks that say themselves that they turn. One that says neither
+/// this nor SSD is in a case that hides it: no screen may call it a hard
+/// disk.
+pub fn usb_turning_in(r: &alp_hw::inspect::HwReport) -> Vec<String> {
+    usb_answers(r)
+        .into_iter()
+        .filter(|(_, a)| *a == Some(UsbDrive::Turning))
+        .map(|(d, _)| d.id.0.clone())
+        .collect()
+}
+
 /// The USB disks that are a hard disk or an SSD for certain: the medium stays
 /// in, and the disk itself answered as one. Only these may hold a second copy
 /// (owner 2026-12-30, ADR 0058). A stick, a card reader and a disk that does
@@ -828,6 +839,7 @@ pub fn list_json() -> Value {
     let classes = classes_in(&r);
     ask_all(&classes);
     let ssds = usb_ssds_in(&r);
+    let turning = usb_turning_in(&r);
     let disks: Vec<Value> = classes
         .into_iter()
         .map(|(d, class)| {
@@ -871,6 +883,7 @@ pub fn list_json() -> Value {
                 // For its picture: an SSD (in a USB case or not), and a
                 // stick or a card, whose medium the disk calls removable.
                 "ssd": ssds.iter().any(|n| n == name) || (!usb && !d.rotational),
+                "turns": turning.iter().any(|n| n == name) || (!usb && d.rotational),
                 "stick": usb && d.removable,
                 "role": role,
                 "locked": lock.is_some(),

@@ -38,7 +38,7 @@ use alp_hw::inspect::blockdev::{
 use alp_installer::exec::{
     ContractDigest, ExecConfig, LSBLK_ID_ARGS, LSBLK_LIST_ARGS, execute, parse_identities,
 };
-use alp_installer::plan::{Choice, MIN_DATA_DISK_BYTES, ProfileChoice, StartPath, plan};
+use alp_installer::plan::{Choice, MIN_DATA_DISK_BYTES, ProfileChoice, StartPath, checked_plan};
 use alp_installer::run::{Runner, SystemRunner};
 
 /// Hardware profile in the image (same file `alpctl live` reads).
@@ -327,17 +327,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if cmd == "disks" {
-        let mut v = alp_installer::view::disks(&disks, &ctx);
-        for d in v["disks"].as_array_mut().into_iter().flatten() {
-            // New for every plug-in: tells a disk swapped under the same
-            // name apart, also one of the same model.
-            let at = format!("/sys/block/{}/diskseq", d["name"].as_str().unwrap_or(""));
-            d["plugged"] = std::fs::read_to_string(at)
-                .unwrap_or_default()
-                .trim()
-                .into();
-        }
-        println!("{v}");
+        println!("{}", alp_installer::view::disks(&disks, &ctx));
         return ExitCode::SUCCESS;
     }
     let mut system = None;
@@ -488,17 +478,11 @@ fn main() -> ExitCode {
         );
     }
     let choice = choice_for(path, data, reopen, all_space);
-    let p = match plan(&disks, &choice) {
+    let whole = |d: &str| alp_live::pool::whole_old(d, None);
+    let p = match checked_plan(&disks, &choice, &whole) {
         Ok(p) => p,
         Err(e) => return fail(e.code, &e.detail),
     };
-    let whole = |d: &str| {
-        let old = alp_live::pool::whole_old(d, None)?;
-        Ok(old.map(|o| o.disks).unwrap_or_default())
-    };
-    if let Err(e) = alp_installer::plan::restore_is_whole(&disks, &choice, &whole) {
-        return fail(e.code, &e.detail);
-    }
     let confirmed = match lsblk(&mut runner, LSBLK_ID_ARGS).and_then(|j| parse_identities(&j)) {
         Ok(i) => i,
         Err(e) => return fail("ALP-INST-400", &e),

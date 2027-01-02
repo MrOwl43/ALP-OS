@@ -68,11 +68,15 @@ pub enum Place {
     StartStick,
 }
 
-/// A desktop operating system that setup names on the card.
+/// An operating system that setup names on the card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DesktopOs {
     Windows,
     MacOs,
+    Linux,
+    ChromeOs,
+    /// BSD and others, or a start-up partition of a system nobody names.
+    Other,
 }
 
 /// What is on a disk now.
@@ -81,7 +85,7 @@ pub enum Found {
     Empty,
     /// Files but no operating system.
     Files,
-    /// Windows or macOS.
+    /// An operating system other than ALP-OS.
     Os(DesktopOs),
     /// An ALP-OS that does not run now, with any ALP-Archive beside it.
     AlpOs,
@@ -211,10 +215,13 @@ pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> O
     } else {
         Place::External
     };
-    let desktop = |s: Option<System>| match s {
+    let named = |s: Option<System>| match s {
         Some(System::Windows) => Some(DesktopOs::Windows),
         Some(System::MacOs) => Some(DesktopOs::MacOs),
-        _ => None,
+        Some(System::Linux) => Some(DesktopOs::Linux),
+        Some(System::ChromeOs) => Some(DesktopOs::ChromeOs),
+        Some(System::Other | System::Unknown) => Some(DesktopOs::Other),
+        Some(System::AlpOs | System::StartMedia) | None => None,
     };
     let found = match &a.verdict {
         Verdict::NotUsable(Reason::BootStick) => {
@@ -227,7 +234,7 @@ pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> O
         // Offered for delete only when the installer would then take it.
         Verdict::NotUsable(Reason::HoldsSystem(s)) if usable_if_os_deleted(d, ctx) => match s {
             System::AlpOs => Found::AlpOs,
-            _ => Found::Os(desktop(Some(*s))?),
+            _ => Found::Os(named(Some(*s))?),
         },
         Verdict::NotUsable(Reason::HoldsSystem(_)) => return None,
         Verdict::NotUsable(Reason::AlpArchive) => Found::OldArchive,
@@ -237,7 +244,7 @@ pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> O
             contents: Contents::Empty,
             ..
         } => Found::Empty,
-        Verdict::Usable { .. } => match desktop(find_system(d)) {
+        Verdict::Usable { .. } => match named(find_system(d)) {
             Some(os) => Found::Os(os),
             None if find_system(d) == Some(System::AlpOs) && !unfinished_install(d) => Found::AlpOs,
             None if encrypted(d) => Found::Encrypted,
@@ -362,7 +369,9 @@ fn archive_disk(mode: Mode, d: Facts) -> Offer {
         // Restore lists only old archives.
         Mode::Restore => Offer::Hidden,
         Mode::LivePortable => match (d.place, d.found) {
-            (Place::External, Found::Os(os)) => Offer::Locked(Locked::HoldsOs(os)),
+            (Place::External, Found::Os(os @ (DesktopOs::Windows | DesktopOs::MacOs))) => {
+                Offer::Locked(Locked::HoldsOs(os))
+            }
             (_, Found::Os(DesktopOs::MacOs) | Found::AlpOs | Found::Encrypted) => {
                 Offer::Locked(Locked::NeedsFullInstall)
             }
@@ -381,7 +390,7 @@ fn archive_disk(mode: Mode, d: Facts) -> Offer {
 }
 
 /// A disk with something on it, deleted for the archive after its warnings.
-/// Windows or macOS too (owner 2026-12-24 and 2026-12-30: never greyed
+/// An operating system too (owner 2026-12-24 and 2026-12-30: never greyed
 /// without asking); the red bubble names it.
 fn with_warning(found: Found) -> Offer {
     pick(vec![delete(found, false)], caution(found))
@@ -424,6 +433,9 @@ mod tests {
             Files,
             Os(Windows),
             Os(MacOs),
+            Os(Linux),
+            Os(ChromeOs),
+            Os(Other),
             AlpOs,
             OldArchive,
             Encrypted,
@@ -775,6 +787,59 @@ mod tests {
         ];
         for (name, m, s, d, want) in cases {
             assert_eq!(offer(m, s, d), want, "{name}");
+        }
+    }
+
+    /// Every operating system asks three times, not only Windows and macOS
+    /// (review R06): from the disk as lsblk tells it to its warnings.
+    #[test]
+    fn any_operating_system_has_all_three_warnings() {
+        use crate::inspect::blockdev::{Context, Limits, Ours, discover};
+        const ROOT: &str = "4f68bce3-e8cd-4db1-96e7-fbcaf984b709";
+        const CHROME_ROOT: &str = "3cb8e202-3b7e-47dd-8a3c-7ff2a13cfcec";
+        const FILES: &str = "0fc63daf-8483-4772-8e79-3d69d8477de4";
+        for (fstype, parttype, found) in [
+            ("ext4", ROOT, Os(Linux)),
+            ("crypto_LUKS", ROOT, Os(Linux)),
+            ("ext2", CHROME_ROOT, Os(ChromeOs)),
+            // Only its start-up partition says that there is a system.
+            ("ext4", FILES, Os(Other)),
+        ] {
+            let disk = format!(
+                r#"{{"blockdevices":[{{"name":"nvme0n1","type":"disk","size":500107862016,
+                "tran":"nvme","model":"PC disk","pttype":"gpt","children":[
+                {{"name":"nvme0n1p1","type":"part","size":536870912,"fstype":"vfat",
+                 "pttype":"gpt","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b"}},
+                {{"name":"nvme0n1p2","type":"part","size":499000000000,"fstype":"{fstype}",
+                 "pttype":"gpt","parttype":"{parttype}"}}]}}]}}"#
+            );
+            let ctx = Context {
+                boot_disk: None,
+                sd_cards: &[],
+                limits: Limits {
+                    system_and_data_bytes: 64_000_000_000,
+                    system_bytes: 32_000_000_000,
+                    data_bytes: 2_000_000_000,
+                },
+                delete_os: &[],
+                destroy_archive: &[],
+                ours: Ours::default(),
+            };
+            let list = discover(&disk, &ctx).expect("lsblk's own form");
+            let d = facts(&list[0], &ctx).expect("a disk setup can use");
+            assert_eq!(d.found, found, "{fstype} {parttype}");
+            for (mode, step, first) in [
+                (Full, SystemDisk, None),
+                (Full, ArchiveDisk, None),
+                (LiveArchive, ArchiveDisk, Some(LiveStartsOnlyFromStick)),
+            ] {
+                let want: Vec<_> = first.into_iter().chain([Popup, Stop, LastChance]).collect();
+                let Some(Action::Delete { confirm, .. }) = actions(&offer(mode, step, d)).pop()
+                else {
+                    panic!("{fstype} {parttype}: not offered");
+                };
+                assert_eq!(confirm, want, "{fstype} {parttype} {mode:?}");
+            }
         }
     }
 }

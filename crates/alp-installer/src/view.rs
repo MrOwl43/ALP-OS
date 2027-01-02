@@ -55,6 +55,9 @@ fn os_name(os: disk_rules::DesktopOs) -> &'static str {
     match os {
         disk_rules::DesktopOs::Windows => "windows",
         disk_rules::DesktopOs::MacOs => "macos",
+        disk_rules::DesktopOs::Linux => "linux",
+        disk_rules::DesktopOs::ChromeOs => "chrome_os",
+        disk_rules::DesktopOs::Other => "other_os",
     }
 }
 
@@ -181,7 +184,8 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
                 // copy is recommended there (hard disks only).
                 "kind": d.kind(),
                 "long_term": d.long_term(),
-                "removable": d.removable,
+                "medium_out": d.medium_out,
+                "plugged": d.plugged,
                 // Built into the computer (not removable, not USB or a
                 // memory card): the same test as the disk rules.
                 "internal": d.is_internal(),
@@ -192,6 +196,7 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
             }
             // The warning before it is erased names the archive's other disks.
             v["archive_share"] = archive_share::share_json(&every, d);
+            v["serial_end"] = json!(archive_share::serial_if_twin(&every, d));
             match &a.verdict {
                 Verdict::Usable { roles, contents: c } => {
                     v["usable"] = json!(true);
@@ -262,6 +267,7 @@ pub fn plan(p: &InstallPlan) -> Value {
             "name": e.disk,
             "model": e.model,
             "size_bytes": e.size_bytes,
+            "plugged": e.plugged,
             "size": size_text(e.size_bytes),
             "contents": contents(&e.contents),
         })).collect::<Vec<_>>(),
@@ -438,13 +444,15 @@ mod tests {
         assert_eq!(same("sde"), json!(["sda", "sdb", "sdd"]));
         // The warning before one is erased names only what is certain.
         let share = |name: &str| by_name(&v, name)["archive_share"].clone();
-        let other = json!([{"name": "sdb", "model": "Old", "size": "500 GB"}]);
+        let other = json!([{"name": "sdb", "model": "Old", "size": "500 GB", "serial_end": ""}]);
         assert_eq!(
             share("sda"),
             json!({"disks": null, "others": other, "sure": true})
         );
         assert_eq!(share("sdd"), json!(null));
         assert_eq!(share("sde"), json!(null));
+        // No serial number was read, so none is promised.
+        assert_eq!(by_name(&v, "sda")["serial_end"], json!(""));
     }
 
     /// An old ALP-Archive never blocks a disk inside the computer (owner
@@ -500,6 +508,27 @@ mod tests {
         }
         assert_eq!(offers(Some("sda"))["full_archive"]["why"], "start_stick");
         assert!(offers(None).is_null());
+    }
+
+    /// Linux is offered like Windows: by its name, and with all three
+    /// warnings (review R06).
+    #[test]
+    fn linux_is_offered_by_name_with_all_warnings() {
+        let pc = r#"{"blockdevices":[
+            {"name":"sdc","type":"disk","size":32000000000,"tran":"usb","rm":true,
+             "pttype":"gpt","children":[]},
+            {"name":"sda","type":"disk","size":500107862016,"tran":"sata","pttype":"gpt",
+             "children":[{"name":"sda1","type":"part","size":500000000000,"fstype":"ext4",
+             "pttype":"gpt","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709"}]}]}"#;
+        let o = by_name(&disks(&discover(pc, &ctx()).unwrap(), &ctx()), "sda")["offers"].clone();
+        for page in ["full_system", "full_archive", "live_archive"] {
+            assert_eq!(o[page]["caution"], "linux", "{page}");
+            let a = &o[page]["actions"][0];
+            assert_eq!(a["loss"], "linux", "{page}");
+            let c = a["confirm"].as_array().unwrap();
+            let three = [json!("popup"), json!("stop"), json!("last_chance")];
+            assert!(c.ends_with(&three), "{page}: {c:?}");
+        }
     }
 
     /// A Windows disk the installer would refuse anyway (here: too small)
@@ -679,6 +708,14 @@ mod tests {
         let sdb = disks.iter_mut().find(|d| d.disk.name == "sdb").unwrap();
         sdb.disk.size_bytes += 1;
         let p2 = crate::plan::plan(&disks, &choice).unwrap();
+        assert_ne!(t, confirm_token(&p2, &ids));
+        // R06-5: its twin (same name, model, size and contents) has another
+        // number of the kernel.
+        let mut disks = home();
+        let sdb = disks.iter_mut().find(|d| d.disk.name == "sdb").unwrap();
+        sdb.disk.plugged = "77".into();
+        let p2 = crate::plan::plan(&disks, &choice).unwrap();
+        assert_eq!(plan(&p2)["erases"][1]["plugged"], "77");
         assert_ne!(t, confirm_token(&p2, &ids));
         // The same size, and only what is on it changed.
         let mut disks = home();

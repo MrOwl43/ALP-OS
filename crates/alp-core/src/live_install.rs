@@ -298,10 +298,12 @@ pub fn disks() -> Result<Value, Fail> {
     // so that the answer is kept and a slow disk hides no other.
     let report = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
     let ssds = alp_live::disks::usb_ssds_in(&report);
+    let turning = alp_live::disks::usb_turning_in(&report);
     // A hard disk or SSD on USB for certain: it may hold a second copy.
     let drives = alp_live::disks::usb_drives_in(&report);
     for d in v["disks"].as_array_mut().into_iter().flatten() {
         d["ssd"] = ssds.iter().any(|n| d["name"] == n.as_str()).into();
+        d["usb_turns"] = turning.iter().any(|n| d["name"] == n.as_str()).into();
         d["usb_drive"] = drives.iter().any(|n| d["name"] == n.as_str()).into();
     }
     Ok(v)

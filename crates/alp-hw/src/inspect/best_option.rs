@@ -35,6 +35,8 @@ pub struct Seen {
     pub ssd: bool,
     /// Another operating system on it (Windows, macOS, Linux, ...).
     pub has_os: bool,
+    /// Files that a new archive there would delete.
+    pub has_files: bool,
     /// ALP-OS can be installed on it (once its system is deleted).
     pub system: bool,
     /// It can hold an archive (once its system is deleted).
@@ -106,11 +108,16 @@ pub fn seen(list: &[Assessed], ctx: &Context) -> Vec<Seen> {
                 find_system(d),
                 None | Some(System::AlpOs | System::StartMedia)
             );
+            let has_files = match &a.verdict {
+                Verdict::Usable { contents, .. } => contents.will_erase_files(),
+                Verdict::NotUsable(_) => false,
+            };
             Some(Seen {
                 name: d.name.clone(),
                 place,
                 ssd: !d.rotational,
                 has_os,
+                has_files,
                 system: roles.contains(&Role::System) || roles.contains(&Role::SystemAndData),
                 data: roles.contains(&Role::Data),
             })
@@ -130,14 +137,20 @@ pub fn advise(disks: &[Seen], keep_os: Option<bool>) -> Advice {
         .filter(|d| d.place == Place::Internal)
         .collect();
     inside.sort_by_key(|d| (!d.has_os, !d.ssd));
-    let ext = disks.iter().find(|d| d.place == Place::External && d.data);
+    // An empty disk before one whose files would be deleted.
+    let ext = disks
+        .iter()
+        .filter(|d| d.place == Place::External && d.data)
+        .min_by_key(|d| d.has_files);
     let int = inside.first().copied();
-    // An empty disk inside for the archive, beside `not`.
+    // A disk inside for the archive, beside `not`: no system on it, and an
+    // empty one first.
     let free = |not: Option<&Seen>| {
         inside
             .iter()
             .copied()
-            .find(|d| !d.has_os && d.data && not.is_none_or(|n| n.name != d.name))
+            .filter(|d| !d.has_os && d.data && not.is_none_or(|n| n.name != d.name))
+            .min_by_key(|d| d.has_files)
     };
     // The one to install on: large enough for ALP-OS.
     let home = inside.iter().copied().find(|d| d.system);
@@ -202,6 +215,7 @@ mod tests {
             place,
             ssd,
             has_os,
+            has_files: false,
             system: place == Place::Internal,
             data: place != Place::StartStick,
         }
@@ -235,6 +249,29 @@ mod tests {
             ("sdb", Way::Full)
         );
         assert_eq!(a.main[0].archive, "sda");
+    }
+
+    /// Never a disk with files while an empty one is there, whichever the
+    /// scan lists first.
+    #[test]
+    fn an_empty_disk_comes_before_one_with_files() {
+        let mut l = [
+            d("sdz", Place::StartStick, false, false),
+            d("nvme0n1", Place::Internal, true, true),
+            d("sda", Place::External, false, false),
+            d("sdb", Place::External, false, false),
+        ];
+        l[2].has_files = true;
+        assert_eq!(advise(&l, Some(true)).main[0].archive, "sdb");
+        assert_eq!(advise(&l, None).small.unwrap().archive, "sdb");
+        // Both have files: the first, and the pages say what is deleted.
+        l[3].has_files = true;
+        assert_eq!(advise(&l, Some(true)).main[0].archive, "sda");
+        // The same between two disks inside.
+        l[2].place = Place::Internal;
+        l[3].place = Place::Internal;
+        l[3].has_files = false;
+        assert_eq!(advise(&l, Some(true)).main[0].archive, "sdb");
     }
 
     #[test]

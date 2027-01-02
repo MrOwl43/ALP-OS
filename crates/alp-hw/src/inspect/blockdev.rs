@@ -215,6 +215,17 @@ pub struct Disk {
     pub transport: Transport,
     /// Removable medium or hot-pluggable bus.
     pub removable: bool,
+    /// The medium itself can be taken out, by the disk's own answer: a USB
+    /// stick or a card, never a USB hard disk or SSD (those only sit on a
+    /// hot-pluggable bus).
+    pub medium_out: bool,
+    /// The kernel's number of this plug-in (`DISK-SEQ`): another one for a
+    /// disk swapped under the same name, also one of the same model and
+    /// size. Empty when the kernel does not say.
+    pub plugged: String,
+    /// The last four characters of its serial number, as on its label: for
+    /// telling two equal disks apart. Never the whole number.
+    pub serial_end: String,
     pub rotational: bool,
     pub read_only: bool,
     /// `gpt`, `dos`, ...; empty when the disk has no partition table.
@@ -557,6 +568,15 @@ fn partition(v: &Value) -> Partition {
     }
 }
 
+/// Empty for a disk that gives no serial number worth reading out.
+fn serial_end(serial: &str) -> String {
+    let all: Vec<char> = serial.chars().filter(char::is_ascii_alphanumeric).collect();
+    if all.len() < 4 || all.iter().all(|c| *c == '0') {
+        return String::new();
+    }
+    all[all.len() - 4..].iter().collect()
+}
+
 fn disk(v: &Value, sd_cards: &[String]) -> Disk {
     let name = text(v, "name");
     let transport = transport(&text(v, "tran").to_ascii_lowercase(), &name, sd_cards);
@@ -579,6 +599,11 @@ fn disk(v: &Value, sd_cards: &[String]) -> Disk {
         // outside, so Live never treats it as an outside disk.
         removable: flag(v, "rm")
             || (flag(v, "hotplug") && !matches!(transport, Transport::Sata | Transport::Nvme)),
+        medium_out: flag(v, "rm"),
+        plugged: v["disk-seq"]
+            .as_u64()
+            .map_or_else(String::new, |n| n.to_string()),
+        serial_end: serial_end(&text(v, "serial")),
         rotational: flag(v, "rota"),
         read_only: flag(v, "ro"),
         table: text(v, "pttype"),
@@ -790,7 +815,7 @@ pub fn reopenable_encrypted(d: &Disk) -> bool {
 }
 
 /// The columns of `lsblk` that [`parse_lsblk`] reads.
-pub const LIST_COLUMNS: &str = "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,UUID,MOUNTPOINTS";
+pub const LIST_COLUMNS: &str = "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,TRAN,RM,HOTPLUG,DISK-SEQ,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,UUID,MOUNTPOINTS";
 
 /// The file system label of every part of an ALP-Archive.
 pub const POOL_LABEL: &str = "alp-pool";
@@ -1472,6 +1497,23 @@ pub const UNREAD: &str = "unread";
 
 #[cfg(test)]
 mod tests {
+    /// R06-5 and R06-6: what lsblk says about this plug-in and about the
+    /// medium, apart from the bus.
+    #[test]
+    fn a_disk_says_its_plug_in_and_whether_its_medium_comes_out() {
+        let one = |rm: bool, seq: Value| {
+            let j = serde_json::json!({"blockdevices": [{"name": "sdb", "type": "disk", "size": 1000,
+                "model": "Box", "tran": "usb", "rm": rm, "hotplug": true, "disk-seq": seq}]});
+            parse_lsblk(&j.to_string(), &[]).unwrap().remove(0)
+        };
+        let case = one(false, serde_json::json!(17));
+        assert!(case.removable && !case.medium_out);
+        assert_eq!(case.plugged, "17");
+        let stick = one(true, Value::Null);
+        assert!(stick.removable && stick.medium_out);
+        assert_eq!(stick.plugged, "");
+    }
+
     #[test]
     fn os_policy_rules() {
         use super::{OsPolicy::*, System::*, os_policy};
@@ -2149,6 +2191,9 @@ mod tests {
             size_bytes: 1,
             transport: Transport::Sata,
             removable: false,
+            medium_out: false,
+            plugged: String::new(),
+            serial_end: String::new(),
             rotational: true,
             read_only: false,
             table: String::new(),
