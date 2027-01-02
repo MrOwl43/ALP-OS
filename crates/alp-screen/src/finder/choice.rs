@@ -9,7 +9,7 @@ use std::time::Duration;
 use alp_screen::finder_view::menus::Chosen;
 use alp_screen::finder_view::pick::{Part, Steps};
 use alp_screen::finder_view::rows::Item;
-use alp_screen::finder_view::{self, Look, One, Source, Total, View, files, size};
+use alp_screen::finder_view::{self, Look, Source, Total, View, files, size};
 use gtk4::glib;
 use gtk4::prelude::*;
 use serde_json::{Value, json};
@@ -92,17 +92,6 @@ impl Finder {
             self.dress_all();
             self.draw_pane();
             self.draw_status();
-        }
-    }
-
-    /// The photo or folder of photos that is marked.
-    pub fn one(&self) -> Option<One> {
-        match &self.marked.borrow().as_ref()?.what {
-            What::File(f) => Some(One::Photo(f.key.clone())),
-            What::Folder(path, f) => Some(One::Folder(
-                self.state.borrow().whole_folder(path)?,
-                f.files,
-            )),
         }
     }
 
@@ -258,7 +247,22 @@ impl Finder {
         }
     }
 
-    pub(super) fn pick_none(self: &Rc<Self>) {
+    /// The chooser: a click ticks a photo or folder.
+    pub(super) fn tick(self: &Rc<Self>, at: usize, item: usize) {
+        let now = self.with_steps(|s| s.clone());
+        self.before.replace(now);
+        self.flip(at, item);
+    }
+
+    /// The second of two clicks: it opens a folder, and the first one ticked
+    /// nothing.
+    pub(super) fn untick_last(self: &Rc<Self>) {
+        let was = self.before.take();
+        self.with_steps(|s| *s = was);
+        self.picked_changed();
+    }
+
+    pub fn pick_none(self: &Rc<Self>) {
         self.clear_steps();
         self.picked_changed();
     }
@@ -610,7 +614,7 @@ impl Finder {
     pub(super) fn draw_status(&self) {
         let t = &self.ctx.texts;
         let all = self.front().map(|l| l.list.borrow().total);
-        let cart = self.source().cart();
+        let (cart, keeps) = (self.source().cart(), self.source().keeps());
         let picked = if cart {
             self.picked_total()
         } else {
@@ -625,12 +629,14 @@ impl Finder {
                 finder_view::day(t, &f.day),
             ]
             .join(" · "),
-            (Some(_), _) if !cart && self.picking.get() && !self.none_picked() => format!(
+            (Some(_), _) if !keeps && self.picking.get() && !self.none_picked() => format!(
                 "{} · {}",
                 t.fill("files3.sort.selected", &[("what", &files(t, picked.files))]),
                 size(picked.bytes)
             ),
-            (Some(a), _) if a.files > 0 => a.words(t),
+            (Some(a), _) if a.files > 0 => {
+                format!("{} · {}", self.source().count(t, a.files), size(a.bytes))
+            }
             _ => String::new(),
         };
         // Without the list beside them, how much is ticked stands here.
@@ -645,8 +651,8 @@ impl Finder {
             words
         });
         self.status_clear
-            .set_visible(!cart && self.picking.get() && !self.none_picked());
-        if self.source() == Source::Photo {
+            .set_visible(!keeps && self.picking.get() && !self.none_picked());
+        if self.chooser() {
             self.tell(Out::Cart);
         }
         self.draw_slider();

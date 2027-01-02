@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{ALL, ARCHIVE, BIN, FAVOURITES, LARGEST, SMALLEST, Source, words};
+use super::{ALL, ARCHIVE, BEST, BIN, FAVOURITES, LARGEST, SMALLEST, Source, words};
 use crate::i18n::Texts;
 
 /// The Secret folder's entry; it is no place of alpd's list.
@@ -48,6 +48,8 @@ pub struct Offer {
     pub tags: Vec<String>,
     /// Where photos can be moved to.
     pub phones: Vec<String>,
+    /// Smart search can find the best backgrounds.
+    pub best: bool,
 }
 
 impl Offer {
@@ -64,6 +66,7 @@ impl Offer {
                 .collect(),
             tags: words(&v["tags"]),
             phones: words(&v["phones"]),
+            best: v["best"] == true,
         }
     }
 }
@@ -239,16 +242,20 @@ pub fn everything(t: &Texts, o: &Offer, m: &Menu) -> [Group; 4] {
         words,
     };
     let own = |place: &str, icon, key: &str| entry(place.into(), icon, t.t(key));
+    let mut first = vec![
+        own(ALL, "all", "files3.all"),
+        own(FAVOURITES, "star", "files3.favourites"),
+        own("kind:photo", "picture", "files3.photos"),
+        own("kind:video", "video", "files3.videos"),
+        own("kind:document", "document", "files3.documents"),
+    ];
+    if o.best {
+        first.push(own(BEST, "wallpaper", "files3.best"));
+    }
     [
         Group {
             title: "files3.favourites",
-            entries: vec![
-                own(ALL, "all", "files3.all"),
-                own(FAVOURITES, "star", "files3.favourites"),
-                own("kind:photo", "picture", "files3.photos"),
-                own("kind:video", "video", "files3.videos"),
-                own("kind:document", "document", "files3.documents"),
-            ],
+            entries: first,
         },
         Group {
             title: "files3.devices",
@@ -286,8 +293,13 @@ pub fn side(t: &Texts, o: &Offer, m: &Menu, source: Source) -> [Group; 4] {
         g.entries.retain(|e| {
             (fixed(&e.place) || !m.hidden.contains(&e.place))
                 && (source == Source::Files || (e.place != SECRET && e.place != BIN))
-                && (source != Source::Photo || !e.place.starts_with("kind:"))
+                && (source != Source::Photo || !(e.place.starts_with("kind:") || e.place == BEST))
         });
+    }
+    if source == Source::Photo
+        && let Some(e) = g[0].entries.iter_mut().find(|e| e.place == ALL)
+    {
+        e.words = t.t("files3.choose.all");
     }
     if source != Source::Files {
         // What was hidden there can still be chosen here.
@@ -353,6 +365,30 @@ mod tests {
         let export = places(&m, Source::Export);
         assert!(export.contains(&"archive".into()));
         assert!(!export.contains(&"secret".into()) && !export.contains(&"bin".into()));
+    }
+
+    #[test]
+    fn best_backgrounds_need_smart_search_and_are_no_place_to_choose_from() {
+        let (t, m) = (super::super::tests::texts(), Menu::default());
+        let has = |o: &Offer, s| {
+            side(&t, o, &m, s)[0]
+                .entries
+                .iter()
+                .any(|e| e.place == BEST)
+        };
+        let mut o = offer();
+        assert!(!has(&o, Source::Files));
+        o.best = true;
+        assert!(has(&o, Source::Files) && has(&o, Source::Export));
+        assert!(!has(&o, Source::Photo));
+        assert_eq!(
+            side(&t, &o, &m, Source::Photo)[0].entries[0].words,
+            "All photos"
+        );
+        assert_eq!(
+            side(&t, &o, &m, Source::Files)[0].entries[0].words,
+            "All files"
+        );
     }
 
     #[test]

@@ -388,7 +388,7 @@ impl Finder {
                 p.set_valign(gtk4::Align::End);
                 pc.set_child(Some(&p));
                 name.set_label(&d.name);
-                (!d.name.is_empty()).then(|| line(&finder_view::files(t, d.files), &[]))
+                (!d.name.is_empty()).then(|| line(&self.source().count(t, d.files), &[]))
             }
             Item::File(n) => {
                 let f = self.file_of(0, n);

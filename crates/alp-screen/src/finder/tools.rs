@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use alp_screen::finder_view::menus::{of_order, pane_key, words_key};
-use alp_screen::finder_view::{BIN_DAYS, Filter, Look, Source, Step, View};
+use alp_screen::finder_view::{BEST, BIN_DAYS, Filter, Look, Source, Step, View};
 use gtk4::glib;
 use gtk4::prelude::*;
 
@@ -65,6 +65,22 @@ fn segment(big: bool) -> gtk4::Box {
 fn part(icon: &str, words: &str, said: bool, on: bool) -> gtk4::Button {
     let b = tool(icon, said.then_some(words), words);
     b.remove_css_class("fi-tb");
+    press(&b, on);
+    b
+}
+
+/// One of a few with words alone.
+fn said_part(words: &str, on: bool) -> gtk4::Button {
+    let b = gtk4::Button::builder()
+        .label(words)
+        .css_classes(["tile-btn"])
+        .build();
+    press(&b, on);
+    b
+}
+
+/// Is this the one of a few that counts?
+fn press(b: &gtk4::Button, on: bool) {
     if on {
         b.add_css_class("on");
     }
@@ -74,7 +90,6 @@ fn part(icon: &str, words: &str, said: bool, on: bool) -> gtk4::Button {
     } else {
         gtk4::AccessibleTristate::False
     })]);
-    b
 }
 
 fn gap() -> gtk4::Box {
@@ -395,7 +410,7 @@ impl Finder {
         }
         way.append(&path);
         way.append(&gap());
-        if self.one_only() {
+        if self.chooser() {
             return;
         }
         let said = self.words_on();
@@ -446,6 +461,8 @@ impl Finder {
         let s = self.state.borrow().clone();
         if s.in_bin() {
             self.draw_bin_tools();
+        } else if s.place == BEST && !s.searching() {
+            self.draw_shapes(&s);
         } else {
             self.draw_scope(&s);
             for f in Filter::ALL {
@@ -469,6 +486,30 @@ impl Finder {
         to.set_visible(to.first_child().is_some());
     }
 
+    /// The best backgrounds: for a computer, for a phone, or both.
+    fn draw_shapes(self: &Rc<Self>, s: &alp_screen::finder_view::State) {
+        let t = &self.ctx.texts;
+        let b = segment(false);
+        b.add_css_class("fi-scope");
+        for (wide, key) in [
+            (None, "files3.best.both"),
+            (Some(true), "files3.best.wide"),
+            (Some(false), "files3.best.tall"),
+        ] {
+            let w = t.t(key);
+            let x = said_part(&w, s.wide == wide);
+            self.on_click(&x, move |me, _| {
+                me.leave();
+                me.state.borrow_mut().wide = wide;
+                me.load();
+            });
+            b.append(&x);
+        }
+        self.tools.filters.append(&b);
+        let help = style::Help::new(&t.t("files3.best.help"), &t.t("files3.best"));
+        self.tools.filters.append(&help.button);
+    }
+
     /// "This folder" or everything, for a search in a folder.
     fn draw_scope(self: &Rc<Self>, s: &alp_screen::finder_view::State) {
         let inside = !s.path.is_empty();
@@ -489,13 +530,7 @@ impl Finder {
             ),
         ] {
             let w = self.ctx.t(key);
-            let x = gtk4::Button::builder()
-                .label(&w)
-                .css_classes(["tile-btn"])
-                .build();
-            if s.everywhere == all {
-                x.add_css_class("on");
-            }
+            let x = said_part(&w, s.everywhere == all);
             self.on_click(&x, move |me, _| {
                 me.state.borrow_mut().everywhere = all;
                 me.load();

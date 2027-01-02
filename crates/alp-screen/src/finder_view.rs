@@ -23,6 +23,8 @@ pub const ALL: &str = "all";
 pub const FAVOURITES: &str = "favourites";
 pub const ARCHIVE: &str = "archive";
 pub const BIN: &str = "bin";
+/// Photos that suit a background, as smart search finds them.
+pub const BEST: &str = "best";
 
 /// Deleted files stay this many days, and from here on their age is red.
 pub const BIN_DAYS: u64 = 120;
@@ -40,7 +42,7 @@ pub enum Source {
     Export,
     /// The open Secret folder, to copy to a disk.
     SecretOut,
-    /// The archive, to choose one photo or folder.
+    /// The archive, to choose photos and folders of photos.
     Photo,
 }
 
@@ -51,6 +53,11 @@ impl Source {
         matches!(self, Self::Import | Self::Export | Self::SecretOut)
     }
 
+    /// What is ticked stays while the person looks elsewhere.
+    pub fn keeps(self) -> bool {
+        self.cart() || self == Self::Photo
+    }
+
     /// It shows files of the Secret folder.
     pub fn secret(self) -> bool {
         matches!(self, Self::Secret | Self::SecretOut)
@@ -59,6 +66,14 @@ impl Source {
     /// The archive's own places are in the side menu.
     pub fn archive(self) -> bool {
         matches!(self, Self::Files | Self::Export | Self::Photo)
+    }
+
+    /// "14 files", and where only photos show "14 photos".
+    pub fn count(self, t: &Texts, n: u64) -> String {
+        match self {
+            Self::Photo => many(t, "files3.n.photos", n),
+            _ => files(t, n),
+        }
     }
 
     /// Where alpd answers: what the page shows, how much is chosen, and the
@@ -228,6 +243,8 @@ pub struct State {
     pub everywhere: bool,
     pub smart: bool,
     pub filters: [Option<String>; 5],
+    /// Only wide pictures, or only tall ones, among the best backgrounds.
+    pub wide: Option<bool>,
     pub size: i32,
     pub behind: Vec<Spot>,
     pub ahead: Vec<Spot>,
@@ -249,6 +266,7 @@ impl State {
             everywhere: false,
             smart: true,
             filters: Default::default(),
+            wide: None,
             size: 150,
             behind: Vec::new(),
             ahead: Vec::new(),
@@ -308,6 +326,10 @@ impl State {
         self.search.clear();
         self.everywhere = false;
         self.filters = Default::default();
+        self.wide = None;
+        if place == BEST {
+            self.view = View::Gallery;
+        }
     }
 
     pub fn open(&mut self, path: Vec<String>) {
@@ -394,6 +416,9 @@ impl State {
                 m.insert(f.word().into(), w.into());
             }
         }
+        if let Some(wide) = self.wide {
+            m.insert("way".into(), if wide { "wide" } else { "tall" }.into());
+        }
         if self.source == Source::Photo {
             m.insert(Filter::Kind.word().into(), FileType::Photo.word().into());
         }
@@ -458,6 +483,8 @@ impl State {
                 FAVOURITES => "files3.favourites",
                 ARCHIVE => "files3.archive",
                 BIN => "files3.bin",
+                BEST => "files3.best",
+                _ if self.source == Source::Photo => "files3.choose.all",
                 _ => "files3.all",
             }),
             Some(("kind", k)) => t.t(FileType::from_word(k).label_key()),
@@ -495,22 +522,6 @@ impl State {
             .flatten()
     }
 
-    /// The folder `path` from the archive's top on, when nothing narrows what
-    /// it holds.
-    pub fn whole_folder(&self, path: &[String]) -> Option<Vec<String>> {
-        let device = self.device();
-        if self.searching() || self.filtered() || (device.is_none() && self.place != ALL) {
-            return None;
-        }
-        Some(
-            device
-                .into_iter()
-                .chain(path.iter().map(String::as_str))
-                .map(str::to_string)
-                .collect(),
-        )
-    }
-
     /// The name of what is open, over the numbers about it.
     pub fn here(&self, t: &Texts, disk: Option<&str>) -> String {
         self.path
@@ -530,24 +541,6 @@ impl State {
             self.search
         ])
         .to_string()
-    }
-}
-
-/// What was chosen where one thing is wanted.
-#[derive(Debug, Clone, PartialEq)]
-pub enum One {
-    /// What alpd calls it.
-    Photo(Value),
-    /// A folder with all its photos, and how many.
-    Folder(Vec<String>, u64),
-}
-
-impl One {
-    pub fn photos(&self) -> u64 {
-        match self {
-            Self::Photo(_) => 1,
-            Self::Folder(_, n) => *n,
-        }
     }
 }
 
@@ -887,6 +880,7 @@ pub fn nothing(s: &State, smart: bool, disks: bool) -> (&'static str, &'static s
         (Source::Photo, _) => ("all", "files3.choose.none", ""),
         (Source::Import, _) => ("usb", "import3.connect", ""),
         (_, FAVOURITES) => ("star", "files3.fav.none", "files3.fav.none.sub"),
+        (_, BEST) => ("wallpaper", "files3.best.none", ""),
         (_, BIN) => ("bin", "files3.bin.none", ""),
         (_, ARCHIVE) => ("archive", "files3.archive.none", "files3.archive.none.sub"),
         _ => ("all", "files3.none", ""),
@@ -900,10 +894,19 @@ pub const KEYS: &[&str] = &[
     "files3.archive",
     "files3.archive.none",
     "files3.archive.none.sub",
+    "files3.best",
+    "files3.best.both",
+    "files3.best.help",
+    "files3.best.none",
+    "files3.best.tall",
+    "files3.best.wait",
+    "files3.best.wide",
     "files3.bin",
     "files3.bin.none",
     "files3.choose",
+    "files3.choose.all",
     "files3.choose.chosen",
+    "files3.choose.clear",
     "files3.choose.how",
     "files3.choose.none",
     "files3.choose.title",
@@ -1028,6 +1031,27 @@ mod tests {
     }
 
     #[test]
+    fn the_best_backgrounds_are_pictures_of_one_shape_or_both() {
+        let mut s = State::new(Source::Files);
+        s.visit(BEST);
+        assert_eq!(
+            (s.view, s.ask(&[])["place"].clone()),
+            (View::Gallery, json!("best"))
+        );
+        assert!(s.ask(&[]).get("way").is_none());
+        s.wide = Some(true);
+        assert_eq!(
+            (&s.ask(&[])["way"], &s.group()["way"]),
+            (&json!("wide"), &json!("wide"))
+        );
+        s.wide = Some(false);
+        assert_eq!(s.days("")["way"], "tall");
+        // Elsewhere every shape shows again.
+        s.visit(ALL);
+        assert!(s.ask(&[]).get("way").is_none());
+    }
+
+    #[test]
     fn an_order_starts_its_usual_way_and_turns_round() {
         let mut s = State::new(Source::Files);
         s.order_by(Order::Name);
@@ -1124,6 +1148,8 @@ mod tests {
         s.visit(BIN);
         assert!(s.in_bin());
         assert_eq!(nothing(&s, true, true).1, "files3.bin.none");
+        s.visit(BEST);
+        assert_eq!(nothing(&s, true, true).1, "files3.best.none");
         let i = State::new(Source::Import);
         assert_eq!(nothing(&i, true, false).1, "import3.connect");
     }

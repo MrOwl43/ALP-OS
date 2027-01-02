@@ -160,6 +160,15 @@ fn none_there() -> Fail {
     Fail::new("home.no_photos", "There are no photos in what you chose.")
 }
 
+/// `GET home/background`: the larger choice again, as steps, to change it.
+pub fn chosen() -> Result<Response, Fail> {
+    let steps = match homephotos::here().kept().map(|k| k.choice) {
+        Some(Choice::Picked(s)) => s,
+        _ => json!([]),
+    };
+    Ok(Response::json(200, &json!({ "picked": steps })))
+}
+
 /// `POST home/background {photo: key}`, `{picked: steps}` (as
 /// `files/chosen`) or `{}` (a colour again).
 pub fn set(b: &Value) -> Result<Response, Fail> {

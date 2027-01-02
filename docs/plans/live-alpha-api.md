@@ -1131,7 +1131,7 @@ the archive's disk; allowed file systems only).
 - **Colours (feature `colors`).** `prefs` has `accent` (`pine`, the default, `blue`, `green`, `violet`, `pink`, `teal`, `grey`), `home_color` and
   `lock_color` (`landscape`, the default, `sky`, `lavender`, `mint`, `rose`, `slate`). Names only.
 - **The person's own photo behind Home and the lock screen (feature `home_photos`, ADR 0078).** `POST home/background {photo: <key of files/list>}`,
-  `{picked: [steps]}` (as `files/chosen`: folders, single photos, what was found) or `{}` (a colour again) → 200. `422 home.no_photos`. `GET home/background/photo?n=<number>` → the
+  `{picked: [steps]}` (as `files/chosen`: folders, single photos, what was found) or `{}` (a colour again) → 200. `422 home.no_photos`. `GET home/background` → `{picked}`: the larger choice, to change it. `GET home/background/photo?n=<number>` → the
   photo, or the `n`th of them (at most 500 take part; it starts again at the end). `state.home_photos`, while the
   archive is open, also on the lock screen (as is the photo; choosing one needs the sign-in): `{kind: "photo" | "photos", photos, change}` or `null`; `change` is another number after every choice.
   Never a file of the Secret folder: a photo that moves there later is no choice any more before its original is deleted,

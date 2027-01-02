@@ -4629,6 +4629,9 @@ impl Live {
                 .need_open()
                 .and_then(|()| body(req))
                 .and_then(|b| live_wall::set(&b)),
+            "home/background" if req.method == "GET" => {
+                self.need_open().and_then(|()| live_wall::chosen())
+            }
             "home/background/photo" if req.method == "GET" => {
                 self.need_open().and_then(|()| live_wall::photo(req))
             }

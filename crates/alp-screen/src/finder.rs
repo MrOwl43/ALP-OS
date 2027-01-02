@@ -17,7 +17,7 @@ use alp_screen::finder_view::pick::{Line, Steps};
 use alp_screen::finder_view::rows::{self, Item, Rows};
 use alp_screen::finder_view::side::{Menu, Offer};
 use alp_screen::finder_view::{
-    ALL, File, Folder, LARGEST, List, Look, SMALLEST, Source, State, Total, View, nothing,
+    ALL, BEST, File, Folder, LARGEST, List, Look, SMALLEST, Source, State, Total, View, nothing,
 };
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -186,6 +186,9 @@ pub struct Finder {
     said_no: Cell<u32>,
     /// Select is on.
     picking: Cell<bool>,
+    /// What was ticked before the last click, for the chooser: the second
+    /// click of two takes the first one back.
+    before: RefCell<Steps>,
     /// The choice; in Import one for each disk.
     steps: RefCell<BTreeMap<String, Steps>>,
     counts: RefCell<BTreeMap<String, Count>>,
@@ -336,6 +339,9 @@ impl Finder {
         frame.append(&pane.root);
         if source.cart() {
             frame.add_css_class("cart");
+        } else if source == Source::Photo {
+            // Everything has its tick from the start.
+            frame.add_css_class("picking");
         }
         let root = gtk4::Overlay::builder().child(&frame).vexpand(true).build();
         let said = row_box(12, &["fi-said"]);
@@ -380,14 +386,16 @@ impl Finder {
             said,
             band,
             said_no: Cell::new(0),
-            picking: Cell::new(false),
+            picking: Cell::new(source == Source::Photo),
+            before: RefCell::default(),
             steps: RefCell::default(),
             counts: RefCell::default(),
             counting: Cell::new(0),
             marked: RefCell::default(),
             cursor: Cell::new(None),
             anchor: Cell::new(None),
-            words: Cell::new(true),
+            // The chooser is a narrow window: its tools are signs.
+            words: Cell::new(source != Source::Photo),
             pane_on: Cell::new(true),
             can_smart: Cell::new(false),
             look_only: Cell::new(false),
@@ -605,6 +613,13 @@ impl Finder {
         self.open();
     }
 
+    /// Photos that suit a background.
+    pub fn open_best(self: &Rc<Self>) {
+        self.pick_end();
+        self.state.borrow_mut().visit(BEST);
+        self.open();
+    }
+
     fn load_places(self: &Rc<Self>) {
         if !matches!(
             self.source(),
@@ -634,7 +649,7 @@ impl Finder {
     /// Before another place shows: the choice was for this one.
     fn leave(self: &Rc<Self>) {
         self.unmark();
-        if !self.source().cart() {
+        if !self.source().keeps() {
             self.pick_end();
         }
     }
@@ -848,12 +863,14 @@ impl Finder {
             };
             let waits = me.leaf_at(0).is_some_and(|l| l.next.borrow().is_some());
             if waits {
-                me.wait_words
-                    .set_label(&me.ctx.t(if me.source() == Source::Import {
-                        "import3.reading"
-                    } else {
-                        "files3.loading"
-                    }));
+                let key = if me.source() == Source::Import {
+                    "import3.reading"
+                } else if me.state.borrow().place == BEST {
+                    "files3.best.wait"
+                } else {
+                    "files3.loading"
+                };
+                me.wait_words.set_label(&me.ctx.t(key));
                 me.main.set_visible_child_name("wait");
             }
         });
@@ -1043,7 +1060,8 @@ impl Finder {
         }
         let back = self.returning.take();
         let top = if same {
-            self.top_item()
+            // At the very top it stays there, with the name of the first day.
+            self.top_item().filter(|_| leaf.sheet.top() != Some(0))
         } else if back {
             self.tops.borrow().get(&whereabouts).copied()
         } else {

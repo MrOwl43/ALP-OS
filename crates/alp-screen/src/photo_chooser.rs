@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Choosing a photo, or a folder of photos, for what the screen shows
-//! (demo 0.70 "Choose photos"): the finder in a window over the page.
+//! Choosing photos and folders of photos for what the screen shows (demo
+//! 0.70 "Choose photos"): the finder in a window over the page.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use alp_screen::finder_view::{One, Source, count_photos};
+use alp_screen::api::ApiError;
+use alp_screen::finder_view::{Source, count_photos};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -30,8 +31,9 @@ struct Window {
 
 impl Window {
     fn draw(&self) {
-        let one = self.finder.borrow().as_ref().and_then(|f| f.one());
-        let n = one.as_ref().map(One::photos);
+        let n = (self.finder.borrow().as_ref())
+            .map(|f| f.picked_total().files)
+            .filter(|n| *n > 0);
         let t = &self.ctx.texts;
         self.words.set_label(&match n {
             Some(n) => count_photos(t, "files3.choose.chosen", n),
@@ -43,14 +45,6 @@ impl Window {
             Some(n) => count_photos(t, "files3.choose.use", n),
             None => t.t("files3.choose.use.none"),
         });
-    }
-}
-
-/// What alpd takes for the background.
-fn background(one: &One) -> Value {
-    match one {
-        One::Photo(key) => json!({ "photo": key }),
-        One::Folder(path, _) => json!({ "folder": path }),
     }
 }
 
@@ -67,8 +61,7 @@ pub fn open(ctx: &Ctx, parent: &impl IsA<gtk4::Widget>) {
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .css_classes(["fi-small"])
         .build();
-    let (clear, cancel) = (small("files3.sort.clear"), small("common.cancel"));
-    clear.add_css_class("fi-link");
+    let (clear, cancel) = (small("files3.choose.clear"), small("common.cancel"));
     let go = gtk4::Button::builder()
         .css_classes(["suggested-action"])
         .valign(gtk4::Align::Center)
@@ -115,7 +108,7 @@ pub fn open(ctx: &Ctx, parent: &impl IsA<gtk4::Widget>) {
     page.append(&foot);
     {
         let f = finder.clone();
-        clear.connect_clicked(move |_| f.unmark());
+        clear.connect_clicked(move |_| f.pick_none());
         let d = me.dialog.downgrade();
         cancel.connect_clicked(move |_| {
             if let Some(d) = d.upgrade() {
@@ -125,23 +118,26 @@ pub fn open(ctx: &Ctx, parent: &impl IsA<gtk4::Widget>) {
         let w = Rc::downgrade(&me);
         go.connect_clicked(move |go| {
             let Some(me) = w.upgrade() else { return };
-            let Some(one) = me.finder.borrow().as_ref().and_then(|f| f.one()) else {
-                return;
-            };
+            let picked = me.finder.borrow().as_ref().map(|f| f.picked_of(""));
+            let Some(picked) = picked else { return };
             go.set_sensitive(false);
             let (me, note) = (me.clone(), note.clone());
             let ctx = me.ctx.clone();
-            ctx.post("live/home/background", background(&one), move |r| match r {
-                Ok(_) => {
-                    me.ctx.note.set("");
-                    me.ctx.refresh();
-                    me.dialog.close();
-                }
-                Err(e) => {
-                    note.say("bad", &me.ctx.err_text(&e));
-                    me.draw();
-                }
-            });
+            ctx.post(
+                "live/home/background",
+                json!({ "picked": picked }),
+                move |r| match r {
+                    Ok(_) => {
+                        me.ctx.note.set("");
+                        me.ctx.refresh();
+                        me.dialog.close();
+                    }
+                    Err(e) => {
+                        note.say("bad", &me.ctx.err_text(&e));
+                        me.draw();
+                    }
+                },
+            );
         });
     }
     me.finder.replace(Some(finder.clone()));
@@ -155,4 +151,17 @@ pub fn open(ctx: &Ctx, parent: &impl IsA<gtk4::Widget>) {
     });
     me.dialog.present(Some(parent));
     finder.open();
+    // What is behind Home now is ticked already.
+    ctx.run(
+        |c| c.get("live/home/background"),
+        move |r: Result<Value, ApiError>| {
+            if let Ok(v) = r
+                && v["picked"].as_array().is_some_and(|p| !p.is_empty())
+                && finder.picked_total().files == 0
+            {
+                finder.take_ticks(&v["picked"]);
+                finder.load();
+            }
+        },
+    );
 }

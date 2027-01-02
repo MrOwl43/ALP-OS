@@ -106,7 +106,7 @@ impl Finder {
                 return;
             };
             let Some(hit) = s.hit(x, y) else { return };
-            if me.picking.get() || me.one_only() || mods(g) != (false, false) {
+            if me.picking.get() || me.chooser() || mods(g) != (false, false) {
                 return;
             }
             held.set(true);
@@ -118,7 +118,7 @@ impl Finder {
             }
         });
         s.scroll.add_controller(long);
-        if !self.one_only() {
+        if !self.chooser() {
             self.wire_frame(at, s);
         }
     }
@@ -192,7 +192,7 @@ impl Finder {
 
     fn menu_at(self: &Rc<Self>, at: usize, s: &Sheet, x: f64, y: f64) {
         self.main.grab_focus();
-        if self.one_only() {
+        if self.chooser() {
             return;
         }
         let p = graphene::Point::new(x as f32, y as f32);
@@ -217,14 +217,20 @@ impl Finder {
         self.menu_of_files(to);
     }
 
-    /// One photo or folder is wanted: nothing is ticked, and there is no
+    /// Photos are chosen for something else: a click ticks, and there is no
     /// menu.
-    pub(super) fn one_only(&self) -> bool {
+    pub(super) fn chooser(&self) -> bool {
         self.source() == Source::Photo
     }
 
     fn click(self: &Rc<Self>, at: usize, hit: Option<Hit>, n: i32, (ctrl, shift): (bool, bool)) {
         self.main.grab_focus();
+        if self.chooser() {
+            if let Some(h) = hit {
+                self.tick_or_open(at, h.item, n);
+            }
+            return;
+        }
         let Some(Hit { item, tick }) = hit else {
             self.unmark();
             if self.picking.get() && !self.source().cart() {
@@ -233,12 +239,11 @@ impl Finder {
             return;
         };
         let cart = self.source().cart();
-        let one = self.one_only();
         let folder = matches!(self.item_at(at, item), Item::Folder(_));
-        if shift && !one {
+        if shift {
             return self.pick_to(at, item, ctrl);
         }
-        if ctrl && !one {
+        if ctrl {
             return self.flip_with_marked(at, item);
         }
         // On the list beside Import what is ticked shows its tick, so a click
@@ -248,18 +253,25 @@ impl Finder {
             return self.flip(at, item);
         }
         if n > 1 {
-            if n == 2 && one && folder {
-                return self.go_in(at, item, true);
-            }
             if n == 2 && !folder && self.is_marked(at, item) {
                 self.preview(true, false);
             }
             return;
         }
-        if one && folder {
-            return self.mark_one(at, item);
-        }
         self.go_in(at, item, folder);
+    }
+
+    /// The chooser: a click ticks, two open a folder.
+    fn tick_or_open(self: &Rc<Self>, at: usize, item: usize, n: i32) {
+        let folder = matches!(self.item_at(at, item), Item::Folder(_));
+        match n {
+            2 if folder => {
+                self.untick_last();
+                self.go_in(at, item, true);
+            }
+            n if n > 2 && folder => {}
+            _ => self.tick(at, item),
+        }
     }
 
     /// Opens a folder, or marks a file.
@@ -335,8 +347,8 @@ impl Finder {
         }
         if ctrl {
             match key {
-                gdk::Key::a | gdk::Key::A if !self.one_only() => self.pick_all(),
-                gdk::Key::i | gdk::Key::I if !self.one_only() => self.toggle_pane(),
+                gdk::Key::a | gdk::Key::A if !self.chooser() => self.pick_all(),
+                gdk::Key::i | gdk::Key::I if !self.chooser() => self.toggle_pane(),
                 _ => return false,
             }
             return true;
@@ -356,7 +368,7 @@ impl Finder {
         if self.state.borrow().searching() || !self.tools.search.text().is_empty() {
             self.search_for("");
             self.main.grab_focus();
-        } else if self.picking.get() {
+        } else if self.picking.get() && !self.chooser() {
             self.pick_mode(false);
         } else if self.marked.borrow().is_some() {
             self.unmark();
@@ -383,6 +395,8 @@ impl Finder {
                 if folder {
                     self.seek.replace(Some(String::new()));
                     self.go_in(at, i, true);
+                } else if self.chooser() {
+                    self.tick(at, i);
                 } else if self.is_marked(at, i) {
                     self.preview(true, false);
                 }
@@ -438,7 +452,7 @@ impl Finder {
         };
         let to = leaf.sheet.rows.borrow().go(item, go, l.items());
         let Some(to) = to else { return };
-        if shift && !self.one_only() {
+        if shift && !self.chooser() {
             self.pick_to(at, to, false);
         } else if self.picking.get() {
             self.cursor.set(Some((at, to)));
