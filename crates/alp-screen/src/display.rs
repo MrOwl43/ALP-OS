@@ -391,6 +391,12 @@ impl DisplayUi {
     }
 }
 
+/// "1366 × 768", as the list of sizes writes it.
+fn size_now() -> String {
+    let (w, h) = style::screen_size();
+    format!("{w} × {h}")
+}
+
 /// Resolution and scale, chosen apart (owner, 0.2.87): in Settings >
 /// Display and in a small window from Welcome (one per place).
 pub struct ScreenRows {
@@ -435,7 +441,8 @@ impl ScreenRows {
         let res = adw::ComboRow::builder()
             .title(ctx.t("set.res"))
             .subtitle(ctx.t("disp.res.loading"))
-            .model(&gtk4::StringList::new(&[]))
+            // The size it has, until the list is here.
+            .model(&gtk4::StringList::new(&[&size_now()]))
             .visible(false)
             .build();
         crate::style::as_select(&res);
@@ -764,6 +771,10 @@ impl ScreenRows {
     }
 
     fn show_modes(&self, modes: Vec<Mode>) {
+        // A screen with no other size keeps showing the one it has.
+        if modes.is_empty() {
+            return self.res.set_sensitive(false);
+        }
         let list = gtk4::StringList::new(&[]);
         // Only "1920 × 1080" in the list and the row, so nothing is cut
         // off; the recommended size is named in the line under the title
