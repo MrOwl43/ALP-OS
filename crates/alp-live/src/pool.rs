@@ -866,6 +866,29 @@ pub fn create(without_lost: bool, say: &mut dyn FnMut(&str)) -> Result<(), HwErr
     Ok(())
 }
 
+/// The old archive that was chosen is not opened after all (Back after it
+/// failed): it is let go of, and the disks are chosen again. Nothing on it
+/// is deleted.
+pub fn forget_reopen() -> Result<(), String> {
+    let seed = fs::read_to_string(SEED).map_err(|e| e.to_string())?;
+    if record_there() || !FirstbootSeed::from_toml(&seed)?.reopen {
+        return Err("no old archive waits to be opened".into());
+    }
+    // What a try that failed half way left open.
+    crate::userhome::hide();
+    for at in [crate::immich::DATA, FILES_MNT] {
+        if is_mounted(at) {
+            run("umount", &[at])?;
+        }
+    }
+    pool::close(pool::MAPPINGS, TOP_MNT, &mut System).map_err(|e| e.to_string())?;
+    seed_done();
+    match Path::new(SEED).exists() {
+        true => Err("the choice could not be taken back".into()),
+        false => Ok(()),
+    }
+}
+
 /// The seed goes once the record is there. With a record nothing reads it
 /// any more, so one that stays fails nothing: it goes with the next try.
 fn seed_done() {

@@ -97,7 +97,9 @@ impl SetupUi {
         match self.answer() {
             Some(Answer::Install(p, _)) => {
                 let Some(pw) = self.held.take() else {
-                    return self.open_phase();
+                    // alpd has it, this screen has not: typed once more.
+                    self.open_password();
+                    return self.password.fail(&self.texts.t("restore.pw.missing"));
                 };
                 *self.setup_pw.borrow_mut() = Some(pw);
                 let mut body = with_yes(p.choice, &p.erase, &p.token);

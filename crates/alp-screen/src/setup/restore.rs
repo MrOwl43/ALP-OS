@@ -12,12 +12,14 @@ use std::cell::{Cell, RefCell};
 use alp_screen::api::ApiError;
 use alp_screen::disk_cards::{self, StickPick};
 use alp_screen::model::install;
+use alp_screen::plan_view::flow::Saved;
 use alp_screen::restore_view::{self, Failure, Tab, Whole, failure, milestone};
-use serde_json::Value;
+use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::page::error_text;
 use super::{FAILED, REMEMBER, RESTORE, RESTORED, RESTORING, SetupMsg, SetupUi, wipe_secrets};
+use crate::Msg;
 use crate::plan::Answer;
 use gtk4::prelude::*;
 
@@ -37,6 +39,9 @@ pub(super) struct State {
     pub acked: Cell<bool>,
     /// A question to alpd is out.
     busy: Cell<bool>,
+    /// Back after it failed: alpd is letting go of the archive, and its list
+    /// shows once the state says so.
+    pub leaving: Cell<bool>,
     /// The last failure is told already.
     told: Cell<bool>,
     pub tab: Cell<Tab>,
@@ -60,6 +65,7 @@ impl State {
             ran: Cell::default(),
             acked: Cell::default(),
             busy: Cell::default(),
+            leaving: Cell::default(),
             told: Cell::default(),
             tab: Cell::new(Tab::Password),
             sent: Cell::new(None),
@@ -78,6 +84,7 @@ impl State {
             &self.ran,
             &self.acked,
             &self.busy,
+            &self.leaving,
             &self.told,
             &self.without_lost,
         ] {
@@ -106,7 +113,8 @@ impl SetupUi {
     /// The form, with why the last try was not good.
     fn show_restore_form(&self, why: Option<&str>) {
         let (form, tab) = (&self.restore_ui.form, self.restoring.tab.get());
-        form.foot.back.set_visible(self.restoring.pre.get());
+        form.foot.back.set_visible(self.can_leave());
+        form.foot.say("", false);
         form.root.set_sensitive(true);
         form.sync(tab);
         form.without
@@ -391,9 +399,10 @@ impl SetupUi {
     /// for these pages.
     pub(super) fn back_in_restore(&self, page: &str) -> bool {
         if self.restoring.busy.get() {
-            return matches!(page, RESTORE | REMEMBER);
+            return matches!(page, RESTORE | REMEMBER | FAILED);
         }
         match page {
+            RESTORE | FAILED if !self.restoring.pre.get() => self.leave_old(),
             RESTORE => {
                 self.restore_ui.form.wipe();
                 self.forget();
@@ -407,6 +416,58 @@ impl SetupUi {
             _ => return false,
         }
         true
+    }
+
+    /// An installed ALP-OS has one archive to open and no list of others.
+    fn can_leave(&self) -> bool {
+        self.restoring.pre.get() || self.facts.borrow().on_stick
+    }
+
+    /// Back after an old archive did not open: another disk is chosen.
+    /// Nothing on this one is changed.
+    fn leave_old(&self) {
+        self.restoring.busy.set(true);
+        self.restoring.leaving.set(true);
+        for foot in self.restore_ui.feet() {
+            foot.say("", true);
+            foot.back.set_sensitive(false);
+            foot.go.set_sensitive(false);
+        }
+        self.call(|c| SetupMsg::Left(c.post_slow("live/archive/reopen-pool/cancel", &json!({}))));
+    }
+
+    pub(super) fn left(&self, r: Result<Value, ApiError>) {
+        let why = match r {
+            // The state leads on ([`SetupUi::to_old_archives`]).
+            Ok(_) => return drop(self.tx.send(Msg::Refresh)),
+            Err(e) => error_text(&self.texts, &e),
+        };
+        self.restoring.busy.set(false);
+        self.restoring.leaving.set(false);
+        for foot in self.restore_ui.feet() {
+            foot.back.set_sensitive(true);
+            foot.go.set_sensitive(true);
+            foot.fail(&why);
+        }
+        self.restore_ui.form.sync(self.restoring.tab.get());
+    }
+
+    /// alpd let go of the archive: the list of old archives again.
+    pub(super) fn to_old_archives(&self) {
+        self.restoring.forget();
+        self.restore_ui.form.wipe();
+        for foot in self.restore_ui.feet() {
+            foot.say("", false);
+            foot.back.set_sensitive(true);
+            foot.go.set_sensitive(true);
+        }
+        if let Some(l) = self.links() {
+            let saved = Saved {
+                restore: Some(true),
+                encrypted: self.encrypt.get(),
+            };
+            l.plan.open_after_password(saved, None);
+        }
     }
 
     pub(super) fn reopened(&self, r: Result<Value, ApiError>) {
@@ -483,6 +544,7 @@ impl SetupUi {
         let one = key == restore_view::ONE_MISSING;
         let page = &self.restore_ui.failed;
         page.without.set_visible(one);
+        page.foot.back.set_visible(self.can_leave());
         page.show(t, why, one);
         self.stack.set_visible_child_name(FAILED);
     }

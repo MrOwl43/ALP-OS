@@ -462,6 +462,7 @@ impl Restored {
 /// "We couldn't restore your ALP-Archive".
 pub struct Failed {
     pub root: gtk4::Box,
+    pub foot: Foot,
     pub without: gtk4::Button,
     head: Head,
     /// What to look at first.
@@ -478,12 +479,16 @@ impl Failed {
         let inside = parts::column(0);
         inside.append(&head.root);
         inside.append(&check);
-        let foot = Foot::ahead(t, &t.t("common.tryagain"));
+        let foot = Foot::new(t, &[]);
+        style::set_button_text(&foot.go, &t.t("common.tryagain"));
+        let back = act(me, |u| u.back());
+        foot.back.connect_clicked(move |_| back());
         let without = without(t, &foot, me);
         let go = act(me, |u| u.restore_again());
         foot.go.connect_clicked(move |_| go());
         Failed {
             root: parts::page(&inside, &foot, style::SETUP_W, false),
+            foot,
             without,
             head,
             check,
@@ -497,6 +502,7 @@ impl Failed {
             false => format!("{why} {}", t.t("restorefail.sub")),
         });
         self.check.set_visible(!one);
+        self.foot.say("", false);
     }
 }
 
@@ -530,6 +536,11 @@ impl Pages {
             restored: Restored::new(t, me),
             failed: Failed::new(t, me),
         }
+    }
+
+    /// The bars of the pages with a way back to the list of archives.
+    pub fn feet(&self) -> [&Foot; 2] {
+        [&self.form.foot, &self.failed.foot]
     }
 
     /// The three steps: those before `at` ticked, `at` working.

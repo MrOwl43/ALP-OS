@@ -956,6 +956,8 @@ pub(crate) fn status_for(key: &str) -> u16 {
         | "setup.busy"
         | "archive.not_creating"
         | "archive.not_open"
+        | "archive.not_closed"
+        | "recovery.first"
         | "import.busy"
         | "import.nothing"
         | "import.unplugged"
@@ -1149,6 +1151,16 @@ fn setup_request(b: &Value) -> Result<(Option<Vec<&'static str>>, bool), Fail> {
         }
     }
     Ok((skipped, complete))
+}
+
+/// An encrypted archive whose recovery words nobody has: the setup does not
+/// end before three of them were typed back.
+fn words_owed(archive: &Value) -> bool {
+    archive["state"] == "open"
+        && archive["encrypted"] == true
+        && archive["recovery"] != "set"
+        // New words would be written to the one disk that is left.
+        && archive["error"]["key"] != "archive.look_only"
 }
 
 fn setup_progress(b: &Value) -> Result<Response, Fail> {
@@ -3998,6 +4010,19 @@ impl Live {
         stick_in_setup(self.require_index, state)
     }
 
+    /// On the stick, signed in, and nothing of an archive yet: after one
+    /// failed to open, another disk or secret is tried.
+    fn need_stick_without_archive(&self) -> Result<(), Fail> {
+        self.need_open()?;
+        if self.on_stick() == Some(true) && pool::record().is_none() && !pool::seed_waiting() {
+            return Ok(());
+        }
+        Err(Fail::new(
+            "archive.exists",
+            "There is an archive on this computer already.",
+        ))
+    }
+
     fn need_install(&self) -> Result<(), Fail> {
         let state = if self.require_index {
             index::lock_state()
@@ -4315,6 +4340,12 @@ impl Live {
             // T09: setup finished or left; kept on the stick so a restart
             // does not start setup again.
             "setup/finish" if post => body(req).and_then(|_| {
+                if words_owed(&self.archive_state()) {
+                    return Err(Fail::new(
+                        "recovery.first",
+                        "Write down your recovery words first.",
+                    ));
+                }
                 archive::set_setup_done().map_err(|e| Fail::new("internal", e))?;
                 Ok(Response::json(200, &json!({})))
             }),
@@ -4402,10 +4433,15 @@ impl Live {
             "archive/reopen-pool" if post => self
                 .need_open()
                 .and_then(|()| self.archive_reopen_pool(req)),
-            // A secret is only tried before this system has a password;
-            // without one it only says which disks belong together.
+            "archive/reopen-pool/cancel" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|_| self.archive_reopen_cancel()),
+            // A secret is only tried before this system has a password or an
+            // archive; without one it only says which disks belong together.
             "archive/test-old" if post => self
                 .need_stick_setup()
+                .or_else(|e| self.need_stick_without_archive().map_err(|_| e))
                 .or_else(|e| match body(req) {
                     Ok(b) if b.get("words").is_none() && b.get("password").is_none() => {
                         self.need_open()
@@ -4850,6 +4886,7 @@ impl Live {
             | "archive/check"
             | "archive/check/stop"
             | "archive/reopen-pool"
+            | "archive/reopen-pool/cancel"
             | "archive/test-old"
             | "disks"
             | "events"
@@ -6404,6 +6441,31 @@ impl Live {
             }),
             archive::RECOVERY_WRONG,
         )
+    }
+
+    /// `POST archive/reopen-pool/cancel`: "Back" after an old archive did not
+    /// open. On the stick only: an installed system has no other way to
+    /// choose its disks again.
+    fn archive_reopen_cancel(&self) -> Result<Response, Fail> {
+        let mut job = lock(&self.archive_job);
+        if Job::running(&job) {
+            return Err(Fail::new("archive.busy", "The archive is being opened."));
+        }
+        if self.on_stick() != Some(true) {
+            return Err(Fail::new(
+                "archive.no_pool_plan",
+                "There is no old archive from the installation to open.",
+            ));
+        }
+        pool::forget_reopen().map_err(|e| {
+            eprintln!("alpd: the choice of the old archive: {e}");
+            Fail::new(
+                "archive.not_closed",
+                "The old archive could not be closed. Please try again.",
+            )
+        })?;
+        *job = None;
+        Ok(Response::json(200, &json!({})))
     }
 
     /// `POST archive/test-old {disk, words, passphrase?}` or `{disk,
@@ -10049,6 +10111,39 @@ mod tests {
         let mut none = Value::Null;
         link_phones(&mut none, &mut phone);
         assert!(none.is_null());
+    }
+
+    #[test]
+    fn the_setup_does_not_end_without_the_recovery_words() {
+        let a = |state: &str, encrypted: Value, recovery: &str, error: Value| {
+            words_owed(&json!({"state": state, "encrypted": encrypted,
+                "recovery": recovery, "error": error}))
+        };
+        assert!(a("open", json!(true), "none", Value::Null));
+        assert!(!a("open", json!(true), "set", Value::Null));
+        assert!(!a("open", json!(false), "none", Value::Null));
+        assert!(!a("none", Value::Null, "none", Value::Null), "skipped");
+        let look = json!({"key": "archive.look_only"});
+        assert!(!a("open", json!(true), "none", look));
+    }
+
+    /// "Back" after an old archive did not open is for the stick alone, and
+    /// only while that archive waits.
+    #[test]
+    fn the_old_archive_is_let_go_of_only_where_one_waits() {
+        let l = live("reopen-cancel");
+        let cancel = || key_of(&call(&l, "POST", "archive/reopen-pool/cancel", "{}"));
+        lock(&l.hardware)["on_stick"] = false.into();
+        assert_eq!(cancel(), "archive.no_pool_plan");
+        lock(&l.hardware)["on_stick"] = true.into();
+        assert_eq!(cancel(), "archive.not_closed", "no seed on this machine");
+        *lock(&l.archive_job) = Some(Job::start("archive.reopen", "x", "x", None));
+        assert_eq!(cancel(), "archive.busy");
+        assert!(!free_route("archive/reopen-pool/cancel"));
+    }
+
+    fn key_of(v: &(u16, Value)) -> String {
+        key(v).1.unwrap_or_default().to_string()
     }
 
     #[test]

@@ -31,6 +31,14 @@ warnings and its own way back. Two of them could say different things about the 
 7. **The advice takes an empty disk first**, then one with files, and never one with a system or an archive.
 8. **Two disks of the same name and size are told apart** by the last four characters of the serial number, in every
    list and every warning. A disk without a twin does not show it.
+9. **An old archive that does not open is let go of with Back** (`POST live/archive/reopen-pool/cancel`, on the stick
+   only): what a failed try left open is closed, the choice is dropped, and the list of archives shows again.
+   Nothing on its disks is changed.
+10. **The setup of an encrypted archive cannot be ended without its recovery words.** alpd refuses `setup/finish`
+    itself until three of them were typed back; an archive that is only looked at is the exception, because
+    nothing can be written to it.
+11. **The recovery words can be read by a screen reader while they show.** A person who cannot see them has no other
+    way to write them down. The system has no screen reader and nothing else that reads another program's window.
 
 ## Consequences
 

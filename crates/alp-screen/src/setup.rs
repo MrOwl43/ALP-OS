@@ -77,6 +77,8 @@ pub enum SetupMsg {
     InstallFinished(Result<Value, ApiError>),
     /// `archive/reopen-pool` was taken on (the state shows how far it is).
     Reopen(Result<Value, ApiError>),
+    /// alpd let go of an old archive that did not open.
+    Left(Result<Value, ApiError>),
     /// `archive/test-old` for the restore page's secret, and for the old
     /// password after the recovery words.
     TestOld(Result<Value, ApiError>, Tab, Zeroizing<String>),
@@ -529,7 +531,11 @@ impl SetupUi {
             _ if self.editing.get() => self.open_ready(),
             LOCK => self.open_password(),
             READY if self.lock_asked() => self.open_lock(),
-            _ => self.back_to_answer(),
+            _ => {
+                // What was typed and not gone on with is not kept.
+                self.password.clear();
+                self.back_to_answer();
+            }
         }
     }
 
@@ -707,7 +713,9 @@ impl SetupUi {
             Step::Where { failed, locked } => {
                 self.saved.set(true);
                 self.encrypt.set(Some(*locked));
-                if !asks(visible) {
+                if self.restoring.leaving.get() {
+                    self.to_old_archives();
+                } else if !asks(visible) {
                     self.open_place(failed.as_deref());
                 }
             }
@@ -816,6 +824,7 @@ impl SetupUi {
             SetupMsg::Prepared(r) => self.prepared(r),
             SetupMsg::InstallFinished(r) => self.install_finished(r),
             SetupMsg::Reopen(r) => self.reopened(r),
+            SetupMsg::Left(r) => self.left(r),
             SetupMsg::TestOld(r, tab, pw) => self.tested_old(r, tab, pw),
             SetupMsg::PlannedOld(r, p, tab, pw) => self.planned_old(r, &p, tab, pw),
             SetupMsg::OldPassword(r, pw) => self.old_password(r, pw),

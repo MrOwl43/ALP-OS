@@ -323,7 +323,11 @@ impl Flow {
     /// The disks of the lists, as the saved password still allows them.
     fn offered(&self, way: StickWay) -> Vec<Disk> {
         match self.saved {
-            Some(s) => disk_cards::same_kind(&self.disks, way, s.restore, s.encrypted),
+            // After an old archive that did not open, a new one can be made.
+            Some(s) => {
+                let reopen = s.restore.filter(|r| !r || way == StickWay::Restore);
+                disk_cards::same_kind(&self.disks, way, reopen, s.encrypted)
+            }
             None => self.disks.clone(),
         }
     }
@@ -342,9 +346,8 @@ impl Flow {
             _ => match self.os() {
                 Some(Os::Disk(s)) => {
                     let mut c = disk_cards::cards_for(&self.disks, Page::FullArchive, Some(s));
-                    if self.settings {
-                        c.only_new();
-                    }
+                    // An old archive is opened from the stick only.
+                    c.only_new();
                     (c, Page::FullArchive)
                 }
                 _ => (self.stick_cards(), Page::LiveArchive),
@@ -473,10 +476,10 @@ impl Flow {
         self.came.clear();
         self.system = Some(Os::Stick);
         self.saved = Some(saved);
-        self.at = Some(match saved.restore {
-            Some(true) => At::Restore,
-            _ => At::Archive,
-        });
+        self.at = Some(At::Archive);
+        if saved.restore == Some(true) {
+            self.open(At::Restore);
+        }
     }
 
     /// A line of "Ready to set up" is changed: the page of the answer, with
@@ -711,6 +714,44 @@ mod tests {
             all.flat_map(|c| &c.buttons)
                 .all(|b| b.action["do"] != "restore")
         );
+    }
+
+    /// An old archive that did not open: another one is chosen, or Back
+    /// leads to the disks for a new one.
+    #[test]
+    fn after_a_failed_restore_nobody_is_stuck() {
+        let mut f = flow();
+        let old = home().into_iter().find(|d| d.reopenable).unwrap();
+        f.after_password(Saved {
+            restore: Some(true),
+            encrypted: Some(old.old_encrypted),
+        });
+        assert_eq!((f.at(), f.has_back()), (At::Restore, true));
+        let does = |f: &Flow, what: &str| {
+            let (c, _) = f.cards();
+            let mut all = c.disks.into_iter().chain(c.old_archives);
+            all.any(|c| c.buttons.iter().any(|b| b.action["do"] == what))
+        };
+        assert!(does(&f, "restore") && !does(&f, "use"));
+        assert!(f.back());
+        assert_eq!((f.at(), f.has_back()), (At::Archive, false));
+        assert!(does(&f, "use") || does(&f, "delete"));
+    }
+
+    /// An old archive is opened from the stick: the list of an installation
+    /// on this computer only deletes it.
+    #[test]
+    fn a_full_installation_offers_no_restore() {
+        let mut f = flow();
+        f.open(At::System);
+        f.system = Some(Os::Disk("nvme0n1".into()));
+        f.open(At::Archive);
+        let (c, page) = f.cards();
+        assert_eq!(page, Page::FullArchive);
+        let all: Vec<&Card> = c.disks.iter().chain(&c.old_archives).collect();
+        assert!(!all.is_empty());
+        let mut buttons = all.iter().flat_map(|c| &c.buttons);
+        assert!(buttons.all(|b| b.action["do"] != "restore"));
     }
 
     #[test]
