@@ -862,7 +862,7 @@ Body `{}`: the log of this start and the diagnosis go to the ALP-REPORT partitio
 
 Body `{"change": ["<id from file-manager/list>", …], "password": "…"}`; without `change` everything opens look-only and no password is needed. All of the disks open for changes, or nothing opens: the error's `index` (from 1) says which one of the list was in the way. `404 fileman.gone`, `422 fileman.change`, `422 fileman.windows`, `409 fileman.running`, `409 fileman.no_password`.
 
-`GET /api/v1/live/file-manager/state` → `{"file_manager": {"state": "off" | "running" | "closing", "ended": "written" | "saved" | "unwritten" | "pulled" | null}}` (`saved`: only disks inside the computer were changed): the same as in `state`, but quick. This and `file-manager/list` do not count as use of the console.
+`GET /api/v1/live/file-manager/state` → `{"file_manager": {"state": "off" | "running" | "closing", "ended": "written" | "saved" | "unwritten" | "pulled" | null, "stuck": "unplug" | "restart" | null}}` (`stuck`: while closing, neither the program nor a disk did anything for three minutes; `saved`: only disks inside the computer were changed): the same as in `state`, but quick. This and `file-manager/list` do not count as use of the console.
 
 ### `POST /api/v1/live/disks/eject` → 200 `{}` (feature `disk_eject`, T58)
 

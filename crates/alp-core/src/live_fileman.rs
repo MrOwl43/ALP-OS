@@ -11,8 +11,8 @@ use std::io::Write;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use alp_live::events;
@@ -40,10 +40,16 @@ const LOOK: Duration = Duration::from_secs(2);
 /// Doing nothing it takes under a fifth of this, one key more (T-FILEMAN-01
 /// measures both; ADR 0085).
 const USED_MICROS: u64 = 2_500;
+/// Closing, and neither the program nor a disk did anything for so long: the
+/// disk does not answer any more, and the person is told. Writing everything
+/// may take much longer than this, but then the disk works all the time.
+const NO_ANSWER: Duration = Duration::from_secs(180);
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// It was told to end, or has ended, and the disks are being let go.
 static CLOSING: AtomicBool = AtomicBool::new(false);
+/// [`NO_ANSWER`] is over, and what helps: `unplug` or `restart`.
+static STUCK: Mutex<Option<&'static str>> = Mutex::new(None);
 static TURN: Mutex<()> = Mutex::new(());
 /// How the last one ended, until the next start.
 static ENDED: Mutex<Option<&'static str>> = Mutex::new(None);
@@ -61,7 +67,9 @@ pub fn available() -> bool {
 /// its window is gone until every disk is let go. `ended`: how the disks that were changed were
 /// left: `written` (they can be unplugged now), `saved` (written, all of them
 /// inside the computer), `unwritten` (one may not have
-/// everything) or `pulled` (one was unplugged while open).
+/// everything) or `pulled` (one was unplugged while open). `stuck`: while
+/// closing, a disk does not answer any more; what the person can do is
+/// `unplug` it or `restart`.
 pub fn state_json() -> Value {
     json!({
         "state": if !RUNNING.load(Ordering::SeqCst) {
@@ -72,6 +80,7 @@ pub fn state_json() -> Value {
             "running"
         },
         "ended": *lock(&ENDED),
+        "stuck": *lock(&STUCK),
     })
 }
 
@@ -187,17 +196,87 @@ fn gone_within(time: Duration) -> bool {
     !active()
 }
 
+/// Since when nothing moves, by numbers that grow while something does.
+struct Still {
+    seen: u64,
+    since: Instant,
+}
+
+impl Still {
+    fn new(now: Instant) -> Self {
+        Self {
+            seen: 0,
+            since: now,
+        }
+    }
+
+    /// Nothing has moved for [`NO_ANSWER`].
+    fn stands(&mut self, count: u64, now: Instant) -> bool {
+        if count != self.seen {
+            (self.seen, self.since) = (count, now);
+        }
+        now.duration_since(self.since) >= NO_ANSWER
+    }
+}
+
+fn say(result: &'static str) {
+    events::record(events::Event {
+        at: events::now(),
+        kind: "file_manager",
+        disk: String::new(),
+        size_bytes: 0,
+        mode: None,
+        fs: None,
+        result,
+        code: None,
+    });
+}
+
+/// Waits for `done` and says meanwhile whether the disks still work.
+fn until<T>(
+    still: &mut Still,
+    disks: &[String],
+    helps: &'static str,
+    done: impl Fn() -> Option<T>,
+) -> T {
+    loop {
+        if let Some(t) = done() {
+            return t;
+        }
+        // It may start to answer again: then it is only slow.
+        let stands = still.stands(fileman::worked(disks), Instant::now());
+        let told = std::mem::replace(&mut *lock(&STUCK), stands.then_some(helps)).is_some();
+        if stands && !told {
+            eprintln!("alpd: file manager: a disk does not answer, it cannot be closed");
+            say("unwritten");
+        }
+    }
+}
+
 fn watch(mut open: Opened, c: &Console) {
     let read = || cpu_micros(&fs::read_to_string(CPU).unwrap_or_default());
     let mut before = read();
     let mut used = Instant::now();
     let mut pulled = false;
     let mut looks = 0u32;
+    let mut still = Still::new(Instant::now());
     loop {
         if gone_within(LOOK) {
             break;
         }
         let now = read();
+        // Its window is gone and it copies nothing: it does not end by itself.
+        let busy = before
+            .zip(now)
+            .is_none_or(|(a, b)| b - a.min(b) > USED_MICROS);
+        if busy || !Path::new(WINDOW_GONE).exists() {
+            still.since = Instant::now();
+        }
+        if still.stands(fileman::worked(&open.changed_disks()), Instant::now()) {
+            eprintln!("alpd: file manager: it does not end by itself, closing it");
+            stop();
+            break;
+        }
         if let (Some(a), Some(b)) = (before, now)
             && b.saturating_sub(a) > USED_MICROS
         {
@@ -216,15 +295,32 @@ fn watch(mut open: Opened, c: &Console) {
         }
     }
     CLOSING.store(true, Ordering::SeqCst);
-    while active() {
+    let (external, changes) = (open.changes_external(), open.changes());
+    let disks = open.changed_disks();
+    let helps = if external { "unplug" } else { "restart" };
+    let mut still = Still::new(Instant::now());
+    until(&mut still, &disks, helps, || {
+        if !active() {
+            return Some(());
+        }
         stop_unit();
         std::thread::sleep(LOOK);
-    }
+        None
+    });
     // Without `TURN`: a disk may need minutes to write everything, and the
     // console's lock must not wait for it. `RUNNING` keeps a start away.
-    let (external, changes) = (open.changes_external(), open.changes());
-    pulled |= open.pulled_at_the_end();
-    let clean = open.close();
+    // Beside: one that does not answer keeps whoever asks it waiting.
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let pulled = open.pulled_at_the_end();
+        let _ = tx.send((pulled, open.close()));
+    });
+    let (gone, clean) = until(&mut still, &disks, helps, || match rx.recv_timeout(LOOK) {
+        Ok(r) => Some(r),
+        Err(mpsc::RecvTimeoutError::Timeout) => None,
+        Err(mpsc::RecvTimeoutError::Disconnected) => Some((false, false)),
+    });
+    pulled |= gone;
     let ended = match (pulled, clean) {
         // First: that disk is still plugged in, and must stay so.
         (_, false) => Some("unwritten"),
@@ -233,18 +329,10 @@ fn watch(mut open: Opened, c: &Console) {
         _ => changes.then_some("saved"),
     };
     *lock(&ENDED) = ended;
+    let told = lock(&STUCK).take().is_some();
     // For whoever left the page meanwhile: a message that stays.
-    if let Some(result) = ended {
-        events::record(events::Event {
-            at: events::now(),
-            kind: "file_manager",
-            disk: String::new(),
-            size_bytes: 0,
-            mode: None,
-            fs: None,
-            result,
-            code: None,
-        });
+    if let Some(result) = ended.filter(|r| !(told && *r == "unwritten")) {
+        say(result);
     }
     RUNNING.store(false, Ordering::SeqCst);
 }
@@ -330,6 +418,22 @@ mod tests {
         let start =
             include_str!("../../../image/mkosi.profiles/installed/extra/usr/lib/alp/alp-files");
         assert!(start.contains(SOCKET) && start.contains(LOOKS) && start.contains(fileman::PLACES));
+    }
+
+    #[test]
+    fn closing_has_a_time_limit_only_when_nothing_moves() {
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        let mut s = Still::new(t);
+        // Hours of writing: never stuck.
+        for n in 1..200 {
+            assert!(!s.stands(n, at(n * 60)), "{n}");
+        }
+        let last = 199 * 60;
+        assert!(!s.stands(199, at(last + 179)));
+        assert!(s.stands(199, at(last + 180)));
+        // It answers again.
+        assert!(!s.stands(200, at(last + 181)));
     }
 
     #[test]

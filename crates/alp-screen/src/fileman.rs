@@ -38,6 +38,8 @@ pub struct FileManUi {
     changing: Cell<bool>,
     /// The page says that it is closing.
     said: Cell<bool>,
+    /// The page says that a disk does not answer.
+    stuck: Cell<bool>,
     /// A question about how it is doing is on its way.
     asking: Cell<bool>,
     running: Cell<bool>,
@@ -102,6 +104,7 @@ impl FileManUi {
             chosen: RefCell::default(),
             changing: Cell::new(false),
             said: Cell::new(false),
+            stuck: Cell::new(false),
             asking: Cell::new(false),
             running: Cell::new(false),
             busy: Cell::new(false),
@@ -371,13 +374,24 @@ impl FileManUi {
         let busy = self.busy.get();
         self.open.set_sensitive(!now && !busy);
         self.list.set_sensitive(!now && !busy);
-        if busy || view::closing(w) {
+        if busy || (view::closing(w) && view::stuck(w).is_none()) {
             self.spin.set_spinning(true);
         } else if !now {
             self.spin.set_spinning(false);
         }
         let n = self.chosen.borrow().len();
-        if view::closing(w) && !self.said.replace(true) {
+        let stuck = view::stuck(w);
+        if self.stuck.replace(stuck.is_some()) != stuck.is_some() {
+            match stuck {
+                Some(k) => {
+                    self.spin.set_spinning(false);
+                    self.note.say("bad", &self.ctx.t(&view::many(k, n)));
+                }
+                // It goes on: the words for closing again.
+                None => self.said.set(false),
+            }
+        }
+        if stuck.is_none() && view::closing(w) && !self.said.replace(true) {
             if self.changing.get() {
                 let k = view::many("fileman.closing", n);
                 self.note.say("warn", &self.ctx.t(&k));

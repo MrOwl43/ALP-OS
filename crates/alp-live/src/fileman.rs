@@ -763,6 +763,16 @@ impl Opened {
         self.disks.iter().any(|d| d.change)
     }
 
+    /// The kernel's names of the disks that may be changed, to see whether
+    /// they still work ([`worked`]).
+    pub fn changed_disks(&self) -> Vec<String> {
+        let mut v: Vec<String> = (self.disks.iter().filter(|d| d.change))
+            .filter_map(|d| Some(d.disk.rsplit_once('-')?.0.to_string()))
+            .collect();
+        v.dedup();
+        v
+    }
+
     fn end(&mut self) -> bool {
         let mut good = true;
         let mut stuck = Vec::new();
@@ -788,6 +798,22 @@ impl Opened {
         }
         good
     }
+}
+
+/// How much these disks have read and written since they were plugged in: a
+/// number that grows as long as they work. One that is gone counts nothing.
+pub fn worked(disks: &[String]) -> u64 {
+    let stat = |d: &String| fs::read_to_string(format!("/sys/block/{d}/stat"));
+    disks
+        .iter()
+        .map(|d| stat(d).map_or(0, |t| sectors(&t)))
+        .sum()
+}
+
+/// The sectors read and written in the kernel's `stat` of a disk.
+fn sectors(stat: &str) -> u64 {
+    let n: Vec<u64> = stat.split_whitespace().flat_map(str::parse).collect();
+    n.get(2).copied().unwrap_or(0) + n.get(6).copied().unwrap_or(0)
 }
 
 /// Not a disk that comes and goes.
@@ -894,6 +920,13 @@ mod tests {
             crate::secret::DIR.starts_with('.'),
             "a hidden name keeps it out"
         );
+    }
+
+    #[test]
+    fn what_a_disk_did_is_read_from_the_kernel() {
+        assert_eq!(sectors("  10 1 800 5 20 2 1600 9 0 11 14 0 0 0 0\n"), 2400);
+        assert_eq!(sectors(""), 0);
+        assert_eq!(worked(&["no-such-disk".into()]), 0);
     }
 
     #[test]

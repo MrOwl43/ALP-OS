@@ -90,6 +90,14 @@ pub fn closing(w: &Value) -> bool {
     w["file_manager"]["state"].as_str() == Some("closing")
 }
 
+/// A disk does not answer any more while it closes: what to tell.
+pub fn stuck(w: &Value) -> Option<&'static str> {
+    match w["file_manager"]["stuck"].as_str().filter(|_| closing(w))? {
+        "unplug" => Some("fileman.stuck.unplug"),
+        _ => Some("fileman.stuck.restart"),
+    }
+}
+
 /// The words for `n` disks: a key of its own for more than one.
 pub fn many(key: &str, n: usize) -> String {
     if n > 1 {
@@ -162,6 +170,11 @@ mod tests {
         );
         let c = json!({"file_manager": {"state": "closing"}});
         assert!(running(&c) && closing(&c) && !closing(&w(Value::Null)));
+        assert_eq!(stuck(&c), None);
+        let c = json!({"file_manager": {"state": "closing", "stuck": "unplug"}});
+        assert_eq!(stuck(&c), Some("fileman.stuck.unplug"));
+        let c = json!({"file_manager": {"state": "off", "stuck": "restart"}});
+        assert_eq!(stuck(&c), None);
         assert_eq!(ended(&w(Value::Null)), None);
         assert!(!running(&w(Value::Null)));
         assert!(running(&json!({"file_manager": {"state": "running"}})));
@@ -183,6 +196,8 @@ mod tests {
                 "fileman.ended.saved",
                 "fileman.ended.pulled",
                 "fileman.ended.unwritten",
+                "fileman.stuck.unplug",
+                "fileman.stuck.restart",
                 "fileman.closing",
                 "fileman.warn.title",
                 "fileman.warn.lead",
