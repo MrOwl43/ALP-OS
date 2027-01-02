@@ -97,7 +97,121 @@ impl PhoneNetUi {
         if self.shown.borrow().as_ref() == Some(&now) {
             return;
         }
+        let page = Page::new(&self.texts, &now);
+        d.set_title(&page.title);
+        {
+            let d = d.downgrade();
+            page.close.connect_clicked(move |_| {
+                if let Some(d) = d.upgrade() {
+                    d.close();
+                }
+            });
+        }
+        self.fill(&page, &now);
+        page.col.append(&page.acts);
+        d.set_child(Some(&style::scroll(&page.col)));
+        *self.shown.borrow_mut() = Some(now);
+    }
+
+    fn fill(self: &Rc<Self>, page: &Page, now: &PhoneNet) {
         let t = &self.texts;
+        match now {
+            PhoneNet::Choose => {
+                page.say("phonenet.lead", &[]);
+                page.say("phonenet.which", &["title-4"]);
+                let two = gtk4::Box::builder()
+                    .spacing(style::px(12))
+                    .homogeneous(true)
+                    .build();
+                for (name, apple) in [("Android", false), ("iPhone", true)] {
+                    let b = style::button("phone-symbolic", name, &["pill"]);
+                    let me = self.clone();
+                    b.connect_clicked(move |_| me.pick(Some(apple)));
+                    two.append(&b);
+                }
+                page.col.append(&two);
+            }
+            PhoneNet::Apple => {
+                page.status("alp:info", Tone::Blue, "phonenet.apple");
+                page.say("phonenet.apple.d", &[]);
+                self.back(page);
+            }
+            PhoneNet::Guide => {
+                for (i, key) in ["phonenet.1", "phonenet.2", "phonenet.3"]
+                    .iter()
+                    .enumerate()
+                {
+                    let n = gtk4::Label::builder()
+                        .label((i + 1).to_string())
+                        .css_classes(["step-no"])
+                        .valign(gtk4::Align::Start)
+                        .build();
+                    page.line(&n, &t.t(key), &[]);
+                }
+                page.waiting(&t.t("phonenet.wait"));
+                page.say("phonenet.hint", &["dim-label"]);
+                self.back(page);
+            }
+            PhoneNet::Online { driver } => {
+                page.status("alp:done", Tone::Ok, "phonenet.on");
+                page.say(
+                    if *driver {
+                        "phonenet.on.d"
+                    } else {
+                        "phonenet.on.only"
+                    },
+                    &[],
+                );
+                if *driver {
+                    self.installs(page, "phonenet.install");
+                }
+            }
+            PhoneNet::Installing(line) => {
+                match line.is_empty() {
+                    true => page.waiting(&t.t("work.wifi_driver")),
+                    false => page.waiting(line),
+                }
+                page.say("phonenet.leave", &[]);
+            }
+            PhoneNet::Failed(line) => {
+                page.col.append(&style::Note::new("bad", line).root);
+                self.installs(page, "common.retry");
+            }
+            PhoneNet::Done => {
+                page.status("alp:done", Tone::Ok, "phonenet.done");
+                page.say("phonenet.done.d", &[]);
+            }
+        }
+    }
+
+    fn back(self: &Rc<Self>, page: &Page) {
+        let b = page.at_end("common.back", &["pill"]);
+        let me = self.clone();
+        b.connect_clicked(move |_| me.pick(None));
+    }
+
+    /// The blue button that gets the driver.
+    fn installs(self: &Rc<Self>, page: &Page, key: &str) {
+        let go = page.at_end(key, &["pill", "suggested-action"]);
+        let me = self.clone();
+        go.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            me.go();
+        });
+    }
+}
+
+/// What the window shows for one state: its words, and its buttons below.
+struct Page {
+    texts: Rc<Texts>,
+    title: String,
+    col: gtk4::Box,
+    acts: gtk4::Box,
+    close: gtk4::Button,
+}
+
+impl Page {
+    fn new(t: &Rc<Texts>, now: &PhoneNet) -> Self {
         let col = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(14))
@@ -111,7 +225,6 @@ impl PhoneNetUi {
             PhoneNet::Installing(_) | PhoneNet::Failed(_) | PhoneNet::Done => "phonenet.install",
             _ => "phonenet.title",
         });
-        d.set_title(&title);
         col.append(&words(&title, &["title-2"]));
         let acts = gtk4::Box::builder()
             .spacing(style::px(10))
@@ -119,148 +232,59 @@ impl PhoneNetUi {
             .valign(gtk4::Align::End)
             .margin_top(style::px(6))
             .build();
-        let button = |key: &str, main: bool| {
-            gtk4::Button::builder()
-                .label(t.t(key))
-                .css_classes(if main {
-                    vec!["pill", "suggested-action"]
-                } else {
-                    vec!["pill"]
-                })
-                .build()
-        };
-        let close = button(
-            match now {
+        let close = gtk4::Button::builder()
+            .label(t.t(match now {
                 PhoneNet::Online { driver: false } | PhoneNet::Done => "common.close",
                 _ => "common.cancel",
-            },
-            false,
-        );
-        {
-            let d = d.downgrade();
-            close.connect_clicked(move |_| {
-                if let Some(d) = d.upgrade() {
-                    d.close();
-                }
-            });
-        }
+            }))
+            .css_classes(["pill"])
+            .build();
         acts.append(&close);
-        let gap = gtk4::Box::builder().hexpand(true).build();
-        let back = |acts: &gtk4::Box| {
-            let b = button("common.back", false);
-            let me = self.clone();
-            b.connect_clicked(move |_| me.pick(None));
-            acts.append(&b);
-        };
-        let status = |icon: &str, tone: Tone, key: &str| {
-            let b = gtk4::Box::builder().spacing(style::px(10)).build();
-            b.append(&style::glyph(icon, tone, 22));
-            let l = words(&t.t(key), &["title-4"]);
-            l.set_hexpand(true);
-            b.append(&l);
-            b
-        };
-        let waiting = |line: &str| {
-            let b = gtk4::Box::builder().spacing(style::px(10)).build();
-            b.append(&gtk4::Spinner::builder().spinning(true).build());
-            let l = words(line, &[]);
-            l.set_hexpand(true);
-            b.append(&l);
-            b
-        };
-        match &now {
-            PhoneNet::Choose => {
-                col.append(&words(&t.t("phonenet.lead"), &[]));
-                col.append(&words(&t.t("phonenet.which"), &["title-4"]));
-                let two = gtk4::Box::builder()
-                    .spacing(style::px(12))
-                    .homogeneous(true)
-                    .build();
-                for (name, apple) in [("Android", false), ("iPhone", true)] {
-                    let b = style::button("phone-symbolic", name, &["pill"]);
-                    let me = self.clone();
-                    b.connect_clicked(move |_| me.pick(Some(apple)));
-                    two.append(&b);
-                }
-                col.append(&two);
-            }
-            PhoneNet::Apple => {
-                col.append(&status("alp:info", Tone::Blue, "phonenet.apple"));
-                col.append(&words(&t.t("phonenet.apple.d"), &[]));
-                acts.append(&gap);
-                back(&acts);
-            }
-            PhoneNet::Guide => {
-                for (i, key) in ["phonenet.1", "phonenet.2", "phonenet.3"]
-                    .iter()
-                    .enumerate()
-                {
-                    let l = gtk4::Box::builder().spacing(style::px(12)).build();
-                    let n = gtk4::Label::builder()
-                        .label((i + 1).to_string())
-                        .css_classes(["step-no"])
-                        .valign(gtk4::Align::Start)
-                        .build();
-                    l.append(&n);
-                    let w = words(&t.t(key), &[]);
-                    w.set_hexpand(true);
-                    l.append(&w);
-                    col.append(&l);
-                }
-                col.append(&waiting(&t.t("phonenet.wait")));
-                col.append(&words(&t.t("phonenet.hint"), &["dim-label"]));
-                acts.append(&gap);
-                back(&acts);
-            }
-            PhoneNet::Online { driver } => {
-                col.append(&status("alp:done", Tone::Ok, "phonenet.on"));
-                col.append(&words(
-                    &t.t(if *driver {
-                        "phonenet.on.d"
-                    } else {
-                        "phonenet.on.only"
-                    }),
-                    &[],
-                ));
-                if *driver {
-                    acts.append(&gap);
-                    let go = button("phonenet.install", true);
-                    let me = self.clone();
-                    go.connect_clicked(move |b| {
-                        b.set_sensitive(false);
-                        me.go();
-                    });
-                    acts.append(&go);
-                }
-            }
-            PhoneNet::Installing(line) => {
-                let line = if line.is_empty() {
-                    t.t("work.wifi_driver")
-                } else {
-                    line.clone()
-                };
-                col.append(&waiting(&line));
-                col.append(&words(&t.t("phonenet.leave"), &[]));
-            }
-            PhoneNet::Failed(line) => {
-                let n = style::Note::new("bad", line);
-                col.append(&n.root);
-                acts.append(&gap);
-                let go = button("common.retry", true);
-                let me = self.clone();
-                go.connect_clicked(move |b| {
-                    b.set_sensitive(false);
-                    me.go();
-                });
-                acts.append(&go);
-            }
-            PhoneNet::Done => {
-                col.append(&status("alp:done", Tone::Ok, "phonenet.done"));
-                col.append(&words(&t.t("phonenet.done.d"), &[]));
-            }
+        Self {
+            texts: t.clone(),
+            title,
+            col,
+            acts,
+            close,
         }
-        col.append(&acts);
-        d.set_child(Some(&style::scroll(&col)));
-        *self.shown.borrow_mut() = Some(now);
+    }
+
+    fn say(&self, key: &str, classes: &[&str]) {
+        self.col.append(&words(&self.texts.t(key), classes));
+    }
+
+    /// A sign, and words beside it.
+    fn line(&self, sign: &impl IsA<gtk4::Widget>, said: &str, classes: &[&str]) {
+        let b = gtk4::Box::builder().spacing(style::px(10)).build();
+        b.append(sign);
+        let l = words(said, classes);
+        l.set_hexpand(true);
+        b.append(&l);
+        self.col.append(&b);
+    }
+
+    fn status(&self, icon: &str, tone: Tone, key: &str) {
+        self.line(
+            &style::glyph(icon, tone, 22),
+            &self.texts.t(key),
+            &["title-4"],
+        );
+    }
+
+    fn waiting(&self, said: &str) {
+        let ring = gtk4::Spinner::builder().spinning(true).build();
+        self.line(&ring, said, &[]);
+    }
+
+    /// A button at the right end.
+    fn at_end(&self, key: &str, classes: &[&str]) -> gtk4::Button {
+        self.acts
+            .append(&gtk4::Box::builder().hexpand(true).build());
+        let b = gtk4::Button::builder()
+            .label(self.texts.t(key))
+            .css_classes(classes.to_vec())
+            .build();
+        self.acts.append(&b);
+        b
     }
 }

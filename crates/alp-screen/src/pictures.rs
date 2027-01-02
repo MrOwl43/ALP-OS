@@ -149,37 +149,6 @@ pub enum Picture {
         kinds: Vec<String>,
         lines: Vec<String>,
     },
-    /// Photos and files go from one place to the next. The names under the
-    /// places.
-    Flow { stops: Vec<Stop>, back: bool },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Stop {
-    Phone(String),
-    Computer {
-        on: Computer,
-        /// It runs from the stick beside it.
-        stick: bool,
-        /// Disks in it (`HDD`, `SSD`).
-        bays: Vec<String>,
-        name: String,
-    },
-    /// A disk (`alp:<id>`) with a folder on it.
-    Disk {
-        icon: String,
-        /// The folder's colour.
-        folder: &'static str,
-        name: String,
-    },
-}
-
-impl Stop {
-    fn name(&self) -> &str {
-        match self {
-            Stop::Phone(n) | Stop::Computer { name: n, .. } | Stop::Disk { name: n, .. } => n,
-        }
-    }
 }
 
 fn smooth(x: f64) -> f64 {
@@ -353,12 +322,7 @@ fn label(x: f64, y: f64, n: &str, name: &str, filled: bool, ink: &Ink) -> Part {
     part(x0 - 1.5, y - 1.5, w + 3.0, 25.0, &body)
 }
 
-// ---------- the four pictures ----------
-
-const HOP: f64 = 8.0;
-/// Width of a place and of the way between two in a [`Picture::Flow`].
-const PLACE: f64 = 150.0;
-const WAY: f64 = 96.0;
+// ---------- the pictures ----------
 
 impl Picture {
     /// Width and height, in pixels at 100 %.
@@ -372,10 +336,6 @@ impl Picture {
             },
             Picture::Best { .. } => (340.0, 150.0),
             Picture::Choice { .. } => choice::SIZE,
-            Picture::Flow { stops, .. } => {
-                let n = stops.len() as f64;
-                (n * PLACE + (n - 1.0) * WAY, flow_height(stops))
-            }
         }
     }
 
@@ -387,7 +347,6 @@ impl Picture {
             Picture::Start { .. } => 8.0,
             Picture::Best { .. } => 10.6,
             Picture::Choice { on, .. } => choice::round(*on),
-            Picture::Flow { .. } => HOP,
         }
     }
 
@@ -399,7 +358,6 @@ impl Picture {
             Picture::Start { .. } => 7.0,
             Picture::Best { .. } => 8.8,
             Picture::Choice { on, keep, .. } => choice::still(*on, *keep),
-            Picture::Flow { .. } => 2.1,
         }
     }
 
@@ -431,9 +389,6 @@ impl Picture {
             Picture::Start { words, .. } => words.join(". "),
             Picture::Best { lines, .. } => lines.join(". "),
             Picture::Choice { lines, .. } => lines.join(". "),
-            Picture::Flow { stops, .. } => {
-                stops.iter().map(Stop::name).collect::<Vec<_>>().join(", ")
-            }
         }
     }
 
@@ -457,7 +412,6 @@ impl Picture {
                 kinds,
                 ..
             } => choice::parts(*on, *keep, *os, kinds, ink),
-            Picture::Flow { stops, back } => flow_parts(stops, *back, ink),
         }
     }
 
@@ -471,7 +425,6 @@ impl Picture {
             Picture::Choice {
                 on, keep, kinds, ..
             } => choice::poses(*on, *keep, kinds.len(), t),
-            Picture::Flow { stops, .. } => flow_poses(stops, t),
         }
     }
 }
@@ -843,184 +796,6 @@ fn best_poses(on: Computer, plan: Plan, t: f64) -> Vec<Pose> {
     ]
 }
 
-/// The middle of place `i`.
-fn place_x(i: usize) -> f64 {
-    i as f64 * (PLACE + WAY) + PLACE / 2.0
-}
-
-/// The name under a place, in two lines when one would be cut at the
-/// place's edge (0.3.3: "Starts from the USB stick").
-fn name_lines(name: &str) -> Vec<&str> {
-    /// So many letters of 12.5 pixels surely fit in [`PLACE`].
-    const FIT: usize = 18;
-    if name.chars().count() <= FIT {
-        return vec![name];
-    }
-    let half = name.len() / 2;
-    match name
-        .match_indices(' ')
-        .map(|(i, _)| i)
-        .min_by_key(|i| i.abs_diff(half))
-    {
-        Some(i) => vec![&name[..i], &name[i + 1..]],
-        None => vec![name],
-    }
-}
-
-/// As high as its longest name needs.
-fn flow_height(stops: &[Stop]) -> f64 {
-    let lines = stops.iter().map(|s| name_lines(s.name()).len()).max();
-    150.0 + 16.0 * (lines.unwrap_or(1) - 1) as f64
-}
-
-fn flow_parts(stops: &[Stop], back: bool, ink: &Ink) -> Vec<Part> {
-    let mut v = Vec::new();
-    let high = flow_height(stops);
-    for i in 1..stops.len() {
-        let x = place_x(i) - PLACE / 2.0 - WAY;
-        // The way, with an arrow to where it goes.
-        v.push(part(
-            x,
-            54.0,
-            WAY,
-            16.0,
-            &format!(
-                r#"<path d="M{} 62H{}M{} 57l5 5-5 5" fill="none" stroke="{}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-                x + 4.0,
-                x + WAY - 6.0,
-                x + WAY - 9.0,
-                ink.blue
-            ),
-        ));
-        for id in ["photo", "file", "video"] {
-            v.push(part(
-                x,
-                50.0,
-                24.0,
-                24.0,
-                &(format!(
-                    r#"<rect x="{x}" y="50" width="24" height="24" rx="6" fill="{}"/>"#,
-                    ink.paper
-                ) + &icon(id, x + 2.0, 52.0, 20.0, ink, ink.text)),
-            ));
-        }
-    }
-    for (i, s) in stops.iter().enumerate() {
-        let x = place_x(i);
-        let (body, name) = match s {
-            Stop::Phone(n) => (icon("phone", x - 34.0, 28.0, 68.0, ink, ink.blue), n),
-            Stop::Computer {
-                on,
-                stick: st,
-                bays,
-                name,
-            } => {
-                let (m, _) = machine(*on, bays, ink);
-                // The drawing's own middle and height, in 104 pixels.
-                let (mx, k) = match on {
-                    Computer::Laptop => (170.0, 1.0),
-                    Computer::Desktop => (174.0, 0.82),
-                };
-                let port = if *on == Computer::Laptop {
-                    (131.0, 103.0)
-                } else {
-                    (94.0, 82.0)
-                };
-                let own = if *st {
-                    let p = stick(port.0 - 1.0, port.1, ink);
-                    p.svg
-                        .split_once('>')
-                        .and_then(|(_, r)| r.strip_suffix("</svg>"))
-                        .unwrap_or_default()
-                        .to_string()
-                } else {
-                    String::new()
-                };
-                // With the stick beside it the two share the place.
-                let mx = if *st { mx - 24.0 } else { mx };
-                (
-                    format!(
-                        r#"<g transform="translate({} {}) scale({k})">{own}{m}</g>"#,
-                        x - mx * k,
-                        62.0 - 84.0 * k
-                    ),
-                    name,
-                )
-            }
-            Stop::Disk {
-                icon: id,
-                folder,
-                name,
-            } => (
-                icon(id, x - 40.0, 22.0, 80.0, ink, ink.text)
-                    + &format!(
-                        r#"<circle cx="{}" cy="86" r="21" fill="{}"/>"#,
-                        x + 30.0,
-                        ink.paper
-                    )
-                    + &icon("folder", x + 14.0, 70.0, 32.0, ink, folder),
-                name,
-            ),
-        };
-        v.push(part(
-            x - PLACE / 2.0,
-            0.0,
-            PLACE,
-            high,
-            &name_lines(name)
-                .iter()
-                .enumerate()
-                .fold(body, |body, (i, line)| {
-                    body + &words(x, 141.0 + 16.0 * i as f64, 12.5, ink.text, line)
-                }),
-        ));
-    }
-    // It has arrived.
-    let last = place_x(stops.len().saturating_sub(1));
-    v.push(match back {
-        true => tick(last + 44.0, 24.0, 11.0, ink),
-        false => tick(last - 34.0, 96.0, 11.0, ink),
-    });
-    v
-}
-
-fn flow_poses(stops: &[Stop], t: f64) -> Vec<Pose> {
-    let ways = stops.len().saturating_sub(1);
-    let mut v = Vec::new();
-    for w in 0..ways {
-        v.push(Pose::HOME);
-        // The second way begins once the first has brought its load.
-        let late = if w == 0 { 0.0 } else { 0.44 };
-        for i in 0..3 {
-            let p = (t - f64::from(i) * 0.72).rem_euclid(HOP) / HOP - late;
-            let [dx, grow, alpha] = along(
-                p,
-                &[
-                    (0.00, [0.0, 0.5, 0.0]),
-                    (0.05, [10.0, 1.0, 1.0]),
-                    (0.27, [WAY - 34.0, 1.0, 1.0]),
-                    (0.34, [WAY - 24.0, 0.6, 0.0]),
-                ],
-            );
-            v.push(Pose {
-                dx,
-                grow: (grow, grow),
-                ..Pose::seen(alpha)
-            });
-        }
-    }
-    v.extend(stops.iter().map(|_| Pose::HOME));
-    let p = t / HOP;
-    let from = if ways > 1 { 0.78 } else { 0.42 };
-    let a = fade(p, from, from + 0.08, 0.97, 1.0);
-    let g = 0.5 + 0.5 * a + 0.15 * fade(p, from, from + 0.08, from + 0.08, from + 0.13);
-    v.push(Pose {
-        grow: (g, g),
-        ..Pose::seen(a)
-    });
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1033,7 +808,7 @@ mod tests {
         for on in [Computer::Laptop, Computer::Desktop] {
             v.push(Picture::Start {
                 on,
-                words: [s("USB stick"), s("Laptop"), s("Ready")],
+                words: [s("USB stick"), s("A < B & C"), s("Ready")],
             });
             for plan in [
                 Plan::Stick { inside: false },
@@ -1050,23 +825,6 @@ mod tests {
                     lines: [s("One"), s("Two"), s("Three")],
                 });
             }
-            v.push(Picture::Flow {
-                stops: vec![
-                    Stop::Phone(s("Phone")),
-                    Stop::Computer {
-                        on,
-                        stick: true,
-                        bays: vec![],
-                        name: s("A < B & C"),
-                    },
-                    Stop::Disk {
-                        icon: s("alp:exthdd"),
-                        folder: "#62a0ea",
-                        name: s("Disk"),
-                    },
-                ],
-                back: false,
-            });
         }
         v
     }
@@ -1086,31 +844,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_long_name_takes_two_lines() {
-        assert_eq!(name_lines("Your phone"), ["Your phone"]);
-        assert_eq!(
-            name_lines("Starts from the USB stick"),
-            ["Starts from", "the USB stick"]
-        );
-        // Every name the pages use: no line wider than its place.
-        let t: serde_json::Value =
-            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
-        for k in ["phone", "this", "both", "old", "fromstick"] {
-            let name = t[format!("scene.{k}")].as_str().unwrap();
-            assert!(
-                name_lines(name).iter().all(|l| l.chars().count() <= 18),
-                "{k}"
-            );
-        }
-        let flow = |n: &str| Picture::Flow {
-            stops: vec![Stop::Phone(n.into())],
-            back: false,
-        };
-        assert_eq!(flow("Your phone").size().1, 150.0);
-        assert_eq!(flow("Starts from the USB stick").size().1, 166.0);
     }
 
     /// A round ends where it begins, or what differs is not seen: no jump.
