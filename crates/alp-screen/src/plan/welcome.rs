@@ -96,8 +96,7 @@ impl Page {
         let row = gtk4::Box::builder()
             .halign(gtk4::Align::Center)
             .spacing(style::px(14))
-            .margin_top(style::px(40))
-            .margin_bottom(style::px(12))
+            .css_classes(["way-links"])
             .build();
         row.append(&best);
         row.append(&manual);

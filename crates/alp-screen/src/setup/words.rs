@@ -22,6 +22,8 @@ use crate::style::{self, Tone};
 /// The words of a new recovery code (ADR 0013; 12 from 0.3, owner
 /// decision 2026-12-21).
 const WORDS: usize = 12;
+/// How often the page looks whether the last word is on the screen.
+const SEEN_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 /// Words on a recovery paper made before 0.3; still typed to reopen.
 const LEGACY_WORDS: usize = 15;
 
@@ -170,12 +172,46 @@ impl Pages {
         self.head.say_lead(&t.t("words.sub"));
         style::set_button_text(&self.foot.go, &t.t("words.saved"));
         self.foot.go.set_visible(true);
-        self.foot.go.set_sensitive(true);
         match self.again.take() {
             true => self.note.say("warn", &t.t("words.again")),
             false => self.note.set(""),
         }
-        self.foot.go.grab_focus();
+        self.open_when_seen();
+    }
+
+    /// "I have written them down" opens once the last word has been on the
+    /// screen: with very large text a page can be taller than the screen.
+    fn open_when_seen(&self) {
+        let (Some(last), Some(view)) = (self.words.last(), style::scroller(&self.paper)) else {
+            return;
+        };
+        let (last, view) = (last.downgrade(), view.downgrade());
+        let (paper, go) = (self.paper.downgrade(), self.foot.go.downgrade());
+        go.upgrade().inspect(|g| g.set_sensitive(false));
+        gtk4::glib::timeout_add_local(SEEN_EVERY, move || {
+            let (Some(last), Some(view)) = (last.upgrade(), view.upgrade()) else {
+                return gtk4::glib::ControlFlow::Break;
+            };
+            let (Some(paper), Some(go)) = (paper.upgrade(), go.upgrade()) else {
+                return gtk4::glib::ControlFlow::Break;
+            };
+            // Wiped, or asked for again: whoever did that set the button.
+            if !paper.get_visible() {
+                return gtk4::glib::ControlFlow::Break;
+            }
+            let Some(at) = last.compute_bounds(&view).filter(|_| last.is_mapped()) else {
+                return gtk4::glib::ControlFlow::Continue;
+            };
+            if at.y() + at.height() > view.height() as f32 {
+                // The keyboard scrolls the page.
+                view.set_focusable(true);
+                view.grab_focus();
+                return gtk4::glib::ControlFlow::Continue;
+            }
+            go.set_sensitive(true);
+            go.grab_focus();
+            gtk4::glib::ControlFlow::Break
+        });
     }
 
     /// No words yet: `ask` for the password, or only the button.
@@ -497,8 +533,6 @@ fn sheet(t: &Texts) -> (gtk4::Box, gtk4::Grid) {
     sheet.add_css_class("paper");
     sheet.update_property(&[gtk4::accessible::Property::Label(&t.t("recovery.key"))]);
     let grid = gtk4::Grid::builder()
-        .row_spacing(style::px(8))
-        .column_spacing(style::px(18))
         .column_homogeneous(true)
         .halign(gtk4::Align::Center)
         .build();

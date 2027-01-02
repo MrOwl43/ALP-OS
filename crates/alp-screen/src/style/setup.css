@@ -74,6 +74,7 @@ label.set-more { color: @a_txt; font-weight: 650; margin-top: 10px; }
 label.title-1.welcome-big { font-size: 54pt; }
 
 /* Recovery words. */
+.paper > grid { border-spacing: 18px 8px; }
 .word-cell { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 10px; padding: 9px 12px; }
 .word-cell.typed { padding: 4px 12px; }
 .word-cell label.word-n { background-color: @a_pine; color: @a_paper; font-size: 9.6pt; font-weight: 700; border-radius: 99px; min-width: 24px; min-height: 24px; }

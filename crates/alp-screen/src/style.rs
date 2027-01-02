@@ -108,6 +108,9 @@ const CSS: &str = concat!(
     include_str!("style/setup.css")
 );
 
+/// Added where a page has less room ([`roomy`]).
+const TIGHT: &str = include_str!("style/tight.css");
+
 thread_local! {
     /// The screen's size when it was last on ([`screen_size`]).
     static LAST_SIZE: Cell<(i32, i32)> = const { Cell::new((1366, 768)) };
@@ -219,6 +222,20 @@ pub fn px(n: i32) -> i32 {
     ((f64::from(n) * scale()).round() as i32).max(i32::from(n > 0))
 }
 
+/// The picture at the top of a page, `n` px: smaller where the page has
+/// less room, so that what it asks for stays on the screen.
+fn picture_px(n: i32) -> i32 {
+    px(if roomy() { n } else { n * 3 / 5 })
+}
+
+/// The size of an icon made for `base` px.
+fn icon_px(i: &gtk4::Image, base: i32) -> i32 {
+    match i.has_css_class("hero-badge") && !i.has_css_class("ring") {
+        true => picture_px(base),
+        false => px(base),
+    }
+}
+
 /// Multiplies every `<number>px` in a style sheet by `scale`.
 pub fn scale_css(css: &str, scale: f64) -> String {
     let b = css.as_bytes();
@@ -259,13 +276,14 @@ pub fn scale_css(css: &str, scale: f64) -> String {
 }
 
 /// The whole style sheet of one look at one scale.
-fn sheet(look: Look, colours: Colours, scale: f64) -> String {
+fn sheet(look: Look, colours: Colours, scale: f64, roomy: bool) -> String {
     let names = match look {
         Look::Dark => DARK,
         Look::Light => LIGHT,
     };
     let own = colours.css(look == Look::Dark);
-    scale_css(&format!("{names}{own}{CSS}"), scale)
+    let tight = if roomy { "" } else { TIGHT };
+    scale_css(&format!("{names}{own}{CSS}{tight}"), scale)
 }
 
 /// The colours chosen now.
@@ -284,7 +302,7 @@ pub fn set_colours(c: Colours) -> bool {
 }
 
 fn load_css() {
-    let css = sheet(LOOK.get(), COLOURS.get(), scale());
+    let css = sheet(LOOK.get(), COLOURS.get(), scale(), roomy());
     PROVIDER.with(|p| {
         let mut p = p.borrow_mut();
         let prov = p.get_or_insert_with(|| {
@@ -320,7 +338,7 @@ pub fn set_scale(s: f64) -> bool {
     ICONS.with(|v| {
         v.borrow_mut().retain(|(w, base)| match w.upgrade() {
             Some(i) => {
-                i.set_pixel_size(px(*base));
+                i.set_pixel_size(icon_px(&i, *base));
                 true
             }
             None => false,
@@ -1017,6 +1035,9 @@ pub fn hero(name: &str, tone: Tone) -> gtk4::Image {
     i.add_css_class("hero-badge");
     if tone != Tone::Grey {
         i.add_css_class("small");
+    }
+    if let Some((_, base)) = drawn_as(&i) {
+        i.set_pixel_size(icon_px(&i, base));
     }
     i.set_halign(gtk4::Align::Center);
     i
@@ -1921,6 +1942,12 @@ pub fn scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
     sw
 }
 
+/// The part that scrolls `w`.
+pub fn scroller(w: &impl IsA<gtk4::Widget>) -> Option<gtk4::ScrolledWindow> {
+    w.ancestor(gtk4::ScrolledWindow::static_type())
+        .and_downcast()
+}
+
 /// `main` with room for messages over its lower edge: they come and go and
 /// nothing under them moves (owner's rule, ADR 0083). A press puts one away.
 pub fn with_messages(main: &impl IsA<gtk4::Widget>, messages: &[&gtk4::Widget]) -> gtk4::Overlay {
@@ -2150,7 +2177,7 @@ mod tests {
     #[test]
     fn the_whole_sheet_scales() {
         for look in [super::Look::Dark, super::Look::Light] {
-            let s = super::sheet(look, super::Colours::DEFAULT, 2.0);
+            let s = super::sheet(look, super::Colours::DEFAULT, 2.0, false);
             assert!(s.contains("min-height: 140px"));
             assert!(!s.contains("min-height: 70px"));
         }

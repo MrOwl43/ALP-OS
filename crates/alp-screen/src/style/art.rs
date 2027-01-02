@@ -73,7 +73,10 @@ pub fn art(what: Art, height: i32) -> gtk4::Overlay {
 
 fn draw(p: &gtk4::Picture, what: Art, height: i32) {
     let (w, h) = what.size();
-    let height = super::px(height);
+    let height = match what {
+        Art::House => super::picture_px(height),
+        Art::Gallery => super::px(height),
+    };
     let width = height * w / h;
     if let Some(room) = p.parent() {
         room.set_size_request(width, height);

@@ -313,8 +313,7 @@ impl DeletePage {
         self.root
             .set_css_classes(if striped { &[] } else { &["wiz-shade"] });
         self.hide_under(striped);
-        // With large text the frame needs the room; Cancel does the same.
-        self.foot.set_visible(striped && style::roomy());
+        self.foot.set_visible(striped);
         self.frame
             .set_css_classes(&[if striped { "hazard-frame" } else { "wiz-popup" }]);
         // The demo's size where it fits: large text on a small screen takes
@@ -412,7 +411,11 @@ impl DeletePage {
 
     fn stop(self: &Rc<Self>, w: &Wizard) -> Drawn {
         let inner = column("hazard-inner", 14);
-        let sign = style::glyph("alp:stop", Tone::Bad, if style::roomy() { 236 } else { 96 });
+        let sign = style::glyph(
+            "alp:stop",
+            Tone::Bad,
+            if style::roomy() { 236 } else { 150 },
+        );
         sign.set_margin_bottom(style::px(if style::roomy() { 12 } else { 0 }));
         inner.append(&sign);
         inner.append(&strong(
@@ -519,7 +522,7 @@ fn last_title(w: &Wizard) -> gtk4::Widget {
         return title.upcast();
     }
     let from = w.source(motion::computer());
-    let zoom = if style::roomy() { 1.0 } else { 0.8 };
+    let zoom = if style::roomy() { 1.0 } else { 0.65 };
     let over = gtk4::Overlay::builder()
         .child(&scene(On::Frame, zoom, Picture::Last { from }))
         .build();

@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Large text on a small screen: a page has less room, so its picture and
+   its gaps are smaller and what it asks for stays on the screen. */
+.hero-badge.small { padding: 12px; border-radius: 16px; }
+.panel { padding: 16px 32px 18px 32px; margin: 8px 0; }
+.paper > grid { border-spacing: 18px 4px; }
+.word-cell { padding: 4px 12px; }
+.word-cell label.word-n { min-width: 22px; min-height: 22px; }
+.att-card { padding: 12px 14px; }
+.panel.bare { padding: 0; }
+.panel.bare .plan-title { font-size: 29pt; }
+.alp button.flat.pick-card { padding: 10px 16px 18px 16px; }
+.way-links { margin: 26px 0 8px 0; }
+.hazard-paper { padding: 8px 40px; }
+.hazard-paper .wiz-answers { margin-top: 8px; }
+.wiz-ticks { margin: 2px 0; }
+.alp label.wiz-chance { font-size: 30pt; }

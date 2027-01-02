@@ -25,6 +25,7 @@
 .pick-card label.pick-no { color: @a_pine; font-size: 9pt; font-weight: 700; }
 
 /* The rounded buttons under the cards. */
+.way-links { margin: 40px 0 12px 0; }
 .alp button.flat.way-link { min-height: 24px; padding: 8px 18px; font-weight: 650; background-color: @a_paper; color: @a_pine; box-shadow: 0 6px 18px alpha(@a_shade, 0.5); }
 .alp button.flat.way-link:hover { background-color: @a_surf; }
 .alp button.flat.way-link.best { background-color: #2a94da; color: #ffffff; font-size: 14pt; font-weight: 700; padding: 6px 20px; }
