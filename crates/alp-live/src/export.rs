@@ -18,7 +18,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bitcoin_hashes::{Hash, sha256};
@@ -666,6 +666,8 @@ enum Phase {
 #[derive(Debug)]
 struct Job {
     phase: Phase,
+    /// Another one for each export.
+    number: u64,
     media: String,
     label: String,
     /// Out of the Secret folder.
@@ -679,6 +681,7 @@ struct Job {
 
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 static CANCEL: AtomicBool = AtomicBool::new(false);
+static EXPORTS: AtomicU64 = AtomicU64::new(0);
 
 fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
     JOB.lock()
@@ -833,6 +836,7 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
         }
         *j = Some(Job {
             phase: Phase::Running,
+            number: EXPORTS.fetch_add(1, Ordering::Relaxed) + 1,
             media: media.into(),
             label,
             secret: secret.is_some(),
@@ -988,6 +992,7 @@ pub fn json() -> Value {
             Phase::Done => "done",
             Phase::Stopped => "stopped",
         },
+        "number": j.number,
         "secret": j.secret,
         "media": j.media, "label": j.label, "folder": FOLDER,
         "files": j.at.files, "all_files": j.at.all_files,

@@ -643,17 +643,16 @@ pub fn places() -> Result<Response, Fail> {
     // Where photos can be moved to: the connected phones, then those that
     // only their photos name.
     let mut phones = live_files::connected_phones(&w);
-    let named = |(d, k, _): &&(String, DeviceKind, u64)| {
-        *k == DeviceKind::Phone && *d != whose::OTHER_FILES
-    };
-    phones.extend(p.devices.iter().filter(named).map(|(d, ..)| d.clone()));
+    let named =
+        |p: &&filefound::OfDevice| p.kind == DeviceKind::Phone && p.name != whose::OTHER_FILES;
+    phones.extend(p.devices.iter().filter(named).map(|p| p.name.clone()));
     let mut had = HashSet::new();
     phones.retain(|d| had.insert(d.clone()));
     Ok(Response::json(
         200,
         &json!({
-            "devices": p.devices.iter().map(|(d, k, n)|
-                json!({"name": d, "kind": k.word(), "files": n})).collect::<Vec<_>>(),
+            "devices": p.devices.iter().map(|p| json!({"name": p.name, "kind": p.kind.word(),
+                "files": p.files, "photos": p.photos})).collect::<Vec<_>>(),
             "tags": w.all_tags(), "phones": phones,
             // Is there a place "best"?
             "best": smart_on(),

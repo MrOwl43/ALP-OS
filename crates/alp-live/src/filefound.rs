@@ -466,24 +466,41 @@ impl Node {
 /// each has, the named ones first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Places {
-    pub devices: Vec<(String, DeviceKind, u64)>,
+    pub devices: Vec<OfDevice>,
+}
+
+/// A device, and how many of its files there are and are photos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfDevice {
+    pub name: String,
+    pub kind: DeviceKind,
+    pub files: u64,
+    pub photos: u64,
 }
 
 pub fn places(rows: &dyn Rows) -> io::Result<Places> {
-    let mut by: BTreeMap<String, (DeviceKind, u64)> = BTreeMap::new();
+    let mut by: BTreeMap<String, OfDevice> = BTreeMap::new();
     rows.each(&mut |_, f| {
         if f.copy.is_some() {
             return;
         }
-        if let Some((_, n)) = by.get_mut(&f.device) {
-            *n += 1;
+        let photo = u64::from(f.kind == Kind::Photo);
+        if let Some(p) = by.get_mut(&f.device) {
+            p.files += 1;
+            p.photos += photo;
         } else if by.len() < MOST_NAMES {
-            by.insert(f.device.clone(), (f.device_kind(), 1));
+            let p = OfDevice {
+                name: f.device.clone(),
+                kind: f.device_kind(),
+                files: 1,
+                photos: photo,
+            };
+            by.insert(f.device.clone(), p);
         }
     })?;
-    let mut devices: Vec<_> = by.into_iter().map(|(d, (k, n))| (d, k, n)).collect();
+    let mut devices: Vec<OfDevice> = by.into_values().collect();
     let other = |n: &str| [crate::whose::OTHER_FILES, crate::filelist::OTHER_DEVICES].contains(&n);
-    devices.sort_by_key(|(n, ..)| (other(n), n.to_lowercase()));
+    devices.sort_by_key(|p| (other(&p.name), p.name.to_lowercase()));
     Ok(Places { devices })
 }
 

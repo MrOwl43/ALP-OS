@@ -1100,7 +1100,7 @@ the archive's disk; allowed file systems only).
   `POST files/chosen {picked, place, list, lines}` → `{files, bytes, kinds, favourites, archived, copies, these, folders, days, lines, more_lines}`: how much is chosen, of each
   folder and day of `list` too; with `lines: true` also as lines a person can read (`{folder, files, bytes, file}`).
   `POST files/ids {place, list, from, to}` → `{ids}`: the files between two clicks.
-- `GET files/places` → 200 `{devices [{name, kind, files}], tags, phones, best}`: the side menu (`best`: there is such a place). `kind`: `phone`, `camera`, `action`, `computer`,
+- `GET files/places` → 200 `{devices [{name, kind, files, photos}], tags, phones, best}`: the side menu (`best`: there is such a place). `kind`: `phone`, `camera`, `action`, `computer`,
   `other`. `phones`: where photos can be moved to.
 - `POST files/favourite {picked, on}`, `POST files/archive {picked, on}`, `POST files/tags/rename {tag, name}` → 200: what is said about
   files. `POST files/rename {id, name}` → `{name}`: another name on the screen and in an export, never on the disk; the ending stays.
@@ -1127,7 +1127,7 @@ the archive's disk; allowed file systems only).
   every chosen file, each once, to the disk `media` (exFAT, FAT32 or NTFS), into its folder `ALP-Archive files`, by
   device, year, month and day. Nothing on the disk is changed; an export that stopped goes on when started again.
   `409 export.busy`, `409 export.nothing`, `409 media.busy`, `422 export.disk`. `POST files/export/stop` → 200.
-- `state.export` (signed-in console only): `secret` (out of the Secret folder), `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
+- `state.export` (signed-in console only): `number` (another one for each export), `secret` (out of the Secret folder), `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
   `folder`; `files`, `all_files`, `bytes`, `all_bytes`, `same` (there already), `failed` (not readable), `large`
   (over 4 GB on FAT32), `seconds_left`; `error {key, message}`: `export.stopped`, `export.gone`, `export.full`,
   `export.archive`.
