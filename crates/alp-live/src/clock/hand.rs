@@ -54,12 +54,43 @@ fn service(what: &str) -> Result<(), String> {
     }
 }
 
+/// A typed time further than this from the last one known is asked about: a
+/// wrong year is one key away, and what goes by the clock goes with it.
+const FAR: u64 = 3 * 86_400;
+
+fn is_far(at: u64, known: Option<u64>) -> bool {
+    known.is_some_and(|k| at.abs_diff(k) > FAR)
+}
+
+/// The last time that was right: the clock's, or the one kept.
+fn known() -> Option<u64> {
+    if synced() || Path::new(RIGHT).exists() {
+        return Some(now());
+    }
+    remembered(Path::new(LAST), image_date())
+}
+
+/// Why a time was not set.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotSet {
+    /// It is far from the last time known: to be asked once more.
+    Far,
+    Failed(String),
+}
+
+impl From<String> for NotSet {
+    fn from(e: String) -> Self {
+        Self::Failed(e)
+    }
+}
+
 /// The time and the seconds the next starts add to the hardware clock; or
 /// `None`: the internet sets the clock again.
 pub type Kept = Option<i64>;
 
 /// `at`: the time now, in seconds since 1970; `None`: from the internet.
-pub fn set_hand(at: Option<u64>) -> Result<Kept, String> {
+/// `sure`: the person was asked about a time that is far away.
+pub fn set_hand(at: Option<u64>, sure: bool) -> Result<Kept, NotSet> {
     let _one = one_at_a_time();
     let Some(at) = at else {
         let _ = fs::remove_file(BASE);
@@ -67,7 +98,10 @@ pub fn set_hand(at: Option<u64>) -> Result<Kept, String> {
         return Ok(None);
     };
     if !allowed(at, built()) {
-        return Err("this time cannot be".into());
+        return Err(String::from("this time cannot be").into());
+    }
+    if !sure && is_far(at, known()) {
+        return Err(NotSet::Far);
     }
     let raw = fs::read_to_string(RTC)
         .ok()
@@ -84,7 +118,7 @@ pub fn set_hand(at: Option<u64>) -> Result<Kept, String> {
             None => drop(fs::remove_file(BASE)),
         }
         service("start")?;
-        return Err(e);
+        return Err(e.into());
     }
     note(Path::new(RIGHT), 1);
     remember();
@@ -102,6 +136,18 @@ mod tests {
         assert!(allowed(built + MAX_AHEAD, built));
         assert!(!allowed(built - 1, built) && !allowed(0, built));
         assert!(!allowed(built + MAX_AHEAD + 1, built) && !allowed(u64::MAX, built));
+    }
+
+    #[test]
+    fn a_wrong_year_is_asked_about_and_a_wrong_hour_is_not() {
+        let now = 1_798_880_400;
+        for near in [now, now + 3600, now - 2 * 86_400, now + FAR] {
+            assert!(!is_far(near, Some(now)), "{near}");
+        }
+        for far in [now + FAR + 1, now - FAR - 1, now + 365 * 86_400] {
+            assert!(is_far(far, Some(now)), "{far}");
+            assert!(!is_far(far, None), "nothing is known to compare it with");
+        }
     }
 
     /// A time by hand is not an answer about the hardware clock, and the next

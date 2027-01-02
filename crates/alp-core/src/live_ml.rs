@@ -1431,7 +1431,8 @@ pub fn write_settings(sys: &dyn Sys, model: Option<&Spec>) -> Result<bool, Strin
     } else {
         sys.remove(immich::SETTINGS_KEPT);
     }
-    if sys.read(immich::SETTINGS).as_deref() == Some(text.as_str()) {
+    let had = sys.read(immich::SETTINGS);
+    if had.is_some_and(|had| immich::same_settings(&had, &text)) {
         return Ok(false);
     }
     sys.write(immich::SETTINGS, &text, 0o644)?;

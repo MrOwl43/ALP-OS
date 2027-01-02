@@ -34,7 +34,7 @@
 
 mod hand;
 
-pub use hand::{by_hand, set_hand};
+pub use hand::{NotSet, by_hand, set_hand};
 
 use std::fs;
 use std::path::Path;
@@ -77,6 +77,13 @@ pub fn now() -> u64 {
 
 pub fn synced() -> bool {
     Path::new(SYNCED).exists()
+}
+
+/// Whether something may be deleted because of its age: for every bin, and
+/// only by a time that the internet has confirmed. A wrong year by hand, or
+/// of an old computer's clock, would empty them all.
+pub fn may_delete_by_age() -> bool {
+    synced()
 }
 
 /// When the network last set the clock (seconds since 1970).

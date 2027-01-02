@@ -16,11 +16,16 @@ Demo 0.70 has no such question. It shows the time, where it comes from, and a bu
 2. A time set by hand stops the time service. What is kept, with the archive's other clock settings, is how far
    this time is from the computer's own clock, so that a start without a network has it too.
 3. Only a time from the day the system was built, and no further ahead than a kept time is believed, is taken.
-4. The computer's own clock is never written. After a restart with internet the time comes from the internet again.
+4. The computer's own clock is never written. After a restart with internet the time comes from the internet again,
+   and then what was kept in point 2 is dropped: a wrong time by hand does not come back months later.
+5. A time more than three days from the last one known is refused with `clock.far` until the person says once more
+   that it is right (`"sure": true`). A wrong year is one key away.
+6. While the internet has not confirmed the time, the gallery deletes nothing from its bin for its age: alpd writes
+   a wait of 36500 days into the gallery's settings file, which the gallery reads again every night, and the real
+   number back once the clock is confirmed.
 
 ## Consequences
 
 - A time that is far wrong makes safe connections fail, for example a download. The existing message about the
   clock is shown then.
-- A time set far ahead can let a clean-up that waits for a date run early. The page shows that the time was set by
-  hand, and "Set by the internet" is one press away.
+- On a computer that is never on the internet the gallery's bin is emptied by hand only.

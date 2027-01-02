@@ -1680,6 +1680,57 @@ pub fn empty_trash() -> Result<(), Fail> {
 /// (`trash.days` in immich.json).
 pub const TRASH_DAYS: i64 = 160;
 
+/// The same while the clock may be wrong: none of it is old enough.
+const TRASH_WAITS: i64 = 36_500;
+
+/// The photo service's settings with the trash kept for `days`.
+fn with_trash_days(settings: &str, days: i64) -> Option<String> {
+    let after = |from: usize, what: &str| {
+        let at = settings.get(from..)?.find(what)?;
+        Some(from + at + what.len())
+    };
+    let at = after(after(0, "\"trash\"")?, "\"days\":")?;
+    let (before, rest) = settings.split_at(at);
+    let number = rest.trim_start();
+    let end = number.find(|c: char| !c.is_ascii_digit())?;
+    (end > 0).then(|| format!("{before} {days}{}", &number[end..]))
+}
+
+/// Whether two settings differ in nothing that needs a restart: how long the
+/// trash is kept is read anew every night (asset.service.ts of v3.3.3,
+/// `handleAssetDeletionCheck`).
+pub fn same_settings(a: &str, b: &str) -> bool {
+    a == b || {
+        let a = with_trash_days(a, TRASH_DAYS);
+        a.is_some() && a == with_trash_days(b, TRASH_DAYS)
+    }
+}
+
+/// Every night the photo service removes what was in its trash for
+/// [`TRASH_DAYS`], by this computer's clock. While that one may be wrong
+/// (`waits`) it keeps everything.
+pub fn trash_waits(waits: bool) {
+    let days = if waits { TRASH_WAITS } else { TRASH_DAYS };
+    if let Err(e) = keep_trash(Path::new(SETTINGS), days) {
+        eprintln!("alpd: photo service: how long its trash is kept: {e}");
+    }
+}
+
+/// Written in place: the server's container holds this very file.
+fn keep_trash(at: &Path, days: i64) -> Result<(), String> {
+    let Ok(had) = fs::read_to_string(at) else {
+        return Ok(()); // the photo service was not started yet
+    };
+    let text = with_trash_days(&had, days).ok_or("not in the settings")?;
+    if text == had {
+        return Ok(());
+    }
+    let io = |e: std::io::Error| e.to_string();
+    let mut f = fs::OpenOptions::new().write(true).open(at).map_err(io)?;
+    f.write_all(text.as_bytes()).map_err(io)?;
+    f.set_len(text.len() as u64).map_err(io)
+}
+
 /// The most the recycle bin lists at once (Files, demo 0.38).
 pub const TRASH_LIST_MAX: usize = 2000;
 
@@ -3710,6 +3761,43 @@ mod tests {
             ]
         );
         assert_eq!(super::unescape_mount("a\\134b\\0"), "a\\b\\0");
+    }
+
+    #[test]
+    fn with_a_clock_that_may_be_wrong_the_trash_is_kept() {
+        use super::{SETTINGS_SHIPPED, TRASH_DAYS, TRASH_WAITS, keep_trash, same_settings};
+        use std::os::unix::fs::MetadataExt;
+        let shipped = include_str!("../../../image/extra/usr/share/alp/immich/immich.json");
+        let days = |t: &str| {
+            let v: serde_json::Value = serde_json::from_str(t).unwrap();
+            (v["trash"]["days"].as_i64(), v["nightlyTasks"].clone())
+        };
+        let usual = days(shipped);
+        assert_eq!(usual.0, Some(TRASH_DAYS), "{SETTINGS_SHIPPED}");
+        let at = std::env::temp_dir().join(format!("alp-trash-{}.json", std::process::id()));
+        std::fs::write(&at, shipped).unwrap();
+        let file = || {
+            (
+                std::fs::read_to_string(&at).unwrap(),
+                at.metadata().unwrap().ino(),
+            )
+        };
+        let first = file();
+        keep_trash(&at, TRASH_WAITS).unwrap();
+        let waits = file();
+        assert_eq!(days(&waits.0), (Some(TRASH_WAITS), usual.1.clone()));
+        assert_eq!(
+            waits.1, first.1,
+            "another file: the container keeps the old one"
+        );
+        assert!(same_settings(&waits.0, shipped), "this asks for a restart");
+        assert!(!same_settings(&waits.0, &shipped.replace("false", "true")));
+        keep_trash(&at, TRASH_DAYS).unwrap();
+        assert_eq!(file(), first);
+        std::fs::write(&at, "{}").unwrap();
+        assert!(keep_trash(&at, TRASH_WAITS).is_err());
+        std::fs::remove_file(&at).unwrap();
+        assert!(keep_trash(&at, TRASH_WAITS).is_ok());
     }
 
     #[test]

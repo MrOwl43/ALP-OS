@@ -758,7 +758,7 @@ pub struct Live {
     /// replaced in unit tests).
     clock_set: fn(Option<&str>) -> Result<(), String>,
     /// The same for `clock/hand` (`clock::set_hand`).
-    clock_hand: fn(Option<u64>) -> Result<Option<i64>, String>,
+    clock_hand: fn(Option<u64>, bool) -> Result<Option<i64>, clock::NotSet>,
     /// An unconfirmed screen mode change (T56).
     display_pending: Mutex<Option<DisplayPending>>,
     /// The resolution alpd set last, and on which screen (its EDID identity),
@@ -989,7 +989,7 @@ pub(crate) fn status_for(key: &str) -> u16 {
         "disk.open" | "encrypt.off" => 409,
         "prefs.invalid" | "setup.invalid" | "archive.name" => 422,
         "display.busy" | "display.no_pending" => 409,
-        "clock.synced" | "clock.no_zone" => 409,
+        "clock.synced" | "clock.no_zone" | "clock.far" => 409,
         "log.none" | "log.no_drive" => 404,
         "log.read" => 500,
         "clock.sync" | "clock.not_set" => 500,
@@ -3290,6 +3290,8 @@ impl Live {
                 std::thread::sleep(Duration::from_secs(5));
                 immich_restore::tick();
                 immich_restore::backup_tick();
+                slow.clock_confirmed(clock::synced());
+                immich::trash_waits(!clock::may_delete_by_age());
                 // While the backup is at risk nothing is deleted.
                 if !slow.critical() {
                     bin_files::tick();
@@ -5259,7 +5261,8 @@ impl Live {
 
     /// `POST clock/hand` (feature `clock_hand`): `{"at": seconds}` is the
     /// time now, set by hand; the time service stops. `{"at": null}`: the
-    /// internet sets the clock again.
+    /// internet sets the clock again. A time far from the last one known is
+    /// refused (`clock.far`) until `"sure": true` says that it was asked.
     fn clock_by_hand(&self, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let at =
@@ -5269,17 +5272,38 @@ impl Live {
                     Fail::new("request.json", "\"at\" must be a number of seconds.")
                 })?),
             };
+        let sure = b["sure"] == json!(true);
         let _write = lock(&PREFS_WRITE);
         let mut next = lock(&self.prefs).clone();
-        next.clock_hand = (self.clock_hand)(at).map_err(|e| {
-            eprintln!("alpd: clock: {e}");
-            Fail::new(
-                "clock.not_set",
-                "The clock could not be changed. Please try again.",
-            )
+        next.clock_hand = (self.clock_hand)(at, sure).map_err(|e| match e {
+            clock::NotSet::Far => Fail::new(
+                "clock.far",
+                "This time is far from the last one that was known.",
+            ),
+            clock::NotSet::Failed(e) => {
+                eprintln!("alpd: clock: {e}");
+                Fail::new(
+                    "clock.not_set",
+                    "The clock could not be changed. Please try again.",
+                )
+            }
         })?;
         next.clock_local = false;
         self.clock_kept(next)
+    }
+
+    /// The internet set the clock: a time set by hand before is not added to
+    /// the hardware clock at a later start without a network.
+    fn clock_confirmed(&self, synced: bool) {
+        if !synced || lock(&self.prefs).clock_hand.is_none() {
+            return;
+        }
+        let _write = lock(&PREFS_WRITE);
+        let mut next = lock(&self.prefs).clone();
+        next.clock_hand = None;
+        if let Err(e) = self.clock_kept(next) {
+            eprintln!("alpd: clock: {}", e.message);
+        }
     }
 
     /// The clock is set: what the next start does with it is kept.
@@ -9964,9 +9988,10 @@ mod tests {
     }
 
     /// A hardware clock that reads 1000 seconds after 2027 began.
-    fn fake_clock_hand(at: Option<u64>) -> Result<Option<i64>, String> {
+    fn fake_clock_hand(at: Option<u64>, sure: bool) -> Result<Option<i64>, clock::NotSet> {
         match at {
-            Some(0) => Err("this time cannot be".into()),
+            Some(0) => Err(String::from("this time cannot be").into()),
+            Some(t) if t > 1_800_000_000 && !sure => Err(clock::NotSet::Far),
             at => Ok(at.map(|t| t as i64 - 1_798_762_600)),
         }
     }
@@ -13596,7 +13621,22 @@ mod tests {
             key(&call(&l, "POST", "clock/hand", r#"{"at": 0}"#)),
             (500, Some("clock.not_set"))
         );
+        assert_eq!(
+            key(&call(&l, "POST", "clock/hand", r#"{"at": 1900000000}"#)),
+            (409, Some("clock.far"))
+        );
         assert_eq!(kept().clock_hand, Some(7200), "what was kept stays");
+        let sure = r#"{"at": 1900000000, "sure": true}"#;
+        assert_eq!(call(&l, "POST", "clock/hand", sure).0, 200);
+        // Once the internet has set the clock, a start without it does not
+        // go back to the time by hand.
+        let by_hand = kept().clock_hand;
+        l.clock_confirmed(false);
+        assert!(by_hand.is_some() && kept().clock_hand == by_hand);
+        l.clock_confirmed(true);
+        assert_eq!(kept().clock_hand, None);
+        assert_eq!(lock(&l.prefs).clock_hand, None);
+        call(&l, "POST", "clock/hand", r#"{"at": 1798769800}"#);
         assert_eq!(call(&l, "POST", "clock/hand", r#"{"at": null}"#).0, 200);
         assert_eq!(kept().clock_hand, None);
         let _ = std::fs::remove_file(&l.prefs_file);

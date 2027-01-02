@@ -5,10 +5,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use adw::prelude::*;
 use alp_screen::api::ApiError;
 use alp_screen::start::{self, TimeFrom};
 use gtk4::glib;
-use gtk4::prelude::*;
+use libadwaita as adw;
 use serde_json::{Value, json};
 
 use super::{Asks, StartMsg, ZONE_TAB, at, offset_min, offset_text, places, tz};
@@ -438,7 +439,7 @@ impl Clock {
         };
         if from == (TimeFrom::Hand { online: true }) {
             self.from
-                .append(&link("time.auto", |me| me.ask(Ask::Internet, None)));
+                .append(&link("time.auto", |me| me.ask(Ask::Internet, None, false)));
         }
         let change = link("time.change", |me| me.show_hand(true));
         change.set_hexpand(true);
@@ -462,7 +463,7 @@ impl Clock {
 
     fn set_by_hand(self: &Rc<Self>) {
         match self.hand.typed(self.zone().as_deref()) {
-            Some(at) => self.ask(Ask::Hand, Some(at)),
+            Some(at) => self.ask(Ask::Hand, Some(at), false),
             None => {
                 crate::refresh::tell(&self.asks.texts.t("time.type"));
                 self.hand.time.grab_focus();
@@ -480,9 +481,41 @@ impl Clock {
         }
     }
 
-    /// `at`: the time now; none: the internet's.
-    fn ask(&self, what: Ask, at: Option<i64>) {
-        self.send(what, "live/clock/hand", json!({ "at": at }));
+    /// `at`: the time now; none: the internet's. `sure`: the person was
+    /// asked about a date that is far from the one known.
+    fn ask(&self, what: Ask, at: Option<i64>, sure: bool) {
+        let body = match sure {
+            true => json!({ "at": at, "sure": true }),
+            false => json!({ "at": at }),
+        };
+        self.send(what, "live/clock/hand", body);
+    }
+
+    /// A wrong year is one key away, and much goes by the date.
+    fn ask_sure(&self) {
+        let zone = self.zone();
+        let Some(at) = self.hand.typed(zone.as_deref()) else {
+            return;
+        };
+        let t = &self.asks.texts;
+        let day = self.hand.day.label().unwrap_or_default();
+        let d = adw::AlertDialog::new(
+            Some(&t.t("time.far")),
+            Some(&t.fill("time.far.text", &[("date", &day)])),
+        );
+        d.add_responses(&[("no", &t.t("time.far.no")), ("yes", &t.t("time.far.yes"))]);
+        d.set_response_appearance("yes", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("no"));
+        d.set_close_response("no");
+        let me = self.me.clone();
+        d.connect_response(None, move |_, r| {
+            let Some(me) = me.upgrade() else { return };
+            match r {
+                "yes" => me.ask(Ask::Hand, Some(at), true),
+                _ => drop(me.hand.time.grab_focus()),
+            }
+        });
+        d.present(Some(&self.root));
     }
 
     fn send(&self, what: Ask, path: &'static str, body: Value) {
@@ -504,6 +537,7 @@ impl Clock {
                 crate::refresh::tell(&self.asks.texts.t("time.done"));
             }
             Ok(_) => {}
+            Err(e) if what == Ask::Hand && e.key == "clock.far" => self.ask_sure(),
             Err(e) => self
                 .note
                 .say("bad", &self.asks.texts.err(&e.key, &e.message)),
