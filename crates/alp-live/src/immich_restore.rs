@@ -1139,34 +1139,130 @@ pub fn backup_tick() {
 /// it could not be found out. A backup
 /// that needs longer is cut off and asked for again after the next start.
 pub fn backup_now(wait: Duration) -> bool {
-    backup(wait, false)
-}
-
-/// Before the archive goes to another system, which brings the gallery back
-/// from its last backup: a new one in any case, because names and albums can
-/// have changed without a new photo. A gallery that does not answer cannot
-/// make one; its last backup goes along then.
-pub fn backup_to_move(wait: Duration) -> bool {
-    !immich::ping() || backup(wait, true)
-}
-
-fn backup(wait: Duration, always: bool) -> bool {
     if pending() || !crate::index::is_open() || !crate::archive::is_open() {
         return true;
     }
     let Some(key) = kept_key() else {
-        // Not set up yet: no key was ever made.
-        return !Path::new(SECRETS).join("admin-api-key").exists();
+        return never_set_up();
     };
     let auth = immich::api_key_header(&key);
     let Some(n) = count(&auth) else { return false };
     // Turning off waits only for what is new, not for the daily one.
-    if !always && !backup_due(n, kept_count(), Some(Duration::ZERO)) {
+    if !backup_due(n, kept_count(), Some(Duration::ZERO)) {
         return true;
     }
     let t = Instant::now();
-    let arrives = |ask: &Ask| {
-        while t.elapsed() < wait {
+    backup(&auth, n, false, &mut || t.elapsed() < wait)
+}
+
+/// Before the archive goes to another system, which brings the gallery back
+/// from its last backup: a new one in any case, because names and albums can
+/// have changed without a new photo. Phone uploads are paused already; a
+/// photo that still came in while the backup was made needs another one.
+/// `false`: there is none that holds everything, so the archive stays.
+pub fn backup_to_move() -> bool {
+    // Nothing came back from the archive's own backup yet: that one goes on.
+    if pending() {
+        return true;
+    }
+    if !crate::index::is_open() || !crate::archive::is_open() {
+        return false;
+    }
+    let Some(key) = kept_key() else {
+        return never_set_up();
+    };
+    let auth = immich::api_key_header(&key);
+    let Some(mut n) = count_soon(&auth) else {
+        eprintln!("alpd: gallery: it does not answer, so it cannot be backed up");
+        return false;
+    };
+    for _ in 0..MOVE_TRIES {
+        let mut file = Growing::new();
+        let made = backup(&auth, n, true, &mut || {
+            file.goes_on(written(&backups_dir()), Instant::now())
+        });
+        // Nobody waits for it any more; the next try asks for its own.
+        asked().waiting = None;
+        if !made {
+            eprintln!("alpd: gallery: the backup of its database stopped growing");
+            return false;
+        }
+        match count_soon(&auth) {
+            Some(now) if now == n => return true,
+            Some(now) => n = now,
+            None => return false,
+        }
+    }
+    eprintln!("alpd: gallery: photos kept coming in during its backup");
+    false
+}
+
+/// How often a backup is made again because photos came in meanwhile.
+const MOVE_TRIES: usize = 3;
+/// How long a gallery may be too busy to answer.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(5 * 60);
+
+/// No key was ever made: there is no gallery to back up.
+fn never_set_up() -> bool {
+    !Path::new(SECRETS).join("admin-api-key").exists()
+}
+
+/// [`count`], asked again while the photo service runs and is only busy.
+fn count_soon(auth: &str) -> Option<u64> {
+    let t = Instant::now();
+    loop {
+        if let Some(n) = count(auth) {
+            return Some(n);
+        }
+        if !immich::unit_running() || t.elapsed() > ANSWERS_WITHIN {
+            return None;
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+/// A backup is waited for as long as its file grows.
+struct Growing {
+    size: u64,
+    since: Instant,
+}
+
+impl Growing {
+    /// Longer without a byte, and it counts as stopped.
+    const STILL: Duration = Duration::from_secs(5 * 60);
+
+    fn new() -> Self {
+        Growing {
+            size: 0,
+            since: Instant::now(),
+        }
+    }
+
+    fn goes_on(&mut self, size: u64, now: Instant) -> bool {
+        if size != self.size {
+            (self.size, self.since) = (size, now);
+        }
+        now.saturating_duration_since(self.since) < Self::STILL
+    }
+}
+
+/// How much of the backups Immich is writing now is there.
+fn written(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+/// A new backup of the gallery with `n` photos and videos, waited for while
+/// `go_on` says so. `always`: also when one that is on its way holds as many.
+fn backup(auth: &str, n: u64, always: bool, go_on: &mut dyn FnMut() -> bool) -> bool {
+    let mut arrives = |ask: &Ask| {
+        while go_on() {
             if ask.arrived(&backups_dir()) {
                 ask.note_done();
                 return true;
@@ -1187,7 +1283,7 @@ fn backup(wait: Duration, always: bool) -> bool {
             return true;
         }
     }
-    let Some(ask) = ask_backup(&auth, n) else {
+    let Some(ask) = ask_backup(auth, n) else {
         return false;
     };
     asked().waiting = Some(ask.clone());
@@ -1197,6 +1293,31 @@ fn backup(wait: Duration, always: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_is_waited_for_while_its_file_grows() {
+        let mut f = Growing::new();
+        let t = f.since;
+        let at = |secs| t + Duration::from_secs(secs);
+        // Hours, as long as something is written.
+        for (size, secs) in [(0, 200), (10, 290), (20, 580), (21, 9_000), (21, 9_299)] {
+            assert!(f.goes_on(size, at(secs)), "{size} at {secs}");
+        }
+        assert!(!f.goes_on(21, at(9_300)), "nothing for five minutes");
+    }
+
+    #[test]
+    fn only_a_backup_being_written_counts_as_growing() {
+        let d = std::env::temp_dir().join(format!("alp-growing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        assert_eq!(written(&d), 0, "no folder yet");
+        fs::create_dir_all(&d).unwrap();
+        let name = "immich-db-backup-20270102T020000-v3.3.3-pg14.19.sql.gz";
+        fs::write(d.join(name), b"whole").unwrap();
+        fs::write(d.join(format!("{name}.tmp")), b"half").unwrap();
+        assert_eq!(written(&d), 4);
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn a_backup_is_kept_aside_without_room_or_reading_it() {

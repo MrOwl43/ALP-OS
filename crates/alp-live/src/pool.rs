@@ -518,8 +518,10 @@ pub fn devices() -> Vec<String> {
 /// Why an installation cannot take the open archive along (G41).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotKept {
-    /// It is not open, or this ALP-OS has none on disks of its own.
+    /// It is not open, or there is none.
     NotOpen,
+    /// It has no disks of its own: the kind before the installer.
+    Folder,
     /// A disk of it is away, cannot be read, was lost, or is still joining.
     NotWhole(String),
 }
@@ -529,7 +531,12 @@ pub enum NotKept {
 pub fn disks_to_keep() -> Result<Vec<String>, NotKept> {
     let rec = record().filter(|_| top_is_there());
     let Some(rec) = rec else {
-        return Err(NotKept::NotOpen);
+        let folder = record().is_none() && crate::archive::is_open();
+        return Err(if folder {
+            NotKept::Folder
+        } else {
+            NotKept::NotOpen
+        });
     };
     may_be_kept(&rec, missing_members(&rec).len(), is_degraded())?;
     let parts: Vec<String> = rec.members.iter().filter_map(|u| by_partuuid(u)).collect();

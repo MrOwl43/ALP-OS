@@ -38,8 +38,8 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::{
-    Job, Live, RecoveryInput, body, busy, disk_and_parts, disk_facts, field, format_refusal, lock,
-    os_erase_allowed, password_field, recovery_input, systemctl,
+    Job, Live, RecoveryInput, body, busy, disk_and_parts, disk_facts, field, format_refusal,
+    job_slot_taken, lock, os_erase_allowed, password_field, recovery_input, systemctl,
 };
 use crate::console::{Request, Response};
 use crate::live_install;
@@ -542,7 +542,7 @@ impl Live {
         let job = Job::start(ADD, "checking", "Checking both hard disks…", Some(0));
         {
             let mut j = lock(&self.archive_job);
-            if Job::running(&j) {
+            if job_slot_taken(&j) {
                 return Err(busy());
             }
             *j = Some(job.clone());
@@ -646,7 +646,7 @@ impl Live {
         let job = Job::start(id, "reopening", words, None);
         {
             let mut j = lock(&self.archive_job);
-            if Job::running(&j) {
+            if job_slot_taken(&j) {
                 return Err(busy());
             }
             *j = Some(job.clone());

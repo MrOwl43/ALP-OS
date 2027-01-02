@@ -58,12 +58,14 @@ pub fn worst(before: Room, of: impl IntoIterator<Item = (u64, u64)>) -> Option<R
         .max()
 }
 
-/// Why phone uploads are paused. Two watchers each know one reason; only
-/// together do they decide, so that neither lifts the other's pause.
+/// Why phone uploads are paused. Two watchers and an install each know one
+/// reason; only together do they decide, so that none lifts the other's pause.
 #[derive(Debug, Default)]
 struct Reasons {
     critical: Option<bool>,
     full: Option<bool>,
+    /// The archive is on its way to the installed system (ADR 0109).
+    moving: bool,
     /// What the file says now; `None`: not known.
     written: Option<bool>,
 }
@@ -73,6 +75,7 @@ impl Reasons {
     /// started): then it stays as it is.
     fn want(&self) -> Option<bool> {
         match (self.critical, self.full) {
+            _ if self.moving => Some(true),
             (Some(true), _) | (_, Some(true)) => Some(true),
             (Some(false), Some(false)) => Some(false),
             _ => None,
@@ -93,6 +96,13 @@ impl UploadPause {
         self.set(|r| r.full = Some(on), write_map);
     }
 
+    /// True: nothing new is taken from now on (or, with `on` false, this
+    /// reason is gone).
+    pub fn moving(&self, on: bool) -> bool {
+        self.set(|r| r.moving = on, write_map);
+        !on || lock(&self.0).written == Some(true)
+    }
+
     /// Asked again at every look, so a write that failed is tried again.
     fn set(&self, reason: impl FnOnce(&mut Reasons), write: impl FnOnce(bool) -> bool) {
         let mut r = lock(&self.0);
@@ -102,10 +112,11 @@ impl UploadPause {
             return;
         }
         eprintln!(
-            "alpd: phone uploads {} (at risk: {}, full: {})",
+            "alpd: phone uploads {} (at risk: {}, full: {}, moving: {})",
             if on { "paused" } else { "allowed" },
             r.critical.unwrap_or(false),
-            r.full.unwrap_or(false)
+            r.full.unwrap_or(false),
+            r.moving
         );
         r.written = write(on).then_some(on);
     }
@@ -191,5 +202,19 @@ mod tests {
         set(|r| r.full = Some(false), true);
         set(|r| r.full = Some(false), true);
         assert_eq!(*wrote.borrow(), [true, false, false]);
+    }
+
+    #[test]
+    fn an_install_pauses_uploads_whatever_the_watchers_say() {
+        let p = UploadPause::default();
+        assert!(p.moving(true), "also before the first look");
+        p.critical(false);
+        p.full(false);
+        assert_eq!(lock(&p.0).written, Some(true));
+        assert!(p.moving(false));
+        assert_eq!(lock(&p.0).written, Some(false));
+        p.full(true);
+        assert!(p.moving(true) && p.moving(false));
+        assert_eq!(lock(&p.0).written, Some(true), "still full");
     }
 }

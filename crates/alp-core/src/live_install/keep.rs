@@ -2,25 +2,72 @@
 //! "Install on this computer" on a system that has its archive: the archive
 //! comes along (`"keep_archive": true`, ADR 0109). alpd names its disks from
 //! its own record, never the screen. Every one is read where it is open, then
-//! the archive is closed, and only then the installer starts; it refuses a
-//! disk in use, and a plan without one of them. The installed system asks
-//! once for the password or the words. An install that fails opens the
-//! archive here again.
-
-use std::time::Duration;
+//! the gallery is backed up and the archive closed, and only then the installer
+//! starts; it refuses a disk in use, and a plan without one of them. The
+//! installed system asks once for the password or the words. An install that
+//! fails opens the archive here again.
 
 use alp_live::fail::Fail;
 use alp_live::pool::{self, NotKept};
-use alp_live::{archive, export, immich, immich_restore, importjob, secret};
 use serde_json::{Value, json};
 
 use super::bad;
-use crate::live_api::{ARCHIVE_UNIT, close_archive, stop_gallery, systemctl};
 
-/// How long an import may take to end after the file it copies now.
-const COPY_STOP: Duration = Duration::from_secs(10);
-/// How long the last backup of the gallery's database may take.
-const BACKUP: Duration = Duration::from_secs(300);
+/// The open archive, as an install needs it (`live_api_install.rs`).
+pub(crate) trait Archive: Send + 'static {
+    /// Nothing works on it. New work does not begin while an install holds it.
+    fn free(&self) -> bool;
+    /// What still copies, or shows its folders, ends.
+    fn stop_copies(&self) -> bool;
+    /// No photo arrives from now on; one that is on its way stays on the
+    /// phone, which sends it again later.
+    fn pause_uploads(&self) -> bool;
+    /// A new backup of the gallery's database, with every photo in it.
+    fn save_gallery(&self) -> bool;
+    fn stop_gallery(&self) -> bool;
+    fn close(&self) -> bool;
+    /// The install did not end well: the archive is used here as before.
+    fn open_again(&self);
+}
+
+/// Why the archive did not get ready for the installer. Nothing on any disk
+/// was changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NotReady {
+    /// Something still works on it.
+    Busy,
+    /// No new backup of the gallery: what came last would be missing there.
+    Gallery,
+}
+
+impl NotReady {
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            NotReady::Gallery => "ALP-INST-413",
+            NotReady::Busy => "ALP-INST-414",
+        }
+    }
+
+    pub(super) fn words(self) -> &'static str {
+        match self {
+            NotReady::Gallery => {
+                "The gallery could not be saved. Restart the gallery, then try again."
+            }
+            NotReady::Busy => {
+                "ALP-OS is still working on your files. Wait until it is done, then try again."
+            }
+        }
+    }
+}
+
+/// The answer when something works on the archive before it begins.
+pub(crate) fn busy() -> Fail {
+    Fail::new("install.keep_busy", NotReady::Busy.words())
+}
+
+/// What the page shows while the archive gets ready.
+pub(super) const SAVE: (&str, &str) = ("install.save", "Saving your gallery…");
+pub(super) const CLOSE: (&str, &str) = ("install.close", "Closing your ALP-Archive safely…");
 
 /// Does `b` ask for it? Only with a disk for ALP-OS, and with no disks of
 /// the screen's own choice for the archive. An old archive may be deleted
@@ -58,6 +105,10 @@ fn refusal(e: &NotKept) -> Fail {
             "install.keep_closed",
             "Your ALP-Archive is not open. Connect its disk, then try again.",
         ),
+        NotKept::Folder => Fail::new(
+            "install.keep_folder",
+            "This older kind of ALP-Archive cannot come along to this computer.",
+        ),
         NotKept::NotWhole(why) => {
             eprintln!("alpd: install: the archive cannot come along: {why}");
             Fail::new(
@@ -68,36 +119,59 @@ fn refusal(e: &NotKept) -> Fail {
     }
 }
 
-/// Closes the archive for the installer. Nothing on any disk was changed.
-pub(super) fn close() -> Result<(), String> {
-    // They refuse to start meanwhile; one that slipped in ends here.
-    if !importjob::stop(COPY_STOP) || !export::stop(COPY_STOP) {
-        return Err("files are still being copied".into());
+/// Gets the archive ready, then runs `install`; whether that ended well. The
+/// archive opens here again in every other case. `step`: what happens now.
+pub(super) fn install(
+    archive: &impl Archive,
+    step: impl Fn((&str, &str)),
+    install: impl FnOnce() -> bool,
+) -> Result<bool, NotReady> {
+    let r = ready(archive, step).map(|()| install());
+    if r != Ok(true) {
+        archive.open_again();
     }
-    secret::shut()?;
-    // The installed system brings the gallery back from it.
-    if !immich_restore::backup_to_move(BACKUP) {
-        return Err("the gallery's database could not be backed up".into());
-    }
-    if !stop_gallery() {
-        return Err("the photo service did not stop".into());
-    }
-    if !close_archive() {
-        return Err("the archive did not close".into());
-    }
-    Ok(())
+    r
 }
 
-/// The install did not end well: the archive is used here as before.
-pub(super) fn open_again() {
-    if !archive::is_open() {
-        systemctl(&["start", "--no-block", ARCHIVE_UNIT]);
-        systemctl(&["start", "--no-block", immich::UNIT]);
-    }
+/// The order matters: the installed system brings the gallery back from the
+/// backup, so nothing may arrive once that began.
+fn ready(archive: &impl Archive, step: impl Fn((&str, &str))) -> Result<(), NotReady> {
+    let must = |done: bool, what: &str, why: NotReady| {
+        if !done {
+            eprintln!("alpd: install: not started: {what}");
+        }
+        done.then_some(()).ok_or(why)
+    };
+    step(SAVE);
+    must(archive.free(), "the archive is in use", NotReady::Busy)?;
+    must(
+        archive.stop_copies(),
+        "files are still being copied",
+        NotReady::Busy,
+    )?;
+    must(
+        archive.pause_uploads(),
+        "phone uploads could not be paused",
+        NotReady::Gallery,
+    )?;
+    must(
+        archive.save_gallery(),
+        "the gallery has no new backup",
+        NotReady::Gallery,
+    )?;
+    step(CLOSE);
+    must(
+        archive.stop_gallery(),
+        "the photo service did not stop",
+        NotReady::Busy,
+    )?;
+    must(archive.close(), "the archive did not close", NotReady::Busy)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
 
     #[test]
@@ -129,5 +203,98 @@ mod tests {
         assert_eq!(e.key, "install.keep_closed");
         let e = refusal(&NotKept::NotWhole("x".into()));
         assert_eq!(e.key, "install.keep_not_whole");
+        assert_eq!(refusal(&NotKept::Folder).key, "install.keep_folder");
+    }
+
+    /// Writes down what it is asked for; says no to `fails`.
+    pub(crate) struct Fake {
+        fails: &'static str,
+        did: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Fake {
+        pub(crate) fn new(fails: &'static str) -> Self {
+            Fake {
+                fails,
+                did: Arc::default(),
+            }
+        }
+
+        fn does(&self, what: &'static str) -> bool {
+            self.did.lock().unwrap().push(what);
+            what != self.fails
+        }
+    }
+
+    impl Archive for Fake {
+        fn free(&self) -> bool {
+            self.does("free")
+        }
+        fn stop_copies(&self) -> bool {
+            self.does("copies")
+        }
+        fn pause_uploads(&self) -> bool {
+            self.does("pause")
+        }
+        fn save_gallery(&self) -> bool {
+            self.does("save")
+        }
+        fn stop_gallery(&self) -> bool {
+            self.does("stop")
+        }
+        fn close(&self) -> bool {
+            self.does("close")
+        }
+        fn open_again(&self) {
+            self.does("open again");
+        }
+    }
+
+    const ALL: [&str; 7] = [
+        "free", "copies", "pause", "save", "stop", "close", "install",
+    ];
+
+    #[test]
+    fn the_gallery_is_saved_after_the_last_upload_and_before_it_closes() {
+        let a = Fake::new("");
+        let steps = Mutex::new(Vec::new());
+        let step = |(key, _): (&str, &str)| steps.lock().unwrap().push(key.to_string());
+        assert_eq!(install(&a, step, || a.does("install")), Ok(true));
+        assert_eq!(*a.did.lock().unwrap(), ALL, "and it stays closed");
+        assert_eq!(*steps.lock().unwrap(), ["install.save", "install.close"]);
+    }
+
+    #[test]
+    fn whatever_fails_nothing_after_it_runs_and_the_archive_opens_again() {
+        for (i, fails) in ALL.into_iter().enumerate() {
+            let a = Fake::new(fails);
+            let r = install(&a, |_| {}, || a.does("install"));
+            let why = match fails {
+                "install" => Ok(false),
+                "pause" | "save" => Err(NotReady::Gallery),
+                _ => Err(NotReady::Busy),
+            };
+            assert_eq!(r, why, "{fails}");
+            let mut did = ALL[..=i].to_vec();
+            did.push("open again");
+            assert_eq!(*a.did.lock().unwrap(), did, "{fails}");
+        }
+    }
+
+    #[test]
+    fn each_reason_says_what_the_catalog_says() {
+        let all: toml::Table = include_str!("../../../../errors/catalog.toml")
+            .parse()
+            .unwrap();
+        for why in [NotReady::Busy, NotReady::Gallery] {
+            let e = &all[why.code()];
+            let words = format!(
+                "{}. {}",
+                e["title"].as_str().unwrap(),
+                e["action"].as_str().unwrap()
+            );
+            assert_eq!(why.words(), words);
+        }
+        assert_eq!(busy().key, "install.keep_busy");
     }
 }

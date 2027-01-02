@@ -1268,6 +1268,12 @@ fn unpack_now(archive_open: bool, busy: bool, since: Duration) -> bool {
     !busy && (archive_open || since >= UNPACK_WAIT)
 }
 
+/// May no job begin in the archive's job slot now? One is in it, or an
+/// install takes the archive along.
+fn job_slot_taken(slot: &Option<Job>) -> bool {
+    Job::running(slot) || live_install::holds_archive()
+}
+
 /// Seconds the photo service may take to stop at shutdown (its database
 /// gets a clean stop in a few seconds; a slow USB disk needs more).
 const IMMICH_STOP_SECS: u64 = 35;
@@ -3011,7 +3017,7 @@ impl Live {
             return Err(not_open());
         }
         self.check_password(&pw)?;
-        if Job::running(&lock(&self.archive_job)) || Self::copying() {
+        if job_slot_taken(&lock(&self.archive_job)) || Self::copying() {
             return Err(Fail::new("archive.busy", "The archive is busy."));
         }
         let job = self.start_encrypt(pw);
@@ -3030,7 +3036,7 @@ impl Live {
         {
             // Check and take the job slot under one lock (two requests at once).
             let mut slot = lock(&self.archive_job);
-            if Job::running(&slot) {
+            if job_slot_taken(&slot) {
                 return slot.as_ref().map_or(Value::Null, Job::json);
             }
             *slot = Some(job);
@@ -3466,9 +3472,11 @@ impl Live {
     }
 
     /// Power off or restart, an encryption that runs or goes on after the
-    /// password (`unlock` starts no archive then), or systemd stopping.
+    /// password (`unlock` starts no archive then), an install that takes the
+    /// archive along, or systemd stopping.
     fn archive_busy_but_jobs(&self) -> bool {
         lock(&self.power_job).is_some()
+            || live_install::holds_archive()
             || index::encrypting()
             || index::encrypt_step().is_some()
             || Command::new("systemctl")
@@ -3484,7 +3492,7 @@ impl Live {
     /// was unplugged. `jobs`: the job slot, held by the
     /// caller until the start is asked for (a job takes it to begin).
     fn photos_may_start(&self, jobs: &Option<Job>) -> bool {
-        !Job::running(jobs)
+        !job_slot_taken(jobs)
             && lock(&self.power_job).is_none()
             && !index::encrypting()
             && !plug::gone()
@@ -4525,6 +4533,9 @@ impl Live {
                 "encrypt.running",
                 "The archive is being encrypted. The photo service starts by itself when that is done.",
             )),
+            "gallery/restart" if post && live_install::holds_archive() => {
+                Err(live_install::keep_busy())
+            }
             "gallery/restart" if post => {
                 // A loader that failed or never finished is restarted with
                 // the unpack unit (it brings the photo service along,
@@ -4644,7 +4655,7 @@ impl Live {
                     // Held until the install runs (see `update_start`).
                     let u = lock(&self.update);
                     u.free()?;
-                    let v = live_install::start(&b)?;
+                    let v = live_install::start(&b, install::Open(Arc::clone(self)))?;
                     // On this system's own storage: carried to the
                     // installed one with the settings (target.rs).
                     keep_new_name(&b);
@@ -6368,7 +6379,7 @@ impl Live {
         job.whole = true;
         {
             let mut j = lock(&self.archive_job);
-            if Job::running(&j) {
+            if job_slot_taken(&j) {
                 return Err(Fail::new(
                     "archive.busy",
                     "The archive is being created already.",
@@ -6490,7 +6501,7 @@ impl Live {
     /// choose its disks again.
     fn archive_reopen_cancel(&self) -> Result<Response, Fail> {
         let mut job = lock(&self.archive_job);
-        if Job::running(&job) {
+        if job_slot_taken(&job) {
             return Err(Fail::new("archive.busy", "The archive is being opened."));
         }
         if self.on_stick() != Some(true) {
@@ -6598,7 +6609,7 @@ impl Live {
         let job = Job::start("archive.reopen", "checking", first, Some(0));
         {
             let mut j = lock(&self.archive_job);
-            if Job::running(&j) {
+            if job_slot_taken(&j) {
                 return Err(Fail::new("archive.busy", "The archive is busy."));
             }
             *j = Some(job.clone());
@@ -6730,7 +6741,7 @@ impl Live {
         );
         {
             let mut j = lock(&self.archive_job);
-            if Job::running(&j) {
+            if job_slot_taken(&j) {
                 return Err(Fail::new(
                     "archive.busy",
                     "The archive is being created already.",
@@ -6855,7 +6866,7 @@ impl Live {
         disks::new_name(&name, "ntfs").ok_or_else(bad_name)?;
         {
             let mut j = lock(&self.archive_job);
-            if Job::running(&j) {
+            if job_slot_taken(&j) {
                 return Err(busy());
             }
             *j = Some(Job::start(
@@ -6914,7 +6925,7 @@ impl Live {
         let job = Job::start("disk.check", "checking", "Checking the disk…", Some(0));
         {
             let mut j = lock(&self.archive_job);
-            if Job::running(&j) {
+            if job_slot_taken(&j) {
                 return Err(busy());
             }
             *j = Some(job.clone());
@@ -7004,7 +7015,7 @@ impl Live {
         let job = Job::start("disk.prepare", "checking", "Checking the disk…", Some(0));
         {
             let mut j = lock(&self.archive_job);
-            if Job::running(&j) {
+            if job_slot_taken(&j) {
                 return Err(Fail::new(
                     "archive.busy",
                     "Something is being done with a disk; wait until it is finished.",
@@ -7118,7 +7129,7 @@ impl Live {
         let job = Job::start("disk.format", "checking", "Checking the disk…", Some(0));
         {
             let mut j = lock(&self.archive_job);
-            if Job::running(&j) {
+            if job_slot_taken(&j) {
                 return Err(busy());
             }
             *j = Some(job.clone());
@@ -7384,7 +7395,7 @@ impl Live {
         {
             // Check and take the job slot under one lock (two requests at once).
             let mut slot = lock(&self.archive_job);
-            if Job::running(&slot) {
+            if job_slot_taken(&slot) {
                 return Err(Fail::new(
                     "archive.busy",
                     "The archive is being created. Cancel that first.",
@@ -7544,7 +7555,7 @@ impl Live {
         );
         {
             let mut j = lock(&self.archive_job);
-            if Job::running(&j) {
+            if job_slot_taken(&j) {
                 return Err(Fail::new("archive.busy", "The archive is busy."));
             }
             *j = Some(job.clone());
@@ -7917,24 +7928,6 @@ impl Live {
             encrypting: index::encrypting(),
             copying: Self::copying() || immich_restore::working(),
             power: lock(&self.power_job).is_some(),
-        }
-    }
-
-    /// An install that takes the open archive along closes it: not while
-    /// files are copied or a job works on it.
-    fn free_to_keep(&self, b: &Value) -> Result<(), Fail> {
-        if b["keep_archive"].as_bool() != Some(true) {
-            return Ok(());
-        }
-        match reboot_schedule::skip_reason(&self.busy_for_restart()) {
-            None => Ok(()),
-            Some(why) => {
-                eprintln!("alpd: install: the archive is in use: {why}");
-                Err(Fail::new(
-                    "install.keep_busy",
-                    "ALP-OS is still working on your files. Wait until it is done, then try again.",
-                ))
-            }
         }
     }
 
@@ -14109,6 +14102,8 @@ mod network;
 
 #[path = "live_api_disk_add.rs"]
 mod disk_add;
+#[path = "live_api_install.rs"]
+mod install;
 #[path = "live_api_keyboard.rs"]
 mod keyboard;
 #[path = "live_api_sound.rs"]

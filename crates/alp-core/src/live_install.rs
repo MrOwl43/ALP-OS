@@ -39,6 +39,7 @@ use alp_live::fail::{self, Fail};
 use serde_json::{Value, json};
 
 mod keep;
+pub(crate) use keep::{Archive, busy as keep_busy};
 
 /// Where the installer image ships the program.
 pub const BIN: &str = "/usr/bin/alp-installer";
@@ -421,8 +422,9 @@ fn apply_line(j: &mut Job, line: &str) {
 }
 
 /// `POST install/start`: starts the install and answers at once; progress
-/// in `state.install`.
-pub fn start(b: &Value) -> Result<Value, Fail> {
+/// in `state.install`. `archive`: this system's own, for an install that
+/// takes it along.
+pub(crate) fn start(b: &Value, archive: impl Archive) -> Result<Value, Fail> {
     let keeps = keep::asked(b)?;
     let with_archive = match keeps {
         true => Some(keep::with_disks(b)?),
@@ -481,7 +483,7 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
         })
     };
     if keeps {
-        std::thread::spawn(move || install_closed(&args));
+        std::thread::spawn(move || install_closed(&archive, &args));
         return Ok(state_json());
     }
     let child = match installer(&args) {
@@ -511,36 +513,32 @@ fn installer(args: &[String]) -> std::io::Result<Child> {
 }
 
 /// The install that takes the archive along: it is closed first.
-fn install_closed(args: &[String]) {
-    if let Some(j) = job().as_mut() {
-        j.key = "install.close".into();
-        j.message = "Closing your ALP-Archive safely…".into();
-    }
-    let good = match keep::close() {
+fn install_closed(archive: &impl Archive, args: &[String]) {
+    let step = |(key, message): (&str, &str)| {
+        if let Some(j) = job().as_mut() {
+            j.key = key.into();
+            j.message = message.into();
+        }
+    };
+    let install = || match installer(args) {
+        Ok(child) => follow(child),
         Err(e) => {
-            not_started(&e);
+            eprintln!("alpd: install: the installer did not start: {e}");
+            not_started("ALP-INST-400", &fail::says("ALP-INST-400"));
             false
         }
-        Ok(()) => match installer(args) {
-            Ok(child) => follow(child),
-            Err(e) => {
-                not_started(&e.to_string());
-                false
-            }
-        },
     };
-    if !good {
-        keep::open_again();
+    if let Err(why) = keep::install(archive, step, install) {
+        not_started(why.code(), why.words());
     }
 }
 
 /// It ended before the installer ran: nothing was written.
-fn not_started(why: &str) {
-    eprintln!("alpd: install: not started: {why}");
+fn not_started(code: &str, words: &str) {
     if let Some(j) = job().as_mut() {
         j.running = false;
-        j.result = Some("ALP-INST-400".into());
-        j.detail = fail::says("ALP-INST-400");
+        j.result = Some(code.into());
+        j.detail = words.into();
     }
 }
 
@@ -876,7 +874,8 @@ mod tests {
         }
         let f = plan(&json!({"first_start": true})).unwrap_err();
         assert_eq!(f.key, "install.chosen");
-        let f = start(&json!({"first_start": true, "confirm_token": "ab".repeat(32)})).unwrap_err();
+        let b = json!({"first_start": true, "confirm_token": "ab".repeat(32)});
+        let f = start(&b, keep::tests::Fake::new("")).unwrap_err();
         assert_eq!(f.key, "install.chosen");
     }
 
