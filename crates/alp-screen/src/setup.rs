@@ -16,6 +16,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 use alp_screen::api::{ApiError, Client};
+use alp_screen::disk_cards::StickPick;
 use alp_screen::i18n::Texts;
 use alp_screen::making_view::Making;
 use alp_screen::model::install;
@@ -23,7 +24,7 @@ use alp_screen::model::setup::{self, PwAnswers, PwPage, Step};
 use alp_screen::plan_view::flow::{At, Saved};
 use alp_screen::plan_view::spots::Spots;
 use alp_screen::ready_view::{self, Change};
-use alp_screen::restore_view::{Lost, Tab, lost_answer};
+use alp_screen::restore_view::{First, Lost, Tab, first, lost_answer};
 use alp_screen::start::{self, Net};
 use serde_json::{Value, json};
 use zeroize::{Zeroize, Zeroizing};
@@ -79,6 +80,13 @@ pub enum SetupMsg {
     /// `archive/test-old` for the restore page's secret, and for the old
     /// password after the recovery words.
     TestOld(Result<Value, ApiError>, Tab, Zeroizing<String>),
+    /// The installer's plan for every disk of that archive.
+    PlannedOld(
+        Result<Value, ApiError>,
+        Box<StickPick>,
+        Tab,
+        Zeroizing<String>,
+    ),
     OldPassword(Result<Value, ApiError>, Zeroizing<String>),
     WordsMade(Result<Value, ApiError>),
     Committed(Result<Value, ApiError>),
@@ -365,12 +373,10 @@ impl SetupUi {
             Some(encrypted) => {
                 self.encrypt.set(Some(encrypted));
                 self.editing.set(false);
-                if self.saved.get() {
-                    self.carry();
-                } else if encrypted {
-                    self.begin_restore();
-                } else {
-                    self.open_password();
+                match first(encrypted, self.saved.get()) {
+                    First::Secret => self.begin_restore(),
+                    First::Password => self.open_password(),
+                    First::Open => self.carry(),
                 }
             }
             None => {
@@ -811,6 +817,7 @@ impl SetupUi {
             SetupMsg::InstallFinished(r) => self.install_finished(r),
             SetupMsg::Reopen(r) => self.reopened(r),
             SetupMsg::TestOld(r, tab, pw) => self.tested_old(r, tab, pw),
+            SetupMsg::PlannedOld(r, p, tab, pw) => self.planned_old(r, &p, tab, pw),
             SetupMsg::OldPassword(r, pw) => self.old_password(r, pw),
             SetupMsg::WordsMade(r) => self.words_made(r),
             SetupMsg::Committed(r) => self.committed(r),

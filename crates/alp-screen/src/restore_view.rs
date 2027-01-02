@@ -16,6 +16,8 @@
 
 use serde_json::{Value, json};
 
+use crate::disk_cards::StickPick;
+
 /// How the archive is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -160,6 +162,53 @@ pub fn old_disks(answer: &Value) -> OldDisks {
     }
 }
 
+/// What follows once an old archive was picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum First {
+    /// Its password or recovery words. They also tell which disks belong
+    /// to it, so they are asked for even when this computer has its
+    /// password already.
+    Secret,
+    /// A password for this computer.
+    Password,
+    /// Nothing more is asked.
+    Open,
+}
+
+pub const fn first(encrypted: bool, saved: bool) -> First {
+    match (encrypted, saved) {
+        (true, _) => First::Secret,
+        (false, false) => First::Password,
+        (false, true) => First::Open,
+    }
+}
+
+/// The picked archive once its secret was right (`archive/test-old`).
+#[derive(Clone, PartialEq)]
+pub enum Whole {
+    /// A disk of it is not connected, and nobody said that it is lost.
+    Missing,
+    /// The disks are not the ones of the cards any more.
+    Changed,
+    /// With every disk of it. The installer has to plan them together.
+    All(Box<StickPick>),
+}
+
+pub fn whole(p: StickPick, answer: &Value, without_lost: bool) -> Whole {
+    let old = old_disks(answer);
+    if old.missing > 0 && !without_lost {
+        return Whole::Missing;
+    }
+    let names = match old.disks.is_empty() {
+        true => vec![p.disk.which.name.clone()],
+        false => old.disks,
+    };
+    match p.with_old(&names) {
+        Some(p) => Whole::All(Box::new(StickPick { without_lost, ..p })),
+        None => Whole::Changed,
+    }
+}
+
 /// The restored page's password line (demo `restored`). Opened with the
 /// password, or with the words and "Yes, I remember it" (`kept_old`), it
 /// is the one from before. Otherwise the password chosen in this setup is
@@ -179,6 +228,58 @@ pub fn password_line(by: Tab, kept_old: bool, without_lost: bool) -> &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::install::{Erasable, Which};
+
+    #[test]
+    fn an_encrypted_archive_always_asks_for_its_secret() {
+        // R07-1: without it only the picked disk would be opened.
+        assert_eq!(first(true, true), First::Secret);
+        assert_eq!(first(true, false), First::Secret);
+        assert_eq!(first(false, false), First::Password);
+        assert_eq!(first(false, true), First::Open);
+    }
+
+    #[test]
+    fn the_whole_archive_is_planned_again() {
+        let p = StickPick {
+            reopen: true,
+            disk: Erasable {
+                which: Which {
+                    name: "sdd".into(),
+                    ..Which::default()
+                },
+                contents: Vec::new(),
+            },
+            delete_os: Vec::new(),
+            destroy: Vec::new(),
+            internal: false,
+            encrypted: true,
+            other_old: vec!["sdf".into()],
+            rest: Vec::new(),
+            without_lost: false,
+            token: "one disk".into(),
+        };
+        let both = json!({"opens": true, "disks": ["sdf", "sdd"], "missing": 0});
+        let Whole::All(w) = whole(p.clone(), &both, false) else {
+            panic!("both are there");
+        };
+        assert_eq!(w.old_names(), ["sdd", "sdf"]);
+        assert!(w.token.is_empty() && !w.without_lost);
+        // No list of disks: the picked one alone.
+        let Whole::All(w) = whole(p.clone(), &json!({"opens": true}), false) else {
+            panic!("it is there");
+        };
+        assert_eq!(w.old_names(), ["sdd"]);
+        assert!(w.token.is_empty());
+        let one = json!({"opens": true, "disks": ["sdd"], "missing": 1});
+        assert!(whole(p.clone(), &one, false) == Whole::Missing);
+        let Whole::All(w) = whole(p.clone(), &one, true) else {
+            panic!("the other one is lost");
+        };
+        assert!(w.without_lost);
+        let strange = json!({"opens": true, "disks": ["sdd", "sdz"]});
+        assert!(whole(p, &strange, false) == Whole::Changed);
+    }
 
     #[test]
     fn milestones_follow_the_jobs_lines() {

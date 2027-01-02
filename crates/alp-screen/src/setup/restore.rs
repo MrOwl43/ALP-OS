@@ -10,8 +10,9 @@
 use std::cell::{Cell, RefCell};
 
 use alp_screen::api::ApiError;
-use alp_screen::disk_cards::StickPick;
-use alp_screen::restore_view::{self, Failure, Tab, failure, milestone};
+use alp_screen::disk_cards::{self, StickPick};
+use alp_screen::model::install;
+use alp_screen::restore_view::{self, Failure, Tab, Whole, failure, milestone};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -202,53 +203,15 @@ impl SetupUi {
         });
     }
 
-    /// Every disk of the old archive that the secret opened is kept with
-    /// the answer; `false` when one is missing (or the disks changed).
-    fn all_old_disks(&self, answer: &Value) -> bool {
-        let old = restore_view::old_disks(answer);
-        if old.missing > 0 && !self.restoring.without_lost.get() {
-            return false;
-        }
-        let Some(p) = self.old_disk() else {
-            return true;
-        };
-        let p = match old.disks.is_empty() {
-            // An answer without disks: this disk alone.
-            true => Some(p),
-            false => p.with_old(&old.disks),
-        };
-        let Some(mut p) = p else { return false };
-        p.without_lost = self.restoring.without_lost.get();
-        *self.answer.borrow_mut() = Some(Answer::Restore(Box::new(p)));
-        true
-    }
-
     pub(super) fn tested_old(&self, r: Result<Value, ApiError>, tab: Tab, pw: Zeroizing<String>) {
         self.restoring.busy.set(false);
         if !self.restoring.pre.get() {
             return;
         }
-        let wrong = |to: Tab, why: &str| {
-            self.restoring.tab.set(to);
-            self.show_restore_form(Some(why));
-        };
         let t = &self.texts;
         match r {
-            Ok(v) if restore_view::opens(&v) && !self.all_old_disks(&v) => {
-                if restore_view::old_disks(&v).missing > 0 {
-                    *self.restoring.held.borrow_mut() = Some((v, tab, pw));
-                }
-                wrong(tab, &t.t("restore.missing"));
-            }
-            Ok(v) if restore_view::opens(&v) => match tab {
-                // It becomes this computer's password too.
-                Tab::Password => {
-                    self.restoring.kept_old.set(true);
-                    self.restore_with(pw);
-                }
-                Tab::Words => self.ask_remembers(None),
-            },
-            Ok(_) => wrong(
+            Ok(v) if restore_view::opens(&v) => self.plan_whole(v, tab, pw),
+            Ok(_) => self.secret_refused(
                 tab,
                 &t.t(match tab {
                     Tab::Password => "restore.pw.wrong.pre",
@@ -256,9 +219,76 @@ impl SetupUi {
                 }),
             ),
             Err(e) if e.key == "restore.no_password_slot" => {
-                wrong(Tab::Words, &t.t("restore.pw.none"));
+                self.secret_refused(Tab::Words, &t.t("restore.pw.none"));
             }
-            Err(e) => wrong(tab, &error_text(t, &e)),
+            Err(e) => self.secret_refused(tab, &error_text(t, &e)),
+        }
+    }
+
+    /// The form again, and nothing was saved or changed.
+    fn secret_refused(&self, to: Tab, why: &str) {
+        self.restoring.tab.set(to);
+        self.show_restore_form(Some(why));
+    }
+
+    /// The secret is right: the installer plans every disk of the archive
+    /// before this computer gets a password.
+    fn plan_whole(&self, answer: Value, tab: Tab, pw: Zeroizing<String>) {
+        let Some(p) = self.old_disk() else {
+            return self.open_phase();
+        };
+        let t = &self.texts;
+        match restore_view::whole(p, &answer, self.restoring.without_lost.get()) {
+            Whole::Missing => {
+                *self.restoring.held.borrow_mut() = Some((answer, tab, pw));
+                self.secret_refused(tab, &t.t("restore.missing"));
+            }
+            Whole::Changed => self.secret_refused(tab, &t.t("install.stick.changed")),
+            Whole::All(p) => {
+                self.restoring.busy.set(true);
+                self.show_restoring(0);
+                self.call(move |c| {
+                    let r = c.post("live/install/plan", &disk_cards::stick_plan_body(&p));
+                    SetupMsg::PlannedOld(r, p, tab, pw)
+                });
+            }
+        }
+    }
+
+    pub(super) fn planned_old(
+        &self,
+        r: Result<Value, ApiError>,
+        p: &StickPick,
+        tab: Tab,
+        pw: Zeroizing<String>,
+    ) {
+        self.restoring.busy.set(false);
+        if !self.restoring.pre.get() {
+            return;
+        }
+        let t = &self.texts;
+        let checked = match r {
+            Ok(v) => disk_cards::stick_plan_check(p, &install::plan(&v)),
+            Err(e) => return self.secret_refused(tab, &error_text(t, &e)),
+        };
+        let Some(p) = checked else {
+            return self.secret_refused(tab, &t.t("install.stick.changed"));
+        };
+        *self.answer.borrow_mut() = Some(Answer::Restore(Box::new(p)));
+        let known = self.setup_pw.borrow().clone().filter(|_| self.saved.get());
+        match tab {
+            // This computer has another password: the words open the
+            // archive, and its disks take that password.
+            Tab::Password if known.is_some_and(|k| *k != *pw) => {
+                self.secret_refused(Tab::Words, &t.t("restore.pw.wrong"));
+            }
+            // It becomes this computer's password too.
+            Tab::Password => {
+                self.restoring.kept_old.set(true);
+                self.restore_with(pw);
+            }
+            Tab::Words if self.saved.get() => self.open_at_once(),
+            Tab::Words => self.ask_remembers(None),
         }
     }
 
@@ -336,7 +366,14 @@ impl SetupUi {
     /// The secret is right and the password is known: this computer is set
     /// up with it, then the archive is opened.
     fn restore_with(&self, pw: Zeroizing<String>) {
-        *self.held.borrow_mut() = Some(pw);
+        match self.saved.get() {
+            true => *self.setup_pw.borrow_mut() = Some(pw),
+            false => *self.held.borrow_mut() = Some(pw),
+        }
+        self.open_at_once();
+    }
+
+    fn open_at_once(&self) {
         self.restoring.at_once.set(true);
         self.carry();
     }
@@ -383,6 +420,10 @@ impl SetupUi {
             }
             Err(e) => {
                 self.restoring.told.set(true);
+                if failure(&e.key, "") == Failure::WrongPassword {
+                    // Not this computer's: never sent along with the words.
+                    self.setup_pw.take();
+                }
                 self.show_restore_form(Some(&error_text(&self.texts, &e)));
                 if let Some(n) = e.index {
                     self.restore_ui.form.mark_word(n);

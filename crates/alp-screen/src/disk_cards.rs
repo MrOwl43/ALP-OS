@@ -762,13 +762,15 @@ pub struct StickPick {
 impl StickPick {
     /// This restore with every disk of its archive, as alpd found them
     /// (`archive/test-old`); `None` when one of them was not on the cards
-    /// (the disks changed meanwhile).
+    /// (the disks changed meanwhile). The plan it was checked with opened
+    /// other disks, so it is to be checked again ([`stick_plan_check`]).
     pub fn with_old(mut self, names: &[String]) -> Option<StickPick> {
         if !self.reopen || !names.contains(&self.disk.which.name) {
             return None;
         }
         let rest = names.iter().filter(|n| **n != self.disk.which.name);
         self.rest = rest.cloned().collect();
+        self.token.clear();
         let known = self.rest.iter().all(|n| self.other_old.contains(n));
         known.then_some(self)
     }
@@ -1487,13 +1489,18 @@ mod tests {
                 assert_eq!(p.old_names(), names(&[one]));
                 // Its kind only: an encrypted archive has no plain disk.
                 assert_eq!(p.other_old.len(), 2);
-                let both = p.clone().with_old(&names(&["sdd", "sdf"])).unwrap();
-                let body = stick_plan_body(&both);
-                assert_eq!(body["reopen"].as_array().unwrap().len(), 2);
-                assert_eq!(body["data"], json!([]));
+                // R07-1: the token of the picked disk alone is not the one
+                // of the whole archive.
                 let plan = |l: &[&str]| {
                     install::plan(&json!({"erases": [], "reopen": l, "confirm_token": "ab"}))
                 };
+                let p = stick_plan_check(&p, &plan(&[one])).unwrap();
+                assert_eq!(p.token, "ab");
+                let both = p.clone().with_old(&names(&["sdd", "sdf"])).unwrap();
+                assert!(both.token.is_empty());
+                let body = stick_plan_body(&both);
+                assert_eq!(body["reopen"].as_array().unwrap().len(), 2);
+                assert_eq!(body["data"], json!([]));
                 let agreed = stick_plan_check(&both, &plan(&["sdf", "sdd"])).unwrap();
                 // R06-4: kept for the plan after the password.
                 assert_eq!(agreed.token, "ab");
