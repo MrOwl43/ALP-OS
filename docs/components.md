@@ -27,6 +27,8 @@ Licenses are taken from each package's Debian copyright file or GitHub's license
 | iw | 6.9-1 | snapshot | ISC (Debian copyright) | The report after a failed join: channel, signal, security (ADR 0093) |
 | wireless-regdb | 2026.05.30-1~deb13u1 | snapshot | ISC (Debian copyright) | Wi-Fi regulatory channels |
 | firmware-iwlwifi, -realtek, -mediatek, -atheros, -brcm80211 | 20250410-2 | snapshot (non-free-firmware) | redistributable non-free firmware (Debian copyright; not project code) | Wi-Fi and network chips (ADR 0008) |
+| rEFInd | 0.14.2 | `tools/fetch-refind.sh` (SHA-256) | GPL-3.0-or-later with BSD parts (its `CREDITS` and `COPYING`, both in the image) | the boot menu (ADR 0065, 0108); changed by `tools/refind-label.py` |
+| uefi (crate) | =0.42.0 | `crates/alp-start/Cargo.toml` + `Cargo.lock` | MIT OR Apache-2.0 | the two start programs (ADR 0090, 0108) |
 | nftables, iproute2, systemd-timesyncd | 1.1.3-1, 6.15.0-1, 257.13-1~deb13u1 | snapshot | GPL-2.0 (nftables, iproute2), LGPL-2.1-or-later (systemd) | firewall, diagnostics, time |
 | avahi-daemon, libavahi-core7, libavahi-common3, libdaemon0 | avahi 0.8-16, libdaemon0 0.14-7.1+b3 (CI build manifest, run 46550387340) | snapshot.debian.org 20261016T023245Z | avahi: LGPL-2.0-or-later; libdaemon: LGPL-2.1-or-later (copyright files of the Ubuntu 0.8 and 0.5 packages; check Debian's with the version) | mDNS: alparchive.local on the home network (ADR 0031) |
 | Immich server | v3.3.3 (`ghcr.io/immich-app/immich-server`, index sha256:bae7664f…) | digest in `image/immich/images.lock` | AGPL-3.0 (GitHub license data) | photo service for phone backup (ADR 0015); the image bundles ffmpeg (GPL) and other packages: source offer via upstream, SBOM VERIFY |

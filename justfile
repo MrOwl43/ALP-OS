@@ -211,10 +211,12 @@ test-vm-update:
 # T-INST-04: no encryption (Btrfs without LUKS, opened again on a new disk);
 # T-BOOT-04: an older laptop's processor (SandyBridge);
 # T-BOOT-05: the same through the "older Macs" boot entry (ADR 0030);
+# T-BOOTMENU-02: the white menu on two screens, and its ALP-OS icon;
 # T-SCREEN-02: Photos and Terminal three times each never take the screen
 # down, and the text screen brings it back with s and Enter.
 test-vm-installed:
     tests/vm/t-core.sh {{image}}
+    tests/vm/t-bootmenu-02.sh {{image}}
     tests/vm/t-boot-04.sh {{image}}
     tests/vm/t-boot-05.sh {{image}}
     tests/vm/t-screen-01.sh {{image}}

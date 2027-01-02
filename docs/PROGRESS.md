@@ -77,7 +77,8 @@ out, time limits add up, and the small ones. Open: B13 and B14 for a log of a re
 
 **Since then (2026-12-26):** setup can erase a disk with encrypted Linux (B4, in ADR 0089). ADR 0090 (B1 and the owner's new wish): the
 menu's ALP-OS icon picks the way by the firmware, and a start that fails early restarts, three times at most. The start stick's
-message is in the bottom bar (owner's yes, also for the new pictures). Open: `alp-start.efi` has not run on any computer.
+message is in the bottom bar (owner's yes, also for the new pictures). Open: `alp-start.efi`, and `alp-menu.efi` before it (ADR 0108),
+have not run on any computer; T-BOOTMENU-02 is written for both and has not run either.
 
 **From the test of 0.3.5 on a real computer (2026-12-26, ADR 0092):** an unplugged archive disk is told in the bottom bar of
 every screen and stops the photo service; waiting words and centred pages stay in the middle; no text says "server".

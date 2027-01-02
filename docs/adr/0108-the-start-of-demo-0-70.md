@@ -27,16 +27,28 @@ the menu the screen must stay white until the first page.
    fbcon.rst). It is what the computer shows between the menu and the loading screen and
    between that and the first page.
 7. **The menu fits the screen.** rEFInd has one size for all: on a 3840 screen ours was half as
-   large as on a laptop. Its own doubling stops as soon as the settings name a size, and its
-   `resolution` waits for a key without end when the screen lacks that mode. So the pictures and
-   settings are made in three sizes (1, from a width of 1921 on 1.5, from 2560 on 2), and the page
-   with the title in five shapes, because rEFInd stretches it over the screen.
+   large as on a laptop, and on 1024 the sixth tile was hidden. Its own doubling stops as soon as
+   the settings name a size, and its `resolution` waits for a key without end when the screen
+   lacks that mode. So the pictures and settings are made in four sizes (five sixths below a width
+   of 1280, 1, one and a half from 1800, 2 from 2560; a wide or tall screen counts as the 16:9
+   screen that fits in it), and the page with the title in seven shapes, because rEFInd stretches
+   it over the screen.
    `crates/alp-start` has a second program, `alp-menu`, as the first file of a start
    (`BOOTX64.EFI`). It reads the screen and starts rEFInd with its own option `-c <settings>`.
    `alp-start` cannot do this: it stands behind the ALP-OS icon, so it runs after the menu.
-   **It fails open:** an unknown screen, a missing file or words that rEFInd does not take give
-   the usual menu, and without rEFInd systemd-boot starts. The choice is one function with its
-   tests (`settings()`); the image is not built when a picture of any size is missing.
+   The choice is one function with its tests (`settings()`); the image is not built when a picture
+   of any size is missing.
+8. **It fails open.** An unknown screen, a missing or unreadable settings file, or words that
+   rEFInd does not take give the usual menu. When rEFInd does not load, or ends with an error,
+   `alp-start` starts (it knows the older Macs, ADR 0090), and when that fails systemd-boot. A
+   fault inside our two programs ends them with an error, so the firmware goes on to its next
+   start file; the `uefi` crate's own handler would switch the computer off, and is not used.
+9. **The last second is "1 second".** rEFInd writes "%d seconds" and rounds to the nearest second,
+   so it also showed "0 seconds". Two numbers in its code change (`tools/refind-label.py` says
+   which and why): a second that has begun counts whole, and for 1 the line is one letter shorter.
+   The changed code was run on its own in a processor emulator for every tenth of the 10 seconds.
+10. **"Safe graphics" and "Start errors only" are light on dark.** They are there to be read, and the
+   bright green and yellow of `[ OK ]` and `[DEPEND]` cannot be read on white.
 
 ## Different from the demo, and why
 
@@ -50,7 +62,10 @@ the menu the screen must stay white until the first page.
 ## Consequences
 
 - The admin's text login on tty2 turns its cursor on again (`/usr/lib/issue.d/alp-cursor.issue`).
-- The text console is dark on white everywhere, also after "Start errors only" and when the
-  kernel stops.
+- The text console is dark on white everywhere except in the two entries of point 10.
+- For Secure Boot later (ADR 0003) the two programs of `crates/alp-start` and the changed rEFInd have to be
+  signed with our key like the start file; the author's own signature of rEFInd does not fit the changed file.
+  rEFInd brings an SBAT section, our two programs do not have one yet.
 - `tests/ci/t-bootmenu-01.sh`, `t-bootload-01.sh` and `check-boot.sh` check the parts. rEFInd and
-  the change from one picture to the next run only on a real computer: to be seen there.
+  the change from one picture to the next do not run there: `tests/vm/t-bootmenu-02.sh` starts the whole image on
+  a small and on a large virtual screen, and a real computer has the last word.

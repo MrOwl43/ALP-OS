@@ -29,6 +29,9 @@
 
 ## Consequences and open points
 
+- **Open (2027-01-02, from the source of rEFInd 0.14.2, `scan.c`):** a damaged start partition on any connected
+  disk makes the menu wait for a key at every start. No setting avoids it while other disks are searched for
+  Windows and macOS. To be tried on a real computer with such a disk.
 - The older-Macs, safe graphics and errors-only entries start the files the stick was built
   with; an update in place changes only the ALP-OS entry (as for older Macs before).
 - rEFInd draws only the selected entry's name, in its own font, and only pictures in the lower
