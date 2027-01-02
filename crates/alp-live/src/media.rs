@@ -30,7 +30,7 @@ use std::process::Command;
 
 use crate::archive::{self, Part};
 use crate::fail::Fail;
-use crate::writing;
+use crate::{cable, writing};
 
 /// Where external disks are mounted (one folder per random id, 0700).
 pub const ROOT: &str = "/run/alp/media";
@@ -314,7 +314,7 @@ pub fn root_ok(is_dir: bool, uid: u32, mode: u32) -> bool {
 }
 
 /// A new opaque id: 12 random bytes as hex.
-fn new_id() -> Result<String, String> {
+pub(crate) fn new_id() -> Result<String, String> {
     let mut b = [0u8; 12];
     fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))
@@ -520,6 +520,9 @@ fn still_in_use() -> Fail {
 /// The disk's name, and what stays the same when it is plugged in again
 /// (an id is new each time): Import keeps its notes by it.
 pub fn known_as(id: &str) -> Result<(String, String), Fail> {
+    if let Some(p) = cable::find(id) {
+        return Ok(p.known_as());
+    }
     let _g = locked();
     let p = resolve(id)?;
     let same: String = format!("{}-{}", p.partuuid, p.fs_uuid)
@@ -532,6 +535,9 @@ pub fn known_as(id: &str) -> Result<(String, String), Fail> {
 
 /// Mount `id` read-only (or return the existing mount).
 pub fn mount_ro(id: &str) -> Result<MountedMedia, Fail> {
+    if let Some(p) = cable::find(id) {
+        return p.open();
+    }
     let _g = locked();
     let p = resolve(id)?;
     let at = mount_point(id);
@@ -631,6 +637,9 @@ fn same_plug(p: &Part, plugged: &str) -> Result<(), String> {
 /// that its mount is still that partition). Never mounts: a disk that was
 /// not opened, or was ejected, is refused (stage F review F2).
 pub fn opened(id: &str) -> Result<MountedMedia, Fail> {
+    if let Some(p) = cable::find(id) {
+        return p.opened();
+    }
     let _g = locked();
     let p = resolve(id)?;
     let at = mount_point(id);
@@ -651,6 +660,10 @@ pub fn opened(id: &str) -> Result<MountedMedia, Fail> {
 /// file on it stops working (stage F review F4); the next list gives the
 /// disk a new id.
 pub fn eject(id: &str) -> Result<(), Fail> {
+    if let Some(p) = cable::find(id) {
+        p.close();
+        return Ok(());
+    }
     let _g = locked();
     if !valid_id(id) {
         return Err(not_found());

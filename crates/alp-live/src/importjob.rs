@@ -21,7 +21,8 @@ use crate::importlist::{self, DiskList};
 use crate::layout::{self, Day, Source};
 use crate::pick::Picked;
 use crate::secret::{self, Hold};
-use crate::{archive, filefound, immich, index, media, secret_move};
+use crate::whose::{self, Notes};
+use crate::{archive, cable, filefound, immich, index, media, secret_move};
 
 /// Where the metadata program sees the disk.
 const SEEN: &str = "/run/alp-source";
@@ -515,7 +516,13 @@ fn offsets(at: &[i64]) -> Option<Vec<i64>> {
 
 /// Import what [`look`] found: all of it, or only what was chosen.
 /// `of`: the look the choice was made on. `secret`: as at [`look`].
-pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
+/// `whose`: under this name everything from a phone stands in Files.
+pub fn start(
+    of: Option<u64>,
+    picked: Choice,
+    secret: Option<Hold>,
+    whose: Option<String>,
+) -> Result<(), Fail> {
     ready()?;
     let (media, same, label) = {
         let mut g = job();
@@ -605,9 +612,12 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
             Err(_) => None,
         };
+        let phone = cable::is_phone(&same);
+        // The Secret folder keeps no notes about whose a photo is.
+        let whose = whose.filter(|_| phone && secret.is_none());
         let source = Source::Import {
-            from: label,
-            by_cable_camera: false,
+            from: whose.clone().unwrap_or(label),
+            by_cable_camera: phone,
         };
         // The gallery never hears of what is in the Secret folder.
         if secret.is_none() {
@@ -643,7 +653,19 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
             at.failed,
             if res.is_ok() { "done" } else { "stopped" }
         );
-        let into = before.map_or((None, 0), |b| import::added(&p.catalog, b));
+        let mut into = before.map_or((None, 0), |b| import::added(&p.catalog, b));
+        if let (Some(name), Some(b)) = (&whose, before)
+            && into.0.is_some()
+        {
+            if let Err(e) = cable::is_called(&same, name) {
+                eprintln!("alpd: import: the phone's name was not noted: {e}");
+            }
+            match stand_under(&p.catalog, b, name, &Notes::new(&index::path("alp"))) {
+                Ok(()) => into.0 = Some(name.into()),
+                // They stand under the camera they name.
+                Err(e) => eprintln!("alpd: import: whose they are was not noted: {e}"),
+            }
+        }
         if secret.is_none()
             && at.photos + at.videos > 0
             && let Err(e) = immich::show_noted()
@@ -664,6 +686,35 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
         });
         drop(secret);
     });
+    Ok(())
+}
+
+/// What was added to the catalog from `from` on came from a phone: it stands
+/// under `name` in Files.
+fn stand_under(catalog: &Path, from: u64, name: &str, notes: &Notes) -> std::io::Result<()> {
+    /// Written at a time: a phone can hold very many.
+    const LOT: usize = 10_000;
+    let mut by: HashMap<&'static str, Vec<String>> = HashMap::new();
+    let put = |folder: &str, ids: &mut Vec<String>| -> std::io::Result<()> {
+        if !ids.is_empty() {
+            notes.put(ids, name, folder)?;
+            ids.clear();
+        }
+        Ok(())
+    };
+    import::each_added(catalog, from, &mut |at| {
+        let file = at.file_name().unwrap_or_default().to_string_lossy();
+        let folder = whose::folder_of(&file);
+        let ids = by.entry(folder).or_default();
+        ids.push(whose::id_of(&at));
+        if ids.len() >= LOT {
+            put(folder, ids)?;
+        }
+        Ok(())
+    })?;
+    for (folder, mut ids) in by {
+        put(folder, &mut ids)?;
+    }
     Ok(())
 }
 
@@ -984,6 +1035,7 @@ pub fn json() -> Value {
         "secret": j.secret,
         "media": j.media,
         "label": j.label,
+        "phone": cable::is_phone(&j.same),
         "found": {"photos": j.found.photos, "videos": j.found.videos, "beside": j.found.beside, "bytes": j.found.bytes,
                   "known": j.found.known, "unread": j.found.unread, "left": j.found.left},
         "files": j.at.files, "all_files": j.at.all_files,
@@ -1015,6 +1067,37 @@ mod tests {
             assert!(!p.ends_with("=none"), "{p}");
         }
         assert!(UNIT.contains(&"RestrictAddressFamilies="));
+    }
+
+    #[test]
+    fn what_came_from_a_phone_stands_under_its_name() {
+        let d = std::env::temp_dir().join(format!("alp-whose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (catalog, notes) = (d.join("files.catalog"), Notes::new(&d));
+        let line = |n: &str| {
+            format!(
+                "{} 5 2026-12-10 Cameras/Google%20Pixel/2026/{n}\n",
+                "0".repeat(64)
+            )
+        };
+        let before = line("old.jpg");
+        let new = line("IMG_1.jpg") + &line("Screenshot_1.png");
+        std::fs::write(&catalog, before.clone() + &new).unwrap();
+        stand_under(&catalog, before.len() as u64, "Mum", &notes).unwrap();
+        let w = notes.load();
+        let stands = |n: &str| {
+            let at = PathBuf::from("Cameras/Google Pixel/2026").join(n);
+            let p = w.imported(&at, "Google Pixel".into());
+            (p.device, p.from)
+        };
+        assert_eq!(stands("old.jpg").0, "Google Pixel");
+        assert_eq!(stands("IMG_1.jpg").0, "Mum");
+        assert_eq!(
+            stands("Screenshot_1.png"),
+            ("Mum".into(), "Screenshots".into())
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

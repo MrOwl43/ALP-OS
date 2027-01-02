@@ -1028,6 +1028,10 @@ the archive's disk; allowed file systems only).
 - `state.media` (signed in only; `[]` otherwise): `[{id, kind, label, fs_type, size_bytes,
   mounted, refused}]`; `kind` is `ssd`, `hdd`, `stick` or `card`; `refused` is the reason as text, or `null`. Refreshed at most
   every 5 s, and at once after open and eject.
+- `state.cable` (signed in only; `[]` otherwise; ADR 0112): `[{id, name, kind, whose}]`, the phones plugged in; `kind` is `phone` or
+  `iphone`, `whose` the name its photos went under the last time, or `null`. Its `id` goes where a disk's does in `media/open`,
+  `media/list`, `media/file`, `media/eject` and `media/import/*`, never to an export. Until its owner allows it on the phone, `media/open`
+  and `media/import/look` answer `409 import.phone_waits`: ask again.
 - `POST media/open {media}` → 200 `{free_bytes}` (`null`: not known): mounted read-only (`ro,nosuid,nodev,noexec,
   nosymfollow`, the partition read-only in the kernel).
 - `POST media/list {media, path, offset}` → 200 `{entries: [{name, dir, size_bytes}],
@@ -1036,11 +1040,12 @@ the archive's disk; allowed file systems only).
 - `POST media/import/look {media, folders?}` (feature `archive_import`, ADR 0051) → 202 `{}`:
   look for photos and videos on an open or closed disk, all of it or in `folders` (each a list of
   names). `POST media/import/start {folders?}` → 202: copy what was found, all of it or only the
-  numbers `folders` of `state.import.folders`, or the files `picked` (below). `POST media/import/stop` → 200:
+  numbers `folders` of `state.import.folders`, or the files `picked` (below); `whose`: of a phone, the name its photos stand
+  under in Files (`400 files.device_name` when it cannot be used; left out for the Secret folder). `POST media/import/stop` → 200:
   stop after the file being copied; a later look and start go on from there. `409 import.busy`,
   `409 import.nothing` (no look before), `409 archive.busy`, `409 archive.not_open`.
 - `state.import` (signed-in console only): `secret` (it goes into the Secret folder), `phase` `none`, `looking`, `found`, `running`, `done` or
-  `stopped`; `media`, `label`; `found {photos, videos, beside, bytes, known, unread}` (`known`: imported from
+  `stopped`; `media`, `label`, `phone` (it is a phone); `found {photos, videos, beside, bytes, known, unread}` (`known`: imported from
   this disk before); `files`, `all_files`, `bytes`, `all_bytes`, `photos`, `videos`, `same` (in the
   archive already), `failed` (not readable), `seconds_left`; `now {name, key}`: the file that is copied now, with
   its key for `media/file` (never for the Secret folder); `folders [{name, others, photos, videos, beside, bytes}]` (at most 200;

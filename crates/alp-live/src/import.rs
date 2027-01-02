@@ -815,24 +815,31 @@ fn really_video(source: &Path, at: &Path) -> bool {
 /// first folder, and how many there are (counted to 1000).
 pub fn added(catalog: &Path, from: u64) -> (Option<PathBuf>, usize) {
     let mut at: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
-    let Ok(mut f) = fs::File::open(catalog) else {
-        return (None, 0);
-    };
-    if f.seek(SeekFrom::Start(from)).is_err() {
-        return (None, 0);
-    }
-    for l in BufReader::new(f).lines().map_while(Result::ok) {
-        if let Some(d) = l
-            .split(' ')
-            .nth(3)
-            .and_then(unword)
-            .and_then(|p| layout::shown(p.parent()?))
-            && at.len() < 1000
+    let _ = each_added(catalog, from, &mut |p| {
+        if at.len() < 1000
+            && let Some(d) = p.parent().and_then(layout::shown)
         {
             at.insert(d);
         }
-    }
+        Ok(())
+    });
     (at.first().cloned(), at.len())
+}
+
+/// Every file an import added to the catalog since it was `from` bytes long.
+pub(crate) fn each_added(
+    catalog: &Path,
+    from: u64,
+    say: &mut dyn FnMut(PathBuf) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut f = fs::File::open(catalog)?;
+    f.seek(SeekFrom::Start(from))?;
+    for l in BufReader::new(f).lines() {
+        if let Some(p) = l?.split(' ').nth(3).and_then(unword) {
+            say(p)?;
+        }
+    }
+    Ok(())
 }
 
 /// Is the disk still there? An unplugged disk's root cannot be read.

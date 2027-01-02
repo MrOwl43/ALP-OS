@@ -14,10 +14,10 @@ use alp_live::marks::Mark;
 use alp_live::repair::Repair;
 use alp_live::wipe::Mode as WipeMode;
 use alp_live::{
-    admin, archive, bin_files, chain, clock, diskadd, disks, display, events, export, format,
-    immich, immich_restore, importjob, index, job, live, name, pairing, phonekeys, phonelogin,
-    plug, pool, poolcheck, prefs, qr, reboot_schedule, recovery, repair, secret, secret_move,
-    sysbackup, update, wifi, wifidriver,
+    admin, archive, bin_files, cable, chain, clock, diskadd, disks, display, events, export,
+    format, immich, immich_restore, importjob, index, job, live, name, pairing, phonekeys,
+    phonelogin, plug, pool, poolcheck, prefs, qr, reboot_schedule, recovery, repair, secret,
+    secret_move, sysbackup, update, wifi, wifidriver,
 };
 use serde_json::{Value, json};
 
@@ -1028,7 +1028,7 @@ pub(crate) fn status_for(key: &str) -> u16 {
         "disk.changed" => 409,
         "disk.refused" => 422,
         "media.not_found" => 404,
-        "media.not_open" | "media.busy" => 409,
+        "media.not_open" | "media.busy" | cable::WAITS => 409,
         "media.refused" | "media.type" | "export.disk" | "home.no_photos" => 422,
         "media.too_large" => 413,
         "media.failed" | "media.unreadable" => 500,
@@ -3959,7 +3959,8 @@ impl Live {
 
     /// `POST media/import/start {picked?}`: copy what the last look found, all
     /// of it or only what was chosen. `look`: `state.import.look` of the page
-    /// the choice was made on; another one is refused.
+    /// the choice was made on; another one is refused. `whose`: of a phone,
+    /// the name its photos stand under in Files.
     fn import_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
         let picked = match &b["picked"] {
@@ -3971,7 +3972,10 @@ impl Live {
         if way.is_some() {
             secret::may_change()?;
         }
-        importjob::start(b["look"].as_u64(), picked, way)?;
+        let whose = live_finder::text(&b, "whose")?
+            .map(|n| live_files::device_name(&alp_live::whose::own_name(n).unwrap_or_default()))
+            .transpose()?;
+        importjob::start(b["look"].as_u64(), picked, way, whose)?;
         Ok(Response::json(202, &json!({})))
     }
 
@@ -5082,6 +5086,8 @@ impl Live {
         if open {
             // External disks for Files (stage F).
             v["media"] = live_media::state();
+            // Phones by cable (ADR 0112).
+            v["cable"] = cable::json();
             v["import"] = importjob::json();
             v["export"] = export::json();
             v["secret"] = secret::json(by.as_deref());
@@ -5090,6 +5096,7 @@ impl Live {
             v["search"] = live_ml::Ml::live().state_json(self.rating());
         } else {
             v["media"] = json!([]);
+            v["cable"] = json!([]);
             for k in ["import", "export", "secret", "work", "search"] {
                 v[k] = Value::Null;
             }

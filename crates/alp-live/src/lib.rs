@@ -14,6 +14,7 @@ pub mod archive;
 pub mod backlight;
 pub mod bin_files;
 pub mod breather;
+pub mod cable;
 pub mod chain;
 pub mod clock;
 pub mod diskadd;

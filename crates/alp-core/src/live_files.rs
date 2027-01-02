@@ -486,13 +486,21 @@ fn noted(r: std::io::Result<u64>, n: usize) -> Result<Response, Fail> {
     Ok(Response::json(200, &json!({"files": n, "undo": undo})))
 }
 
+/// A device that photos can stand under.
+pub fn device_name(d: &str) -> Result<String, Fail> {
+    let good = !d.is_empty() && layout::clean_name(d, "") == d && d != whose::OTHER_FILES;
+    (good.then(|| d.to_string())).ok_or_else(|| {
+        Fail::new(
+            "files.device_name",
+            "This name cannot be used for a phone. Use letters, numbers and spaces.",
+        )
+    })
+}
+
 /// `POST files/place {picked, device, folder}`: these photos stand under
 /// that device, in that folder. The photos themselves are not touched.
 pub fn move_to(b: &Value) -> Result<Response, Fail> {
-    let device = text(b, "device")?
-        .filter(|d| !d.is_empty() && layout::clean_name(d, "") == **d && *d != whose::OTHER_FILES)
-        .ok_or_else(|| Fail::new("request.json", "\"device\" is not a phone."))?
-        .to_string();
+    let device = device_name(text(b, "device")?.unwrap_or_default())?;
     let folder = named(b, "folder")?;
     let ids = chosen(b, true)?;
     noted(notes().put(&ids, &device, &folder), ids.len())
