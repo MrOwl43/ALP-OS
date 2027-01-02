@@ -2,6 +2,11 @@
 
 Short state for the next session. Details: ADRs, `docs/streams/*.md`, PRs.
 
+**0.70, the approved demo in code (2027-01-02, not built, the owner says when):** part 1 (the look: landscape, paper, glass, ADR 0102) and part 2 (the
+setup: one flow from Welcome to the phone, three warnings, one icon table, the time by hand, ADR 0103 to 0107) are written. Unit tests, the walk with
+the keyboard and the widths of every page pass; no VM run (`t-screen-01.sh` was changed and has not run), nothing on a real computer.
+Written at the same time on another branch: Files, Import and Export. **Next:** the boot menu and the loading screen, Home and the lock screen, Settings, the gallery.
+
 **Safe delete shows its progress, warnings corrected (2026-12-31, `M/0.3.7-notes`; not pushed, not built):** the reset page stays in front, also
 when the screen locks, and says not to switch off; a quick delete no longer says that files cannot be restored (ADR 0097). Not seen in a VM yet.
 **Open:** alpd does not refuse a shutdown while a delete runs.
