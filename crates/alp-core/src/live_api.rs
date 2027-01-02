@@ -3152,8 +3152,12 @@ impl Live {
         if empty_trash {
             // Imported files: noted now, erased once the service is done.
             bin_files::look()?;
-            bin_files::erase(&|_| true)?;
+            let writing = bin_files::may_write()?;
+            live_finder::bin_changed();
             immich::empty_trash()?;
+            if bin_files::erase(&writing, &|_| true)?.failed > 0 {
+                return Err(live_finder::not_deleted());
+            }
             Ok(Response::json(200, &json!({})))
         } else {
             let n = immich::trash_assets(&ids)?;

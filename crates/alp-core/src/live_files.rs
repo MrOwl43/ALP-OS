@@ -23,7 +23,7 @@ use alp_live::{archive, bin_files, export, immich, import, index, layout, live, 
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
-use crate::live_finder::{archive_picked, text};
+use crate::live_finder::{self, archive_picked, text};
 use crate::live_media::{
     CHUNK, TEXT_MAX, byte_range, content_type, dest_ok, file_headers, path_names, query_param,
     small_picture,
@@ -357,7 +357,7 @@ fn hand_over() -> Result<(), String> {
             put_away.push(one.clone());
         }
         if said.binned.is_some() {
-            bin.push(one);
+            bin.push((one.0, whose::text(one.1)));
         }
     }
     let ids = |v: &[(PathBuf, u128)]| v.iter().map(|(_, n)| whose::text(*n)).collect::<Vec<_>>();
@@ -381,9 +381,15 @@ fn hand_over() -> Result<(), String> {
         said(book().mark(Mark::Archive, &files(&put_away), false))?;
     }
     if !bin.is_empty() {
-        immich::trash_assets(&ids(&bin)).map_err(|f| f.message)?;
-        said(list.note(&numbers(&bin), &|_| false))?;
-        said(book().restore(files(&bin).iter().map(PathBuf::as_path)))?;
+        // An import may find one of them again at any moment: after it.
+        let Ok(writing) = bin_files::may_write() else {
+            return Ok(());
+        };
+        let gone = bin_files::hand_over(&writing, &bin).map_err(|f| f.message)?;
+        // They have another number in the bin now.
+        live_finder::bin_changed();
+        let gone = gone.iter().filter_map(|i| whose::number(i)).collect();
+        said(list.note(&gone, &|_| false))?;
     }
     Ok(())
 }
@@ -393,7 +399,7 @@ pub fn each_picked(p: &Picked<Filter>, say: &mut dyn FnMut(filelist::File)) -> s
     if p.is_empty() {
         return Ok(());
     }
-    archive()?.chosen(&|f| p.has(f.id(), |g| g.finds(f)), say)
+    archive()?.chosen(&|f| p.takes(f), say)
 }
 
 /// How many files an export of it writes, and how much. A live photo is two

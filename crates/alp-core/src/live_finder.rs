@@ -116,12 +116,38 @@ pub fn ask(b: &Value) -> Result<Ask, Fail> {
 }
 
 /// The same, with what smart search finds for its words when the person wants
-/// that: only in the archive, the photo service knows nothing else.
+/// that: only in the archive, the photo service knows nothing else. When it
+/// does not answer, a list shows what the names find.
 fn archive_ask(b: &Value) -> Result<Ask, Fail> {
     let mut a = ask(b)?;
-    if b["smart"] == true && !a.search.is_empty() && smart_on() {
-        a.smart = smart(&a.search);
+    if by_meaning(b, &a) && smart_on() {
+        a.smart = smart(&a.search).ok();
     }
+    with_best(a)
+}
+
+/// A group of files that were chosen: what was found when the person ticked
+/// it, or an error. Never only what the names find, which are other files.
+fn archive_group(b: &Value) -> Result<Filter, Fail> {
+    group(b, &smart)
+}
+
+fn group(b: &Value, smart: &dyn Fn(&str) -> Result<Ids, Fail>) -> Result<Filter, Fail> {
+    let mut a = ask(b)?;
+    if by_meaning(b, &a) {
+        a.smart = Some(smart(&a.search)?);
+    }
+    with_best(a).map(Filter::new)
+}
+
+/// Photos of the photo service.
+type Ids = Arc<HashSet<u128>>;
+
+fn by_meaning(b: &Value, a: &Ask) -> bool {
+    b["smart"] == true && !a.search.is_empty()
+}
+
+fn with_best(mut a: Ask) -> Result<Ask, Fail> {
     if a.place == Place::Best {
         a.best = Some(best()?);
     }
@@ -134,10 +160,9 @@ fn smart_on() -> bool {
 }
 
 /// What smart search finds. Asked once for the same words in a minute: each
-/// column and each tick asks again. `None`: it does not answer, and the names
-/// are searched all the same.
-fn smart(words: &str) -> Option<Arc<HashSet<u128>>> {
-    type Last = Option<(String, Instant, Arc<HashSet<u128>>)>;
+/// column and each tick asks again.
+fn smart(words: &str) -> Result<Ids, Fail> {
+    type Last = Option<(String, Instant, Ids)>;
     static LAST: Mutex<Last> = Mutex::new(None);
     const SAME: Duration = Duration::from_secs(60);
     let lock = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
@@ -145,20 +170,33 @@ fn smart(words: &str) -> Option<Arc<HashSet<u128>>> {
         && w == words
         && at.elapsed() < SAME
     {
-        return Some(ids.clone());
+        return Ok(ids.clone());
+    }
+    if !smart_on() {
+        return Err(no_smart());
     }
     match immich::smart_search(words) {
         Ok(ids) => {
             let ids: HashSet<u128> = ids.iter().filter_map(|i| whose::number(i)).collect();
             let ids = Arc::new(ids);
             *lock() = Some((words.to_string(), Instant::now(), ids.clone()));
-            Some(ids)
+            Ok(ids)
         }
         Err(e) => {
             eprintln!("alpd: files: smart search did not answer: {}", e.message);
-            None
+            Err(Fail::new(
+                "files.smart_away",
+                "Smart search does not answer now. Nothing was changed. Try again in a moment.",
+            ))
         }
     }
+}
+
+fn no_smart() -> Fail {
+    Fail::new(
+        "files.no_smart",
+        "This needs smart search, and smart search is off.",
+    )
 }
 
 /// What makes a calm picture behind the screen, and what does not.
@@ -185,14 +223,11 @@ const BAD: [&str; 7] = [
 
 /// The photos that suit a background: what smart search finds for [`GOOD`]
 /// and not for [`BAD`]. New photos take part after an hour.
-fn best() -> Result<Arc<HashSet<u128>>, Fail> {
-    static LAST: Mutex<Option<(Instant, Arc<HashSet<u128>>)>> = Mutex::new(None);
+fn best() -> Result<Ids, Fail> {
+    static LAST: Mutex<Option<(Instant, Ids)>> = Mutex::new(None);
     const SAME: Duration = Duration::from_secs(3600);
     if !smart_on() {
-        return Err(Fail::new(
-            "files.no_smart",
-            "This needs smart search, and smart search is off.",
-        ));
+        return Err(no_smart());
     }
     // Held while it asks: two lists of one page do not ask twice.
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
@@ -210,7 +245,7 @@ fn best() -> Result<Arc<HashSet<u128>>, Fail> {
         Ok(all)
     };
     let (good, bad) = (of(&GOOD)?, of(&BAD)?);
-    let ids: Arc<HashSet<u128>> = Arc::new(good.difference(&bad).copied().collect());
+    let ids: Ids = Arc::new(good.difference(&bad).copied().collect());
     *last = Some((Instant::now(), ids.clone()));
     Ok(ids)
 }
@@ -258,6 +293,11 @@ fn seen() -> std::sync::MutexGuard<'static, Option<(Instant, Arc<Bin>)>> {
     SEEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What is in the bin is another thing now.
+pub fn bin_changed() {
+    *seen() = None;
+}
+
 /// `fresh`: as it is now.
 fn bin(fresh: bool) -> Result<Arc<Bin>, Fail> {
     if let Some((at, b)) = seen().as_ref()
@@ -292,6 +332,8 @@ fn bin(fresh: bool) -> Result<Arc<Bin>, Fail> {
             f
         }));
     }
+    // The photo service gives them in any order.
+    files.sort_by_cached_key(File::id);
     let number = (files.iter()).fold(files.len() as u64, |n, f| n.rotate_left(5) ^ f.id());
     let b = Arc::new(Bin { files, number });
     *seen() = Some((Instant::now(), b.clone()));
@@ -324,10 +366,10 @@ pub fn list(b: &Value) -> Result<Response, Fail> {
     if a.place == Place::Bin {
         // Asked for anew at every look; its pages come from that one.
         let fresh = b["list"].is_null();
-        return answer(BIN, b, a, &*bin(fresh)?, &|_| {});
+        return answer(BIN, b, a, &*bin(fresh)?, &archive_group, &|_| {});
     }
     live_files::refresh(false);
-    answer(ARCHIVE, b, a, &own()?, &|v| {
+    answer(ARCHIVE, b, a, &own()?, &archive_group, &|v| {
         v["smart"] = smart_on().into();
         // The first reading of a gallery: the list is still growing.
         v["reading"] = json!(live_files::reading_so_far());
@@ -342,19 +384,21 @@ fn changed() -> Fail {
 }
 
 /// The answer for the list `of`: the first page with everything that is known
-/// of the whole, or the files from `from` on of the list `list`.
+/// of the whole, or the files from `from` on of the list `list`. `group`:
+/// reads a group of the choice.
 pub fn answer(
     of: &'static str,
     b: &Value,
     a: Ask,
     rows: &dyn Rows,
+    group: &dyn Fn(&Value) -> Result<Filter, Fail>,
     more: &dyn Fn(&mut Value),
 ) -> Result<Response, Fail> {
     let picked = match &b["picked"] {
         Value::Null => Picked::default(),
-        v => picked(v, &|g| ask(g).map(Filter::new))?,
+        v => picked(v, group)?,
     };
-    let marked = |f: &File| picked.has(f.id(), |g| g.finds(f));
+    let marked = |f: &File| picked.takes(f);
     let shown = |from: usize, found: &Found| -> Result<Vec<Value>, Fail> {
         let page = found.page(from, rows).map_err(filelist::unread)?;
         Ok(page
@@ -454,15 +498,16 @@ pub fn picked<G>(v: &Value, group: &dyn Fn(&Value) -> Result<G, Fail>) -> Result
 
 /// A choice of the archive's files.
 pub fn archive_picked(v: &Value) -> Result<Picked<Filter>, Fail> {
-    picked(v, &|g| archive_ask(g).map(Filter::new))
+    picked(v, &archive_group)
 }
 
 /// `POST files/chosen {picked, list?, lines?}`: how much is chosen, for each
-/// folder and day of the list `list`, and as a list a person can read.
+/// folder and day of the list `list`, and as a list a person can read. In the
+/// bin with `now`: as it is now, for the question before a delete.
 pub fn chosen(b: &Value) -> Result<Response, Fail> {
     let p = archive_picked(&b["picked"])?;
     if b["place"] == "bin" {
-        return counted(BIN, b, &p, &*bin(false)?);
+        return counted(BIN, b, &p, &*bin(b["now"] == true)?);
     }
     counted(ARCHIVE, b, &p, &own()?)
 }
@@ -480,19 +525,18 @@ pub fn counted(
     let mut basket = Basket::default();
     let lines = b["lines"] == true;
     let (mut favourites, mut archived, mut copies) = (0u64, 0u64, 0u64);
-    let c: Chosen = filefound::chosen(
-        found.as_deref(),
-        rows,
-        &|f| p.has(f.id(), |g| g.finds(f)),
-        &mut |f, on| {
-            favourites += u64::from(on && f.favourite);
-            archived += u64::from(on && f.archived);
-            copies += u64::from(on && f.copy.is_some());
-            if lines {
-                basket.take(f, on);
-            }
-        },
-    )
+    let mut these = These::default();
+    let c: Chosen = filefound::chosen(found.as_deref(), rows, &|f| p.takes(f), &mut |f, on| {
+        if on {
+            these.add(f);
+        }
+        favourites += u64::from(on && f.favourite);
+        archived += u64::from(on && f.archived);
+        copies += u64::from(on && f.copy.is_some());
+        if lines {
+            basket.take(f, on);
+        }
+    })
     .map_err(filelist::unread)?;
     let mut v = total(&c.total);
     v["folders"] = json!(c.folders);
@@ -502,12 +546,33 @@ pub fn counted(
     v["archived"] = archived.into();
     // Chosen only where they were pasted.
     v["copies"] = copies.into();
+    v["these"] = these.word().into();
     if lines {
         let (lines, more) = basket.lines(of == DISK);
         v["lines"] = lines.iter().map(line).collect();
         v["more_lines"] = more.into();
     }
     Ok(Response::json(200, &v))
+}
+
+/// Which files were chosen, as one word: what is deleted for good is exactly
+/// what the person was asked about.
+#[derive(Default)]
+struct These {
+    files: u64,
+    sum: u64,
+}
+
+impl These {
+    /// In any order.
+    fn add(&mut self, f: &File) {
+        self.files += 1;
+        self.sum = self.sum.wrapping_add(f.id());
+    }
+
+    fn word(&self) -> String {
+        format!("{}-{}", self.files, pick::hex(self.sum))
+    }
 }
 
 fn line(l: &Line) -> Value {
@@ -550,7 +615,7 @@ fn disk(way: Option<&Hold>, b: &Value) -> Result<DiskList, Fail> {
 /// `{look, …}`: as `files/list`, `files/chosen` and `files/ids`, of the
 /// photos and videos the last look found.
 pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
-    answer(DISK, b, ask(b)?, &disk(way, b)?, &|_| {})
+    answer(DISK, b, ask(b)?, &disk(way, b)?, &by_name, &|_| {})
 }
 
 pub fn import_chosen(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
@@ -562,7 +627,12 @@ pub fn import_ids(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
 }
 
 pub fn import_picked(v: &Value) -> Result<Picked<Filter>, Fail> {
-    picked(v, &|g| ask(g).map(Filter::new))
+    picked(v, &by_name)
+}
+
+/// A group of a list that only names are searched in.
+pub fn by_name(g: &Value) -> Result<Filter, Fail> {
+    ask(g).map(Filter::new)
 }
 
 /// `GET files/places`: what the side menu offers.
@@ -608,7 +678,7 @@ impl Apart {
             // A file, and right after it what was pasted of it.
             let mut whole = false;
             rows.each(&mut |_, f| {
-                let on = p.has(f.id(), |g| g.finds(&f));
+                let on = p.takes(&f);
                 match f.copy {
                     None => {
                         whole = on;
@@ -717,6 +787,7 @@ pub fn rename(b: &Value) -> Result<Response, Fail> {
     let id = text(b, "id")?
         .and_then(pick::from_hex)
         .ok_or_else(|| wrong("id"))?;
+    not_moving()?;
     let new = text(b, "name")?.unwrap_or_default();
     let mut one = None;
     own()?
@@ -776,7 +847,7 @@ pub fn trash(b: &Value) -> Result<Response, Fail> {
         look_at_the_bin();
     }
     bin_files::put(&a.own).map_err(not_saved)?;
-    *seen() = None;
+    bin_changed();
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     let number = last.as_ref().map_or(0, |l| l.number) + 1;
     let answer = json!({"files": n, "taken_out": a.copies.len(), "undo": number});
@@ -804,7 +875,7 @@ pub fn restore(b: &Value) -> Result<Response, Fail> {
             book().take_out(&l.what.copies, true).map_err(not_saved)?;
             l.what
         }
-        None => Apart::of(b, &*bin(false)?)?,
+        None => Apart::of(b, &*bin(true)?)?,
     };
     if !a.assets.is_empty() {
         immich::restore_assets(&a.assets)?;
@@ -813,28 +884,78 @@ pub fn restore(b: &Value) -> Result<Response, Fail> {
     book()
         .restore(a.own.iter().map(PathBuf::as_path))
         .map_err(not_saved)?;
-    *seen() = None;
+    bin_changed();
     // The list learns from the photo service which photos are back.
     live_files::refresh(true);
     Ok(Response::json(200, &json!({"files": a.files()})))
 }
 
-/// `POST files/delete {picked, password}`: what is chosen in the bin goes for
-/// good. The password was checked (`live_api`, ADR 0063).
+/// What is in the bin and chosen, when it is still what the person was asked
+/// about (`these`, as `files/chosen` gave it).
+fn as_asked(b: &Value, rows: &dyn Rows) -> Result<Apart, Fail> {
+    let asked = text(b, "these")?.ok_or_else(|| wrong("these"))?;
+    let p = archive_picked(&b["picked"])?;
+    let (mut a, mut these) = (Apart::default(), These::default());
+    rows.each(&mut |_, f| {
+        if p.takes(&f) {
+            these.add(&f);
+            a.take(f);
+        }
+    })
+    .map_err(filelist::unread)?;
+    if these.word() != asked {
+        return Err(Fail::new(
+            "files.bin_changed",
+            "The recycle bin changed while you were asked. Nothing was deleted. Look at it again and choose once more.",
+        ));
+    }
+    a.some()
+}
+
+pub fn not_deleted() -> Fail {
+    Fail::new(
+        "files.not_deleted",
+        "Not everything could be deleted. What is left is still in the recycle bin.",
+    )
+}
+
+/// `POST files/delete {picked, these, password}`: what is chosen in the bin
+/// goes for good. The password was checked (`live_api`, ADR 0063). `files`:
+/// how many are gone; `failed`: how many are not.
 pub fn delete(b: &Value) -> Result<Response, Fail> {
     not_moving()?;
-    let a = Apart::of(b, &*bin(false)?)?;
+    // First of all: what the archive is too busy for is not begun.
+    let writing = bin_files::may_write()?;
+    let a = as_asked(b, &*bin(true)?)?;
+    bin_changed();
+    let (mut gone, mut failed) = (0, 0);
     if !a.assets.is_empty() {
         // Imported files: noted now, erased once the service is done.
         bin_files::look()?;
-        immich::delete_assets(&a.assets)?;
+        let (n, why) = immich::delete_what_goes(&a.assets);
+        gone += n;
+        if let Some(f) = why {
+            eprintln!("alpd: recycle bin: {}", f.message);
+            failed += a.assets.len() - n;
+        }
     }
     let these: HashSet<&Path> = a.own.iter().map(PathBuf::as_path).collect();
     if !these.is_empty() {
-        bin_files::erase(&|p| these.contains(p))?;
+        let left = match bin_files::erase(&writing, &|p| these.contains(p)) {
+            Ok(s) => s.kept,
+            Err(_) => these.len(),
+        };
+        gone += these.len() - left;
+        failed += left;
     }
-    *seen() = None;
-    Ok(Response::json(200, &json!({"files": a.files()})))
+    bin_changed();
+    if gone == 0 {
+        return Err(not_deleted());
+    }
+    Ok(Response::json(
+        200,
+        &json!({"files": gone, "failed": failed}),
+    ))
 }
 
 /// Names of one folder that are tried for a new one.
@@ -1039,6 +1160,92 @@ mod tests {
         serde_json::from_slice(&r.map_err(|f| f.key).unwrap().body).unwrap()
     }
 
+    fn own(name: &str) -> File {
+        File::new(
+            Key::Archive(format!("Cameras/{name}").into()),
+            name,
+            1,
+            None,
+        )
+    }
+
+    fn sent(name: &str, number: u8) -> File {
+        let id = format!("00000000-0000-4000-8000-0000000000{number:02}");
+        File::new(Key::Gallery(id), name, 1, None)
+    }
+
+    /// What the bin holds, as its own list says.
+    fn in_bin(files: Vec<File>) -> Few {
+        Few(files
+            .into_iter()
+            .map(|f| File {
+                days_left: Some(100),
+                ..f
+            })
+            .collect())
+    }
+
+    #[test]
+    fn a_delete_for_good_is_what_the_person_was_asked_about() {
+        let (a, x) = (own("a.jpg"), own("x.jpg"));
+        let before = in_bin(vec![a.clone(), x.clone()]);
+        let picked = json!([["+", {"place": "bin"}], ["-", pick::hex(x.id())]]);
+        let p = archive_picked(&picked).unwrap();
+        let said = told(counted("test-bin", &json!({}), &p, &before));
+        assert_eq!(said["files"], 1);
+        let b = json!({"picked": picked, "these": said["these"]});
+        assert_eq!(as_asked(&b, &before).ok().map(|a| a.own.len()), Some(1));
+        let refused = |rows: &Few| as_asked(&b, rows).err().map(|f| f.key);
+        // The gallery has the unticked one now, under another number: it
+        // would be in "everything in the bin".
+        let handed_over = in_bin(vec![a.clone(), sent("x.jpg", 1)]);
+        assert_eq!(refused(&handed_over), Some("files.bin_changed"));
+        // A phone put more there, or the file was taken back elsewhere.
+        let more = in_bin(vec![a.clone(), x.clone(), sent("new.jpg", 2)]);
+        assert_eq!(refused(&more), Some("files.bin_changed"));
+        assert_eq!(refused(&in_bin(vec![x])), Some("files.bin_changed"));
+        // Without what was asked nothing goes.
+        let b = json!({"picked": picked});
+        assert!(as_asked(&b, &before).is_err());
+    }
+
+    #[test]
+    fn nothing_is_deleted_while_an_import_works() {
+        let _import = bin_files::may_write().ok();
+        let b = json!({"picked": [["+", "0000000000000001"]], "these": "1-0000000000000001"});
+        assert_eq!(delete(&b).unwrap_err().key, "archive.busy");
+    }
+
+    #[test]
+    fn a_group_found_by_meaning_is_never_only_the_names() {
+        let g = json!({"search": "passport", "smart": true});
+        let away = |_: &str| Err(Fail::new("files.smart_away", "no answer"));
+        assert_eq!(group(&g, &away).unwrap_err().key, "files.smart_away");
+        // By names alone nobody is asked.
+        assert!(group(&json!({"search": "passport"}), &away).is_ok());
+        // This computer has none: also an error, and not another choice.
+        assert_eq!(
+            archive_picked(&json!([["-", g]])).unwrap_err().key,
+            "files.no_smart"
+        );
+        // One that only its meaning finds is ticked on the page.
+        let photo = sent("IMG_1.jpg", 1);
+        let ids: HashSet<u128> = photo.asset().into_iter().collect();
+        let found = Arc::new(ids);
+        let by_meaning = |g: &Value| group(g, &|_: &str| Ok(found.clone()));
+        let b = json!({"picked": [["+", g]], "view": "gallery"});
+        let rows = Few(vec![photo]);
+        let r = answer(
+            "test-smart",
+            &b,
+            ask(&b).unwrap(),
+            &rows,
+            &by_meaning,
+            &|_| {},
+        );
+        assert_eq!(told(r)["files"][0]["on"], true);
+    }
+
     #[test]
     fn the_screen_gets_pages_and_knows_when_the_list_is_another() {
         let file = |n: usize| File {
@@ -1053,7 +1260,14 @@ mod tests {
         let rows = Few((0..450).map(file).collect());
         let at = json!({"path": ["Pixel", "2026", "12 December", "2026-12-01"], "sort": "name",
             "picked": [["+", {"path": ["Pixel"]}], ["-", pick::hex(file(1).id())]]});
-        let v = told(answer("test", &at, ask(&at).unwrap(), &rows, &|_| {}));
+        let v = told(answer(
+            "test",
+            &at,
+            ask(&at).unwrap(),
+            &rows,
+            &by_name,
+            &|_| {},
+        ));
         assert_eq!(v["shown"], 450);
         assert_eq!(v["files"].as_array().unwrap().len(), filefound::PAGE);
         assert_eq!(
@@ -1062,7 +1276,14 @@ mod tests {
         );
         assert_eq!(v["total"]["kinds"]["photo"], 450);
         let next = json!({"list": v["list"], "from": 400});
-        let v2 = told(answer("test", &next, Ask::default(), &rows, &|_| {}));
+        let v2 = told(answer(
+            "test",
+            &next,
+            Ask::default(),
+            &rows,
+            &by_name,
+            &|_| {},
+        ));
         assert_eq!(v2["files"].as_array().unwrap().len(), 50);
         assert_eq!(v2["files"][0]["name"], "400.jpg");
         let some = json!({"list": v["list"], "from": 3, "to": 6});
@@ -1080,7 +1301,14 @@ mod tests {
         );
         // A day and how much of it is chosen.
         let g = json!({"view": "gallery"});
-        let v = told(answer("test", &g, ask(&g).unwrap(), &rows, &|_| {}));
+        let v = told(answer(
+            "test",
+            &g,
+            ask(&g).unwrap(),
+            &rows,
+            &by_name,
+            &|_| {},
+        ));
         assert_eq!(v["days"], json!([["2026-12-01", 450]]));
         assert_eq!(v["shapes"].as_str().unwrap().len(), 450);
         let p = import_picked(&at["picked"]).unwrap();
@@ -1090,7 +1318,7 @@ mod tests {
         assert_eq!(v["lines"][0]["files"], 449);
         // Another list has the place by now.
         let other = Few(Vec::new());
-        let gone = answer("test", &next, Ask::default(), &other, &|_| {});
+        let gone = answer("test", &next, Ask::default(), &other, &by_name, &|_| {});
         assert_eq!(gone.unwrap_err().key, "files.changed");
     }
 }

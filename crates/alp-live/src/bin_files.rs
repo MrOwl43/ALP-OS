@@ -9,7 +9,8 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -17,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use crate::fail::Fail;
 use crate::gallerylist::Stamp;
 use crate::immich::{self, Item};
-use crate::marks::Book;
-use crate::{archive, import, index, secret_move, whose};
+use crate::marks::{Book, Swept};
+use crate::{archive, clock, import, index, secret_move, whose};
 
 const EVERY: Duration = Duration::from_secs(60);
 
@@ -107,10 +108,50 @@ pub fn tick() {
             f.message
         );
     }
-    if let Err(f) = erase(&|_| false)
-        && f.key != "archive.busy"
-    {
-        eprintln!("alpd: recycle bin: {}", f.message);
+    if !index::is_open() || !archive::is_open() {
+        return;
+    }
+    match may_write().and_then(|one| erase(&one, &|_| false)) {
+        Ok(s) if s.failed > 0 => {
+            eprintln!("alpd: recycle bin: {} files were not deleted", s.failed);
+        }
+        Err(f) if f.key != "archive.busy" => eprintln!("alpd: recycle bin: {}", f.message),
+        _ => {}
+    }
+    tidy_once();
+}
+
+/// The book of what the person said gets short again, once after a start: an
+/// undo of this start needs what the book has too much.
+fn tidy_once() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    if let Err(e) = book().tidy() {
+        eprintln!("alpd: files: what was said about them was not written anew: {e}");
+    }
+}
+
+fn book() -> Book {
+    Book::new(&index::path("alp"))
+}
+
+/// Held by who deletes files of the archive: an import or a move works with
+/// the same lists.
+pub struct Writing {
+    _one: MutexGuard<'static, ()>,
+}
+
+/// An error while an import or a move works. Asked before anything is
+/// deleted, so that it is all or nothing.
+pub fn may_write() -> Result<Writing, Fail> {
+    match import::WRITING.try_lock() {
+        Ok(g) => Ok(Writing { _one: g }),
+        Err(TryLockError::Poisoned(g)) => Ok(Writing {
+            _one: g.into_inner(),
+        }),
+        Err(TryLockError::WouldBlock) => Err(Fail::new("archive.busy", "The archive is busy.")),
     }
 }
 
@@ -120,49 +161,75 @@ pub fn put(files: &[PathBuf]) -> std::io::Result<()> {
     if files.is_empty() {
         return Ok(());
     }
-    Book::new(&index::path("alp")).bin(Path::new(archive::FILES_MNT), files)?;
+    book().bin(Path::new(archive::FILES_MNT), files, clock::synced())?;
     // A disk must not skip such a photo as "imported before" any more.
     import::forget_done(&index::path("alp/import"))
 }
 
+/// The gallery has these imported photos by now, with their ids: it gets
+/// those that are in alpd's own bin into its own. One that an import found
+/// again since is wanted, and leaves the bin instead. Which ones went.
+pub fn hand_over(_: &Writing, photos: &[(PathBuf, String)]) -> Result<Vec<String>, Fail> {
+    give(&book(), Path::new(archive::FILES_MNT), photos, &mut |ids| {
+        immich::trash_assets(ids).map(|_| ())
+    })
+}
+
+fn give(
+    book: &Book,
+    root: &Path,
+    photos: &[(PathBuf, String)],
+    trash: &mut dyn FnMut(&[String]) -> Result<(), Fail>,
+) -> Result<Vec<String>, Fail> {
+    let failed = |e: std::io::Error| immich::failed(e.to_string());
+    let marks = book.load().map_err(failed)?;
+    let (mut ids, mut out) = (Vec::new(), Vec::new());
+    for (at, id) in photos {
+        let Some(b) = marks.binned(at) else { continue };
+        match b.still(root, at).map_err(failed)? {
+            Some(true) => ids.push(id.clone()),
+            Some(false) => {}
+            // No file: the next erase forgets it.
+            None => continue,
+        }
+        out.push(at.as_path());
+    }
+    if !ids.is_empty() {
+        trash(&ids)?;
+    }
+    book.restore(out).map_err(failed)?;
+    Ok(ids)
+}
+
 /// Deletes for good what alpd's own bin ([`crate::marks`]: documents, and
 /// photos the gallery does not have) kept long enough, and what `also` names.
-pub fn erase(also: &dyn Fn(&Path) -> bool) -> Result<(), Fail> {
+/// A clock that no network set may be years off: then nothing is old enough.
+pub fn erase(_: &Writing, also: &dyn Fn(&Path) -> bool) -> Result<Swept, Fail> {
     if !index::is_open() || !archive::is_open() {
-        return Ok(());
+        return Err(Fail::new("archive.not_open", "Your archive is not ready."));
     }
     let failed = |e: std::io::Error| {
-        eprintln!(
-            "alpd: recycle bin: not everything was deleted: {}",
-            e.kind()
-        );
+        eprintln!("alpd: recycle bin: not everything was deleted: {e}");
         Fail::new(
             "files.not_deleted",
             "Not everything could be deleted. What is left is still in the recycle bin.",
         )
     };
-    let book = Book::new(&index::path("alp"));
+    let book = book();
     if book.load().map_err(failed)?.bin().next().is_none() {
-        return Ok(());
+        return Ok(Swept::default());
     }
-    // Not while an import or a move works: they write the same lists.
-    let _writing = match import::WRITING.try_lock() {
-        Ok(g) => g,
-        Err(std::sync::TryLockError::Poisoned(g)) => g.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            return Err(Fail::new("archive.busy", "The archive is busy."));
-        }
-    };
     let root = Path::new(archive::FILES_MNT);
-    let gone = book
-        .sweep(root, whose::unix_now(), also, &mut |at, was| {
+    let now = clock::synced().then(whose::unix_now);
+    let swept = book
+        .sweep(root, now, also, &mut |at, was| {
             secret_move::remove(root, at, was)
         })
         .map_err(failed)?;
-    if gone.is_empty() {
-        return Ok(());
+    if !swept.gone.is_empty() {
+        secret_move::forget_files(&swept.gone, &HashSet::new()).map_err(failed)?;
     }
-    secret_move::forget_files(&gone, &HashSet::new()).map_err(failed)
+    Ok(swept)
 }
 
 /// Note what is in the bin, and erase what was in it and is gone for good.
@@ -298,8 +365,8 @@ fn sweep(
     // import is still saying what the archive has already.
     let _writing = match w.writing.try_lock() {
         Ok(g) => g,
-        Err(std::sync::TryLockError::Poisoned(g)) => g.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return all(missed),
+        Err(TryLockError::Poisoned(g)) => g.into_inner(),
+        Err(TryLockError::WouldBlock) => return all(missed),
     };
     // From the bin on, not from the erase on: a disk that skips a photo in the
     // bin says "imported before", and may be wiped before the bin is emptied.
@@ -595,6 +662,40 @@ mod tests {
         look(Some(i64::MAX), false).unwrap();
         look(None, false).unwrap();
         assert!(!x.exists());
+        let _ = fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn the_gallery_gets_only_what_no_import_wants_again() {
+        let top = std::env::temp_dir().join(format!("alp-bin-give-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        fs::create_dir_all(top.join("Cameras")).unwrap();
+        let photos = ["one", "again", "gone", "never"].map(|n| {
+            let at = PathBuf::from(format!("Cameras/{n}.jpg"));
+            fs::write(top.join(&at), n).unwrap();
+            (at, n.to_string())
+        });
+        let book = Book::new(&top);
+        let files: Vec<PathBuf> = photos[..3].iter().map(|(p, _)| p.clone()).collect();
+        book.bin(&top, &files, true).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        import::seen_again(&top, &files[1]).unwrap();
+        fs::remove_file(top.join(&files[2])).unwrap();
+        let binned = || book.load().unwrap().bin().count();
+        // The photo service does not take it: everything stays as it was.
+        let no = give(&book, &top, &photos, &mut |_| Err(immich::failed("no")));
+        assert!(no.is_err());
+        assert_eq!(binned(), 3);
+        let mut asked = Vec::new();
+        let went = give(&book, &top, &photos, &mut |ids| {
+            asked.extend_from_slice(ids);
+            Ok(())
+        });
+        assert_eq!(
+            (went.unwrap(), asked),
+            (vec!["one".into()], vec!["one".into()])
+        );
+        assert_eq!(binned(), 1, "the one without a file");
         let _ = fs::remove_dir_all(&top);
     }
 

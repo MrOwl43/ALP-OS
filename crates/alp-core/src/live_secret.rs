@@ -49,7 +49,7 @@ impl Rows for Inside {
 /// `POST secret/list`, `secret/chosen` and `secret/ids`: as `files/list`,
 /// `files/chosen` and `files/ids`.
 pub fn list(_in: &Hold, b: &Value) -> Result<Response, Fail> {
-    live_finder::answer(SECRET, b, ask(b)?, &Inside, &|_| {})
+    live_finder::answer(SECRET, b, ask(b)?, &Inside, &live_finder::by_name, &|_| {})
 }
 
 pub fn chosen(_in: &Hold, b: &Value) -> Result<Response, Fail> {
@@ -61,7 +61,7 @@ pub fn ids(_in: &Hold, b: &Value) -> Result<Response, Fail> {
 }
 
 fn choice(b: &Value) -> Result<Picked<Filter>, Fail> {
-    picked(&b["picked"], &|g| ask(g).map(Filter::new))
+    picked(&b["picked"], &live_finder::by_name)
 }
 
 /// What was chosen, and never nothing.
@@ -79,7 +79,7 @@ fn named(
     say: &mut dyn FnMut(File),
 ) -> std::io::Result<()> {
     all(&mut |f| {
-        if p.has(f.id(), |g| g.finds(&f)) {
+        if p.takes(&f) {
             say(f);
         }
     })

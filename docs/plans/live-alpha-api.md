@@ -1092,7 +1092,7 @@ the archive's disk; allowed file systems only).
   - `reading`: the gallery is read for the first time and the list still grows (photos so far).
 - **A choice** is a list of steps, the last one about a file decides: `picked: [["+", {filter}], ["-", "<id>"], …]`. A filter is what the
   list takes. At most 3000 single files and 200 filters (`422 files.too_many`). An id that is on no list is no file.
-  `POST files/chosen {picked, place, list, lines}` → `{files, bytes, kinds, favourites, archived, copies, folders, days, lines, more_lines}`: how much is chosen, of each
+  `POST files/chosen {picked, place, list, lines}` → `{files, bytes, kinds, favourites, archived, copies, these, folders, days, lines, more_lines}`: how much is chosen, of each
   folder and day of `list` too; with `lines: true` also as lines a person can read (`{folder, files, bytes, file}`).
   `POST files/ids {place, list, from, to}` → `{ids}`: the files between two clicks.
 - `GET files/places` → 200 `{devices [{name, kind, files}], tags, phones, best}`: the side menu (`best`: there is such a place). `kind`: `phone`, `camera`, `action`, `computer`,
@@ -1106,7 +1106,7 @@ the archive's disk; allowed file systems only).
   `files.too_many_copies`, `files.too_many_folders`, `files.gone`, `files.gone_copied`.
 - `POST files/trash {picked}` → `{files, taken_out, undo}`: into the recycle bin, for 120 days. A file that is chosen only where it was
   pasted leaves that folder and stays where it is (`taken_out`); a folder of the person's own goes when it is chosen as a whole. `POST files/restore {picked}` (of the bin) or
-  `{undo}` → `{files}`. `POST files/delete {picked, password}` (of the bin) → `{files}`: for good, with the ALP-OS Password.
+  `{undo}` → `{files}`. `POST files/delete {picked, these, password}` (of the bin) → `{files, failed}`: for good, with the ALP-OS Password. `these` is the word that `files/chosen {picked, place: "bin", now: true}` gave for exactly these files when the person was asked; when the bin holds others by now: `files.bin_changed`, and nothing is deleted. While an import or a move works: `archive.busy`, before anything is deleted.
   Not while the archive is at risk (`409 archive.critical`) or files move into the Secret folder (`409 secret.move_busy`).
 - `POST files/place {picked, device, folder}`, `POST files/tag {picked, tag}` → 200 `{files, undo}`: where gallery
   photos stand on the page, and a tag on them. Only the page changes, never a photo. `POST files/undo {undo}` takes

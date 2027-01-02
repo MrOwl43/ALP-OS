@@ -8,6 +8,7 @@
 //! disk as a stream: what was imported (`import::Catalog`) and the gallery's
 //! own photos and videos (`gallerylist`).
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use crate::gallerylist::List;
 use crate::import::{Catalog, Entry, word};
 use crate::layout::{self, Day};
 use crate::marks::Marks;
-use crate::pick::short;
+use crate::pick::{Picked, short};
 use crate::whose::{self, OTHER_FILES, Whose, number};
 
 /// Other files of a device nobody named (a drop into the Inbox).
@@ -488,15 +489,20 @@ impl Filter {
     /// Is it in the open folder or below it, and what was searched for? What
     /// the menus of the filters are made from.
     pub fn inside(&self, f: &File) -> bool {
+        self.holds(f, &OnceCell::new())
+    }
+
+    /// `folder`: [`File::folder`], made once for many filters.
+    fn holds(&self, f: &File, folder: &OnceCell<Vec<String>>) -> bool {
         self.ask.place.has(f)
             && (self.ask.place != Place::Best || of(&self.ask.best, f))
             && self.matches(f)
-            && self.below(|| f.folder())
+            && (self.open().is_empty() || self.below(folder.get_or_init(|| f.folder())))
     }
 
-    fn below(&self, folder: impl Fn() -> Vec<String>) -> bool {
+    fn below(&self, folder: &[String]) -> bool {
         let (open, from) = (self.open(), self.skip());
-        open.is_empty() || folder().get(from..from + open.len()) == Some(open)
+        open.is_empty() || folder.get(from..from + open.len()) == Some(open)
     }
 
     /// A pasted file whose first place is [`Self::inside`] as well: it counts
@@ -506,7 +512,7 @@ impl Filter {
             Place::Device(p) => p == d,
             _ => true,
         };
-        f.copy.is_some() && first(&f.device) && self.below(|| f.dated_folder())
+        f.copy.is_some() && first(&f.device) && self.below(&f.dated_folder())
     }
 
     /// The folder it is about from the archive's top on, when nothing narrows
@@ -585,6 +591,14 @@ impl Filter {
         }
         let name = f.name.to_lowercase();
         self.words.iter().all(|w| name.contains(w.as_str())) || of(&self.ask.smart, f)
+    }
+}
+
+impl Picked<Filter> {
+    /// Is this file chosen?
+    pub fn takes(&self, f: &File) -> bool {
+        let folder = OnceCell::new();
+        self.has(f.id(), |g| g.wants(f) && g.holds(f, &folder))
     }
 }
 
@@ -947,5 +961,86 @@ mod tests {
         ] {
             assert_eq!(extension(n), x, "{n}");
         }
+    }
+
+    /// Not a check: how long half a million files take to list, to page and to
+    /// count, with the most groups a choice can have. Run by hand:
+    /// `cargo test -p alp-live --lib --release many_files_cost -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn many_files_cost() {
+        use crate::filefound::{LISTS, chosen};
+        use crate::pick::MOST_GROUPS;
+        const MANY: u32 = 500_000;
+        let d = std::env::temp_dir().join(format!("alp-many-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let day = |n: u32| format!("20{:02}-{:02}-{:02}", n % 20 + 5, n % 12 + 1, n % 28 + 1);
+        let half = |from: u32, line: &dyn Fn(u32) -> String| -> String {
+            (from..from + MANY / 2).map(line).collect()
+        };
+        let sum = "0".repeat(64);
+        let canon = |n: u32| format!("{sum} 5 {} Cameras/Canon/2026/IMG_{n}.jpg\n", day(n));
+        fs::write(d.join("files.catalog"), half(0, &canon)).unwrap();
+        let phone = |n: u32| {
+            let id = id(n);
+            format!("{id} 9 {} PXL_{n}.jpg Pixel - - - -- 59\n", day(n))
+        };
+        fs::write(d.join("gallery.list"), half(MANY / 2, &phone)).unwrap();
+        fs::write(d.join("gallery.changes"), "").unwrap();
+        let a = Archive {
+            catalog: d.join("files.catalog"),
+            gallery: List::new(&d),
+            whose: Notes::new(&d).load(),
+            marks: Book::new(&d).load().unwrap(),
+            binned: Arc::default(),
+        };
+        struct All(Archive);
+        impl crate::filefound::Rows for All {
+            fn each(&self, say: &mut dyn FnMut(u64, File)) -> std::io::Result<()> {
+                self.0.each_at(say)
+            }
+            fn at(&self, places: &[u64]) -> std::io::Result<Vec<Option<File>>> {
+                self.0.at(places)
+            }
+            fn lists(&self) -> Vec<crate::gallerylist::Stamp> {
+                Vec::new()
+            }
+        }
+        let (all, t) = (All(a), std::time::Instant::now());
+        let ask = |path: &[&str], view| Ask {
+            path: path.iter().map(|p| p.to_string()).collect(),
+            view,
+            sort: Sort::Date,
+            ..Ask::default()
+        };
+        let (_, top) = LISTS.open("many", &ask(&[], View::Folders), &all).unwrap();
+        eprintln!(
+            "the top folder: {:?}, {} files",
+            t.elapsed(),
+            top.total.files
+        );
+        let t = std::time::Instant::now();
+        let (_, g) = LISTS.open("many", &ask(&[], View::Gallery), &all).unwrap();
+        eprintln!("the gallery: {:?}, {} shown", t.elapsed(), g.shown());
+        let t = std::time::Instant::now();
+        g.page(400_000, &all).unwrap();
+        eprintln!("one page: {:?}", t.elapsed());
+        let mut p = Picked::default();
+        for n in 0..MOST_GROUPS {
+            let year = (2005 + n % 20).to_string();
+            p.group(
+                Filter::new(ask(&["Pixel", &year], View::Folders)),
+                n % 2 == 0,
+            );
+        }
+        let t = std::time::Instant::now();
+        let c = chosen(Some(&g), &all, &|f| p.takes(f), &mut |_, _| {}).unwrap();
+        eprintln!(
+            "counting {MOST_GROUPS} groups: {:?}, {}",
+            t.elapsed(),
+            c.total.files
+        );
+        let _ = fs::remove_dir_all(&d);
     }
 }

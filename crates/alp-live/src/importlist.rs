@@ -39,6 +39,17 @@ impl DiskList {
         }
     }
 
+    /// The time zone is asked for all of them at once: one program, not one
+    /// for each week there are photos of.
+    fn learn(&self, all: impl Iterator<Item = io::Result<Item>>) -> io::Result<()> {
+        let mut weeks = HashSet::new();
+        for i in all {
+            weeks.extend(Days::around(i?.date));
+        }
+        self.days.learn(weeks);
+        Ok(())
+    }
+
     fn file(&self, i: Item) -> File {
         let names: Vec<String> = (i.path.iter())
             .map(|n| n.to_string_lossy().into_owned())
@@ -58,12 +69,7 @@ impl DiskList {
 
 impl Rows for DiskList {
     fn each(&self, say: &mut dyn FnMut(u64, File)) -> io::Result<()> {
-        // The time zone is asked for all of them at once.
-        let mut weeks = HashSet::new();
-        for i in items(&self.at) {
-            weeks.extend(Days::around(i?.date));
-        }
-        self.days.learn(weeks);
+        self.learn(items(&self.at))?;
         lines(std::fs::File::open(&self.at)?, &mut |place, l| {
             if let Some(i) = Item::parse(l)
                 && shown(&i.path)
@@ -75,10 +81,9 @@ impl Rows for DiskList {
 
     fn at(&self, places: &[u64]) -> io::Result<Vec<Option<File>>> {
         let all = lines_at(std::fs::File::open(&self.at)?, places)?;
-        Ok(all
-            .iter()
-            .map(|l| Item::parse(l).map(|i| self.file(i)))
-            .collect())
+        let all: Vec<Option<Item>> = all.iter().map(|l| Item::parse(l)).collect();
+        self.learn(all.iter().flatten().cloned().map(Ok))?;
+        Ok(all.into_iter().map(|i| Some(self.file(i?))).collect())
     }
 
     fn lists(&self) -> Vec<Stamp> {
@@ -90,6 +95,7 @@ impl Rows for DiskList {
 /// photo goes when its photo goes.
 pub fn keep(p: &Places, picked: &Picked<Filter>) -> io::Result<Found> {
     let all = DiskList::new(p);
+    all.learn(items(&all.at))?;
     let new = p.notes.join("list.new");
     let mut out = BufWriter::new(std::fs::File::create(&new)?);
     let mut found = Found::default();
@@ -131,7 +137,7 @@ pub fn keep(p: &Places, picked: &Picked<Filter>) -> io::Result<Found> {
             continue;
         }
         let f = all.file(i.clone());
-        if picked.has(f.id(), |g| g.finds(&f)) {
+        if picked.takes(&f) {
             names.insert(pair(&i));
             say(&i)?;
         }

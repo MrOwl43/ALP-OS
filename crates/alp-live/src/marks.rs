@@ -29,7 +29,7 @@ use crate::filelist::{File, Key};
 use crate::gallerylist::Stamp;
 use crate::immich::TRASH_DAYS;
 use crate::import::{self, unword, word};
-use crate::whose::{number, unix_now};
+use crate::whose::{number, text, unix_now};
 
 const DAY: u64 = 24 * 3600;
 /// Letters of a name.
@@ -43,6 +43,8 @@ pub type Was = (u64, i64, i64);
 pub struct Binned {
     /// Unix time.
     pub since: u64,
+    /// The clock was right then. If not, the days begin once it is.
+    pub sure: bool,
     pub was: Was,
     /// Its ctime: a new file, and one an import found again, has another.
     changed: (i64, i64),
@@ -51,7 +53,8 @@ pub struct Binned {
 impl Binned {
     /// Days until it is deleted for good.
     pub fn days_left(&self, now: u64) -> u16 {
-        let gone = now.saturating_sub(self.since) / DAY;
+        let since = if self.sure { self.since } else { now };
+        let gone = now.saturating_sub(since) / DAY;
         u16::try_from((TRASH_DAYS as u64).saturating_sub(gone)).unwrap_or(0)
     }
 }
@@ -317,8 +320,9 @@ impl Book {
 
     /// Into the bin, each as it is now below `root`. One that is not there
     /// (any more), or is no normal file, is left out: how many went.
-    pub fn bin(&self, root: &Path, files: &[PathBuf]) -> io::Result<usize> {
-        let now = unix_now();
+    /// `sure`: the clock is right.
+    pub fn bin(&self, root: &Path, files: &[PathBuf], sure: bool) -> io::Result<usize> {
+        let since = unix_now();
         let (mut add, mut n) = (String::new(), 0);
         for at in files {
             let m = match import::open_file(root, at).and_then(|f| f.metadata()) {
@@ -326,23 +330,22 @@ impl Book {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e),
             };
-            add += &format!(
-                "b {} {now} {} {} {} {} {}\n",
-                word(at),
-                m.len(),
-                m.mtime(),
-                m.mtime_nsec(),
-                m.ctime(),
-                m.ctime_nsec()
-            );
+            let b = Binned {
+                since,
+                sure,
+                was: (m.len(), m.mtime(), m.mtime_nsec()),
+                changed: (m.ctime(), m.ctime_nsec()),
+            };
+            add += &b.line(at);
             n += 1;
         }
         self.add(&add)?;
         Ok(n)
     }
 
-    /// Back where they were.
+    /// Back where they were. Waits while one of them is being deleted.
     pub fn restore<'a>(&self, files: impl IntoIterator<Item = &'a Path>) -> io::Result<()> {
+        let _one = lock(&DELETES);
         let say = |at: &Path| format!("r {}\n", word(at));
         self.add(&files.into_iter().map(say).collect::<String>())
     }
@@ -363,41 +366,126 @@ impl Book {
         })
     }
 
-    /// Deletes for good what the bin kept long enough, or what `now` names.
-    /// The files that went. One that changed since it was put there (an
-    /// import found it again) is taken out of the bin instead.
+    /// Deletes for good what the bin kept long enough by `now` (`None`: the
+    /// clock may be wrong, so nothing is old enough), and what `also` names.
+    /// One that changed since it was put there (an import found it again) is
+    /// taken out of the bin instead.
     pub fn sweep(
         &self,
         root: &Path,
-        now: u64,
+        now: Option<u64>,
         also: &dyn Fn(&Path) -> bool,
         remove: &mut dyn FnMut(&Path, Was) -> io::Result<bool>,
-    ) -> io::Result<HashSet<PathBuf>> {
+    ) -> io::Result<Swept> {
         let marks = self.load()?;
-        let (mut gone, mut back, mut failed) = (HashSet::new(), Vec::new(), None);
+        let mut done = Swept::default();
+        let (mut back, mut begin) = (Vec::new(), String::new());
         for (at, b) in marks.bin() {
-            match import::open_file(root, at).and_then(|f| f.metadata()) {
-                Ok(m) if (m.ctime(), m.ctime_nsec()) != b.changed => back.push(at),
-                Ok(_) if b.days_left(now) > 0 && !also(at) => {}
-                Ok(_) => match remove(at, b.was) {
-                    Ok(true) => {
-                        gone.insert(at.to_path_buf());
+            let named = also(at);
+            let old = now.is_some_and(|n| b.days_left(n) == 0);
+            match b.still(root, at) {
+                Ok(Some(false)) => {
+                    done.kept += usize::from(named);
+                    back.push(at);
+                }
+                Ok(Some(true)) if !named && !old => {
+                    if let Some(since) = now.filter(|_| !b.sure) {
+                        let sure = true;
+                        begin += &Binned { since, sure, ..*b }.line(at);
                     }
-                    Ok(false) => back.push(at),
-                    Err(e) => failed = Some(e),
-                },
+                }
+                Ok(Some(true)) => {
+                    let _one = lock(&DELETES);
+                    // Taken back while the others were deleted.
+                    if self.load()?.binned(at) != Some(b) {
+                        done.kept += usize::from(named);
+                        continue;
+                    }
+                    match remove(at, b.was) {
+                        Ok(true) => {
+                            done.gone.insert(at.to_path_buf());
+                        }
+                        Ok(false) => {
+                            done.kept += usize::from(named);
+                            back.push(at);
+                        }
+                        Err(_) => {
+                            done.kept += usize::from(named);
+                            done.failed += 1;
+                        }
+                    }
+                }
                 // The person deleted it by hand.
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    gone.insert(at.to_path_buf());
+                Ok(None) => {
+                    done.gone.insert(at.to_path_buf());
                 }
                 // Not to be looked at now: it stays.
-                Err(e) => failed = Some(e),
+                Err(_) => {
+                    done.kept += usize::from(named);
+                    done.failed += 1;
+                }
             }
         }
         self.restore(back)?;
-        match failed {
-            Some(e) if gone.is_empty() => Err(e),
-            _ => Ok(gone),
+        self.add(&begin)?;
+        Ok(done)
+    }
+
+    /// Writes the book anew when most of it was said over again since: every
+    /// star set and taken back is a line.
+    pub fn tidy(&self) -> io::Result<()> {
+        // Who decides on what the book says waits, and so does who writes.
+        let (_folders, _one) = (lock(&FOLDERS), lock(&WRITES));
+        let m = self.load()?;
+        let text = m.lines();
+        let (most, now) = (text.len() as u64, fs::metadata(&self.0));
+        if now.map_or(0, |f| f.len()) <= most.saturating_mul(2).saturating_add(TIDY) {
+            return Ok(());
+        }
+        let new = self.0.with_extension("new");
+        let mut f = fs::File::create(&new)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&new, &self.0)?;
+        fs::File::open(self.0.parent().unwrap_or(Path::new("/")))?.sync_all()
+    }
+}
+
+/// What may be in the book for nothing before it is written anew.
+const TIDY: u64 = 256 * 1024;
+
+/// What became of the bin ([`Book::sweep`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Swept {
+    pub gone: HashSet<PathBuf>,
+    /// Could not be deleted, and are still in the bin.
+    pub failed: usize,
+    /// Were named and are there all the same: not deleted, or wanted again
+    /// by now.
+    pub kept: usize,
+}
+
+/// Held while one file is deleted, and while files are taken back.
+static DELETES: Mutex<()> = Mutex::new(());
+
+impl Binned {
+    fn line(&self, at: &Path) -> String {
+        let (size, mtime, mnsec) = self.was;
+        let (ctime, cnsec) = self.changed;
+        format!(
+            "b {} {} {} {size} {mtime} {mnsec} {ctime} {cnsec}\n",
+            word(at),
+            self.since,
+            u8::from(self.sure)
+        )
+    }
+
+    /// Is it the file that was put there? `None`: it is not there any more.
+    pub fn still(&self, root: &Path, at: &Path) -> io::Result<Option<bool>> {
+        match import::open_file(root, at).and_then(|f| f.metadata()) {
+            Ok(m) => Ok(Some((m.ctime(), m.ctime_nsec()) == self.changed)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
         }
     }
 }
@@ -421,6 +509,49 @@ fn copy_line(k: &Key, n: u16, on: bool) -> String {
 }
 
 impl Marks {
+    /// All of it, each thing said once.
+    fn lines(&self) -> String {
+        let mut t = String::new();
+        // First, because a number is never used twice.
+        if self.last_spot > 0 && !self.spots.contains_key(&self.last_spot) {
+            t += &spot_line(self.last_spot, &[], false);
+            t += &format!("e {}\n", self.last_spot);
+        }
+        for (n, s) in &self.spots {
+            t += &spot_line(*n, &s.path, s.made);
+        }
+        let there = |n: &&u16| self.spots.contains_key(n);
+        for (at, all) in &self.own_in {
+            for n in all.iter().filter(there) {
+                t += &format!("i {} {n} 1\n", word(at));
+            }
+        }
+        for (id, all) in &self.ids_in {
+            for n in all.iter().filter(there) {
+                t += &format!("j {} {n} 1\n", text(*id));
+            }
+        }
+        for (id, name) in &self.names {
+            t += &format!("g {} {}\n", text(*id), word(Path::new(name)));
+        }
+        for (at, s) in &self.own {
+            let w = word(at);
+            if s.favourite {
+                t += &format!("f {w} 1\n");
+            }
+            if s.archived {
+                t += &format!("a {w} 1\n");
+            }
+            if let Some(n) = &s.name {
+                t += &format!("n {w} {}\n", word(Path::new(n)));
+            }
+            if let Some(b) = &s.binned {
+                t += &b.line(at);
+            }
+        }
+        t
+    }
+
     fn next_spot(&self) -> Option<u16> {
         self.last_spot.checked_add(1)
     }
@@ -487,11 +618,12 @@ impl Marks {
             ["n", _, name] => {
                 s.name = unword(name).map(|n| n.to_string_lossy().into_owned());
             }
-            ["b", _, since, len, mtime, mnsec, ctime, cnsec] => {
+            ["b", _, since, sure, len, mtime, mnsec, ctime, cnsec] => {
                 let n = |t: &str| t.parse::<i64>().ok();
                 s.binned = (|| {
                     Some(Binned {
                         since: since.parse().ok()?,
+                        sure: sure == "1",
                         was: (len.parse().ok()?, n(mtime)?, n(mnsec)?),
                         changed: (n(ctime)?, n(cnsec)?),
                     })
@@ -595,9 +727,9 @@ mod tests {
         }
         std::os::unix::fs::symlink("/etc/passwd", d.0.join(at("link.pdf"))).unwrap();
         // A link is never followed, and never put there.
-        assert!(b.bin(&d.0, &[at("link.pdf")]).is_err());
+        assert!(b.bin(&d.0, &[at("link.pdf")], true).is_err());
         let three = [at("old.pdf"), at("again.pdf"), at("not there.pdf")];
-        assert_eq!(b.bin(&d.0, &three).unwrap(), 2);
+        assert_eq!(b.bin(&d.0, &three, true).unwrap(), 2);
         let m = b.load().unwrap();
         assert!(!m.on(&at("old.pdf"), &mut file("x")));
         assert!(m.on(&at("new.pdf"), &mut file("x")));
@@ -605,11 +737,12 @@ mod tests {
         let mut asked = Vec::new();
         let now = unix_now();
         let mut sweep = |now: u64, also: &dyn Fn(&Path) -> bool| {
-            b.sweep(&d.0, now, also, &mut |p, _| {
+            b.sweep(&d.0, Some(now), also, &mut |p, _| {
                 asked.push(p.to_path_buf());
                 fs::remove_file(d.0.join(p)).map(|()| true)
             })
             .unwrap()
+            .gone
         };
         assert!(sweep(now + 119 * DAY, &|_| false).is_empty());
         // An import found this one again: it is wanted, and comes back.
@@ -628,6 +761,127 @@ mod tests {
         assert!(sweep(now, &|p| p == at("again.pdf")).is_empty());
         assert_eq!(asked, [at("old.pdf")]);
         assert!(d.0.join(at("again.pdf")).exists() && d.0.join(at("new.pdf")).exists());
+    }
+
+    /// A bin with these two files in it.
+    fn two(d: &Dir, b: &Book, sure: bool) -> [PathBuf; 2] {
+        let two = ["one.pdf", "two.pdf"].map(|n| PathBuf::from("Computers/a").join(n));
+        for at in &two {
+            fs::write(d.0.join(at), "x").unwrap();
+        }
+        assert_eq!(b.bin(&d.0, &two, sure).unwrap(), 2);
+        two
+    }
+
+    #[test]
+    fn a_clock_that_may_be_wrong_deletes_nothing() {
+        let d = Dir::new("clock");
+        let b = Book::new(&d.0);
+        let (one, now) = (two(&d, &b, false), unix_now());
+        b.restore([one[1].as_path()]).unwrap();
+        b.bin(&d.0, &one[1..], true).unwrap();
+        let sweep = |now| {
+            let gone = (b.sweep(&d.0, now, &|_| false, &mut |p, _| {
+                fs::remove_file(d.0.join(p)).map(|()| true)
+            }))
+            .unwrap()
+            .gone;
+            b.without(&gone, &HashSet::new()).unwrap();
+            gone
+        };
+        // No network yet: whatever the clock says.
+        assert!(sweep(None).is_empty());
+        // Right now, and far from what it was: only the one that was put
+        // there by a right clock is old. The days of the other begin.
+        let later = now + 400 * DAY;
+        assert_eq!(sweep(Some(later)), HashSet::from([one[1].clone()]));
+        assert!(sweep(Some(later + 119 * DAY)).is_empty());
+        assert_eq!(
+            sweep(Some(later + 120 * DAY)),
+            HashSet::from([one[0].clone()])
+        );
+    }
+
+    #[test]
+    fn a_delete_that_half_worked_says_so() {
+        let d = Dir::new("half");
+        let b = Book::new(&d.0);
+        let [one, bad] = two(&d, &b, true);
+        let s = b
+            .sweep(&d.0, None, &|_| true, &mut |p, _| {
+                if p == bad {
+                    return Err(io::Error::other("the disk"));
+                }
+                fs::remove_file(d.0.join(p)).map(|()| true)
+            })
+            .unwrap();
+        assert_eq!(s.gone, HashSet::from([one]));
+        assert_eq!((s.failed, s.kept), (1, 1));
+        assert!(b.load().unwrap().binned(&bad).is_some());
+    }
+
+    #[test]
+    fn what_is_taken_back_while_others_are_deleted_stays() {
+        let d = Dir::new("meanwhile");
+        let b = Book::new(&d.0);
+        let all = two(&d, &b, true);
+        let back = std::cell::OnceCell::new();
+        // At the first file the person takes the other one back.
+        let also = |p: &Path| {
+            back.get_or_init(|| {
+                let other = all.iter().find(|x| *x != p).unwrap();
+                b.restore([other.as_path()]).unwrap();
+                other.clone()
+            });
+            true
+        };
+        let s = b
+            .sweep(&d.0, None, &also, &mut |p, _| {
+                fs::remove_file(d.0.join(p)).map(|()| true)
+            })
+            .unwrap();
+        assert_eq!((s.gone.len(), s.kept), (1, 1));
+        assert!(d.0.join(back.get().unwrap()).exists());
+    }
+
+    #[test]
+    fn what_was_said_over_and_over_takes_no_room_for_good() {
+        let d = Dir::new("tidy");
+        let b = Book::new(&d.0);
+        let all = two(&d, &b, true);
+        let photo = Key::Gallery("00000000-0000-4000-8000-000000000001".into());
+        let path = |n: &str| vec!["Pixel 8".to_string(), n.to_string()];
+        b.make(&path("Mine")).unwrap();
+        b.paste(
+            &[photo.clone(), Key::Archive(all[0].clone())],
+            &path("Mine"),
+        )
+        .unwrap();
+        b.make(&path("Gone")).unwrap();
+        b.unmake(&path("Gone")).unwrap();
+        b.rename(&photo, "Sea side.jpg").unwrap();
+        b.rename(&Key::Archive(all[1].clone()), "My letter.pdf")
+            .unwrap();
+        b.mark(Mark::Archive, &all[1..], true).unwrap();
+        // Little: left as it is.
+        let size = || fs::metadata(&b.0).unwrap().len();
+        let before = size();
+        b.tidy().unwrap();
+        assert_eq!(size(), before);
+        let many: Vec<PathBuf> = vec![all[0].clone(); 20_000];
+        b.mark(Mark::Favourite, &many, true).unwrap();
+        let was = format!("{:?}", b.load().unwrap().own.get(&all[0]));
+        b.tidy().unwrap();
+        assert!(size() < 2000, "{}", size());
+        let m = b.load().unwrap();
+        assert_eq!(format!("{:?}", m.own.get(&all[0])), was);
+        assert_eq!(m.own[&all[1]].name.as_deref(), Some("My letter.pdf"));
+        assert!(m.own[&all[1]].archived && m.binned(&all[1]).is_some());
+        let id = "00000000-0000-4000-8000-000000000001";
+        assert_eq!(m.name(id).as_deref(), Some("Sea side.jpg"));
+        assert_eq!((m.also(&photo).count(), m.made().count()), (1, 1));
+        // The number of the folder that went is not given again.
+        assert_eq!(m.next_spot(), Some(3));
     }
 
     #[test]
@@ -691,12 +945,16 @@ mod tests {
     fn days_left_as_the_screen_counts_them() {
         let b = Binned {
             since: 1000,
+            sure: true,
             was: (1, 1, 1),
             changed: (1, 1),
         };
         assert_eq!(b.days_left(1000), 120);
         assert_eq!(b.days_left(1000 + 3 * DAY + 5), 117);
         assert_eq!(b.days_left(1000 + 400 * DAY), 0);
+        // Put there by a clock that may have been wrong.
+        let b = Binned { sure: false, ..b };
+        assert_eq!(b.days_left(1000 + 400 * DAY), 120);
     }
 
     #[test]

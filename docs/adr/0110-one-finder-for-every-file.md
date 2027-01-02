@@ -42,3 +42,11 @@ An archive may hold terabytes: a million files and more.
   finder's own calls do the same.
 - alpd reads the whole list once for each new question, as before. Scrolling does not.
 - Deleting for good still needs the ALP-OS Password (ADR 0063), for the chosen files as for the whole bin.
+  A choice is a set of steps, and what they stand for can change while the person slides and types. So the
+  question carries a word for exactly the files it was about, and a bin that holds others by then deletes
+  nothing.
+- alpd's own bin counts its 120 days only by a clock that the network set: with any other clock nothing is
+  old enough, and the days of a file begin at the first right clock. A computer that is never online keeps
+  what is there until the person empties the bin.
+- A choice that was made with smart search needs smart search again. When that does not answer it is an
+  error: the names alone would find other files.

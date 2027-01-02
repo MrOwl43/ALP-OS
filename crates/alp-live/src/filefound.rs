@@ -497,7 +497,12 @@ pub const DISK: &str = "disk";
 pub static LISTS: Lists = Lists::new();
 
 /// The lists the screen pages through now.
-pub struct Lists(Mutex<Kept>);
+pub struct Lists {
+    kept: Mutex<Kept>,
+    /// Held while the whole archive is read: who asks the same at that
+    /// moment gets what was found, and does not read it once more.
+    looking: Mutex<()>,
+}
 
 struct Kept {
     last: u64,
@@ -520,14 +525,17 @@ impl Default for Lists {
 
 impl Lists {
     pub const fn new() -> Self {
-        Self(Mutex::new(Kept {
-            last: 0,
-            all: VecDeque::new(),
-        }))
+        Self {
+            kept: Mutex::new(Kept {
+                last: 0,
+                all: VecDeque::new(),
+            }),
+            looking: Mutex::new(()),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Kept> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Finds `ask` in the list `of`, or what was found before when nothing
@@ -538,6 +546,7 @@ impl Lists {
         ask: &Ask,
         rows: &dyn Rows,
     ) -> io::Result<(u64, Arc<Found>)> {
+        let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
         let (lists, notes) = (rows.lists(), rows.notes());
         if let Some(o) = self
             .lock()
@@ -547,7 +556,7 @@ impl Lists {
         {
             return Ok((o.number, o.found.clone()));
         }
-        // Not under the lock: it can take a second.
+        // Not under the lock of the pages: it can take a second.
         let found = Arc::new(look(ask, rows)?);
         let mut k = self.lock();
         k.last += 1;

@@ -1636,11 +1636,20 @@ fn not_there(r: &http::Response) -> bool {
 /// everything the photo service knows about them (its jobs do that a moment
 /// later). Ids it does not know any more are no error.
 pub fn delete_assets(ids: &[String]) -> Result<(), Fail> {
+    match delete_what_goes(ids) {
+        (_, Some(f)) => Err(f),
+        _ => Ok(()),
+    }
+}
+
+/// The same, and how many are gone when it ends early.
+pub fn delete_what_goes(ids: &[String]) -> (usize, Option<Fail>) {
     let ids: Vec<&String> = ids
         .iter()
         .filter(|i| safe_id(&json!(i)).is_some())
         .collect();
-    as_family(|auth| {
+    let mut gone = 0;
+    let res = as_family(|auth| {
         for some in ids.chunks(500) {
             let r = call(
                 "DELETE",
@@ -1649,6 +1658,7 @@ pub fn delete_assets(ids: &[String]) -> Result<(), Fail> {
                 Some(&json!({"ids": some, "force": true})),
             )?;
             if (200..300).contains(&r.status) {
+                gone += some.len();
                 continue;
             }
             // One id that is gone already makes it refuse them all.
@@ -1673,10 +1683,12 @@ pub fn delete_assets(ids: &[String]) -> Result<(), Fail> {
                         there.status
                     )));
                 }
+                gone += 1;
             }
         }
         Ok(())
-    })
+    });
+    (gone, res.err())
 }
 
 /// Which of these files (SHA-1, hex) the gallery has: the sum and the id.
@@ -1830,20 +1842,21 @@ fn days_now() -> i64 {
 /// file).
 pub fn restore_assets(ids: &[String]) -> Result<(), Fail> {
     as_family(|auth| {
-        let r = call(
-            "POST",
-            "/trash/restore/assets",
-            auth,
-            Some(&json!({"ids": ids})),
-        )?;
-        if (200..300).contains(&r.status) {
-            Ok(())
-        } else {
-            Err(failed(format!(
-                "The photo service did not restore them (answer {}).",
-                r.status
-            )))
+        for lot in ids.chunks(AT_ONCE) {
+            let r = call(
+                "POST",
+                "/trash/restore/assets",
+                auth,
+                Some(&json!({"ids": lot})),
+            )?;
+            if !(200..300).contains(&r.status) {
+                return Err(failed(format!(
+                    "The photo service did not restore them (answer {}).",
+                    r.status
+                )));
+            }
         }
+        Ok(())
     })
 }
 
