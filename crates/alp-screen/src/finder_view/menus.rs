@@ -24,6 +24,9 @@ pub enum Act {
     Archive(bool),
     /// Into the Secret folder.
     Hide,
+    Copy,
+    Paste,
+    NewFolder,
     Trash,
     Restore,
     /// For good, out of the recycle bin or the Secret folder.
@@ -62,8 +65,12 @@ pub struct Chosen {
     pub pictures: u64,
     pub favourites: u64,
     pub archived: u64,
+    /// Chosen only in a folder they were pasted into.
+    pub copies: u64,
     /// One folder and nothing else.
     pub folder: bool,
+    /// The person made that folder.
+    pub own: bool,
     /// One file and nothing else: its kind.
     pub file: Option<FileType>,
     /// Import and Export: all of it is on the list already.
@@ -195,6 +202,11 @@ pub fn of_files(t: &Texts, s: &State, c: &Chosen, picking: bool, look_only: bool
     v.push(Entry::Item(
         item(Act::Move, "phone", t2("files3.do.move")).when(all(c.pictures)),
     ));
+    v.push(Entry::Item(
+        item(Act::Copy, "copy", t2("files3.do.copy"))
+            .keys("Ctrl+C")
+            .when(some),
+    ));
     if let Some(k) = c.file {
         v.push(Entry::Item(item(
             Act::Rename,
@@ -230,18 +242,57 @@ pub fn of_files(t: &Texts, s: &State, c: &Chosen, picking: bool, look_only: bool
         item(Act::Hide, "lock", t2("files3.do.hide")).when(some),
     ));
     v.push(Entry::Item(
-        item(Act::Trash, "bin", t2("files3.do.trash"))
+        item(Act::Trash, "bin", t2(trash_key(c)))
             .keys("Delete")
-            .when(some)
+            .when(some || c.own)
             .red(),
     ));
     v
 }
 
-/// The menu of the page itself. `pane`: the information, or the list of what
-/// is chosen, shows beside it; `words`: the tools say their names.
-pub fn of_page(t: &Texts, s: &State, picking: bool, pane: bool, words: bool) -> Vec<Entry> {
+/// What deleting the choice does: only files that stand here for the first
+/// time go into the recycle bin.
+fn trash_key(c: &Chosen) -> &'static str {
+    match c {
+        c if c.own && c.copies == c.files => "files3.do.delete_folder",
+        c if c.files > 0 && c.copies == c.files => "files3.do.take_out",
+        _ => "files3.do.trash",
+    }
+}
+
+/// How the page is, for its menu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Page {
+    /// Select is on.
+    pub picking: bool,
+    /// The information, or the list of what is chosen, shows beside it.
+    pub pane: bool,
+    /// The tools say their names.
+    pub words: bool,
+    /// Files were copied: how many.
+    pub copied: Option<u64>,
+}
+
+/// The menu of the page itself.
+pub fn of_page(t: &Texts, s: &State, p: Page) -> Vec<Entry> {
+    let (picking, pane, words) = (p.picking, p.pane, p.words);
     let mut v = Vec::new();
+    if s.source == Source::Files && !s.in_bin() {
+        let takes = s.takes();
+        v.push(Entry::Item(
+            item(Act::NewFolder, "newfolder", t.t("files3.do.new_folder")).when(takes),
+        ));
+        let paste = match p.copied {
+            Some(n) => t.fill("files3.do.paste.n", &[("what", &files(t, n))]),
+            None => t.t("files3.do.paste"),
+        };
+        v.push(Entry::Item(
+            item(Act::Paste, "copy", paste)
+                .keys("Ctrl+V")
+                .when(takes && p.copied.is_some()),
+        ));
+        v.push(Entry::Line);
+    }
     if !picking {
         v.push(Entry::Item(item(
             Act::Select,
@@ -323,17 +374,23 @@ pub const KEYS: &[&str] = &[
     "files3.as.gallery",
     "files3.bin.restore",
     "files3.do.all",
+    "files3.do.copy",
+    "files3.do.delete_folder",
     "files3.do.delete_now",
     "files3.do.deselect",
     "files3.do.details",
     "files3.do.export",
     "files3.do.hide",
     "files3.do.move",
+    "files3.do.new_folder",
     "files3.do.open",
+    "files3.do.paste",
+    "files3.do.paste.n",
     "files3.do.rename",
     "files3.do.select",
     "files3.do.sort",
     "files3.do.tag",
+    "files3.do.take_out",
     "files3.do.trash",
     "files3.do.wallpaper",
     "files3.fav.add",
@@ -410,6 +467,51 @@ mod tests {
     }
 
     #[test]
+    fn folders_and_pasted_files() {
+        let t = super::super::tests::texts();
+        let mut s = State::new(Source::Files);
+        let page = |s: &State, copied| {
+            let p = Page {
+                copied,
+                ..Page::default()
+            };
+            of_page(&t, s, p)
+        };
+        assert!(acts(&page(&s, None)).starts_with(&[(Act::NewFolder, true), (Act::Paste, false)]));
+        let p = page(&s, Some(3));
+        assert!(matches!(&p[1], Entry::Item(i) if i.on && i.words == "Paste 3 files"));
+        // Favourites have no folders of their own.
+        s.visit(super::super::FAVOURITES);
+        let a = acts(&page(&s, Some(3)));
+        assert!(a.starts_with(&[(Act::NewFolder, false), (Act::Paste, false)]));
+        s.visit("device:Pixel");
+        assert!(acts(&page(&s, Some(3))).contains(&(Act::Paste, true)));
+        s.visit(super::super::BIN);
+        assert!(!acts(&page(&s, Some(3))).iter().any(|a| a.0 == Act::Paste));
+        // What deleting does is said before it is done.
+        let last =
+            |c: Chosen| match of_files(&t, &State::new(Source::Files), &c, false, false).pop() {
+                Some(Entry::Item(i)) => (i.words, i.on),
+                _ => panic!(),
+            };
+        let c = |files, copies, folder, own| Chosen {
+            files,
+            copies,
+            folder,
+            own,
+            ..Chosen::default()
+        };
+        assert_eq!(last(c(2, 2, false, false)).0, "Remove from this folder");
+        assert_eq!(last(c(2, 1, false, false)).0, "Move to the Recycle bin");
+        assert_eq!(
+            last(c(0, 0, true, true)),
+            ("Delete this folder".into(), true)
+        );
+        assert_eq!(last(c(2, 2, true, true)).0, "Delete this folder");
+        assert!(!last(c(0, 0, true, false)).1);
+    }
+
+    #[test]
     fn the_secret_folder_and_the_lists_have_less() {
         let t = super::super::tests::texts();
         let one = Chosen {
@@ -432,7 +534,15 @@ mod tests {
         let m = of_files(&t, &s, &dir, true, false);
         assert_eq!(acts(&m), [(Act::OpenFolder, true), (Act::Deselect, true)]);
         assert!(matches!(&m[2], Entry::Item(i) if i.words == "Deselect 44 files"));
-        let p = acts(&of_page(&t, &s, false, true, true));
+        let p = acts(&of_page(
+            &t,
+            &s,
+            Page {
+                pane: true,
+                words: true,
+                ..Page::default()
+            },
+        ));
         assert!(p.contains(&(Act::Show(View::Folders), false)) && p.contains(&(Act::Words, true)));
         let o = of_order(&t, &s);
         assert!(matches!(&o[0], Entry::Item(i) if i.icon == "check" && i.words == "Date"));

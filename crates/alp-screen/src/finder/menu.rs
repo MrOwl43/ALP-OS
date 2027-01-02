@@ -86,14 +86,22 @@ fn of_item(i: &Item) -> gtk4::Button {
     b
 }
 
-/// Shows `entries`; a press closes the menu and is told.
+/// Shows `entries`; a press closes the menu and is told. Then the keys go on
+/// in `after`.
 pub fn show(
     over: &impl IsA<gtk4::Widget>,
+    after: &impl IsA<gtk4::Widget>,
     (x, y): (f64, f64),
     entries: &[Entry],
     act: impl Fn(Act) + 'static,
 ) {
     let (p, b) = popover(over, x, y);
+    let after = after.as_ref().downgrade();
+    p.connect_closed(move |_| {
+        if let Some(w) = after.upgrade() {
+            w.grab_focus();
+        }
+    });
     let act = Rc::new(act);
     for e in entries {
         match e {

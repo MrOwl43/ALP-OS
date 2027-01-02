@@ -365,7 +365,7 @@ impl Finder {
     pub(super) fn order_menu(self: &Rc<Self>, at: (f64, f64)) {
         let entries = of_order(&self.ctx.texts, &self.state.borrow());
         let w = Rc::downgrade(self);
-        menu::show(&self.root, at, &entries, move |a| {
+        menu::show(&self.root, &self.main, at, &entries, move |a| {
             if let Some(me) = w.upgrade() {
                 me.act(a);
             }

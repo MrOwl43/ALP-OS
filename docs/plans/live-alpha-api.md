@@ -1084,7 +1084,7 @@ the archive's disk; allowed file systems only).
     finds for the words, when `smart` of the answer says it is on.
   - `view`: `folders` (the folders of this path, then its files) or `gallery` (all pictures below it, newest first). `sort`: `name`, `date`,
     `kind`, `size`; `back: true`: the other way round. `kind`: `photo`, `video`, `document`, `other`. `way`: `wide` or `tall` pictures. `day`: `2026-12-10` or `none`; `month`: `2026-12`.
-  - `files`: one page (200) `{id, name, kind, size_bytes, day, device, folder, tags, favourite, archived, days_left, key, small, usual, on}`.
+  - `files`: one page (200) `{id, name, kind, size_bytes, day, device, folder, tags, favourite, archived, days_left, copy, key, small, usual, on}`.
     `id`: 16 hex digits. `on`: chosen by `picked`. `small`: the photo whose small picture shows this file. The next pages:
     `{list, from, picked}`; `409 files.changed`: the list is another by now, ask for it anew.
   - `days` `[[day, pictures]]` and `shapes` (one letter for each picture: its width to its height, `alp_live::filelist::shape`) are in the order of the list, for `gallery`
@@ -1092,7 +1092,7 @@ the archive's disk; allowed file systems only).
   - `reading`: the gallery is read for the first time and the list still grows (photos so far).
 - **A choice** is a list of steps, the last one about a file decides: `picked: [["+", {filter}], ["-", "<id>"], …]`. A filter is what the
   list takes. At most 3000 single files and 200 filters (`422 files.too_many`). An id that is on no list is no file.
-  `POST files/chosen {picked, place, list, lines}` → `{files, bytes, kinds, favourites, archived, folders, days, lines, more_lines}`: how much is chosen, of each
+  `POST files/chosen {picked, place, list, lines}` → `{files, bytes, kinds, favourites, archived, copies, folders, days, lines, more_lines}`: how much is chosen, of each
   folder and day of `list` too; with `lines: true` also as lines a person can read (`{folder, files, bytes, file}`).
   `POST files/ids {place, list, from, to}` → `{ids}`: the files between two clicks.
 - `GET files/places` → 200 `{devices [{name, kind, files}], tags, phones, best}`: the side menu (`best`: there is such a place). `kind`: `phone`, `camera`, `action`, `computer`,
@@ -1102,7 +1102,7 @@ the archive's disk; allowed file systems only).
 - `POST files/folder {place, path, name}` → `{name}`: a folder of the person's own in the open one (`all` or `device:<name>` and the path
   below it), under the name or the first free one after it (`New folder 2`). `POST files/paste {picked, place, path}` → `{files}`: these files
   stand in the open folder as well (ADR 0111); `files`: how many are new there. They take no more room. `files/list` shows such a file
-  a second time, with an `id` of its own, and counts it once; `folders` have `own: true` for a folder the person made.
+  a second time, with an `id` of its own and `copy: true`, and counts it once (`copies` of `files/chosen`: how many are chosen only there); `folders` have `own: true` for a folder the person made.
   `files.too_many_copies`, `files.too_many_folders`, `files.gone`, `files.gone_copied`.
 - `POST files/trash {picked}` → `{files, taken_out, undo}`: into the recycle bin, for 120 days. A file that is chosen only where it was
   pasted leaves that folder and stays where it is (`taken_out`); a folder of the person's own goes when it is chosen as a whole. `POST files/restore {picked}` (of the bin) or

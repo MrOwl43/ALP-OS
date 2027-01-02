@@ -348,6 +348,8 @@ impl Finder {
         if ctrl {
             match key {
                 gdk::Key::a | gdk::Key::A if !self.chooser() => self.pick_all(),
+                gdk::Key::c | gdk::Key::C if self.copies() => self.act(Act::Copy),
+                gdk::Key::v | gdk::Key::V if self.pastes() => self.act(Act::Paste),
                 gdk::Key::i | gdk::Key::I if !self.chooser() => self.toggle_pane(),
                 _ => return false,
             }
@@ -362,6 +364,16 @@ impl Finder {
             return true;
         }
         self.plain_key(key, m.contains(gdk::ModifierType::SHIFT_MASK))
+    }
+
+    /// Something is chosen that can be copied (Ctrl+C).
+    fn copies(&self) -> bool {
+        self.source() == Source::Files && !self.state.borrow().in_bin() && self.chosen_files() > 0
+    }
+
+    /// Files were copied, and the open folder takes them (Ctrl+V).
+    fn pastes(&self) -> bool {
+        self.copied.borrow().is_some() && self.state.borrow().takes()
     }
 
     fn escape(self: &Rc<Self>) -> bool {
@@ -413,7 +425,7 @@ impl Finder {
     }
 
     fn delete_key(self: &Rc<Self>) -> bool {
-        if self.chosen_files() == 0 {
+        if self.chosen_files() == 0 && !self.chosen().own {
             return false;
         }
         match self.source() {

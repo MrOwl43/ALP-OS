@@ -135,6 +135,7 @@ pub struct Count {
     pub total: Total,
     favourites: u64,
     archived: u64,
+    copies: u64,
     lines: Vec<Line>,
     /// Lines that are not listed.
     more: u64,
@@ -146,6 +147,7 @@ impl Count {
             total: Total::read(v),
             favourites: v["favourites"].as_u64().unwrap_or(0),
             archived: v["archived"].as_u64().unwrap_or(0),
+            copies: v["copies"].as_u64().unwrap_or(0),
             lines: Line::read(&v["lines"]),
             more: v["more_lines"].as_u64().unwrap_or(0),
         }
@@ -194,6 +196,8 @@ pub struct Finder {
     counts: RefCell<BTreeMap<String, Count>>,
     counting: Cell<u32>,
     marked: RefCell<Option<Marked>>,
+    /// Copied with Ctrl+C: steps for alpd, and how many files.
+    copied: RefCell<Option<(Value, u64)>>,
     cursor: Cell<Option<(usize, usize)>>,
     /// Where Shift begins.
     anchor: Cell<Option<(usize, usize)>>,
@@ -392,6 +396,7 @@ impl Finder {
             counts: RefCell::default(),
             counting: Cell::new(0),
             marked: RefCell::default(),
+            copied: RefCell::default(),
             cursor: Cell::new(None),
             anchor: Cell::new(None),
             // The chooser is a narrow window: its tools are signs.
@@ -483,6 +488,7 @@ impl Finder {
         self.picking.set(false);
         self.steps.take();
         self.counts.take();
+        self.copied.take();
         self.hush();
         self.note.set("");
         sheet::empty(&self.tools.way);

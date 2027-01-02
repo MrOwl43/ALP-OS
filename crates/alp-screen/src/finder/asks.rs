@@ -22,6 +22,8 @@ use crate::style;
 
 /// What was said stands this long.
 const SAID: Duration = Duration::from_secs(9);
+/// Letters of it that always have room.
+const SAID_MOST: usize = 70;
 /// Letters of a tag, a folder and a file's name.
 const TAG_MOST: i32 = 30;
 const FOLDER_MOST: i32 = 40;
@@ -129,16 +131,19 @@ impl Finder {
         let entries = menus::of_page(
             &self.ctx.texts,
             &self.state.borrow(),
-            self.picking.get(),
-            self.pane_on.get(),
-            self.words.get(),
+            menus::Page {
+                picking: self.picking.get(),
+                pane: self.pane_on.get(),
+                words: self.words.get(),
+                copied: self.copied.borrow().as_ref().map(|c| c.1),
+            },
         );
         self.show_menu(at, &entries);
     }
 
     /// The three dots: of the choice, or of the page.
     pub(super) fn menu_here(self: &Rc<Self>, at: (f64, f64)) {
-        if self.chosen_files() > 0 && !self.source().cart() {
+        if !self.source().cart() && (self.chosen_files() > 0 || self.chosen().own) {
             self.menu_of_files(at);
         } else {
             self.menu_of_page(at);
@@ -147,7 +152,7 @@ impl Finder {
 
     fn show_menu(self: &Rc<Self>, at: (f64, f64), entries: &[menus::Entry]) {
         let w = Rc::downgrade(self);
-        menu::show(&self.root, at, entries, move |a| {
+        menu::show(&self.root, &self.main, at, entries, move |a| {
             if let Some(me) = w.upgrade() {
                 me.act(a);
             }
@@ -171,6 +176,9 @@ impl Finder {
             Act::Rename => self.ask_name(),
             Act::Export => self.tell(Out::ExportThese(self.chosen_steps())),
             Act::Hide => self.tell(Out::Hide(self.chosen_steps(), self.chosen_total())),
+            Act::Copy => self.copy(),
+            Act::Paste => self.paste(),
+            Act::NewFolder => self.new_folder(),
             Act::Trash => self.trash(),
             Act::Restore => self.restore(),
             Act::Delete => self.delete(),
@@ -356,9 +364,59 @@ impl Finder {
     fn trash(self: &Rc<Self>) {
         let body = json!({"picked": self.chosen_steps()});
         self.change("live/files/trash", body, |me, v| {
-            let n = v["files"].as_u64().unwrap_or(0);
-            let words = many(&me.ctx.texts, "files3.trashed", n);
+            let t = &me.ctx.texts;
+            let n = |k: &str| v[k].as_u64().unwrap_or(0);
+            let words = match (n("files"), n("taken_out")) {
+                (0, 0) => t.t("files3.folder.deleted"),
+                (0, out) => many(t, "files3.taken_out", out),
+                (n, _) => many(t, "files3.trashed", n),
+            };
             me.done(&words, v["undo"].as_u64().map(Undo::Trash));
+        });
+    }
+
+    // ---- folders of the person's own ----
+
+    /// The choice is kept until it is pasted.
+    fn copy(self: &Rc<Self>) {
+        let n = self.chosen_files();
+        self.copied.replace(Some((self.chosen_steps(), n)));
+        // A click opens a folder again, to paste in.
+        self.pick_end();
+        let words = many(&self.ctx.texts, "files3.copied", n);
+        self.say(&words, None);
+    }
+
+    /// The folder that takes something new: in the columns the last one.
+    fn taking(&self) -> Value {
+        json!({"place": self.state.borrow().place, "path": self.deep()})
+    }
+
+    fn paste(self: &Rc<Self>) {
+        let Some((picked, _)) = self.copied.borrow().clone() else {
+            return;
+        };
+        let mut body = self.taking();
+        body["picked"] = picked;
+        self.change("live/files/paste", body, |me, v| {
+            me.copied.take();
+            let words = match v["files"].as_u64().unwrap_or(0) {
+                0 => me.ctx.t("files3.pasted.none"),
+                n => many(&me.ctx.texts, "files3.pasted", n),
+            };
+            me.done(&words, None);
+        });
+    }
+
+    fn new_folder(self: &Rc<Self>) {
+        let mut body = self.taking();
+        body["name"] = self.ctx.t("files3.folder.new").into();
+        self.change("live/files/folder", body, |me, v| {
+            let name = v["name"].as_str().unwrap_or_default();
+            me.state.borrow_mut().view = View::Folders;
+            me.pick_end();
+            me.seek.replace(Some(name.into()));
+            me.done(&me.ctx.fill("files3.folder.made", &[("name", name)]), None);
         });
     }
 
@@ -596,7 +654,11 @@ impl Finder {
     pub fn say(self: &Rc<Self>, words: &str, undo: Option<Undo>) {
         let b = &self.said;
         sheet::empty(b);
-        b.append(&line(words, &[]));
+        let l = line(words, &[]);
+        if words.chars().count() <= SAID_MOST {
+            l.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+        }
+        b.append(&l);
         if let Some(u) = undo {
             let x = gtk4::Button::builder()
                 .label(self.ctx.t("files3.sort.undo"))

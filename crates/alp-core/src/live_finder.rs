@@ -420,7 +420,7 @@ pub fn file(f: &File) -> Value {
         "id": pick::hex(f.id()), "name": f.name, "kind": f.kind.word(), "size_bytes": f.size,
         "day": f.day.map(Day::day_folder), "device": f.device, "folder": f.folder(),
         "tags": f.tags, "favourite": f.favourite, "archived": f.archived,
-        "days_left": f.days_left, "key": f.key.json(),
+        "days_left": f.days_left, "copy": f.copy.is_some(), "key": f.key.json(),
         // A photo of the archive's own folders has its small picture there.
         "small": matches!(f.key, Key::Archive(_)).then(|| f.asset_id()).flatten(),
         "usual": whose::folder_of(&f.name),
@@ -479,7 +479,7 @@ pub fn counted(
     };
     let mut basket = Basket::default();
     let lines = b["lines"] == true;
-    let (mut favourites, mut archived) = (0u64, 0u64);
+    let (mut favourites, mut archived, mut copies) = (0u64, 0u64, 0u64);
     let c: Chosen = filefound::chosen(
         found.as_deref(),
         rows,
@@ -487,6 +487,7 @@ pub fn counted(
         &mut |f, on| {
             favourites += u64::from(on && f.favourite);
             archived += u64::from(on && f.archived);
+            copies += u64::from(on && f.copy.is_some());
             if lines {
                 basket.take(f, on);
             }
@@ -499,6 +500,8 @@ pub fn counted(
     // What the menu offers: to add them, or to take them out again.
     v["favourites"] = favourites.into();
     v["archived"] = archived.into();
+    // Chosen only where they were pasted.
+    v["copies"] = copies.into();
     if lines {
         let (lines, more) = basket.lines(of == DISK);
         v["lines"] = lines.iter().map(line).collect();

@@ -584,6 +584,7 @@ impl Finder {
             pictures: total.kinds[0] + total.kinds[1],
             favourites: count.favourites,
             archived: count.archived,
+            copies: count.copies,
             ticked: one.is_some_and(|m| self.part_of(m.at, m.item) == Part::All),
             ..Chosen::default()
         };
@@ -592,8 +593,9 @@ impl Finder {
                 c.file = Some(f.kind);
                 c.favourites = f.favourite.into();
                 c.archived = f.archived.into();
+                c.copies = f.copy.into();
             }
-            Some(What::Folder(..)) => c.folder = true,
+            Some(What::Folder(_, f)) => (c.folder, c.own) = (true, f.own),
             None => {}
         }
         c

@@ -470,6 +470,14 @@ impl State {
         Value::Object(m)
     }
 
+    /// Can the open folder take a new folder and files that are pasted? The
+    /// other places only show some of the files.
+    pub fn takes(&self) -> bool {
+        self.source == Source::Files
+            && !self.searching()
+            && (self.place == ALL || self.device().is_some())
+    }
+
     /// The name of the place, and in a device's the name of all devices.
     pub fn place_words(&self, t: &Texts, disk: Option<&str>) -> String {
         if self.source == Source::Import {
@@ -581,6 +589,8 @@ pub struct File {
     pub archived: bool,
     /// In the recycle bin.
     pub days_left: Option<u64>,
+    /// It was pasted into this folder; its own is another one.
+    pub copy: bool,
     /// For a picture of it.
     pub key: Value,
     /// The photo whose small picture shows it, when that is another.
@@ -617,6 +627,7 @@ impl File {
             favourite: v["favourite"] == true,
             archived: v["archived"] == true,
             days_left: v["days_left"].as_u64(),
+            copy: v["copy"] == true,
             key: v["key"].clone(),
             small: v["small"].as_str().map(str::to_string),
             usual: word(v, "usual"),
@@ -662,6 +673,8 @@ pub struct Folder {
     pub bytes: u64,
     /// Of its newest file.
     pub day: String,
+    /// The person made it.
+    pub own: bool,
 }
 
 /// How many files, and how much.
@@ -723,6 +736,7 @@ pub fn folders(v: &Value) -> Vec<Folder> {
             files: f["files"].as_u64().unwrap_or(0),
             bytes: f["bytes"].as_u64().unwrap_or(0),
             day: word(f, "day"),
+            own: f["own"] == true,
         })
         .collect()
 }
