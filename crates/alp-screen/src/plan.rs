@@ -104,6 +104,9 @@ pub struct PlanUi {
     lost: RefCell<Option<(StickPick, Vec<String>)>>,
     /// Told on the page that shows, until the next press.
     failed: RefCell<Option<String>>,
+    /// Why the disks could not be read: it holds on every page until they
+    /// are read again, or "no disk" would stand where nothing was seen.
+    unread: RefCell<Option<String>>,
     /// The page on view: a new one starts at its first thing.
     shown: Cell<Option<At>>,
     welcome: welcome::Page,
@@ -155,6 +158,7 @@ impl PlanUi {
             old: RefCell::default(),
             lost: RefCell::default(),
             failed: RefCell::default(),
+            unread: RefCell::default(),
             shown: Cell::default(),
         });
         for (at, root) in [
@@ -359,6 +363,7 @@ impl PlanUi {
         self.disks_seq.set(my);
         self.looking.set(true);
         self.failed.take();
+        self.unread.take();
         self.call(move |c| PlanMsg::Disks(my, c.get("live/install/disks")));
     }
 
@@ -380,7 +385,13 @@ impl PlanUi {
 
     /// Why the last thing could not be done.
     fn failed(&self) -> Option<String> {
-        self.failed.borrow().clone()
+        let failed = self.failed.borrow().clone();
+        failed.or_else(|| self.unread.borrow().clone())
+    }
+
+    /// The disks could not be read: nothing may say that there is none.
+    fn is_unread(&self) -> bool {
+        self.unread.borrow().is_some()
     }
 
     fn busy(&self) -> bool {
@@ -572,9 +583,12 @@ impl PlanUi {
                 match r {
                     Ok(w) => {
                         self.flow.borrow_mut().now(install::disks(&w), &w["best"]);
-                        self.best.read(&self.texts);
+                        self.best.read(&self.texts, true);
                     }
-                    Err(e) => *self.failed.borrow_mut() = Some(err(e)),
+                    Err(e) => {
+                        *self.unread.borrow_mut() = Some(err(e));
+                        self.best.read(&self.texts, false);
+                    }
                 }
                 // The plan may be gone with its disk: then another page.
                 match self.is_shown() {

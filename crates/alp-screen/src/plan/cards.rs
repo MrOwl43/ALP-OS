@@ -136,10 +136,14 @@ impl Page {
             true => self.empty.remove_css_class("plan-none"),
             false => self.empty.add_css_class("plan-none"),
         }
-        self.words.set_label(&t.t(match looking {
-            true => "plan.looking.disks",
-            false if me.flow.borrow().at() == At::Restore => "plan.restore.none",
-            false => "plan.none",
+        let unread = none.then(|| me.unread.borrow().clone()).flatten();
+        let said = unread.is_some();
+        self.words.set_label(&unread.unwrap_or_else(|| {
+            t.t(match looking {
+                true => "plan.looking.disks",
+                false if me.flow.borrow().at() == At::Restore => "plan.restore.none",
+                false => "plan.none",
+            })
         }));
         self.refresh.set_sensitive(!looking);
         // "Check again" stands beside the words.
@@ -147,6 +151,7 @@ impl Page {
         self.without.set_visible(me.lost.borrow().is_some());
         self.foot.back.set_visible(me.flow.borrow().has_back());
         match &me.failed() {
+            Some(_) if said => self.foot.say("", false),
             Some(why) => self.foot.fail(why),
             None if looking => self.foot.say(&t.t("plan.looking"), true),
             None if me.busy() => self.foot.say(&t.t("plan.checking"), true),

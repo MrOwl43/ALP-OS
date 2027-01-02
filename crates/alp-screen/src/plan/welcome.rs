@@ -129,10 +129,10 @@ impl Page {
         foot.back.set_visible(false);
         let go = act(me, |me| {
             // The disks could not be read: once more.
-            if me.flow.borrow().read() {
-                me.change(|f| f.go_on());
-            } else {
-                me.refresh();
+            let read = me.flow.borrow().read() && !me.is_unread();
+            match read {
+                true => me.change(|f| f.go_on()),
+                false => me.refresh(),
             }
         });
         foot.go.connect_clicked(move |_| go());
@@ -215,6 +215,11 @@ impl Page {
         }
         let looking = me.looking.get() && !read;
         self.foot.go.set_sensitive(!looking && !small);
+        let go = match me.is_unread() {
+            true => "common.tryagain",
+            false => "common.continue",
+        };
+        style::set_button_text(&self.foot.go, &t.t(go));
         match &me.failed() {
             Some(why) => self.foot.fail(why),
             None if small => self.foot.fail(&t.t("welcome.toosmall.title")),

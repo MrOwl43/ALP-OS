@@ -16,7 +16,7 @@ use crate::style::art::{Art, art};
 use crate::style::{self, Tone};
 
 /// The rows of both lists, and whether disks are still looked for.
-type Drawn = (Vec<ManualRow>, Vec<ManualRow>, bool);
+type Drawn = (Vec<ManualRow>, Vec<ManualRow>, bool, bool);
 
 pub struct Page {
     pub root: gtk4::Box,
@@ -200,18 +200,18 @@ impl Page {
     pub fn show(&self, me: &Rc<PlanUi>) {
         let t = &me.texts;
         let f = me.flow.borrow();
-        let looking = me.looking.get();
+        let (looking, unread) = (me.looking.get(), me.is_unread());
         let rows = |slot| f.manual().rows(t, f.disks(), slot);
         let now = (
             style::scale(),
-            (rows(Slot::System), rows(Slot::Archive), looking),
+            (rows(Slot::System), rows(Slot::Archive), looking, unread),
         );
         if self.drawn.borrow().as_ref() != Some(&now) {
             for (slot, list, rows) in [
                 (Slot::System, &self.lists[0], &now.1.0),
                 (Slot::Archive, &self.lists[1], &now.1.1),
             ] {
-                self.fill(t, slot, list, rows, looking);
+                self.fill(t, slot, list, rows, looking, unread);
             }
             *self.drawn.borrow_mut() = Some(now);
         }
@@ -226,7 +226,15 @@ impl Page {
         }
     }
 
-    fn fill(&self, t: &Texts, slot: Slot, list: &gtk4::Box, rows: &[ManualRow], looking: bool) {
+    fn fill(
+        &self,
+        t: &Texts,
+        slot: Slot,
+        list: &gtk4::Box,
+        rows: &[ManualRow],
+        looking: bool,
+        unread: bool,
+    ) {
         // The keyboard stays on the row that was pressed.
         let mut at = list.focus_child();
         let mut focus = at.is_some().then_some(0);
@@ -244,7 +252,7 @@ impl Page {
             }
         }
         // Only the stick: no disk was found (yet).
-        if rows.len() < 2 {
+        if rows.len() < 2 && !unread {
             let b = gtk4::Box::builder()
                 .spacing(style::px(10))
                 .margin_top(style::px(10))

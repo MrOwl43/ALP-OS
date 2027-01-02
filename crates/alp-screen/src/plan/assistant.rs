@@ -40,6 +40,8 @@ enum Drawn {
         open: usize,
         keep: Option<&'static str>,
     },
+    /// The disks could not be read, and why.
+    Unread(String),
 }
 
 pub struct Page {
@@ -126,6 +128,14 @@ fn head(picture: &impl IsA<gtk4::Widget>, title: &str, lines: &[&gtk4::Label]) -
         said.append(*l);
     }
     b.append(&said);
+    b
+}
+
+/// The disk of a page that has none to offer.
+fn disk_picture() -> gtk4::Box {
+    let b = row(0);
+    b.set_size_request(style::px(96), style::px(84));
+    b.append(&in_words("alp:exthdd", 84));
     b
 }
 
@@ -443,9 +453,9 @@ impl Page {
         self.on.get()
     }
 
-    /// The disks were read again.
-    pub fn read(&self, t: &Texts) {
-        if self.asked.replace(false) {
+    /// The disks were read again (`ok`), or could not be.
+    pub fn read(&self, t: &Texts, ok: bool) {
+        if self.asked.replace(false) && ok {
             crate::refresh::tell(&t.t("plan.best.refreshed"));
         }
     }
@@ -460,10 +470,19 @@ impl Page {
         }
     }
 
+    /// Nothing to answer here: the disks are read again.
+    fn only_refresh(&self) -> bool {
+        match self.drawn.borrow().as_ref() {
+            Some((_, Drawn::Suggest { choices, .. })) => choices.is_empty(),
+            Some((_, Drawn::Unread(_))) => true,
+            _ => false,
+        }
+    }
+
     /// Next, "Use this setup" or "Refresh devices".
     fn right(&self, me: &Rc<PlanUi>) {
         let os = system_inside(me.flow.borrow().disks()).is_some();
-        if self.guide.borrow().step(os) != Step::Suggest {
+        if !self.only_refresh() && self.guide.borrow().step(os) != Step::Suggest {
             self.guide.borrow_mut().next(os);
             self.show(me);
             return;
@@ -491,12 +510,14 @@ impl Page {
             let os = system_inside(f.disks());
             let keep = guide.keep(os.is_some());
             let picture = |k| advice::keep_picture(t, on, f.disks(), k, os?);
-            let now = match (guide.step(os.is_some()), os) {
-                (Step::Keep, Some(os)) => Drawn::Keep {
+            let unread = me.unread.borrow().clone();
+            let now = match (unread, guide.step(os.is_some()), os) {
+                (Some(why), ..) => Drawn::Unread(why),
+                (_, Step::Keep, Some(os)) => Drawn::Keep {
                     os,
                     pictures: [picture(true), picture(false)],
                 },
-                (Step::Suggest, _) => {
+                (_, Step::Suggest, _) => {
                     let choices = advice::choices(t, on, f.disks(), f.best(), keep);
                     Drawn::Suggest {
                         open: guide.open(&choices),
@@ -553,6 +574,7 @@ impl Page {
                 open,
                 keep,
             } => self.draw_suggest(t, choices, *open, *keep),
+            Drawn::Unread(why) => self.body.append(&head(&disk_picture(), why, &[])),
         }
         style::scroll_top(self.scroll.upcast_ref());
     }
@@ -644,12 +666,9 @@ impl Page {
 
     fn draw_suggest(&self, t: &Texts, choices: &[Choice], open: usize, keep: Option<&str>) {
         if choices.is_empty() {
-            let b = row(0);
-            b.set_size_request(style::px(96), style::px(84));
-            b.append(&in_words("alp:exthdd", 84));
             let what = marked(&advice::missing(t, motion::computer(), keep), "best-sub");
             self.body
-                .append(&head(&b, &t.t("plan.best.none"), &[&what]));
+                .append(&head(&disk_picture(), &t.t("plan.best.none"), &[&what]));
             return;
         }
         let top = row(14);
@@ -699,12 +718,8 @@ impl Page {
             Step::Look => "common.cancel",
             _ => "common.back",
         }));
-        let empty = matches!(
-            self.drawn.borrow().as_ref(),
-            Some((_, Drawn::Suggest { choices, .. })) if choices.is_empty()
-        );
         self.right.set_label(&t.t(match step {
-            Step::Suggest if empty => "plan.best.refresh",
+            _ if self.only_refresh() => "plan.best.refresh",
             Step::Suggest => "plan.best.use",
             _ => "plan.best.next",
         }));
