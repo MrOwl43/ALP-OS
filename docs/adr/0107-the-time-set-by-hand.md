@@ -19,7 +19,9 @@ Demo 0.70 has no such question. It shows the time, where it comes from, and a bu
 4. The computer's own clock is never written. After a restart with internet the time comes from the internet again,
    and then what was kept in point 2 is dropped: a wrong time by hand does not come back months later.
 5. A time more than three days from the last one known is refused with `clock.far` until the person says once more
-   that it is right (`"sure": true`). A wrong year is one key away.
+   that it is right (`"sure": true`). A wrong year is one key away. Where no time is known at all (a first start with
+   an empty clock battery) the day the system was built stands for it: more than three days before it or more than
+   two years after it is asked about.
 6. While the internet has not confirmed the time, the gallery deletes nothing from its bin for its age: alpd writes
    a wait of 36500 days into the gallery's settings file, which the gallery reads again every night, and the real
    number back once the clock is confirmed.

@@ -57,9 +57,15 @@ fn service(what: &str) -> Result<(), String> {
 /// A typed time further than this from the last one known is asked about: a
 /// wrong year is one key away, and what goes by the clock goes with it.
 const FAR: u64 = 3 * 86_400;
+/// Where no time is known, the day this system was built stands for it: a
+/// new stick is used within this long after it.
+const NEW_FOR: u64 = 2 * 365 * 86_400;
 
-fn is_far(at: u64, known: Option<u64>) -> bool {
-    known.is_some_and(|k| at.abs_diff(k) > FAR)
+fn is_far(at: u64, known: Option<u64>, built: u64) -> bool {
+    match known {
+        Some(k) => at.abs_diff(k) > FAR,
+        None => at.saturating_add(FAR) < built || at > built.saturating_add(NEW_FOR),
+    }
 }
 
 /// The last time that was right: the clock's, or the one kept.
@@ -97,10 +103,11 @@ pub fn set_hand(at: Option<u64>, sure: bool) -> Result<Kept, NotSet> {
         service("restart")?;
         return Ok(None);
     };
-    if !allowed(at, built()) {
+    let built = built();
+    if !allowed(at, built) {
         return Err(String::from("this time cannot be").into());
     }
-    if !sure && is_far(at, known()) {
+    if !sure && is_far(at, known(), built) {
         return Err(NotSet::Far);
     }
     let raw = fs::read_to_string(RTC)
@@ -142,11 +149,22 @@ mod tests {
     fn a_wrong_year_is_asked_about_and_a_wrong_hour_is_not() {
         let now = 1_798_880_400;
         for near in [now, now + 3600, now - 2 * 86_400, now + FAR] {
-            assert!(!is_far(near, Some(now)), "{near}");
+            assert!(!is_far(near, Some(now), 0), "{near}");
         }
         for far in [now + FAR + 1, now - FAR - 1, now + 365 * 86_400] {
-            assert!(is_far(far, Some(now)), "{far}");
-            assert!(!is_far(far, None), "nothing is known to compare it with");
+            assert!(is_far(far, Some(now), now), "{far}");
+        }
+    }
+
+    /// A first start with an empty clock battery (R09-A3).
+    #[test]
+    fn without_a_known_time_the_day_of_the_build_counts() {
+        let built = 1_798_880_400;
+        for near in [built - FAR, built, built + 365 * 86_400, built + NEW_FOR] {
+            assert!(!is_far(near, None, built), "{near}");
+        }
+        for far in [built - FAR - 1, built + NEW_FOR + 1, 0, u64::MAX] {
+            assert!(is_far(far, None, built), "{far}");
         }
     }
 
