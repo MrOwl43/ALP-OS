@@ -12,9 +12,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
-use alp_live::filelist::{self, File, Filter, Key, Kind};
+use alp_live::filelist::{self, File, Key, Kind};
 use alp_live::homephotos::{self, Choice, Kept};
-use alp_live::pick::Picked;
 use alp_live::secret_move;
 use serde_json::{Value, json};
 
@@ -64,12 +63,12 @@ fn shown(k: Option<Kept>, moving: bool) -> Value {
     }
 }
 
-/// Up to `most` photos of a choice in an order that looks random but stays
-/// the same, however many it is.
-fn some_of(p: &Picked<Filter>, most: usize, each: filelist::Each) -> Result<Vec<Key>, Fail> {
+/// Up to `most` of the photos `each` gives, in an order that looks random
+/// but stays the same, however many it is.
+fn some_of(most: usize, each: filelist::Each) -> Result<Vec<Key>, Fail> {
     let mut best: BinaryHeap<(u64, Key)> = BinaryHeap::new();
     each(&mut |f: File| {
-        if f.kind == Kind::Photo && p.has(f.id(), |g| g.finds(&f)) {
+        if f.kind == Kind::Photo {
             best.push((f.id(), f.key));
             if best.len() > most {
                 best.pop();
@@ -104,9 +103,8 @@ static LOOKING: Mutex<()> = Mutex::new(());
 /// Looks the photos up; kept only when the list was read to its end and they
 /// are still the ones chosen.
 fn look(steps: &Value, change: u64) -> Result<Vec<Key>, Fail> {
-    let keys = some_of(&archive_picked(steps)?, MOST, &mut |say| {
-        live_files::each(say)
-    })?;
+    let p = archive_picked(steps)?;
+    let keys = some_of(MOST, &mut |say| live_files::each_picked(&p, say))?;
     let still = homephotos::here().kept().is_some_and(|k| {
         k.change == change && matches!(&k.choice, Choice::Picked(s) if s == steps)
     });
@@ -189,7 +187,10 @@ pub fn set(b: &Value) -> Result<Response, Fail> {
         Choice::Gallery(id) => Some(Key::Gallery(id.clone())),
     };
     let keys = match &c {
-        Choice::Picked(s) => some_of(&archive_picked(s)?, MOST, &mut |say| live_files::each(say))?,
+        Choice::Picked(s) => {
+            let p = archive_picked(s)?;
+            some_of(MOST, &mut |say| live_files::each_picked(&p, say))?
+        }
         _ => Vec::new(),
     };
     // From here on no move into the Secret folder deletes an original
@@ -318,21 +319,15 @@ mod tests {
             }
             Ok(())
         };
-        let of = |v: Value| archive_picked(&v).unwrap();
-        let pixel = of(json!([["+", {"path": ["Pixel"]}]]));
-        let a = some_of(&pixel, 50, &mut all).unwrap();
+        let a = some_of(50, &mut all).unwrap();
         assert_eq!(a.len(), 50);
-        assert_eq!(a, some_of(&pixel, 50, &mut all).unwrap());
+        assert_eq!(a, some_of(50, &mut all).unwrap());
         let n = |k: &Key| match k {
             Key::Gallery(id) => id[3..].parse::<u32>().unwrap(),
             Key::Archive(_) => 0,
         };
         assert!(a.iter().all(|k| n(k) % 2 == 0), "photos only");
         assert!(a.iter().any(|k| n(k) < 5000) && a.iter().any(|k| n(k) > 15_000));
-        assert!(
-            some_of(&of(json!([["+", {"path": ["Documents"]}]])), 50, &mut all)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(some_of(50, &mut |_| Ok(())).unwrap().is_empty());
     }
 }
