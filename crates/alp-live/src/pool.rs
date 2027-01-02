@@ -1169,13 +1169,12 @@ fn listed(disk: Option<&str>) -> Result<Vec<inspect::blockdev::Disk>, String> {
         d => d.map(|d| format!("/dev/{d}")),
     };
     let _ = run("udevadm", &["settle", "--timeout=30"]);
-    // The installer's own lsblk columns (alp-installer LSBLK_LIST_ARGS).
     let mut args = vec![
         "--json",
         "--bytes",
         "--tree",
         "--output",
-        "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,UUID,MOUNTPOINTS",
+        inspect::blockdev::LIST_COLUMNS,
     ];
     args.extend(dev.as_deref());
     let json = output("lsblk", &args).map_err(|_| "that disk is not connected".to_string())?;

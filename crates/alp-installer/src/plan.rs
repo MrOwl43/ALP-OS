@@ -698,6 +698,9 @@ mod tests {
                 let mut p = part.clone();
                 p.name = format!("{name}1");
                 (p.fstype, p.fs_uuid) = (kind.into(), uuid.into());
+                if kind.is_empty() {
+                    p.fs_label.clear();
+                }
                 d.partitions = vec![p];
             }
             let mut c = install("sda", &[], ProfileChoice::Auto);

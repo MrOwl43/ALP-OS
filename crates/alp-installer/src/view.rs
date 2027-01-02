@@ -407,9 +407,6 @@ mod tests {
         assert_eq!(o("sda", "restore")["show"], "hidden");
     }
 
-    /// An old ALP-Archive never blocks a disk inside the computer (owner
-    /// 2026-12-30): it can be destroyed for ALP-OS or for a new archive.
-    /// ALP-OS never goes on a disk plugged in from outside.
     #[test]
     fn an_old_archive_names_the_disks_that_may_hold_the_rest_of_it() {
         let old = |name: &str, fs: &str, uuid: &str| {
@@ -430,6 +427,9 @@ mod tests {
         assert_eq!(same("sde"), json!(["sda", "sdb", "sdd"]));
     }
 
+    /// An old ALP-Archive never blocks a disk inside the computer (owner
+    /// 2026-12-30): it can be destroyed for ALP-OS or for a new archive.
+    /// ALP-OS never goes on a disk plugged in from outside.
     #[test]
     fn an_old_archive_can_be_destroyed_for_alp_os_and_for_a_new_archive() {
         let old = |name: &str, tran: &str| {

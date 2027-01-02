@@ -699,7 +699,7 @@ pub fn began(id: &str, who: Who, name: fn(&Who) -> Option<String>, notes: fn() -
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(3));
-                ended(Path::new(LOG), name, &notes());
+                look(name, &notes());
                 let mut u = lock(&UPLOADS);
                 u.pending.retain(|_, p| p.began.elapsed() < LONGEST);
                 if u.pending.is_empty() {
@@ -713,13 +713,31 @@ pub fn began(id: &str, who: Who, name: fn(&Who) -> Option<String>, notes: fn() -
 
 /// Note the uploads that ended since the last look.
 pub fn look(name: fn(&Who) -> Option<String>, notes: &Notes) {
+    // Whoever looks second finds what the first one read written down.
+    let _one = lock(&ONE);
     ended(Path::new(LOG), name, notes);
 }
 
+/// [`look`], but never waiting for another one: that one may be asking the
+/// photo service, and whoever is not signed in must not hold up alpd.
+pub fn look_if_free(name: fn(&Who) -> Option<String>, notes: &Notes) {
+    ended_if_free(Path::new(LOG), name, notes);
+}
+
+fn ended_if_free(log: &Path, name: fn(&Who) -> Option<String>, notes: &Notes) {
+    use std::sync::TryLockError::{Poisoned, WouldBlock};
+    let _one = match ONE.try_lock() {
+        Ok(one) => one,
+        Err(Poisoned(e)) => e.into_inner(),
+        Err(WouldBlock) => return,
+    };
+    ended(log, name, notes);
+}
+
+/// One look at a time.
+static ONE: Mutex<()> = Mutex::new(());
+
 fn ended(log: &Path, name: fn(&Who) -> Option<String>, notes: &Notes) {
-    // Whoever looks second finds what the first one read written down.
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = lock(&ONE);
     let mut over: Vec<(String, u64, Arc<Who>)> = Vec::new();
     {
         let mut u = lock(&UPLOADS);
@@ -1049,7 +1067,12 @@ mod tests {
         // these, and the file still does not grow without end.
         let line = format!("{b} 100 1798148402.0 401\n");
         fs::write(&log, line.repeat(LOG_MOST as usize / line.len() + 2)).unwrap();
-        ended(&log, name, &n);
+        // While another one is at it, this one goes on at once.
+        let busy = lock(&ONE);
+        ended_if_free(&log, name, &n);
+        assert!(fs::metadata(&log).unwrap().len() > LOG_MOST);
+        drop(busy);
+        ended_if_free(&log, name, &n);
         assert_eq!(fs::metadata(&log).unwrap().len(), 0);
         let _ = fs::remove_dir_all(&d);
     }
