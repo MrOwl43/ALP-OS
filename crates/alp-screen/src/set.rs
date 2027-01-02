@@ -362,8 +362,9 @@ pub const SCALE_STEPS: [f64; 12] = [
 /// can be made larger until the screen has only this much room. Files needs
 /// the most: with less, its buttons at the edge leave the screen.
 pub const LEAST_WIDTH: f64 = 760.0;
-/// The same for its height: 1366 x 768 at 150%.
-pub const LEAST_HEIGHT: f64 = 512.0;
+/// The same for its height: 1366 x 768 at 130%, the largest text that the
+/// pages of demo 0.70 are drawn for.
+pub const LEAST_HEIGHT: f64 = 590.0;
 
 /// The largest scale at which a screen of `size` pixels still holds every
 /// page, in whole percent; 100% always is.
@@ -404,19 +405,17 @@ pub fn scale_to_save(want: f64, auto: f64) -> Value {
     }
 }
 
-/// Small, Normal, Large and Extra large: Normal is what suits this screen
-/// (owner, 2026-12-27: 100% on a 4K screen was far too small to be
-/// "Normal"), Small a little less, the large ones a quarter and a half more
-/// on the nearest step. A small screen has no room for some of them: these
-/// are left out.
+/// Small, Normal, Large and Extra large: 85, 100, 115 and 130% (demo 0.70)
+/// of what suits this screen (owner, 2026-12-27: 100% on a 4K screen was far
+/// too small to be "Normal"). A small screen has no room for some of them:
+/// these are left out.
 pub fn text_sizes(auto: f64, most: f64) -> Vec<(&'static str, f64)> {
-    let step = |s: f64| ((s * 4.0 - 0.01).round() / 4.0).min(most);
-    let small = ((auto * 85.0).round() / 100.0).max(SCALE_STEPS[0]);
+    let of = |percent: f64| (auto * percent).round() / 100.0;
     let mut all = vec![
-        ("disp.size.small", small),
+        ("disp.size.small", of(85.0).max(SCALE_STEPS[0])),
         ("disp.size.normal", auto),
-        ("disp.size.large", step(auto * 1.25)),
-        ("disp.size.xl", step(auto * 1.5)),
+        ("disp.size.large", of(115.0).min(most)),
+        ("disp.size.xl", of(130.0).min(most)),
     ];
     let mut before = 0.0;
     all.retain(|(_, s)| {
@@ -1792,10 +1791,10 @@ mod tests {
     fn larger_text_stays_on_the_screen() {
         let most = |w, h| *scale_list((w, h), 1.0).last().unwrap();
         assert_eq!((most(640, 480), most(1024, 600)), (1.0, 1.0));
-        assert_eq!((most(1280, 800), most(1366, 768)), (1.5, 1.5));
-        assert_eq!((most(1920, 1080), most(3840, 2160)), (2.0, 3.0));
+        assert_eq!((most(1280, 800), most(1366, 768)), (1.25, 1.25));
+        assert_eq!((most(1920, 1080), most(3840, 2160)), (1.75, 3.0));
         // Very wide: the height has the last word.
-        assert_eq!(most_scale((2560, 1080)), 2.1);
+        assert_eq!(most_scale((2560, 1080)), 1.83);
     }
 
     #[test]
@@ -2226,7 +2225,7 @@ mod tests {
         }
         // A size of one's own stands in its place.
         let l = scale_list((1366, 768), 1.1);
-        assert_eq!((l[scale_index(&l, 1.1)], l.len()), (1.1, 7));
+        assert_eq!((l[scale_index(&l, 1.1)], l.len()), (1.1, 6));
         assert_eq!(scale_to_save(1.5, 1.5), Value::Null);
         assert_eq!(scale_to_save(1.1, 1.5), json!(1.1));
     }
@@ -2234,16 +2233,16 @@ mod tests {
     #[test]
     fn normal_text_is_what_suits_the_screen() {
         let sizes = |a, m| text_sizes(a, m).iter().map(|s| s.1).collect::<Vec<_>>();
-        assert_eq!(sizes(2.0, 3.0), [1.7, 2.0, 2.5, 3.0]);
-        assert_eq!(sizes(1.0, 1.88), [0.85, 1.0, 1.25, 1.5]);
-        assert_eq!(sizes(1.25, 2.82), [1.06, 1.25, 1.5, 1.75]);
-        assert_eq!(sizes(1.5, 2.82), [1.28, 1.5, 1.75, 2.25]);
+        assert_eq!(sizes(1.0, most_scale((1366, 768))), [0.85, 1.0, 1.15, 1.3]);
+        assert_eq!(sizes(2.0, 3.0), [1.7, 2.0, 2.3, 2.6]);
+        assert_eq!(sizes(1.25, 2.82), [1.06, 1.25, 1.44, 1.63]);
         // No room for the larger ones, and nothing smaller than the least.
-        assert_eq!(sizes(1.0, 1.25), [0.85, 1.0, 1.25]);
+        assert_eq!(sizes(1.0, 1.22), [0.85, 1.0, 1.15, 1.22]);
+        assert_eq!(sizes(1.0, 1.1), [0.85, 1.0, 1.1]);
         assert_eq!(sizes(SCALE_STEPS[0], 1.0)[0], SCALE_STEPS[0]);
         let all = text_sizes(1.0, 3.0);
         assert_eq!((size_index(&all, 1.0), size_index(&all, 9.0)), (1, 3));
-        assert_eq!((size_index(&all, 0.5), size_index(&all, 1.3)), (0, 2));
+        assert_eq!((size_index(&all, 0.5), size_index(&all, 1.2)), (0, 2));
     }
 
     #[test]
