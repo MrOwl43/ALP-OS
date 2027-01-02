@@ -47,6 +47,8 @@ pub struct Pages {
     install: Cell<bool>,
     /// Opened from Settings, not in the setup.
     standalone: Cell<bool>,
+    /// The next words come in place of those typed wrong too often.
+    again: Cell<bool>,
 }
 
 impl Pages {
@@ -134,6 +136,7 @@ impl Pages {
             asked: Cell::new([1, 2, 3]),
             install: Cell::default(),
             standalone: Cell::default(),
+            again: Cell::default(),
         };
         p.wipe();
         p
@@ -168,7 +171,10 @@ impl Pages {
         style::set_button_text(&self.foot.go, &t.t("words.saved"));
         self.foot.go.set_visible(true);
         self.foot.go.set_sensitive(true);
-        self.note.set("");
+        match self.again.take() {
+            true => self.note.say("warn", &t.t("words.again")),
+            false => self.note.set(""),
+        }
         self.foot.go.grab_focus();
     }
 
@@ -379,6 +385,7 @@ impl SetupUi {
             w.note.say("bad", &why);
             w.focus();
         } else {
+            w.again.set(true);
             self.make_words();
         }
     }
