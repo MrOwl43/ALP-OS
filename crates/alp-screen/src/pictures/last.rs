@@ -84,9 +84,10 @@ impl Source {
     }
 }
 
-/// Its logo, 18 by 18.
-fn logo(os: System) -> &'static str {
-    match os {
+/// Its logo, 18 by 18: one without a colour of its own in the picture's,
+/// so that it is never dark on dark.
+fn logo(os: System, ink: &str, paper: &str) -> String {
+    let drawing = match os {
         System::Windows => {
             r##"<path fill="#2b7cd3" d="M0 1.9 7.3.9V8.3H0ZM8.3.76 18-.6V8.3H8.3ZM0 9.3H7.3V16.7L0 15.7ZM8.3 9.3H18V18.2L8.3 16.84Z"/>"##
         }
@@ -98,7 +99,10 @@ fn logo(os: System) -> &'static str {
         System::Linux => {
             r##"<g transform="translate(9 9.2) scale(.35)"><path d="M-13-11Q-13-26 0-26Q13-26 13-11C13 2 26 9 17 20H-17C-26 9-13 2-13-11Z" fill="#29423f"/><g fill="#fff"><circle cx="-5" cy="-11" r="4"/><circle cx="5" cy="-11" r="4"/><path d="M-6-5H6L0 0Z"/><rect x="-10" y="2" width="20" height="15" rx="8"/></g><g fill="#29423f"><rect x="-22" y="18" width="20" height="7" rx="3"/><rect x="2" y="18" width="20" height="7" rx="3"/></g></g>"##
         }
-    }
+    };
+    drawing
+        .replace(PAPER_LINE, ink)
+        .replace("#fff\"", &format!("{paper}\""))
 }
 
 /// The piece `x`, `y`, `w`, `h` of a drawing that stands at `at`.
@@ -174,7 +178,7 @@ pub fn parts(from: Source, ink: &Ink) -> Vec<Part> {
             24.0,
             &format!(
                 r#"<g transform="translate(-19 -19) scale(2.1)">{}</g>"#,
-                logo(os)
+                logo(os, line, paper)
             ),
         ));
         v.push(piece(
@@ -183,7 +187,11 @@ pub fn parts(from: Source, ink: &Ink) -> Vec<Part> {
             11.5,
             24.0,
             24.0,
-            &format!(r#"<g transform="translate(36 14)">{}</g>"#, logo(os)),
+            &format!(
+                r#"<g transform="translate(36 14)">{}</g>"#,
+                // The computer's screen is light on both looks.
+                logo(os, PAPER_LINE, "#fff")
+            ),
         ));
         v.push(piece(
             FROM,
@@ -300,6 +308,24 @@ mod tests {
         for p in parts(WINDOWS, &Ink::frame(false)) {
             assert!(p.x >= 0.0 && p.y >= 0.0, "{p:?}");
             assert!(p.x + p.w <= SIZE.0 && p.y + p.h <= SIZE.1, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_system_without_a_colour_of_its_own_is_never_dark_on_dark() {
+        for os in [System::MacOs, System::Linux] {
+            let from = Source::System {
+                on: Computer::Laptop,
+                os,
+            };
+            for dark in [false, true] {
+                let ink = Ink::frame(dark);
+                let v = parts(from, &ink);
+                // What flies is on the page, the other on a light screen.
+                let (flies, on_screen) = (&v[4 + PAPERS].svg, &v[5 + PAPERS].svg);
+                assert!(flies.contains(ink.text), "{os:?} {flies}");
+                assert!(on_screen.contains(PAPER_LINE), "{os:?} {on_screen}");
+            }
         }
     }
 }
