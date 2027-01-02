@@ -1,6 +1,6 @@
 # ADR 0075: A white loading screen while the computer starts
 
-- Status: accepted
+- Status: accepted; places and sizes changed by ADR 0108
 - Date: 2026-12-24
 
 ## Problem

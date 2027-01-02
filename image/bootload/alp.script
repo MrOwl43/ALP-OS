@@ -43,7 +43,7 @@ fun load ()
   if (h >= 960 && w >= 1200) { zoom = 1.5; folder = "1.5/"; }
   if (h >= 1300 && w >= 1700) { zoom = 2; folder = "2/"; }
   if (h >= 1900 && w >= 2600) { zoom = 3; folder = "3/"; }
-  art.logo[0] = picture ("logo150.png");
+  art.logo[0] = picture ("logo118.png");
   art.logo[1] = picture ("logo110.png");
   art.title = picture ("title.png");
   art.track = picture ("track.png");
@@ -56,6 +56,7 @@ fun load ()
   words = NULL;
   if (failed != "")
     {
+      words.logo = picture ("logo150.png");
       words.title = picture ("failed.png");
       if (failed == "end") words.title = picture ("failed3.png");
       words.text = picture ("help.png");
@@ -153,7 +154,7 @@ fun bar ()
   cap = px (4);
   look.fill.SetImage (art.fill.Crop (0, 0, length - cap, px (8)));
   look.cap.SetImage (art.fill.Crop (px (420) - cap, 0, cap, px (8)));
-  y = 446;
+  y = 430;
   if (open) y = 276;
   put (look.fill, 473, y, 3);
   look.cap.SetPosition (left + px (473) + length - cap, top + px (y), 3);
@@ -168,7 +169,7 @@ fun layout ()
     {
       page = NULL;
       look.track = NULL; look.fill = NULL; look.cap = NULL; look.panel = NULL;
-      look.logo.SetImage (art.logo[0]);
+      look.logo.SetImage (words.logo);
       look.title.SetImage (words.title);
       look.text.SetImage (words.text);
       put (look.logo, 608, 170, 1);
@@ -187,10 +188,10 @@ fun layout ()
     }
   else
     {
-      put (look.logo, 608, 210, 1);
-      put (look.title, 523, 388, 1);
-      put (look.track, 473, 446, 2);
-      put (look.panel, 363, 500, 1);
+      put (look.logo, 624, 242, 1);
+      put (look.title, 523, 379, 1);
+      put (look.track, 473, 430, 2);
+      put (look.panel, 363, 480, 1);
     }
   drawn = -1;
   bar ();

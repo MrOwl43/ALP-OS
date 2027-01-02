@@ -21,9 +21,9 @@ THEME = "usr/share/plymouth/themes/alp"
 CONF = "etc/plymouth/plymouthd.conf"
 WAIT = "usr/lib/systemd/system/plymouth-start.service.d/50-alp.conf"
 SIZES = ("1", "1.5", "2", "3")
-ART = ("logo150", "logo110", "title", "track", "fill", "closed", "open", "glyphs", "glyphs-ok",
+ART = ("logo118", "logo110", "title", "track", "fill", "closed", "open", "glyphs", "glyphs-ok",
        # A start that failed (ADR 0090): two titles, three tries, what to do.
-       "failed", "failed3", "try1", "try2", "try3", "help")
+       "logo150", "failed", "failed3", "try1", "try2", "try3", "help")
 
 # (unit, words). The first two run in the initrd; systemd makes them from
 # the kernel command line.

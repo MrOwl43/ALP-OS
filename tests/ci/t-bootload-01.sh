@@ -81,11 +81,11 @@ end() {
 run 1366x768
 shot start
 [[ $(pixel start 5 5) == FFFFFF ]] || bad "the page is not white"
-[[ $(pixel start 640 285) == 3584E4 ]] || bad "no logo"
-first=$(blue start 420x8+473+446)
+[[ $(pixel start 645 300) == 3584E4 ]] || bad "no logo"
+first=$(blue start 420x8+473+430)
 ready systemd-veritysetup@root.service; ready sysroot.mount; ready some-other.service; ready alpd.service 1.5
 shot steps
-later=$(blue steps 420x8+473+446)
+later=$(blue steps 420x8+473+430)
 (( later > first + 500 && later < 420 * 8 )) || bad "the bar did not follow the steps ($first, $later)"
 xdotool key d; sleep 0.7
 shot open
@@ -98,7 +98,7 @@ shot closed
 [[ $(grep -ciE 'parse|error|backtrace' "$tmp/log") == 0 ]] || { cat "$tmp/log" >&2; bad "Plymouth reported a fault"; }
 end
 echo "  ok: 1366x768: picture, steps, details with D, end"
-for size in 1280x800:103 1920x1080:154 3840x2160:310; do
+for size in 1280x800:81 1920x1080:122 3840x2160:244; do
     rm -f "$tmp/tty"
     run "${size%:*}"
     shot "${size%:*}"
