@@ -106,18 +106,6 @@ pub fn kind_key(d: &crate::set::DiskItem) -> &'static str {
     }
 }
 
-/// The drawing for what the disk is.
-pub fn icon(d: &crate::set::DiskItem) -> &'static str {
-    match kind_key(d) {
-        "disks.kind.internal" if d.facts.ssd => "alp:ssd",
-        "disks.kind.internal" => "alp:hdd",
-        "disks.kind.stick" => "alp:usb",
-        _ if d.facts.stick => "alp:usb",
-        _ if d.facts.ssd => "alp:extssd",
-        _ => "alp:exthdd",
-    }
-}
-
 /// One block of the bar in the Disk manager (demo 0.28 `PT`): its words, its
 /// share of the disk and its colour.
 #[derive(Debug, Clone, PartialEq)]
@@ -415,9 +403,10 @@ mod tests {
     #[test]
     fn every_kind_of_disk_has_its_own_drawing() {
         let i = |kind: &str, link: &str, ssd: bool, stick: bool| {
-            icon(&disk(
+            crate::drive_icons::Drive::of_item(&disk(
                 json!({"kind": kind, "link": {"kind": link}, "ssd": ssd, "stick": stick}),
             ))
+            .icon()
         };
         assert_eq!(i("internal", "nvme", true, false), "alp:ssd");
         assert_eq!(i("internal", "sata", false, false), "alp:hdd");

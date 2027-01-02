@@ -16,6 +16,7 @@ pub mod delete_wizard;
 pub mod disk_cards;
 pub mod diskfacts;
 pub mod displaymodes;
+pub mod drive_icons;
 pub mod export_view;
 pub mod fileman_view;
 pub mod files_view;

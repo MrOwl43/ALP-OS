@@ -399,7 +399,8 @@ mod tests {
         for d in ["sda", "sdd", "sde"] {
             assert_eq!(acts(&o(d, "full_archive")), ["use"], "{d}");
         }
-        assert_eq!(acts(&o("sdd", "full_system")), ["use"]);
+        // Never for ALP-OS when plugged in from outside: plans refuse it.
+        assert_eq!(o("sdd", "full_system")["show"], "hidden");
         // Files: delete with the wizard, or a folder in Portable.
         assert_eq!(acts(&o("sdb", "full_archive")), ["delete"]);
         assert_eq!(acts(&o("sdb", "portable")), ["folder"]);
@@ -468,7 +469,7 @@ mod tests {
                 .flatten()
                 .map(|a| {
                     let last = a["confirm"].as_array().and_then(|c| c.last().cloned());
-                    assert!(a["do"] == "restore" || last == Some(json!("last_chance")));
+                    assert!(a["do"] == "restore" || last == Some(json!("popup")));
                     a["do"].as_str().unwrap().into()
                 })
                 .collect()
@@ -520,10 +521,10 @@ mod tests {
         assert!(win.get("offers").is_none(), "{win}");
     }
 
-    /// A disk with encrypted Linux: offered with the three warnings, then
+    /// A disk with encrypted Linux: offered with a warning, then
     /// planned and erased like a disk with files.
     #[test]
-    fn an_encrypted_linux_disk_is_offered_with_the_warnings_and_planned() {
+    fn an_encrypted_linux_disk_is_offered_with_a_warning_and_planned() {
         let text = include_str!("../../alp-hw/tests/fixtures/lsblk/others.json");
         let c = Context {
             boot_disk: Some("sdz"),
@@ -532,10 +533,7 @@ mod tests {
         let list = discover(text, &c).unwrap();
         let offer = by_name(&disks(&list, &c), "sdd")["offers"].to_string();
         assert!(offer.contains(r#""loss":"encrypted""#), "{offer}");
-        assert!(
-            offer.contains(r#"["popup","stop","last_chance"]"#),
-            "{offer}"
-        );
+        assert!(offer.contains(r#"["popup"]"#), "{offer}");
         let p = crate::plan::plan(
             &list,
             &Choice {

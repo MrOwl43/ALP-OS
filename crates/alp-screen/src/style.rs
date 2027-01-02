@@ -60,7 +60,7 @@ const DARK: &str = "
 @define-color a_paper #18221f; @define-color a_glass rgba(20,29,27,0.85);
 @define-color a_sage #28403a; @define-color a_pine #9fd4c2; @define-color a_shade rgba(0,0,0,0.5);
 @define-color a_cg #1d4334; @define-color a_cgt #a5e8c5; @define-color a_ca #4a3a17;
-@define-color a_cat #ffd98a; @define-color a_cr #4f2320; @define-color a_crt #ffc2b8;
+@define-color a_cat #ffd98a; @define-color a_cr #4f2320; @define-color a_crt #ffc2b8; @define-color a_last #f0656b;
 @define-color a_cb #20404c; @define-color a_cbt #b2def0; @define-color a_vio #dcb5ee;
 @define-color a_tea #9fd4c2; @define-color a_hero #26332f;
 @define-color a_enc #1d3550; @define-color a_enct #8fc1f7;
@@ -84,7 +84,7 @@ const LIGHT: &str = "
 @define-color a_paper #fbfaf4; @define-color a_glass rgba(251,250,244,0.88);
 @define-color a_sage #e1ece3; @define-color a_pine #1f5c50; @define-color a_shade rgba(23,51,44,0.2);
 @define-color a_cg #dcefe1; @define-color a_cgt #175238; @define-color a_ca #fbeccb;
-@define-color a_cat #6e4a00; @define-color a_cr #fbe0db; @define-color a_crt #97231a;
+@define-color a_cat #6e4a00; @define-color a_cr #fbe0db; @define-color a_crt #97231a; @define-color a_last #c3202b;
 @define-color a_cb #dcebf2; @define-color a_cbt #1b4f68; @define-color a_vio #7b3fc4;
 @define-color a_tea #1f5c50; @define-color a_hero #e4eee6;
 @define-color a_enc #e2eefb; @define-color a_enct #2563a8;

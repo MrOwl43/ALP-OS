@@ -56,12 +56,8 @@ pub fn computer() -> Computer {
 pub enum On {
     Page,
     Card,
-    /// The delete screens' frame, dark in both looks.
+    /// The delete screens: their striped frame, or their dialog.
     Frame,
-    /// The panel of a question before them.
-    Panel,
-    /// The first question before a delete: a yellow disk.
-    Alert,
 }
 
 impl On {
@@ -69,9 +65,7 @@ impl On {
         match self {
             On::Page => Ink::page(dark()),
             On::Card => Ink::card(dark()),
-            On::Frame => Ink::FRAME,
-            On::Panel => Ink::card(dark()),
-            On::Alert => Ink::alert(dark()),
+            On::Frame => Ink::frame(dark()),
         }
     }
 }

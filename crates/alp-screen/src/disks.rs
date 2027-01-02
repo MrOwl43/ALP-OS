@@ -14,6 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alp_screen::diskfacts;
+use alp_screen::drive_icons::Drive;
 use alp_screen::model::home::size;
 use alp_screen::set::{self, DiskItem, Estimate};
 use gtk4::glib;
@@ -270,7 +271,7 @@ impl DisksUi {
     fn disk_row(&self, d: &DiskItem) -> gtk4::ListBoxRow {
         let ctx = &self.ctx;
         let line = gtk4::Box::builder().spacing(style::px(10)).build();
-        line.append(&style::glyph(diskfacts::icon(d), Tone::Blue, 22));
+        line.append(&style::glyph(Drive::of_item(d).icon(), Tone::Blue, 22));
         let names = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .hexpand(true)
@@ -320,7 +321,7 @@ impl DisksUi {
         *view.check.borrow_mut() = None;
         view.note.set("");
         let head = gtk4::Box::builder().spacing(style::px(10)).build();
-        head.append(&style::glyph(diskfacts::icon(d), Tone::Blue, 38));
+        head.append(&style::glyph(Drive::of_item(d).icon(), Tone::Blue, 38));
         let names = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .build();
@@ -757,7 +758,7 @@ impl DisksUi {
             .css_classes(["flat", "pill"])
             .halign(gtk4::Align::Start)
             .build();
-        let hero = style::hero(diskfacts::icon(d), Tone::Blue);
+        let hero = style::hero(Drive::of_item(d).icon(), Tone::Blue);
         let title = style::text(
             &ctx.fill("fmt.title.name", &[("name", &name)]),
             &["title-1"],
@@ -837,7 +838,7 @@ impl DisksUi {
             &name,
         ) {
             if d.kind == "external" {
-                w.icon = diskfacts::icon(d);
+                w.drive = Drive::of_item(d);
             }
             self.format_wizard(w, d, est, fs, label, pw);
             return;
@@ -962,7 +963,7 @@ impl DisksUi {
 
     fn progress(self: &Rc<Self>, d: &DiskItem, name: &str) {
         let ctx = &self.ctx;
-        let hero = style::hero(diskfacts::icon(d), Tone::Blue);
+        let hero = style::hero(Drive::of_item(d).icon(), Tone::Blue);
         let title = style::text(
             &ctx.fill("fmt.run.title", &[("name", name)]),
             &["title-1"],
@@ -1089,7 +1090,7 @@ fn live_use(ctx: &Ctx, d: &DiskItem) -> gtk4::Box {
         .css_classes(["disk-live"])
         .build();
     let head = gtk4::Box::builder().spacing(style::px(8)).build();
-    head.append(&style::glyph(diskfacts::icon(d), Tone::Grey, 18));
+    head.append(&style::glyph(Drive::of_item(d).icon(), Tone::Grey, 18));
     head.append(&style::text(&ctx.t("dm.live"), &["heading"], false));
     root.append(&head);
     if d.role == "other" || d.name.is_empty() {
