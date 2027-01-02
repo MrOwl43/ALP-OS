@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
-use alp_live::filelist::{self, Ask, Filter, Key, Kind, Place};
+use alp_live::filelist::{self, Filter, Key, Kind};
 use alp_live::gallerylist::{Asset, List};
 use alp_live::marks::{Book, Mark};
 use alp_live::pick::Picked;
@@ -23,7 +23,7 @@ use alp_live::{archive, bin_files, export, immich, import, index, layout, live, 
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
-use crate::live_finder::{archive_picked, ask, text};
+use crate::live_finder::{archive_picked, text};
 use crate::live_media::{
     CHUNK, TEXT_MAX, byte_range, content_type, dest_ok, file_headers, path_names, query_param,
     small_picture,
@@ -388,44 +388,23 @@ fn hand_over() -> Result<(), String> {
     Ok(())
 }
 
-/// What an export copies: what a search finds, or what was chosen one by
-/// one.
-enum Wanted {
-    Found(Ask),
-    Picked(Picked<Filter>),
+/// Every file of the archive that is chosen, once, wherever it was chosen.
+pub fn each_picked(p: &Picked<Filter>, say: &mut dyn FnMut(filelist::File)) -> std::io::Result<()> {
+    if p.is_empty() {
+        return Ok(());
+    }
+    archive()?.chosen(&|f| p.has(f.id(), |g| g.finds(f)), say)
 }
 
-impl Wanted {
-    fn read(b: &Value) -> Result<Self, Fail> {
-        match b.get("picked") {
-            None | Some(Value::Null) => ask(b).map(Self::Found),
-            Some(p) => archive_picked(p).map(Self::Picked),
-        }
-    }
-
-    fn each(&self, say: &mut dyn FnMut(filelist::File)) -> std::io::Result<()> {
-        match self {
-            Self::Found(a) => filelist::found(a, &mut |s| each(s), say),
-            Self::Picked(p) if p.is_empty() => Ok(()),
-            Self::Picked(p) => each(&mut |f| {
-                if p.has(f.id(), |g| g.finds(&f)) {
-                    say(f);
-                }
-            }),
-        }
-    }
-
-    /// How many files that is, and how much. A live photo is two files;
-    /// `shown`: as the page counts them.
-    fn sum(&self) -> std::io::Result<(u64, u64, u64)> {
-        let (mut n, mut bytes, mut shown) = (0, 0, 0);
-        self.each(&mut |f| {
-            n += 1 + u64::from(f.live.is_some());
-            shown += 1;
-            bytes += f.size;
-        })?;
-        Ok((n, bytes, shown))
-    }
+/// How many files an export of it writes, and how much. A live photo is two
+/// files.
+fn sum(p: &Picked<Filter>) -> std::io::Result<(u64, u64)> {
+    let (mut n, mut bytes) = (0, 0);
+    each_picked(p, &mut |f| {
+        n += 1 + u64::from(f.live.is_some());
+        bytes += f.size;
+    })?;
+    Ok((n, bytes))
 }
 
 /// Bring the gallery's list up to date now, for who needs it before going
@@ -437,79 +416,23 @@ pub fn fresh() -> Result<(), String> {
     read_gallery()
 }
 
-/// How many files these find, and how much that is.
-pub fn sum(a: &Ask, each: filelist::Each) -> std::io::Result<(u64, u64)> {
-    let (mut n, mut bytes) = (0u64, 0u64);
-    filelist::found(a, each, &mut |f| {
-        // A live photo is two files.
-        n += 1 + u64::from(f.live.is_some());
-        bytes += f.size;
-    })?;
-    Ok((n, bytes))
-}
-
-/// Are phone photos among what may be wanted? Not from these folders and
-/// kinds, so those can be exported also while the gallery does not run.
-fn needs_gallery(w: &Wanted) -> bool {
-    // No account in the gallery: no phone ever backed up to it.
-    if immich::family_key().is_none() {
-        return false;
-    }
-    let Wanted::Found(a) = w else {
-        return true;
-    };
-    let no_photo = |k: Option<Kind>| matches!(k, Some(Kind::Document | Kind::Other));
-    let of_place = match a.place {
-        Place::Kind(k) => Some(k),
-        _ => None,
-    };
-    !no_photo(a.kind) && !no_photo(of_place)
-}
-
-/// `POST files/export/find {path, search, kind, device}` or `{picked}`: what
-/// an export would copy. `chosen`: as the page counts. `reading`: the list of
-/// phone photos is not whole yet, the numbers are only so far.
-pub fn export_find(b: &Value) -> Result<Response, Fail> {
-    let w = Wanted::read(b)?;
-    refresh(false);
-    let reading = needs_gallery(&w) && !gallery().complete();
-    let (files, bytes, chosen) = w.sum().map_err(filelist::unread)?;
-    if matches!(w, Wanted::Picked(_)) {
-        return Ok(Response::json(
-            200,
-            &json!({"files": files, "bytes": bytes, "chosen": chosen, "reading": reading}),
-        ));
-    }
-    let mut devices = std::collections::BTreeSet::new();
-    each(&mut |f| {
-        if devices.len() < 200 && !devices.contains(&f.device) {
-            devices.insert(f.device);
-        }
-    })
-    .map_err(filelist::unread)?;
-    Ok(Response::json(
-        200,
-        &json!({"files": files, "bytes": bytes, "devices": devices, "reading": reading}),
-    ))
-}
-
-/// `POST files/export/start {media, path, search, kind, device}` or
-/// `{media, picked}`: copy every file these find to the disk `media`.
+/// `POST files/export/start {media, picked}`: copy every chosen file to the
+/// disk `media`.
 pub fn export_start(b: &Value) -> Result<Response, Fail> {
     let media = text(b, "media")?
         .ok_or_else(|| Fail::new("request.json", "\"media\" is missing."))?
         .to_string();
-    let w = std::sync::Arc::new(Wanted::read(b)?);
-    // Counted and copied from the whole list only: the copy waits for it.
-    let all = if needs_gallery(&w) {
-        let w = w.clone();
+    let p = std::sync::Arc::new(archive_picked(&b["picked"])?);
+    // With an account in the gallery there may be phone photos: counted and
+    // copied from the whole list only, the copy waits for it.
+    let all = if immich::family_key().is_some() {
+        let p = p.clone();
         export::All::Later(Box::new(move |stop| {
             whole_list(stop)?;
-            let (files, bytes, _) = w.sum().map_err(|e| e.to_string())?;
-            Ok((files, bytes))
+            sum(&p).map_err(|e| e.to_string())
         }))
     } else {
-        let (files, bytes, _) = w.sum().map_err(filelist::unread)?;
+        let (files, bytes) = sum(&p).map_err(filelist::unread)?;
         export::All::Known(files, bytes)
     };
     export::start(
@@ -517,7 +440,7 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
         all,
         Box::new(move |copy| {
             let mut go_on = true;
-            w.each(&mut |f| {
+            each_picked(&p, &mut |f| {
                 go_on = go_on && copy(f);
             })
         }),
@@ -531,13 +454,12 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
 /// do.
 fn chosen(b: &Value, pictures: bool) -> Result<Vec<String>, Fail> {
     let mut ids = Vec::new();
-    Wanted::read(b)?
-        .each(&mut |f| match f.key {
-            _ if pictures && !f.picture() => {}
-            Key::Gallery(id) => ids.push(id),
-            Key::Archive(at) => ids.push(whose::id_of(&at)),
-        })
-        .map_err(filelist::unread)?;
+    each_picked(&archive_picked(&b["picked"])?, &mut |f| match f.key {
+        _ if pictures && !f.picture() => {}
+        Key::Gallery(id) => ids.push(id),
+        Key::Archive(at) => ids.push(whose::id_of(&at)),
+    })
+    .map_err(filelist::unread)?;
     if ids.is_empty() {
         return Err(Fail::new("files.none", "Nothing is selected."));
     }

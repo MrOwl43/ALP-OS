@@ -907,11 +907,13 @@ fn setup_or_open(require_index: bool, lock_state: &str) -> Result<(), Fail> {
 
 /// What changes the archive's files, or what is said about them
 /// ([`live_finder`]).
-const FILES_CHANGE: [&str; 7] = [
+const FILES_CHANGE: [&str; 9] = [
     "files/favourite",
     "files/archive",
     "files/rename",
     "files/tags/rename",
+    "files/folder",
+    "files/paste",
     "files/trash",
     "files/restore",
     "files/delete",
@@ -3174,6 +3176,8 @@ impl Live {
             "files/archive" => live_finder::mark(Mark::Archive, &b),
             "files/rename" => live_finder::rename(&b),
             "files/tags/rename" => live_finder::rename_tag(&b),
+            "files/folder" => live_finder::new_folder(&b),
+            "files/paste" => live_finder::paste(&b),
             "files/trash" => live_finder::trash(&b),
             "files/restore" => live_finder::restore(&b),
             // For good: with the password, as emptying the bin (ADR 0063).
@@ -4636,10 +4640,6 @@ impl Live {
                 self.need_open().and_then(|()| live_wall::photo(req))
             }
             // Export (demo 0.28): copy what a search finds to a disk.
-            "files/export/find" if post => self
-                .need_open()
-                .and_then(|()| body(req))
-                .and_then(|b| live_files::export_find(&b)),
             "files/export/start" if post => self
                 .need_open()
                 .and_then(|()| {
@@ -4916,6 +4916,8 @@ impl Live {
             | "files/archive"
             | "files/rename"
             | "files/tags/rename"
+            | "files/folder"
+            | "files/paste"
             | "files/trash"
             | "files/restore"
             | "files/delete"
@@ -4924,7 +4926,6 @@ impl Live {
             | "files/undo"
             | "home/background"
             | "home/background/photo"
-            | "files/export/find"
             | "files/export/start"
             | "files/export/stop"
             | "secret/view"
@@ -13332,10 +13333,11 @@ mod tests {
             "files/archive",
             "files/rename",
             "files/tags/rename",
+            "files/folder",
+            "files/paste",
             "files/trash",
             "files/restore",
             "files/delete",
-            "files/export/find",
             "files/export/start",
             "media/import/list",
         ] {

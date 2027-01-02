@@ -1099,7 +1099,13 @@ the archive's disk; allowed file systems only).
   `other`. `phones`: where photos can be moved to.
 - `POST files/favourite {picked, on}`, `POST files/archive {picked, on}`, `POST files/tags/rename {tag, name}` → 200: what is said about
   files. `POST files/rename {id, name}` → `{name}`: another name on the screen and in an export, never on the disk; the ending stays.
-- `POST files/trash {picked}` → `{files, undo}`: into the recycle bin, for 120 days. `POST files/restore {picked}` (of the bin) or
+- `POST files/folder {place, path, name}` → `{name}`: a folder of the person's own in the open one (`all` or `device:<name>` and the path
+  below it), under the name or the first free one after it (`New folder 2`). `POST files/paste {picked, place, path}` → `{files}`: these files
+  stand in the open folder as well (ADR 0111); `files`: how many are new there. They take no more room. `files/list` shows such a file
+  a second time, with an `id` of its own, and counts it once; `folders` have `own: true` for a folder the person made.
+  `files.too_many_copies`, `files.too_many_folders`, `files.gone`, `files.gone_copied`.
+- `POST files/trash {picked}` → `{files, taken_out, undo}`: into the recycle bin, for 120 days. A file that is chosen only where it was
+  pasted leaves that folder and stays where it is (`taken_out`); a folder of the person's own goes when it is chosen as a whole. `POST files/restore {picked}` (of the bin) or
   `{undo}` → `{files}`. `POST files/delete {picked, password}` (of the bin) → `{files}`: for good, with the ALP-OS Password.
   Not while the archive is at risk (`409 archive.critical`) or files move into the Secret folder (`409 secret.move_busy`).
 - `POST files/place {picked, device, folder}`, `POST files/tag {picked, tag}` → 200 `{files, undo}`: where gallery
@@ -1112,9 +1118,8 @@ the archive's disk; allowed file systems only).
   iso, city, state, country}` as the photo service read them, any of them null, or `{}`.
 - `GET files/view?gallery=<id>` or `?at=<JSON list, URL-encoded>` → a picture of a photo or video
   (`image/jpeg`, `image/png`, `image/webp`), or the first 256 KiB of a text file. `422 media.type`: nothing to show.
-- `POST files/export/find {path, search, kind, format, device}` → 200 `{files, bytes, devices}`: what an export would copy.
-- `POST files/export/start {media, path, search, kind, format, device}` (feature `archive_export`) → 202 `{}`: copy
-  every file these find to the disk `media` (exFAT, FAT32 or NTFS), into its folder `ALP-Archive files`, by
+- `POST files/export/start {media, picked}` (feature `archive_export`) → 202 `{}`: copy
+  every chosen file, each once, to the disk `media` (exFAT, FAT32 or NTFS), into its folder `ALP-Archive files`, by
   device, year, month and day. Nothing on the disk is changed; an export that stopped goes on when started again.
   `409 export.busy`, `409 export.nothing`, `409 media.busy`, `422 export.disk`. `POST files/export/stop` → 200.
 - `state.export` (signed-in console only): `secret` (out of the Secret folder), `phase` `none`, `running`, `done` or `stopped`; `media`, `label`,
@@ -1147,7 +1152,7 @@ the archive's disk; allowed file systems only).
   `{look, …}` are `files/list`, `files/chosen` and `files/ids` of the photos and videos the last look found, in the folders of the disk; `look` is
   `state.import.look`. Only while `state.import.phase` is `found`; when that look was for the Secret folder, these
   and `start` answer `403 secret.locked` while the folder is not open. `media/import/start {picked, look}` copies what is chosen, without
-  `picked` everything. `files/export/find {picked}` → `{files, bytes, devices}` counts what `files/export/start {media, picked}` copies.
+  `picked` everything.
   Files beside a photo (`.xmp`, `.aae`) go with their photo.
 - `GET files/view?…&small=1` and `GET media/file?…&small=1`: a small picture for a grid. From a disk, the one the camera
   put into the JPEG (`Content-Type: image/jpeg; turn=90` when it has to be turned), else the picture itself up to 3 MB,

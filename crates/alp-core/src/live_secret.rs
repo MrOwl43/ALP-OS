@@ -169,7 +169,7 @@ pub fn find_move(_in: &Hold, b: &Value) -> Result<Response, Fail> {
 
 fn to_move(p: &Picked<Filter>, say: &mut dyn FnMut(File)) -> std::io::Result<()> {
     with_companions(
-        &mut |say| named(p, &mut |s| live_files::each(s), say),
+        &mut |say| live_files::each_picked(p, say),
         &mut |say| live_files::each(say),
         say,
     )

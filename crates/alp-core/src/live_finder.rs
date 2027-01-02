@@ -22,7 +22,7 @@ use alp_live::filelist::{
 use alp_live::gallerylist::Stamp;
 use alp_live::importlist::DiskList;
 use alp_live::layout::Day;
-use alp_live::marks::{self, Mark};
+use alp_live::marks::{self, Mark, Spot};
 use alp_live::pick::{self, Picked};
 use alp_live::secret::Hold;
 use alp_live::whose;
@@ -239,6 +239,9 @@ impl Rows for Own {
         v.push(bin_files::stamp(&alp_live::index::path("alp")));
         v
     }
+    fn made(&self) -> Vec<Vec<String>> {
+        self.0.marks.made().map(<[String]>::to_vec).collect()
+    }
 }
 
 /// What is in the recycle bin: the photo service's and the archive's own.
@@ -400,7 +403,7 @@ fn folders(found: &Found, from: usize) -> Vec<Value> {
     (found.folders.iter().skip(from).take(FOLDERS))
         .map(|f| {
             json!({"name": f.name, "files": f.files, "bytes": f.bytes,
-                "day": f.day.map(Day::day_folder)})
+                "day": f.day.map(Day::day_folder), "own": f.own})
         })
         .collect()
 }
@@ -591,25 +594,53 @@ pub fn places() -> Result<Response, Fail> {
 struct Apart {
     assets: Vec<String>,
     own: Vec<PathBuf>,
+    /// Chosen only where they were pasted: by that folder's number.
+    copies: Vec<(Key, u16)>,
 }
 
 impl Apart {
-    /// An error when nothing is chosen.
-    fn of(b: &Value, rows: &dyn Rows) -> Result<Self, Fail> {
-        let p = archive_picked(&b["picked"])?;
+    fn read(p: &Picked<Filter>, rows: &dyn Rows) -> Result<Self, Fail> {
         let mut a = Self::default();
         if !p.is_empty() {
+            // A file, and right after it what was pasted of it.
+            let mut whole = false;
             rows.each(&mut |_, f| {
-                if p.has(f.id(), |g| g.finds(&f)) {
-                    a.take(f);
+                let on = p.has(f.id(), |g| g.finds(&f));
+                match f.copy {
+                    None => {
+                        whole = on;
+                        if on {
+                            a.take(f);
+                        }
+                    }
+                    Some(n) if on && !whole => a.copies.push((f.key, n)),
+                    Some(_) => {}
                 }
             })
             .map_err(filelist::unread)?;
         }
-        if a.files() == 0 {
-            return Err(Fail::new("files.none", "Nothing is selected."));
-        }
         Ok(a)
+    }
+
+    /// An error when nothing is chosen.
+    fn of(b: &Value, rows: &dyn Rows) -> Result<Self, Fail> {
+        Self::some(Self::read(&archive_picked(&b["picked"])?, rows)?)
+    }
+
+    fn some(self) -> Result<Self, Fail> {
+        if self.files() == 0 {
+            return Err(nothing());
+        }
+        Ok(self)
+    }
+
+    /// The chosen files themselves, each once, also those chosen only where
+    /// they were pasted.
+    fn files_of(b: &Value) -> Result<Self, Fail> {
+        let mut a = Self::default();
+        live_files::each_picked(&archive_picked(&b["picked"])?, &mut |f| a.take(f))
+            .map_err(filelist::unread)?;
+        a.some()
     }
 
     fn take(&mut self, f: File) {
@@ -629,6 +660,10 @@ impl Apart {
             .filter_map(|i| whose::number(i))
             .collect()
     }
+}
+
+fn nothing() -> Fail {
+    Fail::new("files.none", "Nothing is selected.")
 }
 
 fn not_saved(e: std::io::Error) -> Fail {
@@ -653,7 +688,7 @@ pub fn mark(what: Mark, b: &Value) -> Result<Response, Fail> {
         .as_bool()
         .ok_or_else(|| Fail::new("request.json", "\"on\" must be true or false."))?;
     not_moving()?;
-    let a = Apart::of(b, &own()?)?;
+    let a = Apart::files_of(b)?;
     if !a.assets.is_empty() {
         match what {
             Mark::Favourite => immich::star(&a.assets, on)?,
@@ -683,11 +718,7 @@ pub fn rename(b: &Value) -> Result<Response, Fail> {
     let mut one = None;
     own()?
         .0
-        .each(&mut |f| {
-            if f.id() == id {
-                one = Some(f);
-            }
-        })
+        .chosen(&|f| f.id() == id, &mut |f| one = Some(f))
         .map_err(filelist::unread)?;
     let f = one.ok_or_else(|| Fail::new("files.gone", "This file is not there any more."))?;
     let name = marks::good_name(new, &f.name).ok_or_else(|| {
@@ -712,14 +743,28 @@ fn look_at_the_bin() {
 struct Last {
     number: u64,
     what: Apart,
+    /// The person's own folders that went with it.
+    folders: Vec<(u16, Spot)>,
 }
 static LAST: Mutex<Option<Last>> = Mutex::new(None);
 
 /// `POST files/trash {picked}`: into the recycle bin. Nothing is lost by it.
+/// A file that is chosen only where it was pasted leaves that folder
+/// (`taken_out`), and a folder of the person's own goes when it is chosen as
+/// a whole.
 pub fn trash(b: &Value) -> Result<Response, Fail> {
     not_moving()?;
-    let a = Apart::of(b, &own()?)?;
+    let p = archive_picked(&b["picked"])?;
+    let a = Apart::read(&p, &own()?)?;
+    let mut folders = Vec::new();
+    for path in p.whole().filter_map(Filter::whole_folder) {
+        folders.extend(book().unmake(&path).map_err(not_saved)?);
+    }
     let n = a.files();
+    if n == 0 && a.copies.is_empty() && folders.is_empty() {
+        return Err(nothing());
+    }
+    book().take_out(&a.copies, false).map_err(not_saved)?;
     if !a.assets.is_empty() {
         immich::trash_assets(&a.assets)?;
         gallery()
@@ -731,8 +776,13 @@ pub fn trash(b: &Value) -> Result<Response, Fail> {
     *seen() = None;
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     let number = last.as_ref().map_or(0, |l| l.number) + 1;
-    *last = Some(Last { number, what: a });
-    Ok(Response::json(200, &json!({"files": n, "undo": number})))
+    let answer = json!({"files": n, "taken_out": a.copies.len(), "undo": number});
+    *last = Some(Last {
+        number,
+        what: a,
+        folders,
+    });
+    Ok(Response::json(200, &answer))
 }
 
 /// `POST files/restore {picked}` or `{undo}`: back where they were.
@@ -741,14 +791,15 @@ pub fn restore(b: &Value) -> Result<Response, Fail> {
     let a = match b["undo"].as_u64() {
         Some(n) => {
             let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-            last.take_if(|l| l.number == n)
-                .map(|l| l.what)
-                .ok_or_else(|| {
-                    Fail::new(
-                        "files.no_undo",
-                        "This can no longer be undone. Nothing was changed.",
-                    )
-                })?
+            let l = last.take_if(|l| l.number == n).ok_or_else(|| {
+                Fail::new(
+                    "files.no_undo",
+                    "This can no longer be undone. Nothing was changed.",
+                )
+            })?;
+            book().make_again(&l.folders).map_err(not_saved)?;
+            book().take_out(&l.what.copies, true).map_err(not_saved)?;
+            l.what
         }
         None => Apart::of(b, &*bin(false)?)?,
     };
@@ -781,6 +832,110 @@ pub fn delete(b: &Value) -> Result<Response, Fail> {
     }
     *seen() = None;
     Ok(Response::json(200, &json!({"files": a.files()})))
+}
+
+/// Names of one folder that are tried for a new one.
+const NEW_NAMES: usize = 1000;
+
+/// The open folder `{place, path}`, from the archive's top on: all files and
+/// the devices have folders of their own, the other places only show some.
+fn open_folder(b: &Value) -> Result<Vec<String>, Fail> {
+    let path = path_names(&b["path"])?;
+    match Place::from_word(text(b, "place")?.unwrap_or("all")) {
+        Some(Place::All) => Ok(path),
+        Some(Place::Device(d)) => Ok(std::iter::once(d).chain(path).collect()),
+        _ => Err(wrong("place")),
+    }
+}
+
+/// The names of the folders in `path`; `None`: there is no such folder.
+fn folders_in(path: &[String], a: &Archive) -> Result<Option<HashSet<String>>, Fail> {
+    let mut names = HashSet::new();
+    let mut there = path.is_empty();
+    let mut look = |f: &[String]| {
+        if f.starts_with(path) {
+            there = true;
+            if let Some(n) = f.get(path.len())
+                && names.len() < NEW_NAMES * 10
+                && !names.contains(n)
+            {
+                names.insert(n.clone());
+            }
+        }
+    };
+    a.marks.made().for_each(&mut look);
+    a.each(&mut |f| look(&f.folder()))
+        .map_err(filelist::unread)?;
+    Ok(there.then_some(names))
+}
+
+fn no_folder() -> Fail {
+    Fail::new("files.gone", "This folder is not there any more.")
+}
+
+/// `POST files/folder {place, path, name}`: a folder of the person's own in
+/// the open one, under this name or the first free one after it.
+pub fn new_folder(b: &Value) -> Result<Response, Fail> {
+    let mut path = open_folder(b)?;
+    let name = text(b, "name")?
+        .and_then(whose::own_name)
+        .ok_or_else(|| wrong("name"))?;
+    let had = folders_in(&path, &own()?.0)?.ok_or_else(no_folder)?;
+    let name = std::iter::once(name.clone())
+        .chain((2..NEW_NAMES).map(|n| format!("{name} {n}")))
+        .find(|n| !had.contains(n))
+        .ok_or_else(too_many_folders)?;
+    path.push(name.clone());
+    if !book().make(&path).map_err(not_saved)? {
+        return Err(too_many_folders());
+    }
+    Ok(Response::json(200, &json!({"name": name})))
+}
+
+fn too_many_folders() -> Fail {
+    Fail::new(
+        "files.too_many_folders",
+        "There are too many folders here. Use one of them, or delete some.",
+    )
+}
+
+/// `POST files/paste {picked, place, path}`: these files stand in the open
+/// folder as well. They take no more room, and they stay where they are.
+pub fn paste(b: &Value) -> Result<Response, Fail> {
+    not_moving()?;
+    let path = open_folder(b)?;
+    let a = own()?;
+    folders_in(&path, &a.0)?.ok_or_else(no_folder)?;
+    let p = archive_picked(&b["picked"])?;
+    let (mut keys, mut there) = (Vec::new(), 0u64);
+    let mut few = true;
+    live_files::each_picked(&p, &mut |f| {
+        if f.folder() == path {
+            there += 1;
+        } else if keys.len() < marks::COPIES {
+            keys.push(f.key);
+        } else {
+            few = false;
+        }
+    })
+    .map_err(filelist::unread)?;
+    if keys.is_empty() && there == 0 {
+        return Err(Fail::new(
+            "files.gone_copied",
+            "The files you copied are not there any more.",
+        ));
+    }
+    let pasted = match few {
+        true => book().paste(&keys, &path).map_err(not_saved)?,
+        false => None,
+    };
+    let n = pasted.ok_or_else(|| {
+        Fail::new(
+            "files.too_many_copies",
+            "These are too many files to paste. Paste fewer at a time, or use a tag.",
+        )
+    })?;
+    Ok(Response::json(200, &json!({"files": n})))
 }
 
 /// `POST files/tags/rename {tag, name}`.

@@ -42,6 +42,10 @@ pub trait Rows {
     fn notes(&self) -> Vec<Stamp> {
         Vec::new()
     }
+    /// The folders the person made.
+    fn made(&self) -> Vec<Vec<String>> {
+        Vec::new()
+    }
 }
 
 /// A folder in the open one.
@@ -52,6 +56,8 @@ pub struct Folder {
     pub bytes: u64,
     /// The newest day in it.
     pub day: Option<Day>,
+    /// The person made it.
+    pub own: bool,
 }
 
 /// What the menus of the filters offer: made before the filters, so that one
@@ -180,7 +186,12 @@ pub fn look(ask: &Ask, rows: &dyn Rows) -> io::Result<Found> {
         if !filter.wants(&f) {
             return;
         }
-        found.total.add(&f);
+        let twice = filter.twice(&f);
+        if !twice {
+            found.total.add(&f);
+        } else if flat {
+            return;
+        }
         if !flat && let Some(name) = filter.next(&f) {
             let o = folders.entry(name).or_default();
             o.files += 1;
@@ -198,6 +209,12 @@ pub fn look(ask: &Ask, rows: &dyn Rows) -> io::Result<Found> {
             shape: f.shape,
         });
     })?;
+    if !flat {
+        let made = rows.made();
+        for (name, own) in filter.made(&made) {
+            folders.entry(name.clone()).or_default().own |= own;
+        }
+    }
     best.sort_unstable_by(|a, b| a.key.cmp(&b.key));
     if ask.back {
         best.reverse();
@@ -307,13 +324,20 @@ pub fn chosen(
     let days: HashMap<Option<Day>, usize> = (here.days.iter().enumerate())
         .map(|(n, (d, _))| (*d, n))
         .collect();
+    // A file and what was pasted of it come one after the other: it counts
+    // once.
+    let mut before = false;
     rows.each(&mut |_, f| {
         let on = has(&f);
-        say(&f, on);
+        let again = f.copy.is_some() && before;
+        before = on || again;
+        say(&f, on && !again);
         if !on {
             return;
         }
-        c.total.add(&f);
+        if !again {
+            c.total.add(&f);
+        }
         let Some(filter) = filter.as_ref().filter(|x| x.finds(&f)) else {
             return;
         };
@@ -323,6 +347,7 @@ pub fn chosen(
             c.folders[*n] += 1;
         }
         if f.picture()
+            && !filter.twice(&f)
             && let Some(n) = days.get(&f.day)
         {
             c.days[*n] += 1;
@@ -447,6 +472,9 @@ pub struct Places {
 pub fn places(rows: &dyn Rows) -> io::Result<Places> {
     let mut by: BTreeMap<String, (DeviceKind, u64)> = BTreeMap::new();
     rows.each(&mut |_, f| {
+        if f.copy.is_some() {
+            return;
+        }
         if let Some((_, n)) = by.get_mut(&f.device) {
             *n += 1;
         } else if by.len() < MOST_NAMES {
@@ -668,6 +696,88 @@ mod tests {
             ["Shot.png"]
         );
         assert_eq!(names(&ask("all", &["Nothing"])), (vec![], vec![]));
+    }
+
+    /// A file, what was pasted of it, and folders of the person's own.
+    struct Pasted(Some_);
+    impl Rows for Pasted {
+        fn each(&self, say: &mut dyn FnMut(u64, File)) -> io::Result<()> {
+            self.0.each(say)
+        }
+        fn at(&self, places: &[u64]) -> io::Result<Vec<Option<File>>> {
+            self.0.at(places)
+        }
+        fn lists(&self) -> Vec<Stamp> {
+            self.0.lists()
+        }
+        fn made(&self) -> Vec<Vec<String>> {
+            let p = |p: &[&str]| p.iter().map(|x| x.to_string()).collect();
+            vec![p(&["Mine"]), p(&["Pixel", "Empty"])]
+        }
+    }
+
+    fn pasted() -> Pasted {
+        let mut v = files().0;
+        let mut copy = v[0].clone();
+        (copy.shelf, copy.copy) = (Some(vec!["Mine".into()]), Some(1));
+        v.insert(1, copy);
+        Pasted(Some_(v))
+    }
+
+    #[test]
+    fn a_pasted_file_shows_twice_and_counts_once() {
+        let rows = pasted();
+        let look = |a: &Ask| look(a, &rows).unwrap();
+        let folders = |a: &Ask| -> Vec<String> {
+            (look(a).folders.iter())
+                .map(|f| format!("{} {}{}", f.name, f.files, if f.own { " own" } else { "" }))
+                .collect()
+        };
+        let all = ask("all", &[]);
+        assert_eq!(look(&all).total.files, 7);
+        assert_eq!(
+            folders(&all),
+            [
+                "Canon EOS 1",
+                "Laptop 1",
+                "Mine 1 own",
+                "Other files 1",
+                "Pixel 4"
+            ]
+        );
+        let mine = look(&ask("all", &["Mine"]));
+        assert_eq!((mine.total.files, mine.shown()), (1, 1));
+        // An empty folder shows where it was made, and not when only some
+        // files are wanted.
+        assert_eq!(
+            folders(&ask("device:Pixel", &[])),
+            ["2026 3", "Empty 0 own", "Screenshots 1"]
+        );
+        let photos = Ask {
+            kind: Some(Kind::Photo),
+            ..ask("all", &["Pixel"])
+        };
+        assert_eq!(folders(&photos), ["2026 2", "Screenshots 1"]);
+        // All pictures of the archive: each once.
+        let gallery = Ask {
+            view: View::Gallery,
+            ..all.clone()
+        };
+        let (found, n) = (look(&gallery), 6);
+        assert_eq!((found.shown(), found.shapes.len()), (n, n));
+        // Everything is chosen, or only what stands in the folder.
+        let count = |a: &Ask, list: &Ask| {
+            let f = Filter::new(a.clone());
+            let found = self::look(list, &rows).unwrap();
+            let c = chosen(Some(&found), &rows, &|x| f.finds(x), &mut |_, _| {}).unwrap();
+            (c.total.files, c.folders)
+        };
+        assert_eq!(count(&all, &all), (7, vec![1, 1, 1, 1, 4]));
+        assert_eq!(
+            count(&ask("all", &["Mine"]), &all),
+            (1, vec![0, 0, 1, 0, 0])
+        );
+        assert_eq!(places(&rows).unwrap().devices.len(), 4);
     }
 
     #[test]

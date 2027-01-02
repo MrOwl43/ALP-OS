@@ -12,16 +12,20 @@
 //! A new name is only what the screen and an export call the file. The file
 //! keeps the name it has on the disk.
 //!
+//! The person's own folders are here too, and which files stand in them as
+//! well (ADR 0111): a pasted file is shown a second time, never written a
+//! second time.
+//!
 //! One line for each thing said, in the index; a later line wins.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::filelist::File;
+use crate::filelist::{File, Key};
 use crate::gallerylist::Stamp;
 use crate::immich::TRASH_DAYS;
 use crate::import::{self, unword, word};
@@ -61,11 +65,31 @@ pub struct Said {
     pub binned: Option<Binned>,
 }
 
+/// A folder that files were pasted into, by its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    /// From the archive's top, as the finder shows folders.
+    pub path: Vec<String>,
+    /// The person made it: it shows also while nothing is in it.
+    pub made: bool,
+}
+
+/// Folders files can stand in a second time: a number fits into the place of
+/// a file on the list (`filelist`). No number is used twice.
+pub const SPOTS: usize = u16::MAX as usize;
+/// Pasted files in all of them together.
+pub const COPIES: usize = 200_000;
+
 #[derive(Debug, Default)]
 pub struct Marks {
     own: HashMap<PathBuf, Said>,
     /// New names of the gallery's own photos.
     names: HashMap<u128, String>,
+    spots: BTreeMap<u16, Spot>,
+    last_spot: u16,
+    /// The folders each pasted file stands in as well.
+    own_in: HashMap<PathBuf, BTreeSet<u16>>,
+    ids_in: HashMap<u128, BTreeSet<u16>>,
 }
 
 impl Marks {
@@ -88,6 +112,34 @@ impl Marks {
             return None;
         }
         self.names.get(&number(id)?).cloned()
+    }
+
+    /// The folders the file stands in a second time.
+    pub fn also<'a>(&'a self, k: &Key) -> impl Iterator<Item = (u16, &'a Spot)> + use<'a> {
+        let all = match k {
+            _ if self.spots.is_empty() => None,
+            Key::Archive(at) => self.own_in.get(at),
+            Key::Gallery(id) => number(id).and_then(|n| self.ids_in.get(&n)),
+        };
+        (all.into_iter().flatten()).filter_map(|n| Some((*n, self.spots.get(n)?)))
+    }
+
+    pub fn spot(&self, n: u16) -> Option<&Spot> {
+        self.spots.get(&n)
+    }
+
+    /// The folders the person made.
+    pub fn made(&self) -> impl Iterator<Item = &[String]> {
+        (self.spots.values())
+            .filter(|s| s.made)
+            .map(|s| s.path.as_slice())
+    }
+
+    /// Pasted files, in every folder.
+    fn copies(&self) -> usize {
+        let count = |s: &BTreeSet<u16>| s.iter().filter(|n| self.spots.contains_key(n)).count();
+        self.own_in.values().map(count).sum::<usize>()
+            + self.ids_in.values().map(count).sum::<usize>()
     }
 
     /// Is this file in the bin?
@@ -182,9 +234,80 @@ impl Book {
         self.add(&files.iter().map(say).collect::<String>())
     }
 
+    /// A folder of the person's own at `path`, which has none of that name.
+    /// `false`: there are [`SPOTS`] by now.
+    pub fn make(&self, path: &[String]) -> io::Result<bool> {
+        let _one = lock(&FOLDERS);
+        let m = self.load()?;
+        match m.next_spot() {
+            Some(n) => self.add(&spot_line(n, path, true)).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// These files stand in the folder `path` as well: how many are new
+    /// there. `None`: that is more than [`COPIES`] or [`SPOTS`].
+    pub fn paste(&self, files: &[Key], path: &[String]) -> io::Result<Option<usize>> {
+        let _one = lock(&FOLDERS);
+        let m = self.load()?;
+        let there = m.spots.iter().find(|(_, s)| s.path == path);
+        let (n, mut add) = match (there, m.next_spot()) {
+            (Some((n, _)), _) => (*n, String::new()),
+            (None, Some(n)) => (n, spot_line(n, path, false)),
+            (None, None) => return Ok(None),
+        };
+        let new: Vec<&Key> = (files.iter())
+            .filter(|k| !m.also(k).any(|(x, _)| x == n))
+            .collect();
+        if m.copies() + new.len() > COPIES {
+            return Ok(None);
+        }
+        if !new.is_empty() {
+            add.extend(new.iter().map(|k| copy_line(k, n, true)));
+            self.add(&add)?;
+        }
+        Ok(Some(new.len()))
+    }
+
+    /// Takes pasted files out of these folders again (`on`: puts them back).
+    /// The files themselves stay where they are.
+    pub fn take_out(&self, copies: &[(Key, u16)], on: bool) -> io::Result<()> {
+        self.add(
+            &(copies.iter())
+                .map(|(k, n)| copy_line(k, *n, on))
+                .collect::<String>(),
+        )
+    }
+
+    /// The folders of the person's own at `path` and below it go, with what
+    /// was pasted there: their numbers and what they were.
+    pub fn unmake(&self, path: &[String]) -> io::Result<Vec<(u16, Spot)>> {
+        let _one = lock(&FOLDERS);
+        let m = self.load()?;
+        let gone: Vec<(u16, Spot)> = (m.spots.iter())
+            .filter(|(_, s)| s.path.starts_with(path))
+            .map(|(n, s)| (*n, s.clone()))
+            .collect();
+        self.add(
+            &gone
+                .iter()
+                .map(|(n, _)| format!("e {n}\n"))
+                .collect::<String>(),
+        )?;
+        Ok(gone)
+    }
+
+    /// Takes [`Self::unmake`] back.
+    pub fn make_again(&self, spots: &[(u16, Spot)]) -> io::Result<()> {
+        self.add(
+            &(spots.iter())
+                .map(|(n, s)| spot_line(*n, &s.path, s.made))
+                .collect::<String>(),
+        )
+    }
+
     /// Another name for one file; the ending stays.
-    pub fn rename(&self, key: &crate::filelist::Key, name: &str) -> io::Result<()> {
-        use crate::filelist::Key;
+    pub fn rename(&self, key: &Key, name: &str) -> io::Result<()> {
         let name = word(Path::new(name));
         self.add(&match key {
             Key::Archive(at) => format!("n {} {name}\n", word(at)),
@@ -231,7 +354,9 @@ impl Book {
         import::without(&self.0, &|l| {
             let mut w = l.split(' ');
             match (w.next(), w.next()) {
-                (Some("g"), Some(id)) => ids.contains(id),
+                (Some("g" | "j"), Some(id)) => ids.contains(id),
+                // A folder: no file's line.
+                (Some("d" | "e"), _) => false,
                 (Some(_), Some(p)) => unword(p).is_some_and(|p| at.contains(&p)),
                 _ => false,
             }
@@ -277,9 +402,75 @@ impl Book {
     }
 }
 
+/// What goes on with the folders is decided on what the book says now.
+static FOLDERS: Mutex<()> = Mutex::new(());
+
+fn spot_line(n: u16, path: &[String], made: bool) -> String {
+    let names: String = (path.iter())
+        .map(|p| format!(" {}", word(Path::new(p))))
+        .collect();
+    format!("d {n} {}{names}\n", u8::from(made))
+}
+
+fn copy_line(k: &Key, n: u16, on: bool) -> String {
+    let on = u8::from(on);
+    match k {
+        Key::Archive(at) => format!("i {} {n} {on}\n", word(at)),
+        Key::Gallery(id) => format!("j {id} {n} {on}\n"),
+    }
+}
+
 impl Marks {
+    fn next_spot(&self) -> Option<u16> {
+        self.last_spot.checked_add(1)
+    }
+
+    /// A line about the person's own folders. `false`: it is another one.
+    fn take_folder(&mut self, w: &[&str]) -> bool {
+        let n = |t: &str| t.parse::<u16>().ok();
+        let put = |to: &mut BTreeSet<u16>, n: u16, on: &str| {
+            if on == "1" {
+                to.insert(n);
+            } else {
+                to.remove(&n);
+            }
+        };
+        match w {
+            ["d", id, made, names @ ..] => {
+                let path: Option<Vec<String>> = (names.iter())
+                    .map(|x| Some(unword(x)?.to_string_lossy().into_owned()))
+                    .collect();
+                if let (Some(id), Some(path)) = (n(id), path) {
+                    self.last_spot = self.last_spot.max(id);
+                    let made = *made == "1";
+                    self.spots.insert(id, Spot { path, made });
+                }
+            }
+            ["e", id] => {
+                if let Some(id) = n(id) {
+                    self.spots.remove(&id);
+                }
+            }
+            ["i", at, id, on] => {
+                if let (Some(at), Some(id)) = (unword(at), n(id)) {
+                    put(self.own_in.entry(at).or_default(), id, on);
+                }
+            }
+            ["j", gid, id, on] => {
+                if let (Some(gid), Some(id)) = (number(gid), n(id)) {
+                    put(self.ids_in.entry(gid).or_default(), id, on);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn take(&mut self, l: &str) {
         let w: Vec<&str> = l.split(' ').collect();
+        if self.take_folder(&w) {
+            return;
+        }
         if let ["g", id, name] = w[..] {
             if let (Some(id), Some(n)) = (number(id), unword(name)) {
                 self.names.insert(id, n.to_string_lossy().into_owned());
@@ -437,6 +628,63 @@ mod tests {
         assert!(sweep(now, &|p| p == at("again.pdf")).is_empty());
         assert_eq!(asked, [at("old.pdf")]);
         assert!(d.0.join(at("again.pdf")).exists() && d.0.join(at("new.pdf")).exists());
+    }
+
+    #[test]
+    fn a_folder_of_ones_own_and_what_was_pasted_there() {
+        let d = std::env::temp_dir().join(format!("alp-folders-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let b = Book::new(&d);
+        let path = |p: &[&str]| p.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let (mine, year) = (path(&["Pixel 8", "New folder"]), path(&["Pixel 8", "2026"]));
+        let photo = Key::Gallery("00000000-0000-4000-8000-000000000001".into());
+        let letter = Key::Archive("Computers/Old letter.pdf".into());
+        let both = [photo.clone(), letter.clone()];
+        let stands = |k: &Key| -> Vec<Vec<String>> {
+            (b.load().unwrap().also(k))
+                .map(|(_, s)| s.path.clone())
+                .collect()
+        };
+        assert!(b.make(&mine).unwrap());
+        assert_eq!(b.load().unwrap().made().collect::<Vec<_>>(), [&mine[..]]);
+        assert_eq!(b.paste(&both, &mine).unwrap(), Some(2));
+        assert_eq!(
+            b.paste(&both, &mine).unwrap(),
+            Some(0),
+            "they are there already"
+        );
+        // Also into a folder nobody made.
+        assert_eq!(b.paste(&both[..1], &year).unwrap(), Some(1));
+        assert_eq!(stands(&photo), [mine.clone(), year.clone()]);
+        assert_eq!(stands(&letter), std::slice::from_ref(&mine));
+        assert_eq!(b.load().unwrap().made().count(), 1);
+        // Out of one folder, and back.
+        let here = (b.load().unwrap().also(&photo))
+            .map(|(n, _)| n)
+            .next()
+            .unwrap();
+        b.take_out(&[(photo.clone(), here)], false).unwrap();
+        assert_eq!(stands(&photo), std::slice::from_ref(&year));
+        b.take_out(&[(photo.clone(), here)], true).unwrap();
+        // The folder goes with what was pasted there; a new one is empty.
+        let gone = b.unmake(&mine).unwrap();
+        assert_eq!((gone.len(), stands(&letter).len()), (1, 0));
+        assert!(b.make(&mine).unwrap());
+        assert!(stands(&letter).is_empty());
+        b.make_again(&gone).unwrap();
+        assert_eq!(stands(&letter), std::slice::from_ref(&mine));
+        // Nothing of a file that left stays.
+        let id = "00000000-0000-4000-8000-000000000001".to_string();
+        b.without(
+            &["Computers/Old letter.pdf".into()].into(),
+            &[id.clone()].into(),
+        )
+        .unwrap();
+        assert!(stands(&photo).is_empty() && stands(&letter).is_empty());
+        let text = fs::read_to_string(d.join("files.marks")).unwrap();
+        assert!(!text.contains(&id) && !text.contains("letter") && text.contains("New%20folder"));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

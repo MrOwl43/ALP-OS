@@ -75,8 +75,20 @@ impl<G> Picked<G> {
         self.groups.len() <= MOST_GROUPS
     }
 
-    pub fn groups(&self) -> impl Iterator<Item = &G> {
-        self.groups.iter().map(|(_, _, g)| g)
+    /// The groups that are chosen as they are: nothing was taken out again
+    /// after them.
+    pub fn whole(&self) -> impl Iterator<Item = &G> {
+        let off = (self.files.values().filter(|(_, on)| !on).map(|(n, _)| *n))
+            .chain(
+                self.groups
+                    .iter()
+                    .filter(|(_, on, _)| !on)
+                    .map(|(n, ..)| *n),
+            )
+            .max();
+        (self.groups.iter())
+            .filter(move |(n, on, _)| *on && off.is_none_or(|o| o < *n))
+            .map(|(.., g)| g)
     }
 
     /// Is the file `id` chosen? `is_in`: does a group find it.
@@ -137,6 +149,22 @@ mod tests {
         let mut off: Picked<u64> = Picked::default();
         off.file(1, false);
         assert!(off.is_empty());
+    }
+
+    #[test]
+    fn a_group_is_whole_until_something_is_taken_out() {
+        let mut p: Picked<u64> = Picked::default();
+        let whole = |p: &Picked<u64>| p.whole().copied().collect::<Vec<_>>();
+        p.group(2, true);
+        p.file(7, true);
+        p.group(3, true);
+        assert_eq!(whole(&p), [2, 3]);
+        p.file(6, false);
+        assert!(whole(&p).is_empty());
+        p.group(5, true);
+        assert_eq!(whole(&p), [5]);
+        p.group(10, false);
+        assert!(whole(&p).is_empty());
     }
 
     #[test]

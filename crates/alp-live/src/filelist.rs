@@ -164,6 +164,9 @@ pub struct File {
     pub shelf: Option<Vec<String>>,
     /// In the recycle bin: days until it is deleted for good.
     pub days_left: Option<u16>,
+    /// It was pasted into the folder `shelf` names (`marks::Spot`), by that
+    /// folder's number: the same file, shown a second time.
+    pub copy: Option<u16>,
 }
 
 /// Steps of [`shape`]: from a tall panorama to a wide one.
@@ -234,6 +237,7 @@ impl File {
             live: None,
             shelf: None,
             days_left: None,
+            copy: None,
         }
     }
 
@@ -257,9 +261,10 @@ impl File {
 
     /// Its number in a choice ([`crate::pick`]).
     pub fn id(&self) -> u64 {
+        let copy = self.copy.map_or(String::new(), |n| format!("c {n} "));
         match &self.key {
-            Key::Archive(at) => short(&format!("a {}", word(at))),
-            Key::Gallery(id) => short(&format!("g {id}")),
+            Key::Archive(at) => short(&format!("{copy}a {}", word(at))),
+            Key::Gallery(id) => short(&format!("{copy}g {id}")),
         }
     }
 
@@ -283,9 +288,15 @@ impl File {
     /// The folders it stands in: device, app, year, month and day, or those of
     /// its disk.
     pub fn folder(&self) -> Vec<String> {
-        if let Some(own) = &self.shelf {
-            return own.clone();
+        match &self.shelf {
+            Some(own) => own.clone(),
+            None => self.dated_folder(),
         }
+    }
+
+    /// The folders it has from its device and day, also when it was pasted
+    /// into another one.
+    fn dated_folder(&self) -> Vec<String> {
         let mut at = vec![self.device.clone()];
         if !self.from.is_empty() && self.from != NO_APP {
             at.push(self.from.clone());
@@ -361,6 +372,9 @@ impl Place {
                 f.kind == Kind::Photo && !f.archived && (f.from.is_empty() || f.from == NO_APP)
             }
             Self::Kind(k) => f.kind == *k,
+            Self::Device(d) if f.copy.is_some() => {
+                f.shelf.as_ref().and_then(|s| s.first()) == Some(d)
+            }
             Self::Device(d) => f.device == *d,
             Self::Tag(t) => f.tags.contains(t),
         }
@@ -474,12 +488,69 @@ impl Filter {
     /// Is it in the open folder or below it, and what was searched for? What
     /// the menus of the filters are made from.
     pub fn inside(&self, f: &File) -> bool {
-        let open = self.open();
-        let from = self.skip();
         self.ask.place.has(f)
             && (self.ask.place != Place::Best || of(&self.ask.best, f))
             && self.matches(f)
-            && (open.is_empty() || f.folder().get(from..from + open.len()) == Some(open))
+            && self.below(|| f.folder())
+    }
+
+    fn below(&self, folder: impl Fn() -> Vec<String>) -> bool {
+        let (open, from) = (self.open(), self.skip());
+        open.is_empty() || folder().get(from..from + open.len()) == Some(open)
+    }
+
+    /// A pasted file whose first place is [`Self::inside`] as well: it counts
+    /// once, and shows a second time only as a file of its own folder.
+    pub fn twice(&self, f: &File) -> bool {
+        let first = |d: &String| match &self.ask.place {
+            Place::Device(p) => p == d,
+            _ => true,
+        };
+        f.copy.is_some() && first(&f.device) && self.below(|| f.dated_folder())
+    }
+
+    /// The folder it is about from the archive's top on, when nothing narrows
+    /// what it holds.
+    pub fn whole_folder(&self) -> Option<Vec<String>> {
+        let path = self.ask.path.clone();
+        let plain = Ask {
+            place: self.ask.place.clone(),
+            path: path.clone(),
+            sort: self.ask.sort,
+            back: self.ask.back,
+            ..Ask::default()
+        };
+        let whole: Vec<String> = match &self.ask.place {
+            Place::All => path,
+            Place::Device(d) => std::iter::once(d.clone()).chain(path).collect(),
+            _ => return None,
+        };
+        (self.ask == plain).then_some(whole)
+    }
+
+    /// The folders of the person's own that the open one shows, also empty
+    /// ones, and whether it is one of them or only leads to one; nothing when
+    /// only some files are wanted.
+    pub fn made<'a>(&'a self, all: &'a [Vec<String>]) -> impl Iterator<Item = (&'a String, bool)> {
+        let a = &self.ask;
+        let some = a.kind.is_some()
+            || a.device.is_some()
+            || a.year.is_some()
+            || a.format.is_some()
+            || a.tag.is_some()
+            || a.pictures;
+        let (open, from) = (self.open(), self.skip());
+        let device = match &a.place {
+            Place::All if !some => Some(None),
+            Place::Device(d) if !some => Some(Some(d)),
+            _ => None,
+        };
+        (all.iter()).filter_map(move |p| {
+            let here = device.is_some_and(|d| d.is_none() || p.first() == d)
+                && p.get(from..from + open.len()) == Some(open);
+            let at = from + open.len();
+            (here.then(|| p.get(at)).flatten()).map(|n| (n, p.len() == at + 1))
+        })
     }
 
     /// The next folder on the way to a file that is [`Self::inside`]; `None`:
@@ -582,6 +653,10 @@ pub struct Archive {
 /// Which of the archive's lists a line is on, in the upper bits of its place.
 const GALLERY: u64 = 1 << 62;
 const CHANGES: u64 = 1 << 61;
+/// Below them the number of the folder a pasted file stands in; a list is
+/// never longer than what is left.
+const COPY: u32 = 44;
+const COPY_BITS: u64 = (u16::MAX as u64) << COPY;
 
 impl Archive {
     /// An imported file with all that is known of it; `None`: it is in the
@@ -623,9 +698,45 @@ impl Archive {
         })
     }
 
+    /// The file as it stands in a folder it was pasted into.
+    fn copy(f: &File, n: u16, path: &[String]) -> File {
+        File {
+            shelf: Some(path.to_vec()),
+            copy: Some(n),
+            ..f.clone()
+        }
+    }
+
     /// Every file of the archive, one after the other, and where it stands
-    /// on the lists ([`Self::at`]).
+    /// on the lists ([`Self::at`]). Right after a file it comes once more for
+    /// each folder it was pasted into.
     pub fn each_at(&self, say: &mut dyn FnMut(u64, File)) -> std::io::Result<()> {
+        self.each_first(&mut |pos, f| {
+            let copies: Vec<(u64, File)> = (self.marks.also(&f.key))
+                .map(|(n, s)| (pos | u64::from(n) << COPY, Self::copy(&f, n, &s.path)))
+                .collect();
+            say(pos, f);
+            copies.into_iter().for_each(|(pos, f)| say(pos, f));
+        })
+    }
+
+    /// Every file that is chosen in one of its places, once. It is given as
+    /// it stands in its own folder.
+    pub fn chosen(
+        &self,
+        has: &dyn Fn(&File) -> bool,
+        say: &mut dyn FnMut(File),
+    ) -> std::io::Result<()> {
+        self.each(&mut |f| {
+            let on =
+                has(&f) || (self.marks.also(&f.key)).any(|(n, s)| has(&Self::copy(&f, n, &s.path)));
+            if on {
+                say(f);
+            }
+        })
+    }
+
+    fn each_first(&self, say: &mut dyn FnMut(u64, File)) -> std::io::Result<()> {
         let known = self.gallery.imported()?;
         cataloged_at(&self.catalog, &mut |pos, f| {
             if let Some(f) = self.imported(f, &known) {
@@ -639,8 +750,9 @@ impl Archive {
         })
     }
 
+    /// Every file once.
     pub fn each(&self, say: &mut dyn FnMut(File)) -> std::io::Result<()> {
-        self.each_at(&mut |_, f| say(f))
+        self.each_first(&mut |_, f| say(f))
     }
 
     /// The files at these places. `None`: nothing is known of it any more.
@@ -648,7 +760,7 @@ impl Archive {
         let known = self.gallery.imported()?;
         let of = |mine: &dyn Fn(u64) -> bool, off: u64| -> Vec<u64> {
             (places.iter().filter(|p| mine(**p)))
-                .map(|p| p & !off)
+                .map(|p| p & !(off | COPY_BITS))
                 .collect()
         };
         let mut own = Catalog::at(&self.catalog, &of(&|p| p & GALLERY == 0, 0))?.into_iter();
@@ -660,29 +772,26 @@ impl Archive {
             .gallery
             .at(&of(&|p| p & CHANGES != 0, GALLERY | CHANGES), true)?
             .into_iter();
-        Ok(places
-            .iter()
-            .map(|p| match p {
-                p if p & CHANGES != 0 => new.next()?.and_then(|a| self.uploaded(a)),
-                p if p & GALLERY != 0 => all.next()?.and_then(|a| self.uploaded(a)),
-                _ => own
-                    .next()?
-                    .and_then(cataloged_file)
-                    .and_then(|f| self.imported(f, &known)),
+        let first = places.iter().map(|p| match p {
+            p if p & CHANGES != 0 => new.next()?.and_then(|a| self.uploaded(a)),
+            p if p & GALLERY != 0 => all.next()?.and_then(|a| self.uploaded(a)),
+            _ => own
+                .next()?
+                .and_then(cataloged_file)
+                .and_then(|f| self.imported(f, &known)),
+        });
+        Ok(first
+            .zip(places)
+            .map(|(f, p)| match ((p & COPY_BITS) >> COPY) as u16 {
+                0 => f,
+                // Taken out of that folder since: its place stays empty.
+                n => f.and_then(|f| {
+                    let (_, s) = self.marks.also(&f.key).find(|(x, _)| *x == n)?;
+                    Some(Self::copy(&f, n, &s.path))
+                }),
             })
             .collect())
     }
-}
-
-/// Every file that `ask` finds in its folder and below, one after the other
-/// and in no order.
-pub fn found(ask: &Ask, each: Each, say: &mut dyn FnMut(File)) -> std::io::Result<()> {
-    let filter = Filter::new(ask.clone());
-    each(&mut |f| {
-        if filter.finds(&f) {
-            say(f);
-        }
-    })
 }
 
 #[cfg(test)]
@@ -758,6 +867,46 @@ mod tests {
         let again = a.at(&back).unwrap();
         let want: Vec<Option<File>> = all.iter().rev().map(|(_, f)| Some(f.clone())).collect();
         assert_eq!(again, want);
+        // Pasted into a folder: the same file once more, right after it.
+        let mine = vec!["New folder".to_string()];
+        book.make(&mine).unwrap();
+        book.paste(&[all[0].1.key.clone(), all[3].1.key.clone()], &mine)
+            .unwrap();
+        let a = archive();
+        let mut with = Vec::new();
+        a.each_at(&mut |at, f| with.push((at, f))).unwrap();
+        let names: Vec<&str> = with.iter().map(|(_, f)| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "IMG_1.jpg",
+                "IMG_1.jpg",
+                "New letter.pdf",
+                "PXL_2.jpg",
+                "PXL_4.mp4",
+                "PXL_4.mp4"
+            ]
+        );
+        assert_eq!(with[1].1.folder(), mine);
+        assert_ne!(with[0].1.id(), with[1].1.id());
+        let back: Vec<u64> = with.iter().rev().map(|(at, _)| *at).collect();
+        let want: Vec<Option<File>> = with.iter().rev().map(|(_, f)| Some(f.clone())).collect();
+        assert_eq!(a.at(&back).unwrap(), want);
+        // Chosen where it was pasted, it is the file itself, once.
+        let in_mine = Filter::new(Ask {
+            path: mine.clone(),
+            ..Ask::default()
+        });
+        let mut got = Vec::new();
+        a.chosen(&|f| in_mine.finds(f), &mut |f| got.push(f))
+            .unwrap();
+        assert_eq!(got, [all[0].1.clone(), all[3].1.clone()]);
+        let mut n = 0;
+        a.each(&mut |_| n += 1).unwrap();
+        assert_eq!(n, 4);
+        // Taken out since: its place on an older list stays empty.
+        book.unmake(&mine).unwrap();
+        assert_eq!(archive().at(&[with[1].0]).unwrap(), [None]);
         // An imported photo in the gallery's bin is only there.
         let note = serde_json::json!({"library": "x", "items": {id(1): [
             {"id": id(1), "at": canon, "was": [5, 1, 1]}]}});
