@@ -1045,6 +1045,12 @@ mod tests {
         assert_eq!(n.uploads().len(), 1);
         assert!(lock(&UPLOADS).pending.is_empty());
         assert!(!fs::read_to_string(&n.sent).unwrap().contains("secret"));
+        // A device that is not signed in, again and again: nobody waits for
+        // these, and the file still does not grow without end.
+        let line = format!("{b} 100 1798148402.0 401\n");
+        fs::write(&log, line.repeat(LOG_MOST as usize / line.len() + 2)).unwrap();
+        ended(&log, name, &n);
+        assert_eq!(fs::metadata(&log).unwrap().len(), 0);
         let _ = fs::remove_dir_all(&d);
     }
 

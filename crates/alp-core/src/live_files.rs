@@ -173,8 +173,11 @@ pub fn sent(req: &Request) -> Response {
             (!lines.is_empty()).then_some(Who::Session(lines))
         }
     };
-    if let (Some(id), Some(who)) = (head("x-alp-request"), who) {
-        whose::began(id, who, sender, notes);
+    match (head("x-alp-request"), who) {
+        (Some(id), Some(who)) => whose::began(id, who, sender, notes),
+        // Nobody signed in: nothing to remember, but nginx writes a line
+        // about it, and its file must stay small (it is in memory).
+        _ => whose::look(sender, &notes()),
     }
     Response::json(200, &json!({}))
 }
