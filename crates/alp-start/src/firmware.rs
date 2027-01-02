@@ -2,6 +2,9 @@
 //! What both start files need from the firmware.
 
 use alloc::vec::Vec;
+use core::panic::PanicInfo;
+use core::ptr;
+use core::time::Duration;
 
 use uefi::boot::{
     self, LoadImageSource, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol,
@@ -15,7 +18,23 @@ use uefi::proto::{BootPolicy, ProtocolPointer};
 
 extern crate alloc;
 
+/// What the ALP-OS icon of the menu starts.
+pub const ALP_START: &CStr16 = cstr16!(r"\EFI\BOOT\alp-start.efi");
 pub const SYSTEMD_BOOT: &CStr16 = cstr16!(r"\EFI\systemd\systemd-bootx64.efi");
+
+/// A fault in these programs ends them with an error, and the firmware goes on
+/// to its next start file. (The crate's own handler switches the computer off.)
+#[panic_handler]
+#[allow(unsafe_code)]
+fn leave(_: &PanicInfo) -> ! {
+    // SAFETY: nothing here is used afterwards, no event of ours waits, and
+    // no text is handed over.
+    let _ = unsafe { boot::exit(boot::image_handle(), Status::ABORTED, 0, ptr::null_mut()) };
+    // The firmware did not take the program away.
+    loop {
+        boot::stall(Duration::from_secs(1));
+    }
+}
 
 /// The protocol as it is, without taking it away from anyone: an exclusive
 /// open would first stop the driver that reads the disk.
