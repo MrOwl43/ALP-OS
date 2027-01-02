@@ -562,7 +562,7 @@ impl Wizard {
             }
             Loss::OldArchive => (
                 "ALP-ARCHIVE found on this hard disk".into(),
-                "You are about to delete *the old ALP-Archive*. This cannot be undone.".into(),
+                "You are about to delete the old *ALP-Archive*. This cannot be undone.".into(),
             ),
             Loss::Files => (
                 "FILES found on this hard disk".into(),

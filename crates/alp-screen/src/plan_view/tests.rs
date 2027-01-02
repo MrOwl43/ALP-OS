@@ -133,7 +133,18 @@ fn from_the_stick_windows_stays_as_it_is() {
     let (t, l) = (t(), home());
     let y = yours(&t, &l, &Plan::of(Os::Stick, "sda"), &Agreed::default()).unwrap();
     assert_eq!((y.system, y.ask, y.second), (None, None, None));
+    assert_eq!(
+        (y.stick.name.as_str(), y.stick.line.as_str()),
+        ("SanDisk", "USB \u{b7} 32 GB")
+    );
     assert_eq!(y.note, Some((true, "Windows stays as it is.".into())));
+    // A stick that is not among the disks.
+    let other: Vec<Disk> = l.iter().filter(|d| !start_stick(d)).cloned().collect();
+    let y = yours(&t, &other, &Plan::of(Os::Stick, "sda"), &Agreed::default()).unwrap();
+    assert_eq!(
+        (y.stick.name.as_str(), y.stick.line.as_str()),
+        ("ALP-OS USB stick", "")
+    );
     let y = yours(&t, &l, &Plan::of(Os::Stick, "sdd"), &Agreed::default()).unwrap();
     assert_eq!(y.go, "Delete the old ALP-Archive and use this disk");
     // The computer's own disk for the archive.

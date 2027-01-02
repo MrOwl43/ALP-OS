@@ -194,7 +194,7 @@ fn tag(kind: Tag, words: &str) -> gtk4::Box {
             match kind {
                 Tag::Red => "bad",
                 Tag::Yellow => "warn",
-                Tag::Plain => "plain",
+                Tag::Green => "ok",
             },
         ])
         .build();

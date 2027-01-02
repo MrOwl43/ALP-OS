@@ -487,11 +487,35 @@ pub struct Row {
     pub loss: Option<Loss>,
 }
 
+/// The USB stick ALP-OS runs from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stick {
+    pub name: String,
+    /// "USB · 32 GB"; empty when the stick is not among the disks.
+    pub line: String,
+}
+
+impl Stick {
+    fn of(t: &Texts, disks: &[Disk]) -> Self {
+        let d = disks.iter().find(|d| start_stick(d));
+        Stick {
+            name: match d.map(|d| d.model.trim()) {
+                Some(m) if !m.is_empty() => m.into(),
+                _ => t.t("plan.stick"),
+            },
+            line: d.map_or_else(String::new, |d| {
+                t.fill("plan.stick.line", &[("size", &d.size)])
+            }),
+        }
+    }
+}
+
 /// The page "Your setup".
 #[derive(Debug, Clone, PartialEq)]
 pub struct Yours {
     /// `None`: ALP-OS stays on the USB stick.
     pub system: Option<Row>,
+    pub stick: Stick,
     pub archive: Row,
     /// "+ Add a second hard disk" or "Change the second hard disk".
     pub second: Option<String>,
@@ -561,6 +585,7 @@ pub fn yours(t: &Texts, disks: &[Disk], p: &Plan, agreed: &Agreed) -> Option<You
     let ask = ask_for(disks, p, agreed);
     Some(Yours {
         system: row(For::System),
+        stick: Stick::of(t, disks),
         archive,
         second,
         note: match stays {

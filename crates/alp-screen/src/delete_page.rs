@@ -58,6 +58,12 @@ fn strong(s: &str, classes: &[&str]) -> gtk4::Label {
     l
 }
 
+/// The lines of a popup break at its edge, not at a narrower guess.
+fn as_wide_as_the_box(l: &gtk4::Label) {
+    l.set_halign(gtk4::Align::Fill);
+    l.set_natural_wrap_mode(gtk4::NaturalWrapMode::None);
+}
+
 /// A picture beside the words that say the same: silent for a reader.
 fn scene(behind: On, zoom: f64, p: Picture) -> gtk4::Box {
     let s = Stage::new(behind, zoom);
@@ -373,11 +379,11 @@ impl DeletePage {
         let (title, body) = w.popup();
         inner.append(&line(&title, &["wiz-title"]));
         let body = strong(&body, &["lead"]);
-        body.set_max_width_chars(46);
+        as_wide_as_the_box(&body);
         inner.append(&body);
         if let Some(said) = &w.archive {
             let l = line(said, &["wiz-unsure", "small"]);
-            l.set_max_width_chars(46);
+            as_wide_as_the_box(&l);
             inner.append(&l);
         }
         let cancel = self.cancel(&[]);

@@ -30,7 +30,13 @@ pub struct Page {
     me: Weak<PlanUi>,
 }
 
-/// One line: its number, what goes where, the disk, and "Change".
+/// What stands at the end of a line.
+enum End {
+    Change(gtk4::Button),
+    Help(style::Help),
+}
+
+/// One line: its number, what goes where, and the disk.
 struct Line<'a> {
     no: &'a str,
     word: String,
@@ -40,8 +46,7 @@ struct Line<'a> {
     system: Option<System>,
     about: &'a str,
     loss: Option<String>,
-    help: Option<style::Help>,
-    change: Option<gtk4::Button>,
+    end: End,
 }
 
 fn line(l: Line) -> gtk4::Box {
@@ -62,6 +67,8 @@ fn line(l: Line) -> gtk4::Box {
         .valign(gtk4::Align::Center)
         .build();
     path.set_width_request(style::px(way));
+    // The names share the room that is left; the pictures stand in line.
+    path.set_hexpand(false);
     path.append(&parts::number(l.no));
     for i in [&l.from, &l.to] {
         i.set_width_request(style::px(58));
@@ -72,11 +79,6 @@ fn line(l: Line) -> gtk4::Box {
     path.append(&l.to);
     b.append(&path);
     let words = parts::column(3);
-    if tight {
-        // The names share the room that is left; the pictures stand in line.
-        path.set_hexpand(false);
-        words.set_hexpand(true);
-    }
     words.set_width_request(style::px(column));
     words.set_valign(gtk4::Align::Center);
     let name = gtk4::Box::builder().spacing(style::px(6)).build();
@@ -86,9 +88,6 @@ fn line(l: Line) -> gtk4::Box {
     let called = style::text(l.name, &["plan-disk"], false);
     called.set_max_width_chars(if style::narrow() { 20 } else { 30 });
     name.append(&called);
-    if let Some(h) = &l.help {
-        name.append(&h.button);
-    }
     words.append(&name);
     if !l.about.is_empty() {
         words.append(&style::text(l.about, &["plan-line"], false));
@@ -100,10 +99,13 @@ fn line(l: Line) -> gtk4::Box {
         words.append(&c);
     }
     b.append(&words);
-    if let Some(c) = &l.change {
-        c.set_valign(gtk4::Align::Center);
-        b.append(c);
-    }
+    words.set_hexpand(true);
+    let end = match &l.end {
+        End::Change(c) => c,
+        End::Help(h) => &h.button,
+    };
+    end.set_valign(gtk4::Align::Center);
+    b.append(end);
     b
 }
 
@@ -203,11 +205,10 @@ impl Page {
         } else {
             "disk.map.live"
         });
-        let change = self.change(t, &os, |me| me.change(|f| f.change_system()));
-        let stick = t.t("plan.stick");
         let first = match &y.system {
             Some(r) => Line {
                 no: "1",
+                end: End::Change(self.change(t, &os, |me| me.change(|f| f.change_system()))),
                 word: os,
                 from: parts::in_words(r.card.drive.icon(), 50),
                 to: parts::in_words(parts::computer_top(), 56),
@@ -215,20 +216,17 @@ impl Page {
                 system: r.system,
                 about: &r.line,
                 loss: r.loss.map(|l| l.chip(t)),
-                help: None,
-                change: Some(change),
             },
             None => Line {
                 no: "1",
                 word: os,
                 from: parts::in_words("alp:usbr", 50),
                 to: parts::in_words(parts::computer_top(), 56),
-                name: &stick,
+                name: &y.stick.name,
                 system: None,
-                about: "",
+                about: &y.stick.line,
                 loss: None,
-                help: Some(style::Help::new(&t.t("plan.stick.help"), &stick)),
-                change: Some(change),
+                end: End::Help(style::Help::new(&t.t("plan.stick.help"), &y.stick.name)),
             },
         };
         self.rows.append(&line(first));
@@ -242,8 +240,7 @@ impl Page {
             system: r.system,
             about: &r.line,
             loss: r.loss.map(|l| l.chip(t)),
-            help: None,
-            change: Some(self.change(t, &archive, |me| me.change(|f| f.change_archive()))),
+            end: End::Change(self.change(t, &archive, |me| me.change(|f| f.change_archive()))),
             word: archive,
         }));
         if let Some(words) = &y.second {

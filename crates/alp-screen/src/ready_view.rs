@@ -25,9 +25,9 @@ pub enum Change {
 pub enum Tag {
     /// Deleted by Continue.
     Red,
-    /// Still to be looked at.
+    /// Still to be done or looked at.
     Yellow,
-    Plain,
+    Green,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +122,8 @@ pub fn lines(t: &Texts, f: &Facts) -> Vec<Line> {
     }
     all.push(Line {
         open: !f.saved && f.spots.is_some(),
+        tag: f.encrypt.then(|| (Tag::Yellow, t.t("summary.words.next"))),
+        tick: !f.encrypt,
         ..line(t, Change::Lock, lock_icon, "summary.protection", t.t(lock))
     });
     all.push(Line {
@@ -195,7 +197,7 @@ pub fn disks(t: &Texts, s: &Spots, computer: Computer) -> Vec<Line> {
 }
 
 fn empty(t: &Texts) -> (Tag, String) {
-    (Tag::Plain, t.t("summary.empty"))
+    (Tag::Green, t.t("summary.empty"))
 }
 
 #[cfg(test)]
@@ -317,6 +319,27 @@ mod tests {
         assert_eq!(rows[4].2, "Empty disk");
         // The password is saved: it and the protection stay as they are.
         assert_eq!((rows[5].3, rows[6].3), (false, false));
+    }
+
+    /// The words are made after this page, so their line is not done yet.
+    #[test]
+    fn an_encrypted_archive_still_needs_its_recovery_words() {
+        let s = full();
+        let all = lines(
+            &t(),
+            &Facts {
+                spots: Some(&s),
+                net: &Net::Cable,
+                zone: String::new(),
+                zone_seen: true,
+                encrypt: true,
+                saved: false,
+                computer: Computer::Laptop,
+            },
+        );
+        let l = all.iter().find(|l| l.change == Change::Lock).unwrap();
+        assert_eq!(l.tag, Some((Tag::Yellow, "Recovery words next".into())));
+        assert!(!l.tick && l.value == "Encrypted");
     }
 
     #[test]

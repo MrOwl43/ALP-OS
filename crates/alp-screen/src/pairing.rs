@@ -140,6 +140,8 @@ impl CodePage {
         let frame = parts::column(0);
         frame.add_css_class("paper");
         frame.add_css_class("qr");
+        // The white of the code stays inside the round corners.
+        frame.set_overflow(gtk4::Overflow::Hidden);
         frame.append(&qr);
         frame.append(&style::text(&t.t("pair.qr.of"), &["qr-of"], true));
         let left = style::text("", &["dim-label"], true);
