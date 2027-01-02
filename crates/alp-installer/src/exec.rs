@@ -70,7 +70,7 @@ pub const LSBLK_LIST_ARGS: &[&str] = &[
     "--bytes",
     "--tree",
     "--output",
-    "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS",
+    "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,UUID,MOUNTPOINTS",
 ];
 /// `lsblk` columns for disk identities (checked on util-linux 2.39.3:
 /// the JSON key is `id-link`).

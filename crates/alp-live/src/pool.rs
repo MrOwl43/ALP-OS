@@ -1175,7 +1175,7 @@ fn listed(disk: Option<&str>) -> Result<Vec<inspect::blockdev::Disk>, String> {
         "--bytes",
         "--tree",
         "--output",
-        "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS",
+        "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,UUID,MOUNTPOINTS",
     ];
     args.extend(dev.as_deref());
     let json = output("lsblk", &args).map_err(|_| "that disk is not connected".to_string())?;

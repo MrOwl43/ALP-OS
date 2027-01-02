@@ -240,6 +240,9 @@ pub mod install {
         /// with its keys. False for an unencrypted one; an old archive from
         /// an alpd that does not say counts as encrypted (fail closed).
         pub old_encrypted: bool,
+        /// Disks that may hold the rest of that old archive
+        /// (`same_archive`): with ALP-OS put on one, it cannot be restored.
+        pub same_archive: Vec<String>,
         /// Built into the computer (`internal`, the disk rules' test);
         /// `None` from an older alpd that does not say.
         pub internal: Option<bool>,
@@ -393,6 +396,7 @@ pub mod install {
                             old_encrypted: !usable
                                 && d["reopenable"].as_bool().unwrap_or(false)
                                 && d["old_encrypted"].as_bool().unwrap_or(true),
+                            same_archive: lines(&d["same_archive"]),
                             kind: kind(d),
                             usb_ssd: d["ssd"] == true,
                             usb_drive: d["usb_drive"] == true,

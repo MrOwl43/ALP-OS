@@ -127,6 +127,9 @@ pub struct Card {
     pub for_copy: bool,
     /// Plugged in from outside (its picture has a cable).
     pub outside: bool,
+    /// An old archive that may have its other half on the disk chosen for
+    /// ALP-OS: no "Restore", and the page says why.
+    pub half: bool,
 }
 
 /// The cards of one page, in the demo's groups.
@@ -298,6 +301,7 @@ fn plain_cards(disks: &[Disk], page: Page) -> Cards {
                 .contains(&Chip::OldArchive)
                 .then_some(d.old_encrypted),
             outside: d.usb || d.internal == Some(false),
+            half: false,
         };
         if card.locked.is_some() || card.buttons.is_empty() {
             out.locked.push(card);
@@ -350,6 +354,21 @@ pub fn cards_for(disks: &[Disk], page: Page, system: Option<&str>) -> Cards {
         let d = by_name(&c.disk);
         c.buttons
             .retain(|b| d.is_some_and(|d| installer_takes(d, page, &b.action)));
+    }
+    // Erasing one disk of an old archive of two takes what its other disk
+    // needs, so that one is not offered to restore; it can still be used.
+    let half = |c: &Card| {
+        page != Page::FullSystem
+            && system.is_some_and(|s| {
+                by_name(&c.disk).is_some_and(|d| d.same_archive.iter().any(|o| o == s))
+            })
+    };
+    let (halves, whole): (Vec<Card>, Vec<Card>) = out.old_archives.into_iter().partition(half);
+    out.old_archives = whole;
+    for mut c in halves {
+        c.buttons.retain(|b| b.action["do"] != "restore");
+        c.half = true;
+        out.disks.push(c);
     }
     // A card left without a button is greyed with the scan's reason.
     let with = |c: &Card| !c.buttons.is_empty();
@@ -1180,6 +1199,30 @@ mod tests {
         assert_eq!(
             cards_for(&home(), Page::FullSystem, Some("sda")),
             cards(&home(), Page::FullSystem)
+        );
+    }
+
+    #[test]
+    fn half_an_old_archive_is_not_restored_over_its_other_half() {
+        let mut d = home();
+        d[4].same_archive = vec!["sda".into()];
+        let c = cards_for(&d, Page::FullArchive, Some("sda"));
+        assert!(c.old_archives.is_empty());
+        let sdd = c.disks.iter().find(|c| c.disk == "sdd").unwrap();
+        assert!(sdd.half);
+        assert_eq!(labels(sdd), ["Destroy ALP-Archive"]);
+        // ALP-OS on another disk: restored as ever.
+        let c = cards_for(&d, Page::FullArchive, Some("sdb"));
+        assert_eq!(c.old_archives[0].buttons.len(), 2);
+        assert!(!c.old_archives[0].half);
+        // Not even a button left: greyed, with why.
+        let o = &mut d[4].offers["full_archive"]["actions"];
+        o.as_array_mut().unwrap().retain(|a| a["do"] == "restore");
+        let c = cards_for(&d, Page::FullArchive, Some("sda"));
+        assert!(
+            c.locked
+                .iter()
+                .any(|c| c.disk == "sdd" && c.locked.is_some())
         );
     }
 
