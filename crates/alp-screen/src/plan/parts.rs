@@ -187,6 +187,7 @@ impl Choice {
         corner(ring.upcast_ref(), gtk4::Align::End, 15);
         corner(tick.upcast_ref(), gtk4::Align::End, 14);
         let help = style::Help::new("", name);
+        help.button.add_css_class("large");
         corner(help.button.upcast_ref(), gtk4::Align::Start, 14);
         let recommended = gtk4::Box::builder()
             .css_classes(["pick-rec"])
@@ -212,6 +213,7 @@ impl Choice {
         clear(&self.picture);
         let i = style::glyph(name, Tone::Blue, 72);
         i.add_css_class("in-picture");
+        i.add_css_class("own-colours");
         self.picture.append(&i);
     }
 
@@ -317,11 +319,11 @@ pub fn media(size: i32) -> gtk4::Image {
     i
 }
 
-/// This computer with ALP-OS on its screen.
+/// This computer, as a place for ALP-OS or for the archive.
 pub fn computer_front() -> &'static str {
     match style::motion::computer() {
         Computer::Laptop => "alp:laptop",
-        Computer::Desktop => "alp:display",
+        Computer::Desktop => "alp:tower",
     }
 }
 

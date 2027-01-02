@@ -518,6 +518,7 @@ label.row-name.tone-bad { color: @a_crt; }
   min-width: 0; min-height: 0; padding: 2px; border-radius: 99px; border: none; background-color: transparent; color: @a_txt; font-weight: 700; }
 /* The ring is 21 px as in the demo, what a finger can hit 25. */
 .alp button.help-btn > label { min-width: 19px; min-height: 19px; border-radius: 99px; border: 1px solid alpha(@a_txt, 0.45); font-size: 9pt; }
+.alp button.help-btn.large > label { min-width: 24px; min-height: 24px; font-size: 10.5pt; background-color: @a_paper; }
 .alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: transparent; }
 .alp button.help-btn:hover > label { background-color: @a_acc; border-color: @a_acc; color: @a_acc_fg; }
 .advice { font-size: 10.5pt; font-weight: 600; }

@@ -70,7 +70,7 @@ impl Page {
         }
 
         let inside = parts::column(0);
-        inside.append(&art(Art::House, 62));
+        inside.append(&art(Art::House, 94));
         inside.append(&style::text(
             &t.t("plan.welcome.title"),
             &["title-1", "plan-title"],

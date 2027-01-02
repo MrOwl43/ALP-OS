@@ -102,6 +102,7 @@ impl Page {
             .build();
         let computer = style::glyph(parts::computer_front(), Tone::Blue, 32);
         computer.add_css_class("in-words");
+        computer.add_css_class("own-colours");
         let photos = art(Art::Gallery, 32);
         for (n, picture, key, list) in [
             (

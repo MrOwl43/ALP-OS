@@ -307,30 +307,25 @@ pub fn svg(id: &str, dark: bool) -> Option<&'static str> {
 /// The drawing in one colour, as the demo shows an icon beside words (its
 /// `uiGlyph`): the pack's blue and green parts take the icon's own colour;
 /// red, yellow and orange keep their meaning. The gallery keeps its picture
-/// in blues, and the computer on Welcome its blue screen.
+/// in blues.
 pub fn one_colour(id: &str, svg: &str) -> String {
     let swap = |s: String, from: &[&str], to: &str| from.iter().fold(s, |s, f| s.replace(f, to));
     match id {
-        "laptop" | "display" => svg.to_string(),
         "gallery" => {
             let sky = swap(svg.to_string(), &["#6aa9f5", "#8cc2f5"], "currentColor");
             let hills = swap(sky, &GREEN, "#2a6dcc");
             swap(hills, &["#ffd60a", "#f6c026"], "#ffffff")
         }
-        _ => all_ink(svg),
+        _ => swap(
+            swap(svg.to_string(), &BLUE, "currentColor"),
+            &GREEN,
+            "currentColor",
+        ),
     }
 }
 
 const BLUE: [&str; 2] = ["#3b8eff", "#0071e3"];
 const GREEN: [&str; 2] = ["#34c759", "#1e8e3e"];
-
-/// Any drawing without the pack's blue and green, the computers too: on the
-/// rows of "Ready to set up." the demo's computer has a dark screen.
-pub fn all_ink(svg: &str) -> String {
-    BLUE.iter()
-        .chain(&GREEN)
-        .fold(svg.to_string(), |s, c| s.replace(c, "currentColor"))
-}
 
 /// The drawing in two colours only: `ink`, and `paper` where it has parts
 /// in colours of its own (the small mark on a folder).
@@ -425,6 +420,13 @@ mod tests {
             let t = one_colour("wifi", svg("wifi", dark).unwrap());
             assert!(t.contains("currentColor"));
             assert!(!t.contains("#3b8eff") && !t.contains("#0071e3"));
+            // The mountain on a computer too.
+            for id in ["laptop", "display"] {
+                let drawn = svg(id, dark).unwrap();
+                assert!(BLUE.iter().any(|b| drawn.contains(b)), "{id}");
+                let t = one_colour(id, drawn);
+                assert!(!BLUE.iter().any(|b| t.contains(b)), "{id}");
+            }
             // A warning's red or yellow stays.
             let g = one_colour("gallery", svg("gallery", dark).unwrap());
             assert!(g.contains("#2a6dcc"));

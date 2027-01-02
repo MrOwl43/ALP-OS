@@ -98,10 +98,7 @@ fn in_colour(name: &str, size: i32) -> gtk4::Image {
 /// beside the screen of a desktop.
 fn computer(os: Option<&str>, tower: bool) -> gtk4::Box {
     let on = motion::computer();
-    let icon = match os.and_then(System::parse) {
-        Some(s) => s.icon(on),
-        None => parts::computer_front(),
-    };
+    let icon = os.and_then(System::parse).unwrap_or(System::Other).icon(on);
     let b = row(2);
     b.set_valign(gtk4::Align::Center);
     b.set_halign(gtk4::Align::Center);

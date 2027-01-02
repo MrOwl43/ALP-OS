@@ -801,7 +801,6 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
     };
     let svg = match () {
         () if i.has_css_class("own-colours") => svg.to_string(),
-        () if i.has_css_class("sum-icon") => alp_screen::icons::all_ink(svg),
         () => alp_screen::icons::one_colour(id, svg),
     };
     let drawn = alp_screen::icons::tinted(&svg, color, (px(size) * 3).max(1) as u32);

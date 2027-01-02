@@ -77,7 +77,7 @@ impl Page {
         }
 
         let page = parts::column(0);
-        page.append(&art(Art::House, 62));
+        page.append(&art(Art::House, 94));
         let title = t.t("plan.run.title");
         page.append(&style::text(&title, &["title-1", "plan-title"], true));
         let sub = gtk4::Box::builder()
