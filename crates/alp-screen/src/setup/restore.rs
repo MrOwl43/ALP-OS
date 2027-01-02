@@ -207,14 +207,28 @@ impl SetupUi {
             let mut body = restore_view::test_body(&p.disk.which.name, tab, &words, &pp, &pw);
             let r = c.post_slow("live/archive/test-old", &body);
             wipe_secrets(&mut body);
-            SetupMsg::TestOld(r, tab, pw)
+            // A disk that was missing at the last try may be there now.
+            let disks = match &r {
+                Ok(_) => c.get("live/install/disks").map(|v| install::disks(&v)),
+                Err(_) => Ok(Vec::new()),
+            };
+            SetupMsg::TestOld(r, disks.unwrap_or_default(), tab, pw)
         });
     }
 
-    pub(super) fn tested_old(&self, r: Result<Value, ApiError>, tab: Tab, pw: Zeroizing<String>) {
+    pub(super) fn tested_old(
+        &self,
+        r: Result<Value, ApiError>,
+        disks: &[install::Disk],
+        tab: Tab,
+        pw: Zeroizing<String>,
+    ) {
         self.restoring.busy.set(false);
         if !self.restoring.pre.get() {
             return;
+        }
+        if let Some(p) = self.old_disk() {
+            *self.answer.borrow_mut() = Some(Answer::Restore(Box::new(p.seen_in(disks))));
         }
         let t = &self.texts;
         match r {
@@ -565,7 +579,7 @@ impl SetupUi {
     pub(super) fn open_without(&self) {
         self.restoring.without_lost.set(true);
         match self.restoring.held.take() {
-            Some((answer, tab, pw)) => self.tested_old(Ok(answer), tab, pw),
+            Some((answer, tab, pw)) => self.plan_whole(answer, tab, pw),
             None => self.restore_again(),
         }
     }

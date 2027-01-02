@@ -152,6 +152,11 @@ pub struct Card {
 }
 
 impl Card {
+    /// A system is on it that goes when the disk is used.
+    pub fn holds_system(&self) -> bool {
+        self.chips.iter().any(|c| c.system())
+    }
+
     /// The two lines beside its picture. An old archive is that first, then
     /// the disk it is on.
     pub fn names(&self) -> (String, String) {
@@ -624,12 +629,6 @@ pub const C_EXTERNAL: &str = "c_external";
 /// holds Windows or macOS (ADR 0046: Windows' Fast Startup can undo or
 /// damage what is written to the computer's other disks).
 pub const OWN_DISKS_RISK: &str = "own_disks_risk";
-/// Was greyed on the stick before ADR 0041 was built (an encrypted old
-/// archive). Since 0.3 it is restored from the stick too: the stick's
-/// index is then encrypted with the ALP-OS Password ([`StickPick::encrypted`]),
-/// and the archive opens with the old password or the 12 words. Kept as a
-/// text key for older alpd answers.
-pub const RESTORE_ENCRYPTED: &str = "restore_encrypted";
 
 /// Windows or macOS on the disk.
 fn holds_desktop_os(d: &Disk) -> bool {
@@ -759,7 +758,29 @@ pub struct StickPick {
     pub token: String,
 }
 
+/// The other disks with an old archive that could be one with the one on `d`.
+fn other_old(disks: &[Disk], cards: &Cards, d: &Disk) -> Vec<String> {
+    disks
+        .iter()
+        .filter(|o| o.reopenable && o.name != d.name)
+        .filter(|o| o.old_encrypted == d.old_encrypted)
+        .filter(|o| cards.old_archives.iter().any(|c| c.disk == o.name))
+        .map(|o| o.name.clone())
+        .collect()
+}
+
 impl StickPick {
+    /// This restore on the disks as they are now: one that was missing may
+    /// be connected since. Unchanged when its own disk is not among them
+    /// (the plan finds that).
+    pub fn seen_in(mut self, disks: &[Disk]) -> StickPick {
+        let own = disks.iter().find(|d| erasable(d).which == self.disk.which);
+        if let Some(d) = own.filter(|d| self.reopen && d.reopenable) {
+            self.other_old = other_old(disks, &stick_cards(disks, StickWay::Restore), d);
+        }
+        self
+    }
+
     /// This restore with every disk of its archive, as alpd found them
     /// (`archive/test-old`); `None` when one of them was not on the cards
     /// (the disks changed meanwhile). The plan it was checked with opened
@@ -810,13 +831,10 @@ pub fn stick_pick(disks: &[Disk], way: StickWay, disk: &str, action: &Value) -> 
     let p = picked(way.page(), disk, action)?;
     let d = disks.iter().find(|d| d.name == disk)?;
     let reopen = p.reopen.is_some();
-    let other_old = disks
-        .iter()
-        .filter(|o| reopen && o.reopenable && o.name != disk)
-        .filter(|o| o.old_encrypted == d.old_encrypted)
-        .filter(|o| cards.old_archives.iter().any(|c| c.disk == o.name))
-        .map(|o| o.name.clone())
-        .collect();
+    let other_old = match reopen {
+        true => other_old(disks, &cards, d),
+        false => Vec::new(),
+    };
     Some(StickPick {
         disk: erasable(d),
         reopen,
@@ -1538,6 +1556,30 @@ mod tests {
             // Nothing settled yet: nothing changes.
             assert_eq!(same_kind(&d, StickWay::Restore, None, None), d);
         }
+    }
+
+    /// R09-A2: "Connect them all and try again" works: the disk that was
+    /// missing at the click counts once it is there.
+    #[test]
+    fn a_disk_connected_after_the_click_joins_its_archive() {
+        let alone = stick_home(true);
+        let restore = json!({"do": "restore"});
+        let p = stick_pick(&alone, StickWay::Restore, "sdd", &restore).unwrap();
+        let both = ["sdd".to_string(), "sdf".to_string()];
+        assert!(p.clone().with_old(&both).is_none());
+        let mut now = alone.clone();
+        let mut second = now.iter().find(|d| d.name == "sdd").unwrap().clone();
+        second.name = "sdf".into();
+        second.plugged = "9".into();
+        now.push(second);
+        let whole = p.clone().seen_in(&now).with_old(&both);
+        assert_eq!(whole.map(|p| p.rest), Some(vec!["sdf".to_string()]));
+        // Unplugged again, or its own disk was swapped: as before.
+        assert!(p.clone().seen_in(&alone).with_old(&both).is_none());
+        now[..alone.len()]
+            .iter_mut()
+            .for_each(|d| d.plugged = "x".into());
+        assert!(p.clone().seen_in(&now).other_old.is_empty());
     }
 
     /// The owner's laptop: an old archive on the hard disk inside, Windows on

@@ -20,6 +20,10 @@ pub struct Page {
     foot: Foot,
     first: gtk4::PasswordEntry,
     again: gtk4::PasswordEntry,
+    /// The "?" for a new archive, and for an old one without encryption.
+    help: Option<style::Help>,
+    help_words: [String; 2],
+    help_name: String,
 }
 
 pub fn typed(e: &gtk4::PasswordEntry) -> Zeroizing<String> {
@@ -108,6 +112,9 @@ impl Page {
             foot,
             first,
             again,
+            help: head.help,
+            help_words: ["pw.help", "pw.help.plain"].map(|k| t.t(k)),
+            help_name: t.t("pw.title"),
         }
     }
 
@@ -121,8 +128,13 @@ impl Page {
     }
 
     /// The page opens, with the password typed before; `back`: there is a
-    /// question before it (not on a computer that ALP-OS was installed on).
-    pub fn open(&self, held: Option<&str>, back: bool) {
+    /// question before it (not on a computer that ALP-OS was installed on);
+    /// `plain`: an old archive without encryption is restored, which this
+    /// password never opens.
+    pub fn open(&self, held: Option<&str>, back: bool, plain: bool) {
+        if let Some(h) = &self.help {
+            h.set(&self.help_words[usize::from(plain)], &self.help_name);
+        }
         self.fill(held);
         self.foot.back.set_visible(back);
     }

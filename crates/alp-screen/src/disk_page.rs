@@ -308,7 +308,11 @@ impl DiskPage {
     fn heading(page: Page) -> (&'static str, &'static str, &'static str) {
         match page {
             Page::FullSystem => ("disk.step.os", "disk.title.os", "disk.lead.os"),
-            Page::Restore => ("disk.step.archive", "disk.title.restore", ""),
+            Page::Restore => (
+                "disk.step.archive",
+                "disk.title.restore",
+                "disk.lead.restore",
+            ),
             Page::LiveArchive => ("disk.step.archive", "disk.title.archive", "disk.lead.live"),
             _ => (
                 "disk.step.archive",
@@ -320,7 +324,7 @@ impl DiskPage {
 
     /// Draws `cards` (from [`alp_screen::disk_cards::cards`] or
     /// [`alp_screen::disk_cards::cards_for`]) for `page`.
-    pub fn show_cards(self: &Rc<Self>, cards: Cards, page: Page) {
+    pub fn show_cards(self: &Rc<Self>, mut cards: Cards, page: Page) {
         let now = (
             cards.clone(),
             page,
@@ -332,83 +336,27 @@ impl DiskPage {
         }
         *self.drawn.borrow_mut() = Some(now);
         self.page.set(page);
-        while let Some(c) = self.list.first_child() {
-            self.list.remove(&c);
-        }
-        let t = self.texts.clone();
-        let (step, title, lead) = Self::heading(page);
-        let lead = match lead {
-            "" => String::new(),
-            key => t.t(key),
-        };
-        let words = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(6))
-            .hexpand(true)
-            .valign(gtk4::Align::Center)
-            .build();
-        // Settings' page for a second disk has its own words above.
-        let setup = page != Page::SecondDisk;
-        if setup {
-            words.append(&step_line(&t.t(step), page != Page::FullSystem));
-            let name = gtk4::Box::builder().spacing(style::px(10)).build();
-            let archive = matches!(page, Page::FullArchive | Page::LiveArchive);
-            if page != Page::FullSystem {
-                name.append(&style::glyph("alp:pics", style::Tone::Blue, 30));
-            }
-            let title = style::text(&t.t(title), &["disk-title"], false);
-            title.set_max_width_chars(-1);
-            name.append(&title);
-            words.append(&name);
-            let about = gtk4::Box::builder().spacing(style::px(7)).build();
-            about.set_visible(!lead.is_empty());
-            let lead = style::text(&lead, &["dim-label"], false);
-            lead.set_max_width_chars(-1);
-            about.append(&lead);
-            if archive {
-                let tip = self.texts.t("disk.tip");
-                about.append(&style::Help::new(&tip, title.label().as_str()).button);
-            }
-            words.append(&about);
-        }
-        let mut cards = cards;
+        parts::clear(&self.list);
         let protected = match page {
             Page::LiveArchive => cards.take_protected(),
             _ => Vec::new(),
         };
-        let Cards {
-            old_archives,
-            disks: usable,
-            locked,
-        } = cards;
         // The disk (or stick) that holds ALP-OS has a line of its own under
         // the title; it is not one of the disks that cannot be used.
         let (holds_os, locked): (Vec<Card>, Vec<Card>) =
-            locked.into_iter().partition(|c| match c.locked.as_deref() {
-                Some("chosen_for_system") => true,
-                Some("start_stick") => matches!(page, Page::LiveArchive | Page::Restore),
-                _ => false,
-            });
+            cards
+                .locked
+                .drain(..)
+                .partition(|c| match c.locked.as_deref() {
+                    Some("chosen_for_system") => true,
+                    Some("start_stick") => matches!(page, Page::LiveArchive | Page::Restore),
+                    _ => false,
+                });
+        cards.locked = locked;
         self.about.take();
-        if setup {
-            let head = gtk4::Box::builder()
-                .spacing(style::px(20))
-                .margin_bottom(style::px(5))
-                .build();
-            head.append(&words);
-            let first = match page {
-                Page::Restore => old_archives.first(),
-                _ => usable.first(),
-            };
-            let (map, about) = path_map(
-                &self.texts,
-                page,
-                holds_os.first().map_or("alp:ssd", |c| c.drive.icon()),
-                first.map_or("alp:exthdd", |c| c.drive.icon()),
-            );
-            head.append(&map);
-            self.about.replace(Some(about));
-            self.list.append(&head);
+        // Settings' page for a second disk has its own words above.
+        if page != Page::SecondDisk {
+            self.list.append(&self.head(page, &cards, holds_os.first()));
         }
         for c in &holds_os {
             self.list.append(&self.os_line(c));
@@ -416,130 +364,169 @@ impl DiskPage {
         for c in &protected {
             self.list.append(&self.protected_line(c));
         }
-        let section = |s: &str, icon: &str| {
-            let b = gtk4::Box::builder()
-                .spacing(style::px(9))
-                .css_classes(["disk-section"])
-                .build();
-            b.append(&style::glyph(icon, style::Tone::Blue, 20));
-            b.append(&style::text(s, &["heading"], false));
-            b
-        };
-        let old = !old_archives.is_empty();
-        let has_locked = !locked.is_empty();
-        let has_rec = usable.iter().any(|c| c.chips.contains(&Chip::Recommended));
-        let on_them = || usable.iter().chain(&locked).chain(&protected);
-        let systems: Vec<&str> = {
-            let mut all: Vec<&str> = on_them().filter_map(|c| Some(c.system?.name())).collect();
-            all.sort_unstable();
-            all.dedup();
-            all
-        };
-        if !old_archives.is_empty() {
-            self.list.append(&section(
-                &t.t(if page == Page::Restore {
-                    "disk.old.title"
-                } else {
-                    "disk.old.found"
-                }),
-                "alp:recov",
-            ));
-            for c in &old_archives {
-                self.list
-                    .append(&self.card(c, &["disk-card", "disk-card-archive"]));
-            }
-        }
-        if !usable.is_empty() {
-            let words = if page == Page::FullSystem {
-                "disk.use.os"
-            } else {
-                "disk.use"
-            };
-            self.list.append(&section(&t.t(words), "alp:disk"));
-            // The disk for ALP-OS: large cards side by side, as in the demo.
-            let grid = (page == Page::FullSystem).then(|| {
-                let g = gtk4::FlowBox::builder()
-                    .homogeneous(true)
-                    .selection_mode(gtk4::SelectionMode::None)
-                    .max_children_per_line(3)
-                    .column_spacing(style::px(16) as u32)
-                    .row_spacing(style::px(16) as u32)
-                    .build();
-                self.list.append(&g);
-                g
-            });
-            for c in &usable {
-                let rec = c.chips.first() == Some(&Chip::Recommended);
-                let classes: &[&str] = if rec {
-                    &["disk-card", "disk-card-rec"]
-                } else {
-                    &["disk-card"]
-                };
-                match &grid {
-                    Some(g) => {
-                        g.append(&self.big_card(c, classes));
-                        // The card's button takes the keyboard, not the cell.
-                        if let Some(cell) = g.last_child() {
-                            cell.set_focusable(false);
-                        }
-                    }
-                    None => self.list.append(&self.card(c, classes)),
-                }
-                if c.half {
-                    self.list.append(&self.half_note());
-                }
-                for (_, w) in self.warnings.borrow().iter().filter(|w| w.0 == c.disk) {
-                    self.list.append(&style::Note::new("warn", w).root);
-                }
-            }
-        }
-        if !locked.is_empty() {
-            // Folded away, with their number (demo 0.28).
-            let head = gtk4::Box::builder().spacing(style::px(9)).build();
-            head.append(&style::glyph("alp:lockC", style::Tone::Grey, 18));
-            head.append(&style::text(
-                &self.texts.t("disk.locked.title"),
-                &["heading"],
-                false,
-            ));
-            head.append(
-                &gtk4::Label::builder()
-                    .label(locked.len().to_string())
-                    .css_classes(["disk-count"])
-                    .valign(gtk4::Align::Center)
-                    .build(),
-            );
-            let rows = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
-                .spacing(style::px(8))
-                .margin_top(style::px(9))
-                .build();
-            for c in &locked {
-                let row = self.card(c, &["disk-card", "disk-card-locked"]);
-                row.set_sensitive(false);
-                rows.append(&row);
-                if c.half {
-                    rows.append(&self.half_note());
-                }
-            }
-            let fold = folded(&self.texts.t("disk.locked.title"), &head, &rows);
-            self.list.append(&fold);
-        }
-        if page == Page::FullSystem && usable.iter().any(|c| c.chips.iter().any(|ch| ch.system())) {
+        self.show_old(&cards.old_archives, page);
+        self.show_usable(&cards.disks, page);
+        self.show_locked(&cards.locked);
+        if page == Page::FullSystem && cards.disks.iter().any(Card::holds_system) {
             let n = style::Note::new("warn", "");
             style::set_strong(&n.label, &self.texts.t("disk.os.deletes"));
             n.root.set_visible(true);
             self.list.append(&n.root);
         }
-        if page != Page::Restore && (old || has_locked || !usable.is_empty()) {
-            self.list.append(&self.legend(
-                !holds_os.is_empty(),
-                has_rec,
-                old,
-                &systems,
-                has_locked,
-            ));
+        if page != Page::Restore {
+            self.list
+                .append(&self.legend(&cards, &protected, !holds_os.is_empty()));
         }
+    }
+
+    /// The page's words, and the small map beside them.
+    fn head(&self, page: Page, cards: &Cards, holds_os: Option<&Card>) -> gtk4::Box {
+        let t = &self.texts;
+        let (step, title, lead) = Self::heading(page);
+        let words = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(6))
+            .hexpand(true)
+            .valign(gtk4::Align::Center)
+            .build();
+        words.append(&step_line(&t.t(step), page != Page::FullSystem));
+        let name = gtk4::Box::builder().spacing(style::px(10)).build();
+        if page != Page::FullSystem {
+            name.append(&style::glyph("alp:pics", style::Tone::Blue, 30));
+        }
+        let title = style::text(&t.t(title), &["disk-title"], false);
+        title.set_max_width_chars(-1);
+        name.append(&title);
+        words.append(&name);
+        let about = gtk4::Box::builder().spacing(style::px(7)).build();
+        let lead = style::text(&t.t(lead), &["dim-label"], false);
+        lead.set_max_width_chars(-1);
+        about.append(&lead);
+        if matches!(page, Page::FullArchive | Page::LiveArchive) {
+            let tip = t.t("disk.tip");
+            about.append(&style::Help::new(&tip, title.label().as_str()).button);
+        }
+        words.append(&about);
+        let first = match page {
+            Page::Restore => cards.old_archives.first(),
+            _ => cards.disks.first(),
+        };
+        let (map, about) = path_map(
+            t,
+            page,
+            holds_os.map_or("alp:ssd", |c| c.drive.icon()),
+            first.map_or("alp:exthdd", |c| c.drive.icon()),
+        );
+        self.about.replace(Some(about));
+        let head = gtk4::Box::builder()
+            .spacing(style::px(20))
+            .margin_bottom(style::px(5))
+            .build();
+        head.append(&words);
+        head.append(&map);
+        head
+    }
+
+    fn section(&self, key: &str, icon: &str) {
+        let b = gtk4::Box::builder()
+            .spacing(style::px(9))
+            .css_classes(["disk-section"])
+            .build();
+        b.append(&style::glyph(icon, style::Tone::Blue, 20));
+        b.append(&style::text(&self.texts.t(key), &["heading"], false));
+        self.list.append(&b);
+    }
+
+    fn show_old(self: &Rc<Self>, old: &[Card], page: Page) {
+        if old.is_empty() {
+            return;
+        }
+        let title = match page {
+            Page::Restore => "disk.old.title",
+            _ => "disk.old.found",
+        };
+        self.section(title, "alp:recov");
+        for c in old {
+            self.list
+                .append(&self.card(c, &["disk-card", "disk-card-archive"]));
+        }
+    }
+
+    fn show_usable(self: &Rc<Self>, disks: &[Card], page: Page) {
+        if disks.is_empty() {
+            return;
+        }
+        let title = match page {
+            Page::FullSystem => "disk.use.os",
+            _ => "disk.use",
+        };
+        self.section(title, "alp:disk");
+        // The disk for ALP-OS: large cards side by side, as in the demo.
+        let grid = (page == Page::FullSystem).then(|| {
+            let g = gtk4::FlowBox::builder()
+                .homogeneous(true)
+                .selection_mode(gtk4::SelectionMode::None)
+                .max_children_per_line(3)
+                .column_spacing(style::px(16) as u32)
+                .row_spacing(style::px(16) as u32)
+                .build();
+            self.list.append(&g);
+            g
+        });
+        for c in disks {
+            let classes: &[&str] = match c.chips.first() {
+                Some(Chip::Recommended) => &["disk-card", "disk-card-rec"],
+                _ => &["disk-card"],
+            };
+            match &grid {
+                Some(g) => {
+                    g.append(&self.big_card(c, classes));
+                    // The card's button takes the keyboard, not the cell.
+                    if let Some(cell) = g.last_child() {
+                        cell.set_focusable(false);
+                    }
+                }
+                None => self.list.append(&self.card(c, classes)),
+            }
+            if c.half {
+                self.list.append(&self.half_note());
+            }
+            for (_, w) in self.warnings.borrow().iter().filter(|w| w.0 == c.disk) {
+                self.list.append(&style::Note::new("warn", w).root);
+            }
+        }
+    }
+
+    /// Folded away, with their number (demo 0.28).
+    fn show_locked(self: &Rc<Self>, locked: &[Card]) {
+        if locked.is_empty() {
+            return;
+        }
+        let title = self.texts.t("disk.locked.title");
+        let head = gtk4::Box::builder().spacing(style::px(9)).build();
+        head.append(&style::glyph("alp:lockC", style::Tone::Grey, 18));
+        head.append(&style::text(&title, &["heading"], false));
+        head.append(
+            &gtk4::Label::builder()
+                .label(locked.len().to_string())
+                .css_classes(["disk-count"])
+                .valign(gtk4::Align::Center)
+                .build(),
+        );
+        let rows = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(style::px(8))
+            .margin_top(style::px(9))
+            .build();
+        for c in locked {
+            let row = self.card(c, &["disk-card", "disk-card-locked"]);
+            row.set_sensitive(false);
+            rows.append(&row);
+            if c.half {
+                rows.append(&self.half_note());
+            }
+        }
+        self.list.append(&folded(&title, &head, &rows));
     }
 
     /// Why an old archive is not offered to restore beside ALP-OS's disk.
@@ -597,8 +584,8 @@ impl DiskPage {
         b
     }
 
-    /// What the coloured edge of a card means.
-    fn legend(&self, os: bool, rec: bool, old: bool, systems: &[&str], locked: bool) -> gtk4::Box {
+    /// What the coloured edge of a card means; `os`: a disk holds ALP-OS.
+    fn legend(&self, cards: &Cards, protected: &[Card], os: bool) -> gtk4::Box {
         let line = gtk4::Box::builder().css_classes(["disk-legend"]).build();
         let b = gtk4::Box::builder()
             .spacing(style::px(18))
@@ -607,15 +594,28 @@ impl DiskPage {
             .build();
         line.append(&b);
         let t = &self.texts;
-        let installed = match systems {
-            [one] => t.fill("disk.legend.system", &[("os", one)]),
-            _ => t.t("disk.legend.systems"),
-        };
+        let rec = cards
+            .disks
+            .iter()
+            .any(|c| c.chips.contains(&Chip::Recommended));
+        let systems: std::collections::BTreeSet<&str> = cards
+            .disks
+            .iter()
+            .chain(&cards.locked)
+            .chain(protected)
+            .filter_map(|c| c.system.map(System::name))
+            .collect();
+        let names = systems.iter().copied().collect::<Vec<_>>().join(", ");
+        let installed = t.fill("disk.legend.system", &[("os", &names)]);
         for (class, words, show) in [
             ("leg-rec", t.t("disk.legend.rec"), rec),
-            ("leg-old", t.t("disk.legend.old"), old),
+            (
+                "leg-old",
+                t.t("disk.legend.old"),
+                !cards.old_archives.is_empty(),
+            ),
             ("leg-os", t.t("disk.legend.os"), os),
-            ("leg-off", t.t("disk.legend.off"), locked),
+            ("leg-off", t.t("disk.legend.off"), !cards.locked.is_empty()),
             ("leg-sys", installed, !systems.is_empty()),
         ] {
             if !show {

@@ -79,9 +79,14 @@ pub enum SetupMsg {
     Reopen(Result<Value, ApiError>),
     /// alpd let go of an old archive that did not open.
     Left(Result<Value, ApiError>),
-    /// `archive/test-old` for the restore page's secret, and for the old
-    /// password after the recovery words.
-    TestOld(Result<Value, ApiError>, Tab, Zeroizing<String>),
+    /// `archive/test-old` for the restore page's secret, with the disks as
+    /// they are now.
+    TestOld(
+        Result<Value, ApiError>,
+        Vec<install::Disk>,
+        Tab,
+        Zeroizing<String>,
+    ),
     /// The installer's plan for every disk of that archive.
     PlannedOld(
         Result<Value, ApiError>,
@@ -89,6 +94,7 @@ pub enum SetupMsg {
         Tab,
         Zeroizing<String>,
     ),
+    /// `archive/test-old` for the old password after the recovery words.
     OldPassword(Result<Value, ApiError>, Zeroizing<String>),
     WordsMade(Result<Value, ApiError>),
     Committed(Result<Value, ApiError>),
@@ -397,7 +403,8 @@ impl SetupUi {
     fn open_password(&self) {
         let held = self.held.borrow();
         let back = self.facts.borrow().on_stick || self.editing.get();
-        self.password.open(held.as_ref().map(|p| p.as_str()), back);
+        self.password
+            .open(held.as_ref().map(|p| p.as_str()), back, self.restores());
         self.stack.set_visible_child_name(PASSWORD);
         self.password.focus();
     }
@@ -825,7 +832,7 @@ impl SetupUi {
             SetupMsg::InstallFinished(r) => self.install_finished(r),
             SetupMsg::Reopen(r) => self.reopened(r),
             SetupMsg::Left(r) => self.left(r),
-            SetupMsg::TestOld(r, tab, pw) => self.tested_old(r, tab, pw),
+            SetupMsg::TestOld(r, disks, tab, pw) => self.tested_old(r, &disks, tab, pw),
             SetupMsg::PlannedOld(r, p, tab, pw) => self.planned_old(r, &p, tab, pw),
             SetupMsg::OldPassword(r, pw) => self.old_password(r, pw),
             SetupMsg::WordsMade(r) => self.words_made(r),
