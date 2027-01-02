@@ -55,9 +55,11 @@ impl Approve {
         let foot = Foot::new(t, &[]);
         foot.back.set_visible(false);
         foot.go.set_visible(false);
+        let phone = style::hero("alp:phone", Tone::Blue);
+        phone.set_css_classes(&["hero-badge", "small", "plain", "in-blue"]);
         let root = style::panel_pinned(
             &[
-                style::hero("alp:phone", Tone::Blue).upcast_ref(),
+                phone.upcast_ref(),
                 title.upcast_ref(),
                 style::text(&t.t("pair.approve.sub"), &["lead"], true).upcast_ref(),
                 code_card(&code).upcast_ref(),
