@@ -288,12 +288,14 @@ pub(super) mod tests {
             .unwrap();
         for why in [NotReady::Busy, NotReady::Gallery] {
             let e = &all[why.code()];
-            let words = format!(
+            let sentence = format!(
                 "{}. {}",
                 e["title"].as_str().unwrap(),
                 e["action"].as_str().unwrap()
             );
-            assert_eq!(why.words(), words);
+            // The stopped page also says that nothing is lost.
+            let said = format!("{} Nothing was erased or changed.", why.words());
+            assert_eq!(said, sentence);
         }
         assert_eq!(busy().key, "install.keep_busy");
     }

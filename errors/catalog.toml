@@ -135,13 +135,13 @@ technician = "alp_hw::inspect start_unclear: LoaderDevicePartUUID or alp.esp= fi
 [ALP-INST-413]
 severity = "action"
 title = "The gallery could not be saved"
-action = "Restart the gallery, then try again."
+action = "Restart the gallery, then try again. Nothing was erased or changed."
 technician = "alpd keep::install, before the installer ran and before anything was written: phone uploads could not be paused, or Immich made no new backup of its database (it does not run, did not answer for five minutes, the .tmp file in backups/ did not grow for five minutes, or photos kept coming in). The installed system would bring the gallery back from an older backup. Logs: journalctl -b -u alpd -u alp-immich."
 
 [ALP-INST-414]
 severity = "action"
 title = "ALP-OS is still working on your files"
-action = "Wait until it is done, then try again."
+action = "Wait until it is done, then try again. Nothing was erased or changed."
 technician = "alpd keep::install, before the installer ran and before anything was written: an import, export or archive job runs, the photo service did not stop, or the archive's file system could not be unmounted. Logs: journalctl -b -u alpd -u alp-live-archive."
 
 # ---------------------------------------------------------------- BOOT
