@@ -86,6 +86,7 @@ fn line(l: Line) -> gtk4::Box {
         name.append(&parts::in_words(s.icon(style::motion::computer()), 24));
     }
     let called = style::text(l.name, &["plan-disk"], false);
+    called.set_hexpand(true);
     called.set_max_width_chars(if style::narrow() { 20 } else { 30 });
     name.append(&called);
     words.append(&name);
@@ -113,9 +114,10 @@ impl Page {
     pub fn new(t: &Texts, me: &Weak<PlanUi>) -> Self {
         let title = style::text(&t.t("plan.yours"), &["title-1"], true);
         let keep = style::text(&t.t("plan.yours.keep"), &["dim-label"], true);
+        keep.set_margin_top(style::px(12));
         let rows = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .margin_top(style::px(16))
+            .margin_top(style::px(19))
             .overflow(gtk4::Overflow::Hidden)
             .css_classes(["plan-rows"])
             .build();
@@ -159,7 +161,7 @@ impl Page {
     fn change(&self, t: &Texts, of: &str, go: impl Fn(&Rc<PlanUi>) + 'static) -> gtk4::Button {
         let b = gtk4::Button::builder()
             .label(t.t("plan.change"))
-            .css_classes(["flat", "plan-soft"])
+            .css_classes(["flat", "plan-soft", "in-line"])
             .build();
         let said = format!("{}: {of}", t.t("plan.change"));
         b.update_property(&[gtk4::accessible::Property::Label(&said)]);

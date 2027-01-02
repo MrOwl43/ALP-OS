@@ -68,7 +68,7 @@ label.set-more { color: @a_txt; font-weight: 650; margin-top: 10px; }
 .milestones > .cur { color: @a_txt; font-weight: 600; }
 .milestones > .done { color: @a_txt; }
 .milestones > .cur .ms-dot { border-color: alpha(@a_acc, 0.35); color: @a_acc; }
-.milestones > .done .ms-dot { border-color: @a_acc; background-color: @a_acc; color: @a_acc_fg; }
+.milestones > .done .ms-dot { border-color: #208957; background-color: #208957; color: #ffffff; }
 .milestones > .del label.ms-words { color: @a_crt; font-weight: 700; }
 .milestones label.ms-note { color: @a_mut; font-weight: 400; }
 label.title-1.welcome-big { font-size: 54pt; }

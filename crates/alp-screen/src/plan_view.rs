@@ -198,18 +198,28 @@ impl Loss {
         })
     }
 
+    /// The system at the start of a sentence: "The old ALP-OS"; "macOS" is
+    /// a name and keeps its small letter.
+    fn system_first(self, t: &Texts) -> Option<String> {
+        let os = self.system(t)?;
+        Some(match self {
+            Loss::Os(System::MacOs) => os,
+            _ => capital(&os),
+        })
+    }
+
     /// "Windows will be deleted."
     pub fn chip(self, t: &Texts) -> String {
-        match self.system(t) {
-            Some(os) => capital(&t.fill("plan.chip.os", &[("os", &os)])),
+        match self.system_first(t) {
+            Some(os) => t.fill("plan.chip.os", &[("os", &os)]),
             None => t.t("plan.chip.all"),
         }
     }
 
     /// "Windows will be deleted", on a line without a full stop.
     pub fn will(self, t: &Texts) -> String {
-        match self.system(t) {
-            Some(os) => capital(&t.fill("plan.will.os", &[("os", &os)])),
+        match self.system_first(t) {
+            Some(os) => t.fill("plan.will.os", &[("os", &os)]),
             None => t.t("plan.will.all"),
         }
     }
@@ -241,7 +251,7 @@ impl Loss {
     }
 }
 
-/// A sentence starts with a capital, also with "the old ALP-OS".
+/// `s` with a capital first letter.
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next()

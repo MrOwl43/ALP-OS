@@ -14,6 +14,7 @@ use alp_screen::delete_wizard::{Choice, Page, State, Way, Wizard, text};
 use alp_screen::i18n::Texts;
 use alp_screen::pictures::{Computer, Picture};
 use gtk4::prelude::*;
+use libadwaita as adw;
 
 use crate::style::motion::{self, On, Stage};
 use crate::style::{self, Tone};
@@ -34,6 +35,11 @@ pub struct DeletePage {
     /// (the lock): it can hold a password, and the page's own buttons keep
     /// the page.
     on_end: RefCell<Option<OnEnd>>,
+}
+
+/// STOP or LAST CHANCE! stands in the place of `under`.
+pub fn covers(under: &impl IsA<gtk4::Widget>) -> bool {
+    under.opacity() == 0.0
 }
 
 fn big(label: &str, classes: &[&str]) -> gtk4::Button {
@@ -58,10 +64,17 @@ fn strong(s: &str, classes: &[&str]) -> gtk4::Label {
     l
 }
 
-/// The lines of a popup break at its edge, not at a narrower guess.
-fn as_wide_as_the_box(l: &gtk4::Label) {
+/// The first popup's width, and the room its words have between its edges.
+const POPUP: (i32, i32) = (520, 468);
+
+/// The lines of a popup break at its edge: not earlier, and a long line does
+/// not make it wider.
+fn in_the_box(l: &gtk4::Label) -> adw::Clamp {
     l.set_halign(gtk4::Align::Fill);
     l.set_natural_wrap_mode(gtk4::NaturalWrapMode::None);
+    let c = style::clamp(POPUP.1);
+    c.set_child(Some(l));
+    c
 }
 
 /// A picture beside the words that say the same: silent for a reader.
@@ -307,7 +320,7 @@ impl DeletePage {
         // The demo's size where it fits: large text on a small screen takes
         // the height it needs.
         let (wide, high) = match (page, style::roomy()) {
-            (Page::Popup, _) => (520, -1),
+            (Page::Popup, _) => (POPUP.0, -1),
             (Page::LiveStickOnly, _) => (680, -1),
             (_, true) => (1078, 578),
             (_, false) => (900, -1),
@@ -379,12 +392,10 @@ impl DeletePage {
         let (title, body) = w.popup();
         inner.append(&line(&title, &["wiz-title"]));
         let body = strong(&body, &["lead"]);
-        as_wide_as_the_box(&body);
-        inner.append(&body);
+        inner.append(&in_the_box(&body));
         if let Some(said) = &w.archive {
             let l = line(said, &["wiz-unsure", "small"]);
-            as_wide_as_the_box(&l);
-            inner.append(&l);
+            inner.append(&in_the_box(&l));
         }
         let cancel = self.cancel(&[]);
         let delete = style::button(

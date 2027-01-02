@@ -8,6 +8,7 @@ use alp_screen::i18n::Texts;
 use alp_screen::model::pairing::Pending;
 use gtk4::prelude::*;
 
+use crate::plan::parts::Foot;
 use crate::style::{self, Tone};
 
 /// "Connect this phone?"
@@ -39,6 +40,8 @@ impl Approve {
         let title = style::text("", &["title-1"], true);
         let code = style::text("", &["monospace", "word", "code-big"], true);
         let slide = crate::dialogs::Slide::with_texts(t, &t.t("pair.approve.slide"), yes);
+        // Red is for deleting.
+        slide.root.add_css_class("says-yes");
         // A large Cancel: not connecting this phone (owner 2026-12-12).
         let refuse = style::button(
             "window-close-symbolic",
@@ -48,8 +51,11 @@ impl Approve {
         refuse.set_halign(gtk4::Align::Center);
         let note = style::text("", &["error"], true);
         let before = style::Note::new("", "");
-        let root = gtk4::Box::builder().build();
-        root.append(&style::scroll(&style::panel(
+        // Cancel stands in the card; the bar has the name and the version.
+        let foot = Foot::new(t, &[]);
+        foot.back.set_visible(false);
+        foot.go.set_visible(false);
+        let root = style::panel_pinned(
             &[
                 style::hero("alp:phone", Tone::Blue).upcast_ref(),
                 title.upcast_ref(),
@@ -60,8 +66,9 @@ impl Approve {
                 note.upcast_ref(),
                 refuse.upcast_ref(),
             ],
+            foot.bar.upcast_ref(),
             560,
-        )));
+        );
         Self {
             root,
             title,
@@ -108,17 +115,15 @@ impl Connected {
     pub fn new(t: &Texts) -> Self {
         let code = style::text("", &["word", "code-big"], true);
         code.set_selectable(true);
-        let done = style::button(
-            "object-select-symbolic",
-            &t.t("common.done"),
-            &["suggested-action", "pill"],
-        );
-        done.set_halign(gtk4::Align::Center);
+        let foot = Foot::new(t, &[]);
+        foot.back.set_visible(false);
+        let done = foot.go.clone();
+        style::set_button_text(&done, &t.t("common.done"));
         let title = style::text("", &["title-1"], true);
         let wait = style::text("", &["lead"], true);
         let ask = gtk4::Button::builder()
             .label("?")
-            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
             .css_classes(["help-btn"])
             .build();
         style::name(&ask, &t.t("pair.pw.help"));
@@ -129,20 +134,22 @@ impl Connected {
             let more = more.clone();
             ask.connect_clicked(move |_| more.set_visible(!more.is_visible()));
         }
-        let root = gtk4::Box::builder().build();
-        let page = style::scroll(&style::panel(
+        let head = gtk4::Box::builder()
+            .spacing(style::px(10))
+            .halign(gtk4::Align::Center)
+            .build();
+        head.append(&title);
+        head.append(&ask);
+        let root = style::panel_pinned(
             &[
                 style::hero("object-select-symbolic", Tone::Ok).upcast_ref(),
-                title.upcast_ref(),
+                head.upcast_ref(),
                 wait.upcast_ref(),
-                ask.upcast_ref(),
                 more.upcast_ref(),
-                done.upcast_ref(),
             ],
+            foot.bar.upcast_ref(),
             560,
-        ));
-        page.set_hexpand(true);
-        root.append(&page);
+        );
         Self {
             root,
             title,

@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use alp_screen::disk_cards::Card;
+use alp_screen::drive_icons::{Drive, with_system};
 use alp_screen::i18n::Texts;
 use alp_screen::plan_view::{self, Ask};
 use gtk4::glib;
@@ -101,12 +102,7 @@ impl Page {
             let Some(p) = f.plan() else { return };
             let cards = plan_view::second_cards(f.disks(), p);
             let d = f.disks().iter().find(|d| d.name == p.archive);
-            let first = d.map(|d| {
-                (
-                    plan_view::named(t, f.disks(), d).short,
-                    alp_screen::drive_icons::Drive::of_disk(d),
-                )
-            });
+            let first = d.map(|d| (plan_view::named(t, f.disks(), d).short, Drive::of_disk(d)));
             (cards, first, p.second.clone())
         };
         let Some((name, drive)) = first else { return };
@@ -237,7 +233,8 @@ fn disk_row(
         .css_classes(["pick-row"])
         .build();
     let tone = if deletes { Tone::Warn } else { Tone::Blue };
-    row.add_prefix(&style::chip(c.drive.icon(), tone, 20));
+    let icon = with_system(c.drive, c.system, style::motion::computer());
+    row.add_prefix(&style::chip(icon, tone, 20));
     let chip = ticked(&t.t("install.two.selected"));
     chip.set_visible(false);
     row.add_suffix(&chip);

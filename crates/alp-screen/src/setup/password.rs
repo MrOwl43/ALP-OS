@@ -53,7 +53,7 @@ impl Page {
         show.set_halign(gtk4::Align::End);
         let ticks = gtk4::Box::builder()
             .spacing(style::px(22))
-            .margin_top(style::px(14))
+            .margin_top(style::px(23))
             .build();
         ticks.append(&long.root);
         ticks.append(&same.root);

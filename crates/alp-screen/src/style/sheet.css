@@ -617,6 +617,9 @@ label.row-name.tone-bad { color: @a_crt; }
 .slide-track:disabled { opacity: 0.55; }
 .slide-track.done { background-color: #d4202c; }
 .slide-track.done .slide-text { color: #ffffff; }
+.says-yes .slide-knob, .says-yes .slide-track.done { background-color: @a_acc; }
+.says-yes .slide-knob image, .says-yes .slide-track.done .slide-text { color: @a_acc_fg; }
+.says-yes .slide-fill { background-color: alpha(@a_acc, 0.35); }
 .danger-box { border-radius: 12px; padding: 12px 14px; border: none; background-color: @a_surf; }
 .danger-box.lose { background-color: @a_cr; }
 .danger-box.keep { background-color: @a_cg; }

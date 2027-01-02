@@ -99,6 +99,8 @@ fn your_setup_says_what_is_deleted_and_asks_one_disk_after_the_other() {
         ("Internal disk (Windows)", "SSD \u{b7} 512 GB")
     );
     assert_eq!(s.loss.unwrap().chip(&t), "Windows will be deleted.");
+    let mac = Loss::Os(System::MacOs);
+    assert_eq!(mac.chip(&t), "macOS will be deleted.");
     assert_eq!(Loss::AlpOs.chip(&t), "The old ALP-OS will be deleted.");
     let other = Loss::Os(System::Other);
     assert_eq!(other.will(&t), "The operating system will be deleted");

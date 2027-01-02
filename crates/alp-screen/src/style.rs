@@ -1229,6 +1229,8 @@ pub struct Note {
     /// The words. A "?" stands after them while there is more to say.
     pub label: gtk4::Label,
     icon: gtk4::Image,
+    /// Instead of the icon while something is at work ([`Self::wait`]).
+    spin: gtk4::Spinner,
 }
 
 impl Note {
@@ -1241,10 +1243,21 @@ impl Note {
         icon.set_valign(gtk4::Align::Start);
         let label = text(s, &[], false);
         label.set_hexpand(true);
+        let spin = gtk4::Spinner::builder()
+            .hexpand(true)
+            .halign(gtk4::Align::End)
+            .visible(false)
+            .build();
         root.append(&icon);
+        root.append(&spin);
         root.append(&label);
         root.append(&more_of(&label).button);
-        let n = Note { root, label, icon };
+        let n = Note {
+            root,
+            label,
+            icon,
+            spin,
+        };
         n.kind(kind);
         n.root.set_visible(!s.is_empty());
         n
@@ -1279,22 +1292,21 @@ impl Note {
         }
     }
 
-    /// Something is at work: `s` stands in the middle, as every waiting
-    /// line does (owner, 2026-12-26), until something else is said.
+    /// Something is at work: `s` stands in the middle after a loading icon,
+    /// as every waiting line does (owner, 2026-12-26), until something else
+    /// is said.
     pub fn wait(&self, s: &str) {
         self.kind("");
         self.set(s);
-        self.middle(true);
+        self.at_work(true);
     }
 
-    /// Icon and words together in the middle, or from the start edge.
-    fn middle(&self, on: bool) {
-        self.icon.set_hexpand(on);
-        self.icon.set_halign(if on {
-            gtk4::Align::End
-        } else {
-            gtk4::Align::Fill
-        });
+    /// The loading icon and the words in the middle, or the kind's icon and
+    /// the words from the start edge.
+    fn at_work(&self, on: bool) {
+        self.icon.set_visible(!on);
+        self.spin.set_visible(on);
+        self.spin.set_spinning(on);
         self.label.set_halign(if on {
             gtk4::Align::Start
         } else {
@@ -1304,7 +1316,7 @@ impl Note {
 
     /// Shows `s` (hidden when empty).
     pub fn set(&self, s: &str) {
-        self.middle(false);
+        self.at_work(false);
         self.label.set_label(s);
         self.root.set_visible(!s.is_empty());
     }

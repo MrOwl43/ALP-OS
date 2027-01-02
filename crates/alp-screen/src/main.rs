@@ -958,6 +958,8 @@ fn build(app: &adw::Application) {
             });
         }
         let u = ui.clone();
+        stack.connect_opacity_notify(move |_| redraw_bar(&u));
+        let u = ui.clone();
         stack.connect_visible_child_name_notify(move |s| {
             redraw_bar(&u);
             // The keyboard must not stay in a field of the page that went
@@ -1628,7 +1630,10 @@ fn show_ground(ui: &Ui, page: &str) {
 /// Draws the top bar for the page now showing.
 fn redraw_bar(ui: &Ui) {
     if let Some(b) = ui.last_bar.borrow().as_ref() {
-        let page = ui.stack.visible_child_name().unwrap_or_default();
+        let page = match ui.in_setup.get() && delete_page::covers(&ui.stack) {
+            true => "delete-stop".into(),
+            false => ui.stack.visible_child_name().unwrap_or_default(),
+        };
         ui.bar.root.set_visible(page != "saver");
         show_ground(ui, &page);
         ui.bar

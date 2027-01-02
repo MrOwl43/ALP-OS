@@ -18,7 +18,8 @@ pub fn act_of(page: &str) -> Option<u8> {
         "plan-manual" | "plan-yours" | "plan-disks" | "plan-second" | "plan-best"
         | "setup-password" | "setup-lock" | "setup-restore" => 2,
         "setup-attention" | "setup-ready" | "setup-making" | "setup-recovery" | "setup-confirm"
-        | "setup-restoring" | "setup-restored" | "setup-restorefail" | "setup-rpw" => 3,
+        | "delete-stop" | "setup-restoring" | "setup-restored" | "setup-restorefail"
+        | "setup-rpw" => 3,
         "setup-phone" | "setup-installed" | "setup-home" | "pair-choose" | "pair-qr"
         | "pair-password" | "pair-immich" | "pair-approve" => 4,
         _ => return None,
