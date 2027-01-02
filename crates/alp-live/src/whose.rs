@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use crate::gallerylist::Asset;
+use crate::gallerylist::{Asset, Stamp};
 use crate::import::{unword, word};
 use crate::layout;
 
@@ -141,11 +141,17 @@ fn unsay(t: &str) -> Option<String> {
 }
 
 /// A photo service's id as a number: half the memory of its letters.
-fn number(id: &str) -> Option<u128> {
+pub fn number(id: &str) -> Option<u128> {
     let hex: String = id.chars().filter(|c| *c != '-').collect();
     (hex.len() == 32)
         .then(|| u128::from_str_radix(&hex, 16).ok())
         .flatten()
+}
+
+/// The id of that number, as the photo service writes it.
+pub fn text(id: u128) -> String {
+    let h = format!("{id:032x}");
+    [&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]].join("-")
 }
 
 /// The files of it.
@@ -337,8 +343,8 @@ impl Whose {
     }
 }
 
-type Stamp = Vec<Option<(u64, SystemTime)>>;
-static CACHE: Mutex<Option<(PathBuf, Stamp, Arc<Whose>)>> = Mutex::new(None);
+type Cached = Option<(PathBuf, Vec<Stamp>, Arc<Whose>)>;
+static CACHE: Mutex<Cached> = Mutex::new(None);
 
 /// What the last change was, to take it back.
 struct Back {
@@ -359,13 +365,7 @@ impl Notes {
     }
 
     pub fn load(&self) -> Arc<Whose> {
-        let stamp: Stamp = [&self.whose, &self.tags, &self.names]
-            .iter()
-            .map(|p| {
-                let m = fs::metadata(p).ok()?;
-                Some((m.len(), m.modified().ok()?))
-            })
-            .collect();
+        let stamp = self.stamps();
         let mut c = lock(&CACHE);
         if let Some((at, s, w)) = c.as_ref()
             && *at == self.whose
@@ -478,6 +478,28 @@ impl Notes {
             };
         }
         self.change([now, back], Default::default())
+    }
+
+    /// The files of it now, for who keeps what was made from them.
+    pub fn stamps(&self) -> Vec<Stamp> {
+        [&self.whose, &self.tags, &self.names]
+            .map(|p| Stamp::of(p))
+            .to_vec()
+    }
+
+    /// Another name for a tag, on every file that has it. Not to be taken
+    /// back with [`Self::undo`]: it is given its old name the same way.
+    pub fn rename_tag(&self, tag: &str, name: &str) -> std::io::Result<()> {
+        let _one = lock(&WRITES);
+        *lock(&BACK) = None;
+        let (old, new) = (say(tag), say(name));
+        crate::import::rewrite(&self.tags, &|l| {
+            let w: Vec<&str> = l.split(' ').collect();
+            match w[..] {
+                [how, id, t] if t == old => Some(Some(format!("{how} {id} {new}"))),
+                _ => None,
+            }
+        })
     }
 
     /// Give these photos a tag. Those that have it already are left out.
@@ -814,6 +836,9 @@ mod tests {
             at: None,
             store: None,
             live: None,
+            favourite: false,
+            archived: false,
+            shape: crate::filelist::USUAL_SHAPE,
         }
     }
 
