@@ -11,12 +11,11 @@ cd "$(dirname "$(realpath "$0")")/../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export SOURCE_DATE_EPOCH=1700000000 SRCDIR="$tmp/src" MTOOLS_SKIP_CHECK=1
-mkdir -p "$SRCDIR/refind/build" "$SRCDIR/extra/usr/lib/alp" "$tmp/out"
+mkdir -p "$SRCDIR/refind/build" "$tmp/out"
 cp -r image/older-macs "$SRCDIR/"
 cp -r image/refind/add-menu.py image/refind/art "$SRCDIR/refind/"
 echo "stand-in" >"$SRCDIR/refind/build/refind_x64.efi"
 echo "start" >"$SRCDIR/refind/build/alp-start.efi"
-echo "ALP-OS alpha 0.3.45" >"$SRCDIR/extra/usr/lib/alp/release"
 
 # A start file with the two extra profiles (PE sections as ukify writes them).
 uki() {
@@ -116,6 +115,15 @@ assert size(there(icons + "func_firmware.png")) == (small, small)
 assert size(there(icons + "selection_big.png")) == (big * 9 // 8,) * 2
 assert size(there(icons + "selection_small.png")) == (small * 4 // 3,) * 2
 assert size(there(icons + "background.png")) == (1366, 768)
+# 96 letters beside each other (rEFInd libeg/text.c).
+assert re.search(r"^font icons\\font.png$", conf, re.M)
+letters = size(there(icons + "font.png"))
+assert letters[0] % 96 == 0, letters
+# The seconds are seen: the line stands under both rows (rEFInd
+# MainMenuStyle()) and is on the screen from 1024 x 600 up.
+assert re.search(r"^timeout 10$", conf, re.M)
+line = letters[1] + 4
+assert 600 // 2 + big * 9 // 16 + 16 + small * 4 // 3 + 16 + 2 * line <= 600
 # Six entries side by side on the smallest usual screen (rEFInd InitScroll).
 assert 1280 // (big * 9 // 8 + 8) - 1 >= 6
 assert re.search(r"^showtools firmware$", conf, re.M)

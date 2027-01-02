@@ -16,7 +16,8 @@ Entries: ALP-OS, ALP-OS (older Macs), safe graphics and start errors only (the
 kernel and initrd of the older-Macs entry, started by rEFInd with each UKI
 profile's command line), Windows and macOS on the
 computer's other disks (found by rEFInd), and the firmware settings tool.
-10 seconds, any key stops the count, the last choice starts by itself.
+10 seconds that are seen counting, any key stops them, the last choice starts
+by itself.
 
 With refind/build/SKIP (ALP_BOOT_MENU=classic) nothing is changed: the
 image keeps the systemd-boot text menu.
@@ -25,10 +26,8 @@ import importlib.util
 import os
 import re
 import shlex
-import struct
 import sys
 import tempfile
-import zlib
 
 # mkosi runs post-output scripts from a copy; the image source folder is
 # mounted at $SRCDIR (mkosi(1), Scripts).
@@ -73,80 +72,12 @@ def profiles(uki_bytes):
     return out
 
 
-def png_read(path):
-    """(width, height, rows of RGB bytes) of an 8-bit RGB PNG."""
-    with open(path, "rb") as f:
-        data = f.read()
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
-        fail(f"{path} is not a PNG file")
-    at, packed, w, h = 8, b"", 0, 0
-    while at < len(data):
-        n, kind = struct.unpack(">I4s", data[at:at + 8])
-        body = data[at + 8:at + 8 + n]
-        at += 12 + n
-        if kind == b"IHDR":
-            w, h, *form = struct.unpack(">IIBBBBB", body)
-            if form != [8, 2, 0, 0, 0]:
-                fail(f"{path} is not a plain RGB picture")
-        elif kind == b"IDAT":
-            packed += body
-    raw, line = zlib.decompress(packed), 3 * w
-    rows, last = [], bytearray(line)
-    for y in range(h):
-        kind = raw[y * (line + 1)]
-        row = bytearray(raw[y * (line + 1) + 1:(y + 1) * (line + 1)])
-        for i in range(line):
-            a = row[i - 3] if i >= 3 else 0
-            b, c = last[i], last[i - 3] if i >= 3 else 0
-            if kind == 1:
-                add = a
-            elif kind == 2:
-                add = b
-            elif kind == 3:
-                add = (a + b) // 2
-            elif kind == 4:
-                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
-                add = a if pa <= pb and pa <= pc else b if pb <= pc else c
-            else:
-                add = 0
-            row[i] = (row[i] + add) & 255
-        rows.append(row)
-        last = row
-    return w, h, rows
-
-
-def png_write(path, w, h, rows):
-    def chunk(kind, body):
-        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
-    raw = b"".join(b"\0" + bytes(r) for r in rows)
-    with open(path, "wb") as f:
-        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-                + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
-
-
-def with_version(version, to):
-    """The background with "alpha <version>" at the top right. chip.png holds
-    the parts: 58 px left end, 0-9 (9 px each), the dot (5 px), 12 px right
-    end."""
-    w, h, rows = png_read(os.path.join(ART, "background.png"))
-    _, ch, chip = png_read(os.path.join(ART, "chip.png"))
-    parts = [(0, 58)]
-    parts += [(148, 5) if c == "." else (58 + 9 * int(c), 9) for c in version]
-    parts += [(153, 12)]
-    x, top = w - 22 - sum(n for _, n in parts), 18
-    for at, n in parts:
-        for y in range(ch):
-            rows[top + y][3 * x:3 * (x + n)] = chip[y][3 * at:3 * (at + n)]
-        x += n
-    png_write(to, w, h, rows)
-
-
 def check_art(text):
     """Every picture that the menu can ask for is there. A missing one would
     show as a black and yellow square (field report 0.3.4)."""
     need = set(re.findall(r"icons\\(\w+\.png)", text))
     need |= {"os_win.png", "os_win8.png", "os_mac.png", "os_linux.png", "os_unknown.png",
-             "func_firmware.png", "chip.png"}
+             "func_firmware.png"}
     gone = sorted(n for n in need if not os.path.isfile(os.path.join(ART, n)))
     if gone:
         fail(f"pictures missing in refind/art: {', '.join(gone)}")
@@ -179,19 +110,21 @@ def conf(cmd_default, extra):
         "timeout 10",
         'default_selection "+"',
         "use_nvram false",
-        # The pictures carry the names; rEFInd's own label and its
-        # count-down line under the icons stay away.
+        # The pictures carry the names, so rEFInd's own label stays away. Its
+        # line that counts the seconds comes all the same
+        # (tools/refind-label.py), in the demo's letters.
         # No arrows either: with six entries on a 1366 or 1280 px screen
         # there is no room for them, and rEFInd 0.14.2 then draws a picture
         # that does not exist (menu.c, ClearWithBackground).
         "hideui label,hints,arrows,badges,editor",
+        "font icons\\font.png",
         "banner icons\\background.png",
         "banner_scale fillscreen",
         "selection_big icons\\selection_big.png",
         "selection_small icons\\selection_small.png",
         "icons_dir icons",
-        "big_icon_size 152",
-        "small_icon_size 144",
+        "big_icon_size 144",
+        "small_icon_size 78",
         "showtools firmware",
         "scanfor manual,internal,external",
         # Our own start files are the manual entries; Windows and macOS
@@ -288,15 +221,8 @@ def main():
         om.mtools("mcopy", "-o", "-i", esp, start, "::/EFI/BOOT/alp-start.efi")
         for name in sorted(menu):
             om.mtools("mcopy", "-o", "-i", esp, os.path.join(tmp, name), f"::/EFI/BOOT/{name}")
-        with open(os.path.join(SRC, "extra/usr/lib/alp/release")) as f:
-            version = f.read().split()[-1]
-        if not re.fullmatch(r"[0-9]+(\.[0-9]+)+", version):
-            fail(f"'{version}' is not a version")
-        background = os.path.join(tmp, "background.png")
-        with_version(version, background)
-        om.mtools("mcopy", "-o", "-i", esp, background, "::/EFI/BOOT/icons/background.png")
         for name in sorted(os.listdir(ART)):
-            if name.endswith(".png") and name not in ("background.png", "chip.png"):
+            if name.endswith(".png"):
                 om.mtools("mcopy", "-o", "-i", esp, os.path.join(ART, name), f"::/EFI/BOOT/icons/{name}")
         lic = os.path.join(BUILD, "COPYING")
         if os.path.isfile(lic):
