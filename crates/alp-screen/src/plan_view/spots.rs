@@ -76,7 +76,8 @@ impl Spots {
         if let Some(more) = &self.kept {
             let mut all = vec![self.archive.line()];
             all.extend(more.iter().cloned());
-            return all.join(" \u{b7} ");
+            // Each disk on a line of its own.
+            return all.join("\n");
         }
         match &self.second {
             None => self.archive.line(),

@@ -358,7 +358,7 @@ mod tests {
         s.archive.loss = None;
         s.kept = Some(vec!["WD Red (4 TB)".into()]);
         let last = disks(&t(), &s, Computer::Laptop).pop().unwrap();
-        assert_eq!(last.value, "WD Elements, 4 TB \u{b7} WD Red (4 TB)");
+        assert_eq!(last.value, "WD Elements, 4 TB\nWD Red (4 TB)");
         assert_eq!(last.tag, Some((Tag::Green, "Stays as it is".into())));
     }
 }

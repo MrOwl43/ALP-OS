@@ -632,8 +632,10 @@ pub fn yours(t: &Texts, disks: &[Disk], p: &Plan, agreed: &Agreed) -> Option<You
     if p.keep {
         let mut all = vec![archive.line];
         all.extend(own(disks).skip(1).map(|d| named(t, disks, d).said));
+        // Two disks: each on a line of its own.
+        let between = if all.len() > 1 { "\n" } else { " \u{b7} " };
         all.push(t.t("plan.kept.nothing"));
-        archive.line = all.join(" \u{b7} ");
+        archive.line = all.join(between);
     }
     if let (Some((_, all_space)), Some(two)) = (&p.second, row(For::Second)) {
         let key = match all_space {
