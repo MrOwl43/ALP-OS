@@ -1064,26 +1064,42 @@ the archive's disk; allowed file systems only).
     how far making it came. In a late answer (`stale_seconds`) `state.secret` is looked up anew, or `null`: not known now.
   - `POST secret/unlock {password}`: `403 password.wrong` (counted by itself, also over a restart). `POST secret/password {password, new}`:
     another password. `POST secret/lock {stop}`: `stop: true` ends copies into and out of it too.
-  - `POST secret/list`, `GET secret/view?at=…`, `POST secret/find`: as `files/list`, `files/view`, `files/export/find`. `POST secret/out {media, …}`
-    or `{media, key}`: as `files/export/start`. `POST secret/remove {at}`: delete one file for good. `403 secret.locked` when it is not open for
+  - `POST secret/list`, `secret/chosen`, `secret/ids`, `GET secret/view?at=…`: as `files/list`, `files/chosen`, `files/ids`, `files/view`.
+    `POST secret/out {media, picked}` or `{media, key}`: as `files/export/start`. `POST secret/remove {at}`: delete one file for good. `403 secret.locked` when it is not open for
     this session.
-  - `POST secret/move {key}` or `{path, search, kind, format, device}` (never without any) → 202: move files of the archive into it.
+  - `POST secret/move {key}` or `{picked}` (never without any) → 202: move files of the archive into it.
     `POST secret/move/find`, asked the same: `{files, bytes}`, with what belongs to them. `POST secret/move/stop`, `POST secret/move/go-on`, `POST secret/returned/delete`.
   - `POST secret/delete/confirm {password}` with the ALP-OS Password, not the folder's → `{confirm}`, for one
     `POST secret/delete {confirm}`.
   - `POST media/import/look {…, into: "secret"}`: look for what the open folder lacks; the start after it copies into it.
-- `POST files/list {path, search, kind, format, device, sort, offset}` (feature `archive_files`,
-  demo 0.28 Files) → 200 `{folders [{name, files}], files [{name, kind, size_bytes, day, device,
-  folder, key}], all, bytes, more, offset, next, formats, devices, device_kinds, reading}`: one page (200) of the archive's own
-  files. `path`: folders as the page shows them (`Photos`, `Videos`, `Documents`, `Other`, `Imported`:
-  device, year, month, day; `Files from devices` the same; a day is `2026-12-10`), empty for all. `kind`: `photo`, `video`,
-  `document`, `other`; `sort`: `name`, `date`, `kind`, `size`. With `search`, `format` or `device` the
-  files come without folders. `key`: `{gallery: <id>}` or `{at: [names]}`, for `files/view`.
-  `reading`: the gallery is read for the first time and the list still grows (photos so far).
-  `folder`: the file's folder on the page (`Photos`, device, year, month, day). `devices` come in the side list's
-  order (demo 0.35): phones, cameras, action cameras, computers, `Other devices`, then `Other files`
-  (gallery photos nobody knows the phone of; ADR 0077); `device_kinds` names each: `phone`, `camera`, `action`,
-  `computer`. There is no "Unknown device" any more.
+- **The finder (feature `archive_files`, demo 0.70 Files; ADR 0110).** One way to ask for files, for the archive, its
+  recycle bin, the Secret folder (`secret/…`) and a disk to import from (`media/import/…`).
+  `POST files/list {place, path, view, search, smart, everywhere, kind, device, year, format, tag, pictures, day, month, sort, back, picked}` → 200
+  `{list, from, files, shown, folders, all_folders, total {files, bytes, kinds}, days, shapes, menus {kinds, devices, formats, tags, years}, smart, reading}`.
+  - `place`: `all`, `favourites`, `archive`, `bin`, `kind:<kind>`, `device:<name>` or `tag:<name>`. What is in the Archive shows only
+    there. `path`: folders as the page shows them: device (or the name of a source program), year, month (`12 December`); files without a day
+    stand in `No date`. With a `search` (or `everywhere: true`) the files come from all folders below. `smart: true`: also what smart search
+    finds for the words, when `smart` of the answer says it is on.
+  - `view`: `folders` (the folders of this path, then its files) or `gallery` (all pictures below it, newest first). `sort`: `name`, `date`,
+    `kind`, `size`; `back: true`: the other way round. `kind`: `photo`, `video`, `document`, `other`. `day`: `2026-12-10` or `none`; `month`: `2026-12`.
+  - `files`: one page (200) `{id, name, kind, size_bytes, day, device, folder, tags, favourite, archived, days_left, key, small, usual, on}`.
+    `id`: 16 hex digits. `on`: chosen by `picked`. `small`: the photo whose small picture shows this file. The next pages:
+    `{list, from, picked}`; `409 files.changed`: the list is another by now, ask for it anew.
+  - `days` `[[day, pictures]]` and `shapes` (one letter for each picture: its width to its height, `alp_live::filelist::shape`) are in the order of the list, for `gallery`
+    only: the screen knows the height of everything before it has a file. `menus`: what the filters can offer here.
+  - `reading`: the gallery is read for the first time and the list still grows (photos so far).
+- **A choice** is a list of steps, the last one about a file decides: `picked: [["+", {filter}], ["-", "<id>"], …]`. A filter is what the
+  list takes. At most 3000 single files and 200 filters (`422 files.too_many`). An id that is on no list is no file.
+  `POST files/chosen {picked, place, list, lines}` → `{files, bytes, kinds, folders, days, lines, more_lines}`: how much is chosen, of each
+  folder and day of `list` too; with `lines: true` also as lines a person can read (`{folder, files, bytes, file}`).
+  `POST files/ids {place, list, from, to}` → `{ids}`: the files between two clicks.
+- `GET files/places` → 200 `{devices [{name, kind, files}], tags, phones}`: the side menu. `kind`: `phone`, `camera`, `action`, `computer`,
+  `other`. `phones`: where photos can be moved to.
+- `POST files/favourite {picked, on}`, `POST files/archive {picked, on}`, `POST files/tags/rename {tag, name}` → 200: what is said about
+  files. `POST files/rename {id, name}` → `{name}`: another name on the screen and in an export, never on the disk; the ending stays.
+- `POST files/trash {picked}` → `{files, undo}`: into the recycle bin, for 120 days. `POST files/restore {picked}` (of the bin) or
+  `{undo}` → `{files}`. `POST files/delete {picked, password}` (of the bin) → `{files}`: for good, with the ALP-OS Password.
+  Not while the archive is at risk (`409 archive.critical`) or files move into the Secret folder (`409 secret.move_busy`).
 - `POST files/place {picked, device, folder}`, `POST files/tag {picked, tag}` → 200 `{files, undo}`: where gallery
   photos stand on the page, and a tag on them. Only the page changes, never a photo. `POST files/undo {undo}` takes
   the last of these back; `files.no_undo` when it no longer can.
@@ -1125,19 +1141,12 @@ the archive's disk; allowed file systems only).
   and goes on only when it is asked for again. Both only wake the watch; no request looks at the disks. `state.archive.check`:
   `{state: "none" | "running" | "paused", asked, held, goes_on, percent, last, repaired, lost}`. `goes_on`: paused
   for other work only, no press needed. After a power cut the next check reads from the beginning.
-- **Single files (feature `pick_files`, demo 0.28 Finder and Gallery).** The screen never gets every name of a large
-  archive. `files/list` with `flat: true` answers without folders; each file then has an `id` (16 hex digits), its
-  `folder` as shown, `small` (a key for a small picture, when there is a better one than `key`) and `group`. More to ask:
-  `pictures: true` (photos and videos only), `dirs: true` (the menu of folders in `dirs`, at most 300), `groups`.
-  `POST media/import/list {folder, format, search, offset, groups}` → the same for what the last look found (`folder`: a
-  number of `state.import.folders`; each file has its `path`). Only while `state.import.phase` is `found`; when that look was for the Secret folder, this,
-  `sum` and `start` answer `403 secret.locked` while the folder is not open.
-- **A choice** is `picked: {files: [id], groups: [filter], except: [[id, n]]}`: single files (at most 3000), everything a
-  filter finds (at most 40 groups; a filter is what the list takes), and files taken out of the first `n` groups. `group` in
-  a list is the last of the `groups` asked with that finds the file. `files/export/find {picked}` → `{files, bytes, chosen}`
-  and `media/import/sum {picked}` → `{files, bytes}` count it; `files/export/start {media, picked}` and
-  `media/import/start {picked}` copy it. Files beside a photo (`.xmp`, `.aae`) go with their photo. An id that is on no list
-  is no file.
+- **Single files of a disk (feature `pick_files`).** `POST media/import/list`, `media/import/chosen`, `media/import/ids`
+  `{look, …}` are `files/list`, `files/chosen` and `files/ids` of the photos and videos the last look found, in the folders of the disk; `look` is
+  `state.import.look`. Only while `state.import.phase` is `found`; when that look was for the Secret folder, these
+  and `start` answer `403 secret.locked` while the folder is not open. `media/import/start {picked, look}` copies what is chosen, without
+  `picked` everything. `files/export/find {picked}` → `{files, bytes, devices}` counts what `files/export/start {media, picked}` copies.
+  Files beside a photo (`.xmp`, `.aae`) go with their photo.
 - `GET files/view?…&small=1` and `GET media/file?…&small=1`: a small picture for a grid. From a disk, the one the camera
   put into the JPEG (`Content-Type: image/jpeg; turn=90` when it has to be turned), else the picture itself up to 3 MB,
   else `422 media.type`. The photo itself is not read.
@@ -1442,21 +1451,6 @@ Moves these photos and videos of the family account to Immich's trash
 Body `{ "password": "…" }`. Deletes the trash for good. Same errors.
 The gallery itself (view, scroll, search in the kiosk) is not in this
 change.
-
-### `GET /api/v1/live/gallery/trash/list` → 200 `{ "items": [...], "days": 120 }`
-
-The recycle bin in Files (demo 0.38): what is in the photo service's trash,
-newest first, at most 2000. Each item `{ id, name, kind ("photo"|"video"),
-size_bytes, device, days_left }`; `days_left` counts from the service's
-`updatedAt`. Names and devices are plain text. Errors: `423` closed index,
-`502` photo service.
-
-### `POST /api/v1/live/gallery/trash/restore` → 200 `{ "restored": 2 }`
-
-Body `{ "ids": ["<immich asset id>", …] }` (1–1000 ids, each 36 hex digits
-and dashes). Puts these back from the trash where they were; no password
-(nothing is lost). Errors: `400 request.json`, `409 archive.not_open`,
-`409 archive.critical`, `502` photo service.
 
 ### `POST /api/v1/live/archive/forget` → 200 `{}`
 

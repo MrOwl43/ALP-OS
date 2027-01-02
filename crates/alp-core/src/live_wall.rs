@@ -298,16 +298,9 @@ mod tests {
     #[test]
     fn a_large_folder_gives_a_few_from_everywhere() {
         let file = |n: u32, kind: Kind| File {
-            key: Key::Gallery(format!("id-{n}")),
-            name: format!("{n}.jpg"),
             kind,
-            size: 1,
-            day: None,
             device: "Pixel".into(),
-            from: String::new(),
-            tags: Vec::new(),
-            store: None,
-            live: None,
+            ..File::new(Key::Gallery(format!("id-{n}")), format!("{n}.jpg"), 1, None)
         };
         let mut all = |say: &mut dyn FnMut(File)| {
             for n in 0..20_000 {
@@ -315,9 +308,9 @@ mod tests {
             }
             Ok(())
         };
-        let a = some_of(&["Photos".into()], 50, &mut all).unwrap();
+        let a = some_of(&["Pixel".into()], 50, &mut all).unwrap();
         assert_eq!(a.len(), 50);
-        assert_eq!(a, some_of(&["Photos".into()], 50, &mut all).unwrap());
+        assert_eq!(a, some_of(&["Pixel".into()], 50, &mut all).unwrap());
         let n = |k: &Key| match k {
             Key::Gallery(id) => id[3..].parse::<u32>().unwrap(),
             Key::Archive(_) => 0,

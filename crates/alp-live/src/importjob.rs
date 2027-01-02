@@ -14,12 +14,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::fail::{Fail, display_safe};
-use crate::import::{self, At, Facts, Folders, Found, Page, Places, Stop, Wish};
+use crate::fail::Fail;
+use crate::filelist::Filter;
+use crate::import::{self, At, Facts, Found, Places, Stop};
+use crate::importlist::{self, DiskList};
 use crate::layout::{self, Day, Source};
 use crate::pick::Picked;
 use crate::secret::{self, Hold};
-use crate::{archive, immich, index, media, secret_move};
+use crate::{archive, filefound, immich, index, media, secret_move};
 
 /// Where the metadata program sees the disk.
 const SEEN: &str = "/run/alp-source";
@@ -69,8 +71,6 @@ struct Job {
     /// The disk's notes are kept by this ([`media::known_as`]).
     same: String,
     found: Found,
-    /// What can be left out.
-    folders: Folders,
     at: At,
     /// Where the new files are, as the Files page shows it: the first
     /// folder and how many.
@@ -130,6 +130,7 @@ pub fn forget_secret() {
         .is_some_and(|j| j.secret && !matches!(j.phase, Phase::Looking | Phase::Running))
     {
         *j = None;
+        filefound::LISTS.forget(filefound::DISK);
     }
 }
 
@@ -363,14 +364,9 @@ pub fn look(media: &str, only: Vec<PathBuf>, secret: Option<Hold>) -> Result<(),
                 import::scan(&p, &only, &CANCEL, &mut |f| update(|j| j.found = f))
             },
         );
-        let res = read.and_then(|f| {
-            let folders = Folders::read(&p).map_err(|e| Stop::Archive(e.to_string()))?;
-            Ok((f, folders))
-        });
-        update(|j| match res {
-            Ok((f, folders)) => {
+        update(|j| match read {
+            Ok(f) => {
                 j.found = f;
-                j.folders = folders;
                 j.phase = Phase::Found;
             }
             Err(s) => {
@@ -410,18 +406,7 @@ pub fn for_secret() -> bool {
 #[derive(Debug, Clone)]
 pub enum Choice {
     All,
-    /// By their place in `state.import.folders`.
-    Folders(Vec<usize>),
-    /// Chosen one by one, or by the picker's filters.
-    Files(Picked<Wish>),
-}
-
-/// The list of the last look, while it waits for the person's choice.
-/// `secret`: as at [`look`]. `of`: the look the page shows, when it says so.
-fn waiting(of: Option<u64>, secret: Option<&Hold>) -> Result<(Places, Folders), Fail> {
-    ready()?;
-    let g = job();
-    found(g.as_ref().filter(|j| is_look(j, of)), secret.is_some()).ok_or_else(nothing)
+    Files(Picked<Filter>),
 }
 
 fn is_look(j: &Job, of: Option<u64>) -> bool {
@@ -433,50 +418,20 @@ fn nothing() -> Fail {
 }
 
 /// What was looked up for the Secret folder is told only to who is in it.
-fn found(j: Option<&Job>, secret: bool) -> Option<(Places, Folders)> {
+fn found(j: Option<&Job>, secret: bool) -> Option<Places> {
     j.filter(|j| j.phase == Phase::Found && j.secret == secret)
         // Only the notes are read, not the disk.
-        .map(|j| {
-            (
-                places(Path::new("/nonexistent"), &j.same, j.secret),
-                j.folders.clone(),
-            )
-        })
+        .map(|j| places(Path::new("/nonexistent"), &j.same, j.secret))
 }
 
-fn known_folders(f: &Folders, w: &[Wish]) -> Result<(), Fail> {
-    if w.iter()
-        .any(|w| w.folder.is_some_and(|n| n >= f.list.len()))
-    {
-        return Err(Fail::new("request.json", "\"folder\" is not known."));
-    }
-    Ok(())
-}
-
-/// One page of what the last look found, for the picker.
-pub fn list(
-    of: Option<u64>,
-    w: &Wish,
-    groups: &[Wish],
-    offset: u64,
-    secret: Option<&Hold>,
-) -> Result<Page, Fail> {
-    let (p, f) = waiting(of, secret)?;
-    known_folders(&f, std::slice::from_ref(w))?;
-    known_folders(&f, groups)?;
-    f.page(&p, w, groups, offset)
-        .map_err(crate::filelist::unread)
-}
-
-/// How many photos and videos a choice is, and how much.
-pub fn sum(
-    of: Option<u64>,
-    picked: &Picked<Wish>,
-    secret: Option<&Hold>,
-) -> Result<(u64, u64), Fail> {
-    let (p, f) = waiting(of, secret)?;
-    known_folders(&f, &picked.groups)?;
-    f.sum(&p, picked).map_err(crate::filelist::unread)
+/// The list of the last look, while it waits for the person's choice.
+/// `secret`: as at [`look`]. `of`: the look the page shows, when it says so.
+pub fn list(of: Option<u64>, secret: Option<&Hold>) -> Result<DiskList, Fail> {
+    ready()?;
+    let g = job();
+    found(g.as_ref().filter(|j| is_look(j, of)), secret.is_some())
+        .map(|p| DiskList::new(&p))
+        .ok_or_else(nothing)
 }
 
 /// The calendar day of files' dates here: with the offset the time zone had
@@ -504,11 +459,16 @@ impl Days {
         k.extend(new.into_iter().zip(all));
     }
 
+    /// The times whose offsets tell the one of `secs`.
+    pub fn around(secs: i64) -> [i64; 2] {
+        let from = secs.div_euclid(WEEK).saturating_mul(WEEK);
+        [from, from.saturating_add(WEEK)]
+    }
+
     pub fn day(&self, secs: i64) -> Day {
         let get = |t: i64| self.known.borrow().get(&t).copied();
         let zone = get(secs).unwrap_or_else(|| {
-            let from = secs.div_euclid(WEEK).saturating_mul(WEEK);
-            let to = from.saturating_add(WEEK);
+            let [from, to] = Self::around(secs);
             self.learn([from, to]);
             match (get(from), get(to)) {
                 (Some(a), Some(b)) if a == b => a,
@@ -552,7 +512,7 @@ fn offsets(at: &[i64]) -> Option<Vec<i64>> {
 /// `of`: the look the choice was made on. `secret`: as at [`look`].
 pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<(), Fail> {
     ready()?;
-    let (media, same, label, folders) = {
+    let (media, same, label) = {
         let mut g = job();
         let j = g
             .as_mut()
@@ -560,16 +520,7 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
             .ok_or_else(nothing)?;
         match &picked {
             Choice::All => {}
-            Choice::Folders(p) => {
-                if p.is_empty() || p.iter().any(|n| *n >= j.folders.list.len()) {
-                    return Err(Fail::new(
-                        "import.nothing",
-                        "Choose at least one folder to import.",
-                    ));
-                }
-            }
             Choice::Files(p) => {
-                known_folders(&j.folders, &p.groups)?;
                 if p.is_empty() {
                     return Err(Fail::new(
                         "import.nothing",
@@ -581,12 +532,7 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
         j.phase = Phase::Running;
         j.started = Some(Instant::now());
         CANCEL.store(false, Ordering::Relaxed);
-        (
-            j.media.clone(),
-            j.same.clone(),
-            j.label.clone(),
-            j.folders.clone(),
-        )
+        (j.media.clone(), j.same.clone(), j.label.clone())
     };
     if secret.is_some() {
         secret::lists_free();
@@ -639,8 +585,7 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
         let p = places(&m.root, &same, secret.is_some());
         let kept = match &picked {
             Choice::All => Ok(()),
-            Choice::Folders(n) => folders.pick(&p, n).map(|_| ()),
-            Choice::Files(f) => folders.pick_files(&p, f).map(|_| ()),
+            Choice::Files(f) => importlist::keep(&p, f).map(|_| ()),
         };
         if let Err(e) = kept {
             update(|j| {
@@ -1040,12 +985,6 @@ pub fn json() -> Value {
         "photos": j.at.photos, "videos": j.at.videos,
         "same": j.at.same, "failed": j.at.failed,
         "seconds_left": left,
-        // Names from a disk anyone could have written: text only.
-        "folders": j.folders.list.iter().map(|f| json!({
-            "name": f.at.iter().map(|n| display_safe(&n.to_string_lossy(), 80)).collect::<Vec<_>>(),
-            "others": f.others, "photos": f.photos, "videos": f.videos, "beside": f.beside,
-            "bytes": f.bytes,
-        })).collect::<Vec<_>>(),
         "into": {"first": j.into.0.as_ref().map(|p| p.iter()
                     .map(|n| n.to_string_lossy()).collect::<Vec<_>>()),
                  "count": j.into.1},

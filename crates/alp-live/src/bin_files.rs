@@ -9,14 +9,16 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::fail::Fail;
+use crate::gallerylist::Stamp;
 use crate::immich::{self, Item};
-use crate::{archive, import, index, secret_move};
+use crate::marks::Book;
+use crate::{archive, import, index, secret_move, whose};
 
 const EVERY: Duration = Duration::from_secs(60);
 
@@ -46,8 +48,40 @@ struct Notes {
     tell: bool,
 }
 
+const NOTES: &str = "imports-bin";
+
 fn notes_path() -> PathBuf {
-    index::path("alp/imports-bin")
+    index::path("alp").join(NOTES)
+}
+
+/// The notes as a file, for who keeps what was made from them.
+pub fn stamp(folder: &Path) -> Stamp {
+    Stamp::of(&folder.join(NOTES))
+}
+
+/// The imported files whose photo is in the gallery's bin: Files shows them
+/// there and nowhere else. `folder`: the index's.
+pub fn binned(folder: &Path) -> std::io::Result<Arc<HashSet<PathBuf>>> {
+    type Kept = Option<(PathBuf, Stamp, Arc<HashSet<PathBuf>>)>;
+    static KEPT: Mutex<Kept> = Mutex::new(None);
+    let now = stamp(folder);
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, then, files)) = kept.as_ref()
+        && (at.as_path(), then) == (folder, &now)
+    {
+        return Ok(files.clone());
+    }
+    let notes: Notes = match fs::read(folder.join(NOTES)) {
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Notes::default(),
+        Err(e) => return Err(e),
+    };
+    let files = notes.items.into_values().flatten().map(|n| n.at).collect();
+    let files = Arc::new(files);
+    *kept = Some((folder.to_path_buf(), now, Arc::clone(&files)));
+    Ok(files)
 }
 
 /// The gallery's database is about to be replaced.
@@ -73,6 +107,62 @@ pub fn tick() {
             f.message
         );
     }
+    if let Err(f) = erase(&|_| false)
+        && f.key != "archive.busy"
+    {
+        eprintln!("alpd: recycle bin: {}", f.message);
+    }
+}
+
+/// Into alpd's own bin ([`crate::marks`]): files the photo service does not
+/// have.
+pub fn put(files: &[PathBuf]) -> std::io::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    Book::new(&index::path("alp")).bin(Path::new(archive::FILES_MNT), files)?;
+    // A disk must not skip such a photo as "imported before" any more.
+    import::forget_done(&index::path("alp/import"))
+}
+
+/// Deletes for good what alpd's own bin ([`crate::marks`]: documents, and
+/// photos the gallery does not have) kept long enough, and what `also` names.
+pub fn erase(also: &dyn Fn(&Path) -> bool) -> Result<(), Fail> {
+    if !index::is_open() || !archive::is_open() {
+        return Ok(());
+    }
+    let failed = |e: std::io::Error| {
+        eprintln!(
+            "alpd: recycle bin: not everything was deleted: {}",
+            e.kind()
+        );
+        Fail::new(
+            "files.not_deleted",
+            "Not everything could be deleted. What is left is still in the recycle bin.",
+        )
+    };
+    let book = Book::new(&index::path("alp"));
+    if book.load().map_err(failed)?.bin().next().is_none() {
+        return Ok(());
+    }
+    // Not while an import or a move works: they write the same lists.
+    let _writing = match import::WRITING.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(g)) => g.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err(Fail::new("archive.busy", "The archive is busy."));
+        }
+    };
+    let root = Path::new(archive::FILES_MNT);
+    let gone = book
+        .sweep(root, whose::unix_now(), also, &mut |at, was| {
+            secret_move::remove(root, at, was)
+        })
+        .map_err(failed)?;
+    if gone.is_empty() {
+        return Ok(());
+    }
+    secret_move::forget_files(&gone, &HashSet::new()).map_err(failed)
 }
 
 /// Note what is in the bin, and erase what was in it and is gone for good.

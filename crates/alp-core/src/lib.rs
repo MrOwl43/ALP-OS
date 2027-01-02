@@ -15,6 +15,7 @@ pub mod live_api;
 pub mod live_faces;
 pub mod live_fileman;
 pub mod live_files;
+pub mod live_finder;
 pub mod live_heat;
 pub mod live_install;
 pub mod live_media;

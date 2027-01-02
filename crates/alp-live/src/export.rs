@@ -1313,16 +1313,15 @@ mod tests {
     #[test]
     fn where_each_file_goes() {
         let mut f = File {
-            key: Key::Gallery("x".into()),
-            name: "IMG:1.HEIC".into(),
-            kind: crate::filelist::Kind::Photo,
-            size: 5,
-            day: Day::new(2026, 12, 10),
             device: "Apple iPhone 15".into(),
-            from: String::new(),
-            tags: Vec::new(),
             store: Some("upload/a/b.heic".into()),
             live: Some("y".into()),
+            ..File::new(
+                Key::Gallery("x".into()),
+                "IMG:1.HEIC",
+                5,
+                Day::new(2026, 12, 10),
+            )
         };
         let live = |id: &str| (id == "y").then(|| ("z.MOV".into(), "upload/a/c.mov".into()));
         let v = Item::of(&f, archive::FILES_MNT, &live);

@@ -1,0 +1,865 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The finder's side in alpd (demo 0.70): one way to ask for the files of the
+//! archive, of its recycle bin, of the Secret folder and of a disk to import
+//! from, and what can be done with what was chosen.
+//!
+//! The screen never names a file by a path of its own here: it gives back
+//! numbers of files that are on the list, or a filter. What they stand for is
+//! looked up again on the list (`alp_live::pick`).
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use alp_live::fail::Fail;
+use alp_live::filefound::{
+    self, ARCHIVE, BIN, Basket, Chosen, DISK, FOLDERS, Found, LISTS, Line, Rows, Total,
+};
+use alp_live::filelist::{
+    self, Archive, Ask, DeviceKind, File, Filter, Key, Kind, Place, Sort, View,
+};
+use alp_live::gallerylist::Stamp;
+use alp_live::importlist::DiskList;
+use alp_live::layout::Day;
+use alp_live::marks::{self, Mark};
+use alp_live::pick::{self, Picked};
+use alp_live::secret::Hold;
+use alp_live::whose;
+use alp_live::{bin_files, immich, importjob, secret_move};
+use serde_json::{Value, json};
+
+use crate::console::Response;
+use crate::live_files::{self, book, gallery, key, notes};
+use crate::live_media::path_names;
+
+/// Ids in one range (a click with Shift).
+const RANGE: usize = pick::MOST;
+
+fn wrong(k: &str) -> Fail {
+    Fail::new("request.json", format!("\"{k}\" is not known."))
+}
+
+pub fn text<'a>(b: &'a Value, k: &str) -> Result<Option<&'a str>, Fail> {
+    match b.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .filter(|s| s.len() <= 1000)
+            .map(Some)
+            .ok_or_else(|| Fail::new("request.json", format!("\"{k}\" must be a short text."))),
+    }
+}
+
+fn number(b: &Value, k: &str) -> Option<usize> {
+    b[k].as_u64().and_then(|n| usize::try_from(n).ok())
+}
+
+/// What the finder (or an export) asks for.
+pub fn ask(b: &Value) -> Result<Ask, Fail> {
+    let word = |k: &str| text(b, k);
+    let day = |w: &str| match w {
+        "none" => Some(None),
+        w => Day::parse(w).map(Some),
+    };
+    let month = |w: &str| {
+        let d = Day::parse(&format!("{w}-01"))?;
+        Some((d.year(), d.month()))
+    };
+    let search = word("search")?.unwrap_or_default().trim().to_string();
+    Ok(Ask {
+        place: word("place")?
+            .map(|w| Place::from_word(w).ok_or_else(|| wrong("place")))
+            .transpose()?
+            .unwrap_or_default(),
+        path: match b.get("path") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(p) => path_names(p)?,
+        },
+        everywhere: b["everywhere"] == true,
+        smart: None,
+        kind: word("kind")?
+            .map(|w| Kind::from_word(w).ok_or_else(|| wrong("kind")))
+            .transpose()?,
+        device: word("device")?.map(str::to_string),
+        year: word("year")?
+            .map(|w| w.parse().map_err(|_| wrong("year")))
+            .transpose()?,
+        format: word("format")?.map(str::to_ascii_lowercase),
+        tag: word("tag")?.map(str::to_string),
+        pictures: b["pictures"] == true,
+        day: word("day")?
+            .map(|w| day(w).ok_or_else(|| wrong("day")))
+            .transpose()?,
+        month: word("month")?
+            .map(|w| month(w).ok_or_else(|| wrong("month")))
+            .transpose()?,
+        sort: word("sort")?
+            .map(|w| Sort::from_word(w).ok_or_else(|| wrong("sort")))
+            .transpose()?
+            .unwrap_or_default(),
+        back: b["back"] == true,
+        view: match word("view")? {
+            None | Some("folders") => View::Folders,
+            Some("gallery") => View::Gallery,
+            Some(_) => return Err(wrong("view")),
+        },
+        search,
+    })
+}
+
+/// The same, with what smart search finds for its words when the person wants
+/// that: only in the archive, the photo service knows nothing else.
+fn archive_ask(b: &Value) -> Result<Ask, Fail> {
+    let mut a = ask(b)?;
+    if b["smart"] == true && !a.search.is_empty() && smart_on() {
+        a.smart = smart(&a.search);
+    }
+    Ok(a)
+}
+
+/// Is there a smart search on this computer, and is it on (ADR 0056)?
+fn smart_on() -> bool {
+    Path::new(immich::SMART_SEARCH_ON).exists()
+}
+
+/// What smart search finds. Asked once for the same words in a minute: each
+/// column and each tick asks again. `None`: it does not answer, and the names
+/// are searched all the same.
+fn smart(words: &str) -> Option<Arc<HashSet<u128>>> {
+    type Last = Option<(String, Instant, Arc<HashSet<u128>>)>;
+    static LAST: Mutex<Last> = Mutex::new(None);
+    const SAME: Duration = Duration::from_secs(60);
+    let lock = || LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((w, at, ids)) = lock().as_ref()
+        && w == words
+        && at.elapsed() < SAME
+    {
+        return Some(ids.clone());
+    }
+    match immich::smart_search(words) {
+        Ok(ids) => {
+            let ids: HashSet<u128> = ids.iter().filter_map(|i| whose::number(i)).collect();
+            let ids = Arc::new(ids);
+            *lock() = Some((words.to_string(), Instant::now(), ids.clone()));
+            Some(ids)
+        }
+        Err(e) => {
+            eprintln!("alpd: files: smart search did not answer: {}", e.message);
+            None
+        }
+    }
+}
+
+/// The archive's own files.
+struct Own(Archive);
+
+fn own() -> Result<Own, Fail> {
+    Ok(Own(live_files::archive().map_err(filelist::unread)?))
+}
+
+impl Rows for Own {
+    fn each(&self, say: &mut dyn FnMut(u64, File)) -> std::io::Result<()> {
+        self.0.each_at(say)
+    }
+    fn at(&self, places: &[u64]) -> std::io::Result<Vec<Option<File>>> {
+        self.0.at(places)
+    }
+    fn lists(&self) -> Vec<Stamp> {
+        let [all, changes] = self.0.gallery.stamps();
+        vec![Stamp::of(&self.0.catalog), all, changes]
+    }
+    fn notes(&self) -> Vec<Stamp> {
+        let mut v = notes().stamps();
+        v.push(book().stamp());
+        v.push(bin_files::stamp(&alp_live::index::path("alp")));
+        v
+    }
+}
+
+/// What is in the recycle bin: the photo service's and the archive's own.
+struct Bin {
+    files: Vec<File>,
+    number: u64,
+}
+
+/// The bin as it was looked at last: the screen pages through it.
+static SEEN: Mutex<Option<(Instant, Arc<Bin>)>> = Mutex::new(None);
+const SEEN_FOR: Duration = Duration::from_secs(20);
+
+fn seen() -> std::sync::MutexGuard<'static, Option<(Instant, Arc<Bin>)>> {
+    SEEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `fresh`: as it is now.
+fn bin(fresh: bool) -> Result<Arc<Bin>, Fail> {
+    if let Some((at, b)) = seen().as_ref()
+        && !fresh
+        && at.elapsed() < SEEN_FOR
+    {
+        return Ok(b.clone());
+    }
+    let marks = book().load().map_err(filelist::unread)?;
+    let now = whose::unix_now();
+    let mut files = Vec::new();
+    if marks.bin().next().is_some() {
+        filelist::cataloged(&live_files::catalog(), &mut |mut f| {
+            let Key::Archive(at) = f.key.clone() else {
+                return;
+            };
+            if let Some(b) = marks.binned(&at) {
+                marks.on(&at, &mut f);
+                f.days_left = Some(b.days_left(now));
+                files.push(f);
+            }
+        })
+        .map_err(filelist::unread)?;
+    }
+    if immich::family_key().is_some() {
+        files.extend(immich::binned_files()?.into_iter().map(|mut f| {
+            if let Key::Gallery(id) = &f.key
+                && let Some(n) = marks.name(id)
+            {
+                f.name = n;
+            }
+            f
+        }));
+    }
+    let number = (files.iter()).fold(files.len() as u64, |n, f| n.rotate_left(5) ^ f.id());
+    let b = Arc::new(Bin { files, number });
+    *seen() = Some((Instant::now(), b.clone()));
+    Ok(b)
+}
+
+/// How many files only alpd's own bin has.
+pub fn binned_here() -> Result<u64, Fail> {
+    let marks = book().load().map_err(filelist::unread)?;
+    Ok(marks.bin().count() as u64)
+}
+
+impl Rows for Bin {
+    fn each(&self, say: &mut dyn FnMut(u64, File)) -> std::io::Result<()> {
+        (self.files.iter().enumerate()).for_each(|(n, f)| say(n as u64, f.clone()));
+        Ok(())
+    }
+    fn at(&self, places: &[u64]) -> std::io::Result<Vec<Option<File>>> {
+        let one = |n: &u64| self.files.get(usize::try_from(*n).ok()?).cloned();
+        Ok(places.iter().map(one).collect())
+    }
+    fn lists(&self) -> Vec<Stamp> {
+        vec![Stamp::number(self.number)]
+    }
+}
+
+/// `POST files/list`: what the finder shows of the archive or of its bin.
+pub fn list(b: &Value) -> Result<Response, Fail> {
+    let a = archive_ask(b)?;
+    if a.place == Place::Bin {
+        // Asked for anew at every look; its pages come from that one.
+        let fresh = b["list"].is_null();
+        return answer(BIN, b, a, &*bin(fresh)?, &|_| {});
+    }
+    live_files::refresh(false);
+    answer(ARCHIVE, b, a, &own()?, &|v| {
+        v["smart"] = smart_on().into();
+        // The first reading of a gallery: the list is still growing.
+        v["reading"] = json!(live_files::reading_so_far());
+    })
+}
+
+fn changed() -> Fail {
+    Fail::new(
+        "files.changed",
+        "The list of files changed. It is shown again.",
+    )
+}
+
+/// The answer for the list `of`: the first page with everything that is known
+/// of the whole, or the files from `from` on of the list `list`.
+pub fn answer(
+    of: &'static str,
+    b: &Value,
+    a: Ask,
+    rows: &dyn Rows,
+    more: &dyn Fn(&mut Value),
+) -> Result<Response, Fail> {
+    let picked = match &b["picked"] {
+        Value::Null => Picked::default(),
+        v => picked(v, &|g| ask(g).map(Filter::new))?,
+    };
+    let marked = |f: &File| picked.has(f.id(), |g| g.finds(f));
+    let shown = |from: usize, found: &Found| -> Result<Vec<Value>, Fail> {
+        let page = found.page(from, rows).map_err(filelist::unread)?;
+        Ok(page
+            .iter()
+            .map(|f| match f {
+                Some(f) => {
+                    let mut v = file(f);
+                    v["on"] = marked(f).into();
+                    v
+                }
+                // Deleted since the list was made: its place stays empty.
+                None => Value::Null,
+            })
+            .collect())
+    };
+    let from = number(b, "from").unwrap_or(0);
+    if let Some(n) = b["list"].as_u64() {
+        let found = LISTS.again(of, n, rows).ok_or_else(changed)?;
+        let first = number(b, "folders_from");
+        return Ok(Response::json(
+            200,
+            &json!({"list": n, "from": from, "files": shown(from, &found)?,
+                "folders": first.map(|n| folders(&found, n))}),
+        ));
+    }
+    let (n, found) = LISTS.open(of, &a, rows).map_err(filelist::unread)?;
+    let m = &found.menus;
+    let mut v = json!({
+        "list": n, "from": from, "files": shown(from, &found)?, "shown": found.shown(),
+        "folders": folders(&found, 0), "all_folders": found.folders.len(),
+        "total": total(&found.total),
+        "days": found.days.iter().map(|(d, n)| json!([d.map(Day::day_folder), n])).collect::<Vec<_>>(),
+        // One letter for each picture (`filelist::shape`).
+        "shapes": found.shapes.iter().map(|s| char::from(b'!' + s)).collect::<String>(),
+        "menus": {
+            "kinds": Kind::ALL.iter().filter(|k| m.kinds.contains(k)).map(|k| k.word()).collect::<Vec<_>>(),
+            "devices": m.devices, "formats": m.formats, "tags": m.tags,
+            "years": m.years.iter().rev().collect::<Vec<_>>(),
+        },
+    });
+    more(&mut v);
+    Ok(Response::json(200, &v))
+}
+
+fn folders(found: &Found, from: usize) -> Vec<Value> {
+    (found.folders.iter().skip(from).take(FOLDERS))
+        .map(|f| {
+            json!({"name": f.name, "files": f.files, "bytes": f.bytes,
+                "day": f.day.map(Day::day_folder)})
+        })
+        .collect()
+}
+
+fn total(t: &Total) -> Value {
+    let kinds: BTreeMap<&str, u64> = Kind::ALL.iter().map(|k| k.word()).zip(t.kinds).collect();
+    json!({"files": t.files, "bytes": t.bytes, "kinds": kinds})
+}
+
+/// A file as the screen gets it. Names come from disks and phones anyone
+/// could have written to: the screen shows them as plain text.
+pub fn file(f: &File) -> Value {
+    json!({
+        "id": pick::hex(f.id()), "name": f.name, "kind": f.kind.word(), "size_bytes": f.size,
+        "day": f.day.map(Day::day_folder), "device": f.device, "folder": f.folder(),
+        "tags": f.tags, "favourite": f.favourite, "archived": f.archived,
+        "days_left": f.days_left, "key": key(&f.key),
+        // A photo of the archive's own folders has its small picture there.
+        "small": matches!(f.key, Key::Archive(_)).then(|| f.asset_id()).flatten(),
+        "usual": whose::folder_of(&f.name),
+    })
+}
+
+/// What was chosen, step by step: `[["+", "<id>"], ["-", {filter}], …]`.
+pub fn picked<G>(v: &Value, group: &dyn Fn(&Value) -> Result<G, Fail>) -> Result<Picked<G>, Fail> {
+    let wrong = || Fail::new("request.json", "\"picked\" is not a choice of files.");
+    let mut p = Picked::default();
+    for step in v.as_array().ok_or_else(wrong)? {
+        let on = match step[0].as_str() {
+            Some("+") => true,
+            Some("-") => false,
+            _ => return Err(wrong()),
+        };
+        let few = match &step[1] {
+            Value::String(id) => p.file(pick::from_hex(id).ok_or_else(wrong)?, on),
+            g if g.is_object() => p.group(group(g)?, on),
+            _ => return Err(wrong()),
+        };
+        if !few {
+            return Err(Fail::new(
+                "files.too_many",
+                "These are too many single files. Choose whole folders instead.",
+            ));
+        }
+    }
+    Ok(p)
+}
+
+/// A choice of the archive's files.
+pub fn archive_picked(v: &Value) -> Result<Picked<Filter>, Fail> {
+    picked(v, &|g| archive_ask(g).map(Filter::new))
+}
+
+/// `POST files/chosen {picked, list?, lines?}`: how much is chosen, for each
+/// folder and day of the list `list`, and as a list a person can read.
+pub fn chosen(b: &Value) -> Result<Response, Fail> {
+    let p = archive_picked(&b["picked"])?;
+    if b["place"] == "bin" {
+        return counted(BIN, b, &p, &*bin(false)?);
+    }
+    counted(ARCHIVE, b, &p, &own()?)
+}
+
+pub fn counted(
+    of: &'static str,
+    b: &Value,
+    p: &Picked<Filter>,
+    rows: &dyn Rows,
+) -> Result<Response, Fail> {
+    let found = match b["list"].as_u64() {
+        Some(n) => Some(LISTS.again(of, n, rows).ok_or_else(changed)?),
+        None => None,
+    };
+    let mut basket = Basket::default();
+    let lines = b["lines"] == true;
+    let c: Chosen = filefound::chosen(
+        found.as_deref(),
+        rows,
+        &|f| p.has(f.id(), |g| g.finds(f)),
+        &mut |f, on| {
+            if lines {
+                basket.take(f, on);
+            }
+        },
+    )
+    .map_err(filelist::unread)?;
+    let mut v = total(&c.total);
+    v["folders"] = json!(c.folders);
+    v["days"] = json!(c.days);
+    if lines {
+        let (lines, more) = basket.lines(of == DISK);
+        v["lines"] = lines.iter().map(line).collect();
+        v["more_lines"] = more.into();
+    }
+    Ok(Response::json(200, &v))
+}
+
+fn line(l: &Line) -> Value {
+    json!({"folder": l.folder, "files": l.files, "bytes": l.bytes, "file": l.file.as_ref().map(file)})
+}
+
+/// `POST files/ids {list, from, to}`: the numbers of the files between two
+/// clicks.
+pub fn ids(b: &Value) -> Result<Response, Fail> {
+    if b["place"] == "bin" {
+        return range(BIN, b, &*bin(false)?);
+    }
+    range(ARCHIVE, b, &own()?)
+}
+
+pub fn range(of: &'static str, b: &Value, rows: &dyn Rows) -> Result<Response, Fail> {
+    let (Some(from), Some(to)) = (number(b, "from"), number(b, "to")) else {
+        return Err(wrong("from"));
+    };
+    if to.saturating_sub(from) > RANGE {
+        return Err(Fail::new(
+            "files.too_many",
+            "These are too many single files. Choose whole folders instead.",
+        ));
+    }
+    let found = (b["list"].as_u64())
+        .and_then(|n| LISTS.again(of, n, rows))
+        .ok_or_else(changed)?;
+    let ids = found.ids(from, to, rows).map_err(filelist::unread)?;
+    let ids: Vec<String> = ids.into_iter().map(pick::hex).collect();
+    Ok(Response::json(200, &json!({"ids": ids})))
+}
+
+/// The list of the last look at a disk, for who may see it.
+fn disk(way: Option<&Hold>, b: &Value) -> Result<DiskList, Fail> {
+    importjob::list(b["look"].as_u64(), way)
+}
+
+/// `POST media/import/list`, `media/import/chosen` and `media/import/ids`
+/// `{look, …}`: as `files/list`, `files/chosen` and `files/ids`, of the
+/// photos and videos the last look found.
+pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
+    answer(DISK, b, ask(b)?, &disk(way, b)?, &|_| {})
+}
+
+pub fn import_chosen(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
+    counted(DISK, b, &import_picked(&b["picked"])?, &disk(way, b)?)
+}
+
+pub fn import_ids(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
+    range(DISK, b, &disk(way, b)?)
+}
+
+pub fn import_picked(v: &Value) -> Result<Picked<Filter>, Fail> {
+    picked(v, &|g| ask(g).map(Filter::new))
+}
+
+/// `GET files/places`: what the side menu offers.
+pub fn places() -> Result<Response, Fail> {
+    live_files::refresh(false);
+    let p = filefound::places(&own()?).map_err(filelist::unread)?;
+    let w = notes().load();
+    // Where photos can be moved to: the connected phones, then those that
+    // only their photos name.
+    let mut phones = live_files::connected_phones(&w);
+    let named = |(d, k, _): &&(String, DeviceKind, u64)| {
+        *k == DeviceKind::Phone && *d != whose::OTHER_FILES
+    };
+    phones.extend(p.devices.iter().filter(named).map(|(d, ..)| d.clone()));
+    let mut had = HashSet::new();
+    phones.retain(|d| had.insert(d.clone()));
+    Ok(Response::json(
+        200,
+        &json!({
+            "devices": p.devices.iter().map(|(d, k, n)|
+                json!({"name": d, "kind": k.word(), "files": n})).collect::<Vec<_>>(),
+            "tags": w.all_tags(), "phones": phones,
+        }),
+    ))
+}
+
+/// What was chosen, apart: the photo service's own ids, and files only alpd
+/// knows.
+#[derive(Default)]
+struct Apart {
+    assets: Vec<String>,
+    own: Vec<PathBuf>,
+}
+
+impl Apart {
+    /// An error when nothing is chosen.
+    fn of(b: &Value, rows: &dyn Rows) -> Result<Self, Fail> {
+        let p = archive_picked(&b["picked"])?;
+        let mut a = Self::default();
+        if !p.is_empty() {
+            rows.each(&mut |_, f| {
+                if p.has(f.id(), |g| g.finds(&f)) {
+                    a.take(f);
+                }
+            })
+            .map_err(filelist::unread)?;
+        }
+        if a.files() == 0 {
+            return Err(Fail::new("files.none", "Nothing is selected."));
+        }
+        Ok(a)
+    }
+
+    fn take(&mut self, f: File) {
+        match (f.asset_id(), f.key) {
+            (Some(id), _) | (None, Key::Gallery(id)) => self.assets.push(id),
+            (None, Key::Archive(at)) => self.own.push(at),
+        }
+    }
+
+    fn files(&self) -> usize {
+        self.assets.len() + self.own.len()
+    }
+
+    fn numbers(&self) -> HashSet<u128> {
+        self.assets
+            .iter()
+            .filter_map(|i| whose::number(i))
+            .collect()
+    }
+}
+
+fn not_saved(e: std::io::Error) -> Fail {
+    eprintln!("alpd: files: a change was not saved: {}", e.kind());
+    Fail::new("internal", "This was not saved. Please try again.")
+}
+
+/// Files go into the Secret folder now: who changes the lists waits.
+fn not_moving() -> Result<(), Fail> {
+    if secret_move::working() {
+        return Err(Fail::new(
+            "secret.move_busy",
+            "Files are being moved now. Try again when that is done.",
+        ));
+    }
+    Ok(())
+}
+
+/// `POST files/favourite` and `files/archive` `{picked, on}`.
+pub fn mark(what: Mark, b: &Value) -> Result<Response, Fail> {
+    let on = b["on"]
+        .as_bool()
+        .ok_or_else(|| Fail::new("request.json", "\"on\" must be true or false."))?;
+    not_moving()?;
+    let a = Apart::of(b, &own()?)?;
+    if !a.assets.is_empty() {
+        match what {
+            Mark::Favourite => immich::star(&a.assets, on)?,
+            Mark::Archive => immich::archive(&a.assets, on)?,
+        };
+        gallery()
+            .note(&a.numbers(), &|p| {
+                match what {
+                    Mark::Favourite => p.favourite = on,
+                    Mark::Archive => p.archived = on,
+                }
+                true
+            })
+            .map_err(not_saved)?;
+    }
+    book().mark(what, &a.own, on).map_err(not_saved)?;
+    Ok(Response::json(200, &json!({"files": a.files()})))
+}
+
+/// `POST files/rename {id, name}`: another name on the screen and in an
+/// export. The file keeps its own on the disk.
+pub fn rename(b: &Value) -> Result<Response, Fail> {
+    let id = text(b, "id")?
+        .and_then(pick::from_hex)
+        .ok_or_else(|| wrong("id"))?;
+    let new = text(b, "name")?.unwrap_or_default();
+    let mut one = None;
+    own()?
+        .0
+        .each(&mut |f| {
+            if f.id() == id {
+                one = Some(f);
+            }
+        })
+        .map_err(filelist::unread)?;
+    let f = one.ok_or_else(|| Fail::new("files.gone", "This file is not there any more."))?;
+    let name = marks::good_name(new, &f.name).ok_or_else(|| {
+        Fail::new(
+            "files.name",
+            "This name cannot be used. Use letters, numbers and spaces.",
+        )
+    })?;
+    book().rename(&f.key, &name).map_err(not_saved)?;
+    Ok(Response::json(200, &json!({"name": name})))
+}
+
+/// alpd learns now which imported files are in the gallery's bin. When the
+/// photo service does not say, its next look does (`bin_files::tick`).
+fn look_at_the_bin() {
+    if let Err(e) = bin_files::look() {
+        eprintln!("alpd: files: {}", e.message);
+    }
+}
+
+/// What went into the bin last, to take it back.
+struct Last {
+    number: u64,
+    what: Apart,
+}
+static LAST: Mutex<Option<Last>> = Mutex::new(None);
+
+/// `POST files/trash {picked}`: into the recycle bin. Nothing is lost by it.
+pub fn trash(b: &Value) -> Result<Response, Fail> {
+    not_moving()?;
+    let a = Apart::of(b, &own()?)?;
+    let n = a.files();
+    if !a.assets.is_empty() {
+        immich::trash_assets(&a.assets)?;
+        gallery()
+            .note(&a.numbers(), &|_| false)
+            .map_err(not_saved)?;
+        look_at_the_bin();
+    }
+    bin_files::put(&a.own).map_err(not_saved)?;
+    *seen() = None;
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let number = last.as_ref().map_or(0, |l| l.number) + 1;
+    *last = Some(Last { number, what: a });
+    Ok(Response::json(200, &json!({"files": n, "undo": number})))
+}
+
+/// `POST files/restore {picked}` or `{undo}`: back where they were.
+pub fn restore(b: &Value) -> Result<Response, Fail> {
+    not_moving()?;
+    let a = match b["undo"].as_u64() {
+        Some(n) => {
+            let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+            last.take_if(|l| l.number == n)
+                .map(|l| l.what)
+                .ok_or_else(|| {
+                    Fail::new(
+                        "files.no_undo",
+                        "This can no longer be undone. Nothing was changed.",
+                    )
+                })?
+        }
+        None => Apart::of(b, &*bin(false)?)?,
+    };
+    if !a.assets.is_empty() {
+        immich::restore_assets(&a.assets)?;
+        look_at_the_bin();
+    }
+    book()
+        .restore(a.own.iter().map(PathBuf::as_path))
+        .map_err(not_saved)?;
+    *seen() = None;
+    // The list learns from the photo service which photos are back.
+    live_files::refresh(true);
+    Ok(Response::json(200, &json!({"files": a.files()})))
+}
+
+/// `POST files/delete {picked, password}`: what is chosen in the bin goes for
+/// good. The password was checked (`live_api`, ADR 0063).
+pub fn delete(b: &Value) -> Result<Response, Fail> {
+    not_moving()?;
+    let a = Apart::of(b, &*bin(false)?)?;
+    if !a.assets.is_empty() {
+        // Imported files: noted now, erased once the service is done.
+        bin_files::look()?;
+        immich::delete_assets(&a.assets)?;
+    }
+    let these: HashSet<&Path> = a.own.iter().map(PathBuf::as_path).collect();
+    if !these.is_empty() {
+        bin_files::erase(&|p| these.contains(p))?;
+    }
+    *seen() = None;
+    Ok(Response::json(200, &json!({"files": a.files()})))
+}
+
+/// `POST files/tags/rename {tag, name}`.
+pub fn rename_tag(b: &Value) -> Result<Response, Fail> {
+    let tag = text(b, "tag")?.ok_or_else(|| wrong("tag"))?;
+    let name = text(b, "name")?
+        .and_then(whose::own_name)
+        .ok_or_else(|| wrong("name"))?;
+    let all = notes().load().all_tags();
+    if (all.iter()).any(|t| t != tag && t.to_lowercase() == name.to_lowercase()) {
+        return Err(Fail::new("files.tag_there", "This tag already exists."));
+    }
+    notes().rename_tag(tag, &name).map_err(not_saved)?;
+    Ok(Response::json(200, &json!({"tag": name})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_finder_may_ask() {
+        let a = ask(
+            &json!({"place": "device:Pixel", "path": ["2026"], "search": " dog ", "kind": "photo",
+            "format": "JPG", "year": "2026", "tag": "Family", "sort": "size", "back": true,
+            "view": "gallery", "everywhere": true, "day": "2026-12-10", "month": "2026-12"}),
+        )
+        .unwrap();
+        assert_eq!(a.place, Place::Device("Pixel".into()));
+        assert_eq!(
+            (a.path.as_slice(), a.search.as_str()),
+            (&["2026".to_string()][..], "dog")
+        );
+        assert_eq!(
+            (a.kind, a.sort, a.back),
+            (Some(Kind::Photo), Sort::Size, true)
+        );
+        assert_eq!((a.format.as_deref(), a.year), (Some("jpg"), Some(2026)));
+        assert_eq!((a.view, a.everywhere), (View::Gallery, true));
+        assert_eq!(a.day, Some(Day::parse("2026-12-10")));
+        assert_eq!(a.month, Some((2026, 12)));
+        assert_eq!(ask(&json!({"day": "none"})).unwrap().day, Some(None));
+        assert_eq!(ask(&json!({})).unwrap(), Ask::default());
+        for bad in [
+            json!({"path": ["..", "etc"]}),
+            json!({"path": "Photos"}),
+            json!({"place": "secret"}),
+            json!({"kind": "all"}),
+            json!({"sort": 1}),
+            json!({"year": "x"}),
+            json!({"day": "2026-13-01"}),
+            json!({"view": "list"}),
+            json!({"search": "x".repeat(2000)}),
+        ] {
+            assert!(ask(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_choice_of_files_is_checked() {
+        let ok = json!([["+", "00000000000000ff"], ["+", {"place": "kind:photo"}],
+            ["-", "0000000000000001"]]);
+        let p = import_picked(&ok).unwrap();
+        assert!(p.has(255, |_| false) && p.has(7, |_| true) && !p.has(1, |_| true));
+        assert!(import_picked(&json!([])).unwrap().is_empty());
+        for bad in [
+            json!({}),
+            json!([["+"]]),
+            json!([["*", "00000000000000ff"]]),
+            json!([["+", "../../etc/passwd"]]),
+            json!([["+", 255]]),
+            json!([["+", {"path": ["..", "x"]}]]),
+            json!(vec![json!(["+", {}]); pick::MOST_GROUPS + 1]),
+        ] {
+            assert!(import_picked(&bad).is_err(), "{bad}");
+        }
+    }
+
+    struct Few(Vec<File>);
+    impl Rows for Few {
+        fn each(&self, say: &mut dyn FnMut(u64, File)) -> std::io::Result<()> {
+            (self.0.iter().enumerate()).for_each(|(n, f)| say(n as u64, f.clone()));
+            Ok(())
+        }
+        fn at(&self, places: &[u64]) -> std::io::Result<Vec<Option<File>>> {
+            Ok(places
+                .iter()
+                .map(|n| self.0.get(*n as usize).cloned())
+                .collect())
+        }
+        fn lists(&self) -> Vec<Stamp> {
+            vec![Stamp::number(self.0.len() as u64)]
+        }
+    }
+
+    fn told(r: Result<Response, Fail>) -> Value {
+        serde_json::from_slice(&r.map_err(|f| f.key).unwrap().body).unwrap()
+    }
+
+    #[test]
+    fn the_screen_gets_pages_and_knows_when_the_list_is_another() {
+        let file = |n: usize| File {
+            device: "Pixel".into(),
+            ..File::new(
+                Key::Gallery(format!("g{n}")),
+                format!("{n}.jpg"),
+                2,
+                Day::parse("2026-12-01"),
+            )
+        };
+        let rows = Few((0..450).map(file).collect());
+        let at = json!({"path": ["Pixel", "2026", "12 December"], "sort": "name",
+            "picked": [["+", {"path": ["Pixel"]}], ["-", pick::hex(file(1).id())]]});
+        let v = told(answer("test", &at, ask(&at).unwrap(), &rows, &|_| {}));
+        assert_eq!(v["shown"], 450);
+        assert_eq!(v["files"].as_array().unwrap().len(), filefound::PAGE);
+        assert_eq!(
+            (&v["files"][0]["on"], &v["files"][1]["on"]),
+            (&json!(true), &json!(false))
+        );
+        assert_eq!(v["total"]["kinds"]["photo"], 450);
+        let next = json!({"list": v["list"], "from": 400});
+        let v2 = told(answer("test", &next, Ask::default(), &rows, &|_| {}));
+        assert_eq!(v2["files"].as_array().unwrap().len(), 50);
+        assert_eq!(v2["files"][0]["name"], "400.jpg");
+        let some = json!({"list": v["list"], "from": 3, "to": 6});
+        assert_eq!(
+            told(range("test", &some, &rows))["ids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let far = json!({"list": v["list"], "from": 0, "to": RANGE + 1});
+        assert_eq!(
+            range("test", &far, &rows).unwrap_err().key,
+            "files.too_many"
+        );
+        // A day and how much of it is chosen.
+        let g = json!({"view": "gallery"});
+        let v = told(answer("test", &g, ask(&g).unwrap(), &rows, &|_| {}));
+        assert_eq!(v["days"], json!([["2026-12-01", 450]]));
+        assert_eq!(v["shapes"].as_str().unwrap().len(), 450);
+        let p = import_picked(&at["picked"]).unwrap();
+        let b = json!({"list": v["list"], "lines": true});
+        let v = told(counted("test", &b, &p, &rows));
+        assert_eq!((&v["files"], &v["days"]), (&json!(449), &json!([449])));
+        assert_eq!(v["lines"][0]["files"], 449);
+        // Another list has the place by now.
+        let other = Few(Vec::new());
+        let gone = answer("test", &next, Ask::default(), &other, &|_| {});
+        assert_eq!(gone.unwrap_err().key, "files.changed");
+    }
+}

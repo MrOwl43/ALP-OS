@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::fail::Fail;
+use crate::filelist::{File, Key, Kind};
 use crate::http;
+use crate::layout::Day;
 
 pub const API: &str = "127.0.0.1:2283";
 /// The `immich` user (image/extra/usr/lib/sysusers.d/alp-immich.conf); the
@@ -1310,6 +1312,20 @@ pub fn asset_facts(id: &str) -> Option<Value> {
     Some(facts_of(&v))
 }
 
+/// How wide and high a picture is, as a person sees it.
+pub(crate) fn measures(exif: &Value) -> (Option<u64>, Option<u64>) {
+    let (w, h) = (
+        exif["exifImageWidth"].as_u64(),
+        exif["exifImageHeight"].as_u64(),
+    );
+    // Turned on its side by the camera.
+    let turned = match &exif["orientation"] {
+        Value::String(o) => matches!(o.as_str(), "5" | "6" | "7" | "8"),
+        o => matches!(o.as_u64(), Some(5..=8)),
+    };
+    if turned { (h, w) } else { (w, h) }
+}
+
 /// [`asset_facts`] from the photo service's answer.
 fn facts_of(v: &Value) -> Value {
     let e = &v["exifInfo"];
@@ -1318,15 +1334,7 @@ fn facts_of(v: &Value) -> Value {
             .map(|s| s.trim().chars().take(80).collect::<String>())
             .filter(|s| !s.is_empty())
     };
-    let (mut w, mut h) = (e["exifImageWidth"].as_u64(), e["exifImageHeight"].as_u64());
-    // Turned on its side by the camera.
-    let turned = match &e["orientation"] {
-        Value::String(o) => matches!(o.as_str(), "5" | "6" | "7" | "8"),
-        o => matches!(o.as_u64(), Some(5..=8)),
-    };
-    if turned {
-        std::mem::swap(&mut w, &mut h);
-    }
+    let (w, h) = measures(e);
     // "0:01:35.000000"; photos say 0.
     let seconds = v["duration"].as_str().and_then(|d| {
         let mut s = 0.0;
@@ -1382,23 +1390,68 @@ fn asset_picture(id: &str, size: &str) -> Result<(&'static str, Vec<u8>), Fail> 
     }
 }
 
+/// Ids in one call, as many as the photo service's own page sends.
+const AT_ONCE: usize = 1000;
+
 /// Move the family's photos `ids` to Immich's trash (kept 120 days, immich.json).
 pub fn trash_assets(ids: &[String]) -> Result<usize, Fail> {
+    in_lots("DELETE", ids, &json!({"force": false}), "delete")
+}
+
+/// The star of these photos, on or off: the gallery's own.
+pub fn star(ids: &[String], on: bool) -> Result<usize, Fail> {
+    in_lots("PUT", ids, &json!({"isFavorite": on}), "change")
+}
+
+/// Into the gallery's Archive, or back to its timeline.
+pub fn archive(ids: &[String], on: bool) -> Result<usize, Fail> {
+    let to = if on { "archive" } else { "timeline" };
+    in_lots("PUT", ids, &json!({"visibility": to}), "change")
+}
+
+/// The same call for all of `ids`, as many at once as the photo service's own
+/// page sends. After an error the lots before it stay done.
+fn in_lots(method: &str, ids: &[String], what: &Value, verb: &str) -> Result<usize, Fail> {
+    let ids: Vec<String> = ids.iter().filter_map(|i| safe_id(&json!(i))).collect();
     as_family(|auth| {
-        let r = call(
-            "DELETE",
-            "/assets",
-            auth,
-            Some(&json!({"ids": ids, "force": false})),
-        )?;
-        if (200..300).contains(&r.status) {
-            Ok(ids.len())
-        } else {
-            Err(failed(format!(
-                "The photo service did not delete them (answer {}).",
-                r.status
-            )))
+        for lot in ids.chunks(AT_ONCE) {
+            let mut b = what.clone();
+            b["ids"] = json!(lot);
+            let r = call(method, "/assets", auth, Some(&b))?;
+            if !(200..300).contains(&r.status) {
+                return Err(failed(format!(
+                    "The photo service did not {verb} them (answer {}).",
+                    r.status
+                )));
+            }
         }
+        Ok(ids.len())
+    })
+}
+
+/// Pages of one smart search at most.
+const SMART_PAGES: u64 = 20;
+
+/// The photos and videos that smart search finds for `words`, nearest first,
+/// as the gallery's own search does (ADR 0056); it ends where they no longer
+/// fit (ADR 0084).
+pub fn smart_search(words: &str) -> Result<Vec<String>, Fail> {
+    as_family(|auth| {
+        let mut out = Vec::new();
+        for page in 1..=SMART_PAGES {
+            let q = json!({"query": words, "size": AT_ONCE, "page": page});
+            let r = call("POST", "/search/smart", auth, Some(&q))?;
+            let v = r
+                .json()
+                .filter(|_| r.status == 200)
+                .ok_or_else(|| failed(format!("no smart search (answer {})", r.status)))?;
+            let items = v["assets"]["items"].as_array().cloned().unwrap_or_default();
+            out.extend(items.iter().filter_map(|a| safe_id(&a["id"])));
+            if items.is_empty() || v["assets"]["nextPage"].is_null() {
+                break;
+            }
+        }
+        Ok(out)
     })
 }
 
@@ -1505,13 +1558,25 @@ pub fn binned_after(id: &str, after: i64) -> Result<bool, Fail> {
     })
 }
 
-/// Every id in the family's recycle bin. VERIFY as at [`trash_list`].
+/// Every id in the family's recycle bin. VERIFY as at [`binned_files`].
 pub fn binned() -> Result<Vec<String>, Fail> {
+    let mut out = Vec::new();
+    each_binned(false, &mut |a| {
+        if a["isTrashed"] == true && a["isOffline"] != true {
+            out.extend(safe_id(&a["id"]));
+        }
+    })?;
+    Ok(out)
+}
+
+/// Everything in the family's recycle bin, one after the other. `facts`: with
+/// what the photo service read in each.
+fn each_binned(facts: bool, say: &mut dyn FnMut(&Value)) -> Result<(), Fail> {
     as_family(|auth| {
-        let mut out = Vec::new();
         let mut cursor = Value::Null;
         for _ in 0..4000 {
-            let mut q = json!({"filter": {"trashedAt": {"ne": null}}, "size": 250});
+            let mut q = json!({"filter": {"trashedAt": {"ne": null}}, "size": 250,
+                "withExif": facts});
             if !cursor.is_null() {
                 q["cursor"] = cursor.take();
             }
@@ -1520,16 +1585,13 @@ pub fn binned() -> Result<Vec<String>, Fail> {
                 .json()
                 .filter(|_| r.status == 200)
                 .ok_or_else(|| failed(format!("no trash list (answer {})", r.status)))?;
-            let items = v["assets"]["items"].as_array().cloned().unwrap_or_default();
-            out.extend(
-                items
-                    .iter()
-                    .filter(|a| a["isTrashed"] == true && a["isOffline"] != true)
-                    .filter_map(|a| safe_id(&a["id"])),
-            );
+            let items = v["assets"]["items"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            items.iter().for_each(&mut *say);
             cursor = v["assets"]["nextCursor"].clone();
             if cursor.is_null() || items.is_empty() {
-                return Ok(out);
+                return Ok(());
             }
         }
         Err(failed("The recycle bin is too large to read."))
@@ -1680,84 +1742,63 @@ pub fn empty_trash() -> Result<(), Fail> {
 /// (`trash.days` in immich.json).
 pub const TRASH_DAYS: i64 = 120;
 
-/// The most the recycle bin lists at once (Files, demo 0.38).
-pub const TRASH_LIST_MAX: usize = 2000;
-
-/// What is in the family's trash, newest first, for the recycle bin in
-/// Files (demo 0.38): `{id, name, kind, size_bytes, device, days_left}`
-/// each, at most [`TRASH_LIST_MAX`]. Names and devices are text anyone
-/// could have written: the screen shows them as plain text only.
+/// What is in the family's trash, for the recycle bin in Files. Names and
+/// devices are text anyone could have written: the screen shows them as plain
+/// text only.
 ///
 /// The search filter `trashedAt` and its `ne` test are in the v3.3.3
 /// OpenAPI file (`SearchFilter`, `DateFilterNullable`). The answer has no
-/// time of deletion, so `days_left` counts from `updatedAt`, which moving
+/// time of deletion, so the days left count from `updatedAt`, which moving
 /// to the trash sets. VERIFY on a real server that the search lists
 /// trashed photos with this filter and that `updatedAt` is the time of
 /// deletion.
-pub fn trash_list() -> Result<Vec<Value>, Fail> {
+pub fn binned_files() -> Result<Vec<File>, Fail> {
     let today = days_now();
-    let out = as_family(|auth| {
-        let mut out = Vec::new();
-        let mut cursor = Value::Null;
-        // At most 10 pages (review 2026-12-24): if the filter were ignored,
-        // the loop would otherwise walk the whole library in one request.
-        for _ in 0..10 {
-            if out.len() >= TRASH_LIST_MAX {
-                break;
-            }
-            let mut q = json!({"filter": {"trashedAt": {"ne": null}}, "size": 250,
-                "withExif": true, "orderBy": {"field": "fileCreatedAt", "direction": "desc"}});
-            if !cursor.is_null() {
-                q["cursor"] = cursor.take();
-            }
-            let r = call("POST", "/search/metadata", auth, Some(&q))?;
-            let v = r
-                .json()
-                .filter(|_| r.status == 200)
-                .ok_or_else(|| failed(format!("no trash list (answer {})", r.status)))?;
-            let items = v["assets"]["items"].as_array().cloned().unwrap_or_default();
-            out.extend(items.iter().filter_map(|a| trashed(a, today)));
-            cursor = v["assets"]["nextCursor"].clone();
-            if cursor.is_null() || items.is_empty() {
-                break;
-            }
-        }
-        out.truncate(TRASH_LIST_MAX);
-        Ok(out)
-    })?;
+    let mut out = Vec::new();
+    each_binned(true, &mut |a| out.extend(trashed(a, today)))?;
     listed(out, trash_count)
 }
 
 /// An empty list while the service counts photos in its trash means the
 /// search did not see them: that is an error, never "the bin is empty".
-fn listed(out: Vec<Value>, count: impl FnOnce() -> Result<u64, Fail>) -> Result<Vec<Value>, Fail> {
+fn listed(out: Vec<File>, count: impl FnOnce() -> Result<u64, Fail>) -> Result<Vec<File>, Fail> {
     if out.is_empty() && count()? > 0 {
         return Err(failed("no trash list (the trash is not empty)"));
     }
     Ok(out)
 }
 
-/// One line of [`trash_list`]; `None` for what is not in the trash or is
+/// One photo of [`binned_files`]; `None` for what is not in the trash or is
 /// the moving half of a live photo (restored with its photo).
-fn trashed(a: &Value, today: i64) -> Option<Value> {
+fn trashed(a: &Value, today: i64) -> Option<File> {
     if a["isTrashed"] != true || a["visibility"] == "hidden" {
         return None;
     }
-    let id = safe_id(&a["id"])?;
     let e = &a["exifInfo"];
     let since = a["updatedAt"]
         .as_str()
         .and_then(day_number)
         .unwrap_or(today);
-    Some(json!({
-        "id": id,
-        "name": a["originalFileName"].as_str().unwrap_or("?"),
-        "kind": if a["type"] == "VIDEO" { "video" } else { "photo" },
-        "size_bytes": e["fileSizeInByte"].as_u64().unwrap_or(0),
-        "device": crate::layout::camera_name(e["make"].as_str(), e["model"].as_str())
-            .unwrap_or_default(),
-        "days_left": (TRASH_DAYS - (today - since)).clamp(0, TRASH_DAYS),
-    }))
+    let left = (TRASH_DAYS - (today - since)).clamp(0, TRASH_DAYS);
+    let (w, h) = measures(e);
+    let mut f = File {
+        device: crate::layout::camera_name(e["make"].as_str(), e["model"].as_str())
+            .unwrap_or_else(|| crate::whose::OTHER_FILES.into()),
+        shape: crate::filelist::shape(w.unwrap_or(0), h.unwrap_or(0)),
+        days_left: u16::try_from(left).ok(),
+        ..File::new(
+            Key::Gallery(safe_id(&a["id"])?),
+            a["originalFileName"].as_str().unwrap_or("?"),
+            e["fileSizeInByte"].as_u64().unwrap_or(0),
+            a["localDateTime"].as_str().and_then(Day::parse),
+        )
+    };
+    // The service knows better than the name.
+    f.kind = match a["type"].as_str() {
+        Some("VIDEO") => Kind::Video,
+        _ => Kind::Photo,
+    };
+    Some(f)
 }
 
 /// Days since 1970-01-01 of an RFC 3339 time (`YYYY-MM-DD…`), the inverse
@@ -3073,7 +3114,8 @@ mod tests {
         assert!(listed(vec![], || Ok(0)).unwrap().is_empty());
         assert!(listed(vec![], || Ok(2)).is_err());
         assert!(listed(vec![], || Err(failed("no count"))).is_err());
-        let one = vec![serde_json::json!({})];
+        let key = crate::filelist::Key::Gallery("x".into());
+        let one = vec![crate::filelist::File::new(key, "x", 1, None)];
         assert_eq!(listed(one, || panic!("not asked")).unwrap().len(), 1);
     }
 
@@ -3112,8 +3154,8 @@ mod tests {
             "updatedAt": "2026-12-14T08:00:00.000Z",
             "exifInfo": {"make": "Google", "model": "Pixel 9", "fileSizeInByte": 7}});
         let v = trashed(&a, 20811).unwrap();
-        assert_eq!(v["kind"], "video");
-        assert_eq!(v["days_left"], TRASH_DAYS - 10);
+        assert_eq!(v.kind, crate::filelist::Kind::Video);
+        assert_eq!(v.days_left.map(i64::from), Some(TRASH_DAYS - 10));
         // The photo service and the texts mean the same number of days.
         let ships: serde_json::Value = serde_json::from_str(include_str!(
             "../../../image/extra/usr/share/alp/immich/immich.json"
@@ -3124,7 +3166,7 @@ mod tests {
             serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
         let text = en["trash.d"].as_str().unwrap();
         assert!(text.contains(&format!("{TRASH_DAYS} days")), "{text}");
-        assert_eq!(v["size_bytes"], 7);
+        assert_eq!((v.size, v.device.as_str()), (7, "Google Pixel 9"));
         let mut kept = a.clone();
         kept["isTrashed"] = json!(false);
         assert!(trashed(&kept, 20811).is_none());
@@ -3133,7 +3175,7 @@ mod tests {
         assert!(trashed(&bad, 20811).is_none());
         let mut old = a;
         old["updatedAt"] = json!("2020-01-01T00:00:00Z");
-        assert_eq!(trashed(&old, 20811).unwrap()["days_left"], 0);
+        assert_eq!(trashed(&old, 20811).unwrap().days_left, Some(0));
     }
 
     #[test]

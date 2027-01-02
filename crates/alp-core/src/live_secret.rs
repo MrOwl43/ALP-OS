@@ -8,25 +8,81 @@ use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
 use alp_live::fail::Fail;
-use alp_live::filelist::{self, Ask, File, Key, Kind};
+use alp_live::filefound::{Rows, SECRET};
+use alp_live::filelist::{self, File, Filter, Key, Kind};
+use alp_live::gallerylist::Stamp;
+use alp_live::import::Catalog;
+use alp_live::pick::Picked;
 use alp_live::secret::{self, Hold};
 use alp_live::{export, secret_move};
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
-use crate::live_files::{self, ask, page, place, show, sum};
+use crate::live_files::{self, place, show};
+use crate::live_finder::{self, ask, picked};
 use crate::live_media::{dest_ok, query_param};
 
 fn each(say: &mut dyn FnMut(File)) -> std::io::Result<()> {
     filelist::cataloged(&secret::catalog(), say)
 }
 
-/// `POST secret/list`: as `files/list`.
+/// The open folder's own list. alpd keeps no tags or favourites of it: they
+/// would tell what is in it.
+struct Inside;
+
+impl Rows for Inside {
+    fn each(&self, say: &mut dyn FnMut(u64, File)) -> std::io::Result<()> {
+        filelist::cataloged_at(&secret::catalog(), say)
+    }
+    fn at(&self, places: &[u64]) -> std::io::Result<Vec<Option<File>>> {
+        let all = Catalog::at(&secret::catalog(), places)?;
+        Ok(all
+            .into_iter()
+            .map(|e| filelist::cataloged_file(e?))
+            .collect())
+    }
+    fn lists(&self) -> Vec<Stamp> {
+        vec![Stamp::of(&secret::catalog())]
+    }
+}
+
+/// `POST secret/list`, `secret/chosen` and `secret/ids`: as `files/list`,
+/// `files/chosen` and `files/ids`.
 pub fn list(_in: &Hold, b: &Value) -> Result<Response, Fail> {
-    Ok(Response::json(
-        200,
-        &page(&ask(b)?, &secret::files(), &mut |say| each(say))?,
-    ))
+    live_finder::answer(SECRET, b, ask(b)?, &Inside, &|_| {})
+}
+
+pub fn chosen(_in: &Hold, b: &Value) -> Result<Response, Fail> {
+    live_finder::counted(SECRET, b, &choice(b)?, &Inside)
+}
+
+pub fn ids(_in: &Hold, b: &Value) -> Result<Response, Fail> {
+    live_finder::range(SECRET, b, &Inside)
+}
+
+fn choice(b: &Value) -> Result<Picked<Filter>, Fail> {
+    picked(&b["picked"], &|g| ask(g).map(Filter::new))
+}
+
+/// What was chosen, and never nothing.
+fn some(p: Picked<Filter>) -> Result<Picked<Filter>, Fail> {
+    if p.is_empty() {
+        return Err(Fail::new("files.none", "Nothing is selected."));
+    }
+    Ok(p)
+}
+
+/// Every file of `all` that `p` names.
+fn named(
+    p: &Picked<Filter>,
+    all: filelist::Each,
+    say: &mut dyn FnMut(File),
+) -> std::io::Result<()> {
+    all(&mut |f| {
+        if p.has(f.id(), |g| g.finds(&f)) {
+            say(f);
+        }
+    })
 }
 
 /// `GET secret/view?at=<JSON list>`: as `files/view`, but only what the
@@ -48,33 +104,6 @@ pub fn view(_in: &Hold, req: &Request) -> Result<Response, Fail> {
 pub fn remove(way: &Hold, b: &Value) -> Result<Response, Fail> {
     secret::remove(way, &place(&b["at"])?)?;
     Ok(Response::json(200, &json!({})))
-}
-
-/// The one file a key names (`{"at": […]}` or `{"gallery": id}`), or
-/// everything that the page's own words find.
-fn wanted(b: &Value) -> Result<(Ask, Option<Key>), Fail> {
-    let key = match &b["key"] {
-        Value::Null => None,
-        k => Some(match k["gallery"].as_str() {
-            Some(id) => Key::Gallery(id.to_string()),
-            None => Key::Archive(place(&k["at"])?),
-        }),
-    };
-    let a = ask(b)?;
-    // "Everything" is never what a page without words means here.
-    if key.is_none()
-        && a.path.is_empty()
-        && a.search.trim().is_empty()
-        && a.kind.is_none()
-        && a.format.is_none()
-        && a.device.is_none()
-    {
-        return Err(Fail::new(
-            "request.json",
-            "Choose a file or a folder to move.",
-        ));
-    }
-    Ok((a, key))
 }
 
 /// Every file of `all` that `picked` gives, and what belongs to a photo or
@@ -122,12 +151,12 @@ fn with_companions(
     })
 }
 
-/// `POST secret/move/find`, asked as `secret/move`: how many files that
-/// would move, with what belongs to them.
+/// `POST secret/move/find {picked}`: how many files that would move, with
+/// what belongs to them.
 pub fn find_move(_in: &Hold, b: &Value) -> Result<Response, Fail> {
-    let (a, key) = wanted(b)?;
+    let p = some(live_finder::archive_picked(&b["picked"])?)?;
     let (mut files, mut bytes) = (0u64, 0u64);
-    to_move(&a, key.as_ref(), &mut |f| {
+    to_move(&p, &mut |f| {
         files += 1;
         bytes += f.size;
     })
@@ -138,48 +167,23 @@ pub fn find_move(_in: &Hold, b: &Value) -> Result<Response, Fail> {
     ))
 }
 
-fn to_move(a: &Ask, key: Option<&Key>, say: &mut dyn FnMut(File)) -> std::io::Result<()> {
+fn to_move(p: &Picked<Filter>, say: &mut dyn FnMut(File)) -> std::io::Result<()> {
     with_companions(
-        &mut |say| match key {
-            Some(k) => live_files::each(&mut |f| {
-                if f.key == *k {
-                    say(f);
-                }
-            }),
-            None => filelist::found(a, &mut |s| live_files::each(s), say),
-        },
+        &mut |say| named(p, &mut |s| live_files::each(s), say),
         &mut |say| live_files::each(say),
         say,
     )
 }
 
-/// `POST secret/move {key}` or `{path, search, kind, format, device}`: move
-/// files of the archive into the folder.
+/// `POST secret/move {picked}`: move files of the archive into the folder.
 pub fn start_move(way: Hold, b: &Value) -> Result<Response, Fail> {
-    let (a, key) = wanted(b)?;
+    let p = some(live_finder::archive_picked(&b["picked"])?)?;
     secret_move::start(
         way,
-        Box::new(move |say| to_move(&a, key.as_ref(), say)),
+        Box::new(move |say| to_move(&p, say)),
         Box::new(live_files::fresh),
     )?;
     Ok(Response::json(202, &json!({})))
-}
-
-/// `POST secret/find {path, search, kind, device}`: as `files/export/find`.
-pub fn find(_in: &Hold, b: &Value) -> Result<Response, Fail> {
-    let a = ask(b)?;
-    let (files, bytes) = sum(&a, &mut |say| each(say)).map_err(filelist::unread)?;
-    let mut devices = std::collections::BTreeSet::new();
-    each(&mut |f| {
-        if devices.len() < 200 && !devices.contains(&f.device) {
-            devices.insert(f.device);
-        }
-    })
-    .map_err(filelist::unread)?;
-    Ok(Response::json(
-        200,
-        &json!({"files": files, "bytes": bytes, "devices": devices}),
-    ))
 }
 
 /// Go on with a move that was cut off.
@@ -187,34 +191,26 @@ pub fn go_on(way: Hold) -> Result<bool, Fail> {
     secret_move::go_on(way, Box::new(live_files::fresh))
 }
 
-/// `POST secret/out {media, path, search, kind, format, device}` or `{media,
-/// key}`: copy files out of the folder to a disk.
+/// `POST secret/out {media, picked}`: copy files out of the folder to a disk.
 pub fn out(way: Hold, b: &Value) -> Result<Response, Fail> {
     let media = b["media"]
         .as_str()
         .filter(|m| m.len() <= 1000)
         .ok_or_else(|| Fail::new("request.json", "\"media\" is missing."))?
         .to_string();
-    let one = match &b["key"] {
-        Value::Null => None,
-        k => Some(Key::Archive(place(&k["at"])?)),
-    };
-    let a = ask(b)?;
-    let files = move |say: &mut dyn FnMut(File)| match &one {
-        Some(k) => each(&mut |f| {
-            if f.key == *k {
-                say(f);
-            }
-        }),
-        None => filelist::found(&a, &mut |s| each(s), say),
-    };
-    let all = sum(&Ask::default(), &mut |say| files(say)).map_err(filelist::unread)?;
+    let p = some(choice(b)?)?;
+    let (mut n, mut bytes) = (0u64, 0u64);
+    named(&p, &mut |s| each(s), &mut |f| {
+        n += 1;
+        bytes += f.size;
+    })
+    .map_err(filelist::unread)?;
     export::start(
         &media,
-        export::All::Known(all.0, all.1),
+        export::All::Known(n, bytes),
         Box::new(move |copy| {
             let mut go_on = true;
-            files(&mut |f| go_on = go_on && copy(f))
+            named(&p, &mut |s| each(s), &mut |f| go_on = go_on && copy(f))
         }),
         Some(way),
     )?;
@@ -239,11 +235,16 @@ mod tests {
 
     #[test]
     fn a_move_names_what_it_moves() {
-        assert!(wanted(&json!({})).is_err(), "never the whole archive");
-        assert!(wanted(&json!({"search": "  "})).is_err());
-        assert!(wanted(&json!({"path": ["Photos"]})).is_ok());
-        let k = wanted(&json!({"key": {"gallery": "x"}})).unwrap().1;
-        assert_eq!(k, Some(Key::Gallery("x".into())));
+        for b in [
+            json!({}),
+            json!({"picked": []}),
+            json!({"picked": [["-", {}]]}),
+        ] {
+            let p = live_finder::archive_picked(&b["picked"]);
+            assert!(p.and_then(some).is_err(), "never the whole archive: {b}");
+        }
+        let b = json!({"picked": [["+", {"place": "all", "path": ["Pixel"]}]]});
+        assert!(some(choice(&b).unwrap()).is_ok());
         // Only the person's own folders, and no way out of them.
         for at in [
             json!([".alp-secret", "data"]),
@@ -252,23 +253,19 @@ mod tests {
             json!(["Cameras"]),
             json!("Cameras/x"),
         ] {
-            assert!(wanted(&json!({"key": {"at": at}})).is_err());
+            assert!(place(&at).is_err());
         }
     }
 
     #[test]
     fn what_belongs_to_a_photo_goes_with_it() {
-        let f = |at: &str| File {
-            key: Key::Archive(at.into()),
-            name: at.rsplit('/').next().unwrap().into(),
-            kind: filelist::Kind::of(at),
-            size: 1,
-            day: None,
-            device: String::new(),
-            from: String::new(),
-            tags: Vec::new(),
-            store: None,
-            live: None,
+        let f = |at: &str| {
+            File::new(
+                Key::Archive(at.into()),
+                at.rsplit('/').next().unwrap(),
+                1,
+                None,
+            )
         };
         let all = [
             "Cameras/a/IMG_1.HEIC",

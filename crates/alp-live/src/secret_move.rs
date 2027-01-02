@@ -26,6 +26,7 @@ use crate::filelist::{Each, File, Key};
 use crate::gallerylist::List;
 use crate::import::{self, Catalog, Copy, KEEP_FREE, Places, Stop, Taken, open_file, same_as};
 use crate::layout::{self, Day, clean_name};
+use crate::marks::Book;
 use crate::secret::{self, Hold};
 use crate::{archive, export, homephotos, immich, importjob, index};
 
@@ -895,6 +896,10 @@ pub(crate) fn forget_files(at: &HashSet<PathBuf>, ids: &HashSet<String>) -> std:
         })?;
         importjob::forget_names()?;
         export::forget_names()?;
+        let gone: HashSet<PathBuf> = at.iter().filter(|p| is_gone(root, p)).cloned().collect();
+        Book::new(&index::path("alp")).without(&gone, &ids)?;
+    } else {
+        Book::new(&index::path("alp")).without(at, &ids)?;
     }
     Real::list().without(&ids)
 }
@@ -1468,7 +1473,6 @@ pub fn json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::filelist::Kind;
 
     /// The archive's side, on folders of the test.
     struct Fake {
@@ -1610,16 +1614,10 @@ mod tests {
         fn plan(&self) -> At {
             let f =
                 |key: Key, name: &str, size: u64, store: Option<&str>, live: Option<&str>| File {
-                    key,
-                    name: name.into(),
-                    kind: Kind::of(name),
-                    size,
-                    day: Day::parse("2024-01-05"),
                     device: "Phone / one".into(),
-                    from: String::new(),
-                    tags: Vec::new(),
                     store: store.map(Into::into),
                     live: live.map(Into::into),
+                    ..File::new(key, name, size, Day::parse("2024-01-05"))
                 };
             let at = |n: &str| Key::Archive(Path::new("Cameras/Canon/2024/2024-01").join(n));
             plan(&self.l, &mut |say| {

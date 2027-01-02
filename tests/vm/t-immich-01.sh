@@ -334,9 +334,10 @@ say "GAL gu=\$gu page=\$page css=\$css cssf=\$cssf me=\$me leak=\$leak anon=\$an
 c -X POST \$A/console/signin -d '{"password":"$pw"}' >/dev/null
 pid=\$(curl -s -m 30 -b /run/pa-jar -H "Origin: \$G" -H 'Content-Type: application/json' -d '{"size":1}' \$G/api/search/metadata | grep -o '"id":"[0-9a-f-]\{36\}"' | head -n 1 | cut -d'"' -f4)
 del=\$(c -X POST \$A/gallery/delete -d "{\"password\":\"$pw\",\"ids\":[\"\$pid\"]}" | grep -c '"deleted": *1')
-listed=\$(c \$A/gallery/trash/list | grep -c "\$pid")
-back=\$(c -X POST \$A/gallery/trash/restore -d "{\"ids\":[\"\$pid\"]}" | grep -c '"restored": *1')
-left=\$(c \$A/gallery/trash/list | grep -c '"items": *\[\]')
+bin=\$(c -X POST \$A/files/list -d '{"place":"bin"}')
+listed=\$(echo "\$bin" | grep -c "\$pid")
+back=\$(c -X POST \$A/files/restore -d '{"picked":[["+",{"place":"bin"}]]}' | grep -c '"files": *1')
+left=\$(c -X POST \$A/files/list -d '{"place":"bin"}' | grep -c '"files": *\[\]')
 say "BIN id=\${#pid} del=\$del listed=\$listed restored=\$back empty=\$left end"
 # Imported photos (ADR 0070): put in the bin and the bin emptied, the
 # archive's copy and its list line go; the other imported file stays.

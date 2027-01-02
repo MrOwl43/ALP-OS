@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Files chosen one by one for Import and Export (demo 0.28 `picker24`).
+//! Files chosen in the finder (demo 0.70: Files, Import and Export).
 //!
 //! Made for hundreds of thousands of files: the screen never gets every name.
-//! What it chose is a few single files, and *groups*: everything a filter
-//! finds ("Select all shown"), without the files taken out of it again. Each
-//! file goes by a short number made of its place, so a choice stays small
-//! and can never name a file that is not on the list.
+//! A choice is what the person did, step by step: a tick on a file, or on a
+//! *group* (a folder, a day, everything a search finds), on or off. The last
+//! step that is about a file decides. Each file goes by a short number made
+//! of its place, so a choice stays small and can never name a file that is
+//! not on the list.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use bitcoin_hashes::{Hash, HashEngine, sha256};
 
-/// Single files (chosen or taken out) in one choice.
+/// Single files in one choice.
 pub const MOST: usize = 3000;
 /// Groups in one choice.
-pub const MOST_GROUPS: usize = 40;
+pub const MOST_GROUPS: usize = 200;
 
 /// The short number of a text.
 pub fn short(text: &str) -> u64 {
@@ -38,42 +39,57 @@ pub fn from_hex(s: &str) -> Option<u64> {
 /// What was chosen. `G`: what a group's filter asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picked<G> {
-    pub files: HashSet<u64>,
-    pub groups: Vec<G>,
-    /// Taken out of the first so many groups. A group added later has the
-    /// file again.
-    pub except: HashMap<u64, usize>,
+    /// By number: which step it was, and was it on.
+    files: HashMap<u64, (usize, bool)>,
+    groups: Vec<(usize, bool, G)>,
+    steps: usize,
 }
 
 impl<G> Default for Picked<G> {
     fn default() -> Self {
         Self {
-            files: HashSet::new(),
+            files: HashMap::new(),
             groups: Vec::new(),
-            except: HashMap::new(),
+            steps: 0,
         }
     }
 }
 
 impl<G> Picked<G> {
+    /// Ticked nothing: then nothing can be chosen.
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.groups.is_empty()
+        !self.files.values().any(|(_, on)| *on) && !self.groups.iter().any(|(_, on, _)| *on)
+    }
+
+    /// The next step: a tick on (or off) a file. `false`: too many.
+    pub fn file(&mut self, id: u64, on: bool) -> bool {
+        self.files.insert(id, (self.steps, on));
+        self.steps += 1;
+        self.files.len() <= MOST
+    }
+
+    /// The next step: a tick on (or off) a group. `false`: too many.
+    pub fn group(&mut self, g: G, on: bool) -> bool {
+        self.groups.push((self.steps, on, g));
+        self.steps += 1;
+        self.groups.len() <= MOST_GROUPS
+    }
+
+    pub fn groups(&self) -> impl Iterator<Item = &G> {
+        self.groups.iter().map(|(_, _, g)| g)
     }
 
     /// Is the file `id` chosen? `is_in`: does a group find it.
     pub fn has(&self, id: u64, is_in: impl Fn(&G) -> bool) -> bool {
-        if self.files.contains(&id) {
-            return true;
+        let own = self.files.get(&id);
+        let group = (self.groups.iter().rev())
+            .take_while(|(n, ..)| own.is_none_or(|(o, _)| n > o))
+            .find(|(.., g)| is_in(g));
+        match group {
+            Some((_, on, _)) => *on,
+            None => own.is_some_and(|(_, on)| *on),
         }
-        let from = self.except.get(&id).copied().unwrap_or(0);
-        self.groups.iter().skip(from).any(is_in)
     }
-}
-
-/// The last of the groups that finds a file, so the screen can show it
-/// ticked.
-pub fn last_group<G>(groups: &[G], is_in: impl Fn(&G) -> bool) -> Option<usize> {
-    groups.iter().rposition(is_in)
 }
 
 #[cfg(test)]
@@ -98,20 +114,38 @@ mod tests {
     }
 
     #[test]
-    fn a_file_taken_out_comes_back_with_a_later_group() {
+    fn the_last_step_about_a_file_decides() {
         // Groups find numbers they divide.
-        let mut p = Picked {
-            files: HashSet::from([7]),
-            groups: vec![2u64, 3],
-            except: HashMap::new(),
-        };
+        let mut p: Picked<u64> = Picked::default();
         let has = |p: &Picked<u64>, id: u64| p.has(id, |g| id.is_multiple_of(*g));
+        assert!(p.is_empty() && !has(&p, 4));
+        p.file(7, true);
+        p.group(2, true);
+        p.group(3, true);
         assert!(has(&p, 7) && has(&p, 4) && has(&p, 9) && !has(&p, 5));
-        p.except.insert(6, 2);
-        assert!(!has(&p, 6));
-        p.groups.push(6);
-        assert!(has(&p, 6));
-        assert_eq!(last_group(&p.groups, |g| 9u64.is_multiple_of(*g)), Some(1));
-        assert!(!p.is_empty() && Picked::<u64>::default().is_empty());
+        // One taken out of its group.
+        p.file(6, false);
+        assert!(!has(&p, 6) && has(&p, 12));
+        // A folder in it taken out, and one file of that put back.
+        p.group(4, false);
+        assert!(!has(&p, 12) && has(&p, 10));
+        p.file(12, true);
+        assert!(has(&p, 12) && !has(&p, 8));
+        // A later group has them all again.
+        p.group(6, true);
+        assert!(has(&p, 6) && !p.is_empty());
+        let mut off: Picked<u64> = Picked::default();
+        off.file(1, false);
+        assert!(off.is_empty());
+    }
+
+    #[test]
+    fn a_choice_has_an_end() {
+        let mut p: Picked<u64> = Picked::default();
+        assert!((0..MOST as u64).all(|n| p.file(n, true)));
+        assert!(p.file(1, false), "the same one again");
+        assert!(!p.file(MOST as u64, true));
+        assert!((0..MOST_GROUPS).all(|_| p.group(2, true)));
+        assert!(!p.group(2, true));
     }
 }

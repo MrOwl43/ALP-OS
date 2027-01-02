@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use alp_live::filelist::{self, File, Key, Kind};
+use alp_live::filelist::{self, File, Key};
 use alp_live::import::{self, Facts, Meta, Places};
 use alp_live::layout::{Day, Source};
 use alp_live::secret::{self, Hold};
@@ -132,16 +132,14 @@ fn chosen(gallery: Vec<String>, say: &mut dyn FnMut(File)) -> std::io::Result<()
             continue;
         };
         say(File {
-            key: Key::Gallery(id.into()),
-            name: name.into(),
-            kind: Kind::of(name),
-            size: size.parse().unwrap_or(0),
-            day: Day::parse("2024-01-05"),
             device: "Phone".into(),
-            from: String::new(),
-            tags: Vec::new(),
             store: Some(store.into()),
-            live: None,
+            ..File::new(
+                Key::Gallery(id.into()),
+                name,
+                size.parse().unwrap_or(0),
+                Day::parse("2024-01-05"),
+            )
         });
     }
     Ok(())

@@ -56,12 +56,9 @@ pub const UNKNOWN_DEVICE: &str = "Unknown device";
 /// files (owner, 2026-12-22: "day only if there are over 100 files").
 pub const DAY_SPLIT_OVER: usize = 100;
 
-/// The Files page's folder for what was imported (demo 0.28).
-pub const IMPORTED: &str = "Imported";
-
-/// A folder of an import as the Files page shows it, by device, year and
-/// month (demo 0.28): `Cameras/Canon EOS/2026/2026-12/2026-12-10` is
-/// `Imported/Canon EOS/2026/12`. `None` for any other folder.
+/// A folder of an import as Files shows it, by device, year and month (demo
+/// 0.70): `Cameras/Canon EOS/2026/2026-12/2026-12-10` is `Canon EOS/2026/12
+/// December`. `None` for any other folder.
 pub fn shown(folder: &Path) -> Option<PathBuf> {
     let mut c = folder.iter().map(|c| c.to_str());
     let top = c.next()??;
@@ -73,13 +70,13 @@ pub fn shown(folder: &Path) -> Option<PathBuf> {
     if year.len() != 4 || month.len() != 2 {
         return None;
     }
-    Day::new(year.parse().ok()?, month.parse().ok()?, 1)?;
     let device = if no_camera(device) {
         OTHER_FILES
     } else {
         device
     };
-    Some([IMPORTED, device, year, month].iter().collect())
+    let at = crate::filelist::shown(device, year.parse().ok()?, month.parse().ok()?)?;
+    Some(at.iter().collect())
 }
 
 /// Is this the folder of photos that name no camera?
@@ -695,7 +692,7 @@ mod tests {
     #[test]
     fn an_import_as_the_files_page_shows_it() {
         let s = |f: &str| shown(Path::new(f)).map(|p| p.to_string_lossy().into_owned());
-        let want = Some("Imported/Canon EOS/2026/12".to_string());
+        let want = Some("Canon EOS/2026/12 December".to_string());
         assert_eq!(s("Cameras/Canon EOS/2026/2026-12"), want);
         assert_eq!(s("Cameras/Canon EOS/2026/2026-12/2026-12-10"), want);
         assert_eq!(s("Phones/Pixel/2026/2026-12"), None);

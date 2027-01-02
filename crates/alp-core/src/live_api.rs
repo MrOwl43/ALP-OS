@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use alp_live::fail::Fail;
 use alp_live::importjob::Choice;
+use alp_live::marks::Mark;
 use alp_live::repair::Repair;
 use alp_live::wipe::Mode as WipeMode;
 use alp_live::{
@@ -26,6 +27,7 @@ use crate::live_admin_shell;
 use crate::live_faces;
 use crate::live_fileman;
 use crate::live_files;
+use crate::live_finder;
 use crate::live_install;
 use crate::live_media;
 use crate::live_ml;
@@ -902,6 +904,18 @@ fn setup_or_open(require_index: bool, lock_state: &str) -> Result<(), Fail> {
         Err(locked())
     }
 }
+
+/// What changes the archive's files, or what is said about them
+/// ([`live_finder`]).
+const FILES_CHANGE: [&str; 7] = [
+    "files/favourite",
+    "files/archive",
+    "files/rename",
+    "files/tags/rename",
+    "files/trash",
+    "files/restore",
+    "files/delete",
+];
 
 /// Setup v3's install-target calls (live_target.rs): the helper they run
 /// closes every alp-index / alp-pool-* mapping on the machine.
@@ -3136,6 +3150,7 @@ impl Live {
         if empty_trash {
             // Imported files: noted now, erased once the service is done.
             bin_files::look()?;
+            bin_files::erase(&|_| true)?;
             immich::empty_trash()?;
             Ok(Response::json(200, &json!({})))
         } else {
@@ -3144,25 +3159,30 @@ impl Live {
         }
     }
 
-    /// `POST gallery/trash/restore` `{"ids": [...]}`: the recycle bin's
-    /// Restore in Files (demo 0.38). Puts photos back from the photo
-    /// service's trash; no password, as nothing is lost by it. Every id
-    /// must look like one of the service's ids.
-    fn restore(&self, req: &Request) -> Result<Response, Fail> {
+    /// `POST files/…` of [`FILES_CHANGE`].
+    fn files_change(self: &Arc<Self>, route: &str, req: &Request) -> Result<Response, Fail> {
+        self.need_open()?;
+        // Nothing leaves or comes back while the archive is at risk, or while
+        // something else owns it.
+        if matches!(route, "files/trash" | "files/restore" | "files/delete") {
+            self.import_may()?;
+        }
         let b = body(req)?;
-        let list = field(&b, "ids")?
-            .as_array()
-            .ok_or_else(|| Fail::new("request.json", "\"ids\" must be a list."))?;
-        let ids: Vec<String> = list.iter().filter_map(immich::safe_id).collect();
-        if ids.len() != list.len() || ids.is_empty() || ids.len() > 1000 {
-            return Err(Fail::new("request.json", "Give 1 to 1000 ids."));
-        }
-        if !archive::is_open() {
-            return Err(not_open());
-        }
         lock(&self.immich).look_again();
-        immich::restore_assets(&ids)?;
-        Ok(Response::json(200, &json!({"restored": ids.len()})))
+        match route {
+            "files/favourite" => live_finder::mark(Mark::Favourite, &b),
+            "files/archive" => live_finder::mark(Mark::Archive, &b),
+            "files/rename" => live_finder::rename(&b),
+            "files/tags/rename" => live_finder::rename_tag(&b),
+            "files/trash" => live_finder::trash(&b),
+            "files/restore" => live_finder::restore(&b),
+            // For good: with the password, as emptying the bin (ADR 0063).
+            _ => {
+                let pw = password_field(req)?;
+                self.check_password(&pw)?;
+                live_finder::delete(&b)
+            }
+        }
     }
 
     /// Background: the hardware check, the Wi-Fi network every 3 s and the
@@ -3535,7 +3555,8 @@ impl Live {
             "secret/lock"
                 | "secret/move/stop"
                 | "secret/list"
-                | "secret/find"
+                | "secret/chosen"
+                | "secret/ids"
                 | "secret/view"
                 | "secret/move/find"
         );
@@ -3572,7 +3593,8 @@ impl Live {
                 Ok(ok())
             }
             "secret/list" => live_secret::list(&self.secret_enter()?, &*body(req)?),
-            "secret/find" => live_secret::find(&self.secret_enter()?, &*body(req)?),
+            "secret/chosen" => live_secret::chosen(&self.secret_enter()?, &*body(req)?),
+            "secret/ids" => live_secret::ids(&self.secret_enter()?, &*body(req)?),
             "secret/view" => live_secret::view(&self.secret_enter()?, req),
             "secret/remove" => live_secret::remove(&self.secret_enter()?, &*body(req)?),
             "secret/out" => live_secret::out(self.secret_enter()?, &*body(req)?),
@@ -3927,26 +3949,14 @@ impl Live {
         Ok(Response::json(202, &json!({})))
     }
 
-    /// `POST media/import/start {folders?}` or `{picked}`: copy what the last
-    /// look found, all of it, or only those of `state.import.folders` (by
-    /// number), or the files chosen one by one. `look`: `state.import.look` of
-    /// the page the choice was made on; another one is refused.
+    /// `POST media/import/start {picked?}`: copy what the last look found, all
+    /// of it or only what was chosen. `look`: `state.import.look` of the page
+    /// the choice was made on; another one is refused.
     fn import_start(self: &Arc<Self>, req: &Request) -> Result<Response, Fail> {
         let b = body(req)?;
-        let picked = match b.get("folders") {
-            _ if !b["picked"].is_null() => Choice::Files(live_files::import_picked(&b["picked"])?),
-            None | Some(Value::Null) => Choice::All,
-            Some(v) => Choice::Folders(
-                v.as_array()
-                    .and_then(|a| {
-                        a.iter()
-                            .map(|n| n.as_u64().and_then(|n| usize::try_from(n).ok()))
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .ok_or_else(|| {
-                        Fail::new("request.json", "\"folders\" must be a list of numbers.")
-                    })?,
-            ),
+        let picked = match &b["picked"] {
+            Value::Null => Choice::All,
+            v => Choice::Files(live_finder::import_picked(v)?),
         };
         self.import_may()?;
         let way = self.import_way()?;
@@ -4328,25 +4338,13 @@ impl Live {
                 .and_then(|()| self.not_critical())
                 .and_then(|()| self.gallery(req, false)),
             "gallery/trash/count" if get => self.need_open().and_then(|()| {
-                let n = immich::trash_count()?;
+                let n = immich::trash_count()? + live_finder::binned_here()?;
                 Ok(Response::json(200, &json!({"count": n})))
             }),
             "gallery/trash/empty" if post => self
                 .need_open()
                 .and_then(|()| self.not_critical())
                 .and_then(|()| self.gallery(req, true)),
-            // The recycle bin in Files (demo 0.38): what is in it, and Restore.
-            "gallery/trash/list" if get => self.need_open().and_then(|()| {
-                let items = immich::trash_list()?;
-                Ok(Response::json(
-                    200,
-                    &json!({"items": items, "days": immich::TRASH_DAYS}),
-                ))
-            }),
-            "gallery/trash/restore" if post => self
-                .need_open()
-                .and_then(|()| self.not_critical())
-                .and_then(|()| self.restore(req)),
             "wifi/networks" if get => self.networks(),
             "wifi/connect" if post => self.wifi_connect(req),
             "network/settings" if get => self.net_settings(),
@@ -4587,11 +4585,20 @@ impl Live {
             // GET only: a HEAD answer would carry the body (review N2).
             "media/file" if req.method == "GET" => live_media::file(req),
             "media/eject" if post => body(req).and_then(|b| live_media::eject(&b)),
-            // The archive's own files (demo 0.28 Files), read only.
+            // The archive's own files (demo 0.70 Files).
             "files/list" if post => self
                 .need_open()
                 .and_then(|()| body(req))
-                .and_then(|b| live_files::list(&b)),
+                .and_then(|b| live_finder::list(&b)),
+            "files/chosen" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_finder::chosen(&b)),
+            "files/ids" if post => self
+                .need_open()
+                .and_then(|()| body(req))
+                .and_then(|b| live_finder::ids(&b)),
+            "files/places" if get => self.need_open().and_then(|()| live_finder::places()),
             "files/view" if req.method == "GET" => {
                 self.need_open().and_then(|()| live_files::view(req))
             }
@@ -4616,6 +4623,7 @@ impl Live {
                 .need_open()
                 .and_then(|()| body(req))
                 .and_then(|b| live_files::undo(&b)),
+            p if post && FILES_CHANGE.contains(&p) => self.files_change(p, req),
             // The person's own photos behind Home (demo 0.28 Display).
             "home/background" if post => self
                 .need_open()
@@ -4650,7 +4658,8 @@ impl Live {
             | "secret/delete/confirm"
             | "secret/delete"
             | "secret/list"
-            | "secret/find"
+            | "secret/chosen"
+            | "secret/ids"
             | "secret/remove"
             | "secret/out"
             | "secret/move"
@@ -4668,10 +4677,13 @@ impl Live {
             // The picker: single files of what the look found.
             "media/import/list" if post => self
                 .import_way()
-                .and_then(|way| live_files::import_list(way.as_ref(), &*body(req)?)),
-            "media/import/sum" if post => self
+                .and_then(|way| live_finder::import_list(way.as_ref(), &*body(req)?)),
+            "media/import/chosen" if post => self
                 .import_way()
-                .and_then(|way| live_files::import_sum(way.as_ref(), &*body(req)?)),
+                .and_then(|way| live_finder::import_chosen(way.as_ref(), &*body(req)?)),
+            "media/import/ids" if post => self
+                .import_way()
+                .and_then(|way| live_finder::import_ids(way.as_ref(), &*body(req)?)),
             "media/import/stop" if post => {
                 importjob::ask_stop();
                 Ok(Response::json(200, &json!({})))
@@ -4894,6 +4906,16 @@ impl Live {
             | "files/view"
             | "files/play"
             | "files/info"
+            | "files/chosen"
+            | "files/ids"
+            | "files/places"
+            | "files/favourite"
+            | "files/archive"
+            | "files/rename"
+            | "files/tags/rename"
+            | "files/trash"
+            | "files/restore"
+            | "files/delete"
             | "files/place"
             | "files/tag"
             | "files/undo"
@@ -4910,7 +4932,8 @@ impl Live {
             | "secret/delete/confirm"
             | "secret/delete"
             | "secret/list"
-            | "secret/find"
+            | "secret/chosen"
+            | "secret/ids"
             | "secret/remove"
             | "secret/out"
             | "secret/move"
@@ -4921,7 +4944,8 @@ impl Live {
             | "media/import/look"
             | "media/import/start"
             | "media/import/list"
-            | "media/import/sum"
+            | "media/import/chosen"
+            | "media/import/ids"
             | "media/import/stop"
             | "archive/cancel"
             | "password/check"
@@ -4961,9 +4985,7 @@ impl Live {
             | "archive/recover"
             | "gallery/delete"
             | "gallery/restart"
-            | "gallery/trash/empty"
-            | "gallery/trash/list"
-            | "gallery/trash/restore" => {
+            | "gallery/trash/empty" => {
                 return Response::error(405, "request.method", "Not allowed here.");
             }
             "terminal/start" | "terminal/stop" if live_terminal::available() => {
@@ -10646,24 +10668,23 @@ mod tests {
         assert_eq!(r.status, 502);
     }
 
-    /// The recycle bin in Files (demo 0.38): Restore takes only the photo
-    /// service's ids, 1 to 1000, and only POST; the list only GET.
+    /// Files (demo 0.70): only POST, only numbers of files that are on the
+    /// list, and nothing is deleted for good without the password.
     #[test]
-    fn the_recycle_bin_restores_only_real_ids() {
-        let l = live("bin-restore");
-        let id = "00000000-0000-4000-8000-000000000001";
-        assert_eq!(call(&l, "GET", "gallery/trash/restore", "").0, 405);
-        assert_eq!(call(&l, "POST", "gallery/trash/list", "{}").0, 405);
-        for bad in [
-            json!({}),
-            json!({"ids": []}),
-            json!({"ids": ["../../etc"]}),
-            json!({"ids": [id, 1]}),
-            json!({"ids": vec![id; 1001]}),
-        ] {
-            let (s, _) = call(&l, "POST", "gallery/trash/restore", &bad.to_string());
-            assert_eq!(s, 400, "{bad}");
+    fn what_changes_files_is_checked_first() {
+        let l = live("files-change");
+        for route in FILES_CHANGE {
+            assert_eq!(call(&l, "GET", route, "").0, 405, "{route}");
+            for bad in ["{}", r#"{"picked": [["+", "../../etc"]]}"#, "no json"] {
+                let (s, v) = call(&l, "POST", route, bad);
+                assert!((400..500).contains(&s), "{route} {bad}: {s} {v}");
+            }
         }
+        let id = "0000000000000001";
+        let one = json!({"picked": [["+", id]], "password": "wrong"});
+        let v = call(&l, "POST", "files/delete", &one.to_string());
+        assert_eq!(key(&v), (403, Some("password.wrong")));
+        assert_eq!(call(&l, "POST", "files/places", "{}").0, 405);
     }
 
     /// ADR 0058: nothing happens to a disk without a sign-in, the password
@@ -13300,8 +13321,16 @@ mod tests {
             "files/place",
             "files/tag",
             "files/undo",
-            "gallery/trash/list",
-            "gallery/trash/restore",
+            "files/chosen",
+            "files/ids",
+            "files/places",
+            "files/favourite",
+            "files/archive",
+            "files/rename",
+            "files/tags/rename",
+            "files/trash",
+            "files/restore",
+            "files/delete",
             "files/export/find",
             "files/export/start",
             "media/import/list",
@@ -13318,7 +13347,7 @@ mod tests {
     /// itself needs its own password on top.
     #[test]
     fn the_secret_folder_is_for_the_signed_in_console_only() {
-        const ROUTES: [&str; 15] = [
+        const ROUTES: [&str; 16] = [
             "create",
             "unlock",
             "password",
@@ -13326,7 +13355,8 @@ mod tests {
             "delete/confirm",
             "delete",
             "list",
-            "find",
+            "chosen",
+            "ids",
             "remove",
             "out",
             "move",
@@ -13349,7 +13379,7 @@ mod tests {
             assert_eq!(call(&l, "GET", &format!("secret/{r}"), "").0, 405, "{r}");
         }
         // Signed in, but nobody typed the folder's password.
-        for r in ["list", "find", "remove", "out"] {
+        for r in ["list", "chosen", "ids", "remove", "out"] {
             let v = call(
                 &l,
                 "POST",

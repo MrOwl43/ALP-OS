@@ -13,16 +13,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use alp_live::fail::{Fail, display_safe};
-use alp_live::filelist::{self, Ask, Filter, Key, Kind, Sort};
+use alp_live::fail::Fail;
+use alp_live::filelist::{self, Ask, Filter, Key, Kind, Place};
 use alp_live::gallerylist::{Asset, List};
-use alp_live::pick::{self, Picked};
-use alp_live::secret::Hold;
+use alp_live::marks::{Book, Mark};
+use alp_live::pick::Picked;
 use alp_live::whose::{self, Notes, Who};
-use alp_live::{archive, export, immich, import, importjob, index, layout, live, pairing};
+use alp_live::{archive, bin_files, export, immich, import, index, layout, live, pairing};
 use serde_json::{Value, json};
 
 use crate::console::{Request, Response};
+use crate::live_finder::{archive_picked, ask, text};
 use crate::live_media::{
     CHUNK, TEXT_MAX, byte_range, content_type, dest_ok, file_headers, path_names, query_param,
     small_picture,
@@ -71,13 +72,18 @@ fn reading() -> std::sync::MutexGuard<'static, Reading> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn gallery() -> List {
+pub fn gallery() -> List {
     List::new(&index::path("alp"))
 }
 
 /// Which phone the photos came from, beside the list (ADR 0077).
-fn notes() -> Notes {
+pub fn notes() -> Notes {
     Notes::new(&index::path("alp"))
+}
+
+/// What the person said about files the photo service does not have.
+pub fn book() -> Book {
+    Book::new(&index::path("alp"))
 }
 
 /// When a photo a phone sent last arrived, as RFC 3339.
@@ -186,14 +192,33 @@ pub fn catalog() -> PathBuf {
     index::path("alp/files.catalog")
 }
 
+/// The archive's lists as they are now.
+pub fn archive() -> std::io::Result<filelist::Archive> {
+    Ok(filelist::Archive {
+        catalog: catalog(),
+        gallery: gallery(),
+        whose: notes().load(),
+        marks: book().load()?,
+        binned: bin_files::binned(&index::path("alp"))?,
+    })
+}
+
 /// Every file of the archive.
 pub fn each(say: &mut dyn FnMut(filelist::File)) -> std::io::Result<()> {
-    filelist::each(&catalog(), &gallery(), &notes().load(), say)
+    archive()?.each(say)
+}
+
+/// The folders of the phones that are connected.
+pub fn connected_phones(w: &whose::Whose) -> Vec<String> {
+    (pairing::devices().iter())
+        .filter(|d| !d.revoked)
+        .map(|d| w.folder(&own_words(d)))
+        .collect()
 }
 
 /// Bring the gallery's list up to date, beside. `again`: however new the
 /// last look is. `false`: the photo service is not there to ask.
-fn refresh(again: bool) -> bool {
+pub fn refresh(again: bool) -> bool {
     {
         let mut r = reading();
         if r.now.is_some() || (!again && r.looked.is_some_and(|t| t.elapsed() < FRESH)) {
@@ -213,7 +238,7 @@ fn refresh(again: bool) -> bool {
     }
     std::thread::spawn(|| {
         let began = Instant::now();
-        let res = alp_live::job::caught(read_gallery)
+        let res = alp_live::job::caught(|| read_gallery().and_then(|()| hand_over()))
             .unwrap_or_else(|| Err("it stopped because of an error".into()));
         let mut r = reading();
         r.now = None;
@@ -253,6 +278,11 @@ fn whole_list(stop: &dyn Fn() -> bool) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// How many photos the first reading of the gallery has so far.
+pub fn reading_so_far() -> Option<u64> {
+    reading().now.filter(|_| !gallery().complete())
 }
 
 /// The gallery's list is being read for the first time (long for a large
@@ -307,89 +337,55 @@ fn read_gallery() -> Result<(), String> {
     done(whose)
 }
 
-fn text<'a>(b: &'a Value, k: &str) -> Result<Option<&'a str>, Fail> {
-    match b.get(k) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => v
-            .as_str()
-            .filter(|s| s.len() <= 1000)
-            .map(Some)
-            .ok_or_else(|| Fail::new("request.json", format!("\"{k}\" must be a short text."))),
+/// What was said about photos the gallery did not have yet goes over to the
+/// photo service now that it has them, so that both always say the same.
+fn hand_over() -> Result<(), String> {
+    let marks = book().load().map_err(|e| e.to_string())?;
+    if marks.waiting().next().is_none() {
+        return Ok(());
     }
-}
-
-/// What a page (or an export) asks for.
-pub fn ask(b: &Value) -> Result<Ask, Fail> {
-    let wrong = |k: &str| Fail::new("request.json", format!("\"{k}\" is not known."));
-    Ok(Ask {
-        path: match b.get("path") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(p) => path_names(p)?,
-        },
-        search: text(b, "search")?.unwrap_or_default().to_string(),
-        kind: text(b, "kind")?
-            .map(|w| Kind::from_word(w).ok_or_else(|| wrong("kind")))
-            .transpose()?,
-        format: text(b, "format")?.map(str::to_ascii_lowercase),
-        device: text(b, "device")?.map(str::to_string),
-        sort: text(b, "sort")?
-            .map(|w| Sort::from_word(w).ok_or_else(|| wrong("sort")))
-            .transpose()?
-            .unwrap_or_default(),
-        offset: b
-            .get("offset")
-            .and_then(Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0),
-        flat: b["flat"] == true,
-        pictures: b["pictures"] == true,
-        dirs: b["dirs"] == true,
-    })
-}
-
-/// The groups of a choice, each what a filter asks.
-fn groups<G>(v: &Value, read: &dyn Fn(&Value) -> Result<G, Fail>) -> Result<Vec<G>, Fail> {
-    let list = match v {
-        Value::Null => return Ok(Vec::new()),
-        v => v
-            .as_array()
-            .filter(|a| a.len() <= pick::MOST_GROUPS)
-            .ok_or_else(|| Fail::new("request.json", "\"groups\" must be a short list."))?,
-    };
-    list.iter().map(read).collect()
-}
-
-/// What was chosen one by one: `{files: [id], groups: [filter],
-/// except: [[id, groups before]]}`.
-fn picked<G>(v: &Value, read: &dyn Fn(&Value) -> Result<G, Fail>) -> Result<Picked<G>, Fail> {
-    let wrong = || Fail::new("request.json", "\"picked\" is not a choice of files.");
-    let list = |k: &str| match &v[k] {
-        Value::Null => Ok(&[][..]),
-        v => v
-            .as_array()
-            .filter(|a| a.len() <= pick::MOST)
-            .map(Vec::as_slice)
-            .ok_or_else(wrong),
-    };
-    let id = |v: &Value| v.as_str().and_then(pick::from_hex).ok_or_else(wrong);
-    if !v.is_object() {
-        return Err(wrong());
+    let list = gallery();
+    let known = list.imported().map_err(|e| e.to_string())?;
+    let (mut star, mut put_away, mut bin) = (Vec::new(), Vec::new(), Vec::new());
+    for (at, said) in marks.waiting() {
+        let Some(k) = known.of(at) else { continue };
+        let one = (at.to_path_buf(), k.id);
+        if said.favourite {
+            star.push(one.clone());
+        }
+        if said.archived {
+            put_away.push(one.clone());
+        }
+        if said.binned.is_some() {
+            bin.push(one);
+        }
     }
-    Ok(Picked {
-        files: list("files")?.iter().map(id).collect::<Result<_, _>>()?,
-        groups: groups(&v["groups"], read)?,
-        except: list("except")?
-            .iter()
-            .map(|e| {
-                let n = e[1].as_u64().and_then(|n| usize::try_from(n).ok());
-                Ok((id(&e[0])?, n.ok_or_else(wrong)?))
-            })
-            .collect::<Result<_, Fail>>()?,
-    })
-}
-
-fn filter(b: &Value) -> Result<Filter, Fail> {
-    ask(b).map(Filter::new)
+    let ids = |v: &[(PathBuf, u128)]| v.iter().map(|(_, n)| whose::text(*n)).collect::<Vec<_>>();
+    let files = |v: &[(PathBuf, u128)]| v.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+    let numbers = |v: &[(PathBuf, u128)]| v.iter().map(|(_, n)| *n).collect();
+    let said = |r: std::io::Result<()>| r.map_err(|e| e.to_string());
+    if !star.is_empty() {
+        immich::star(&ids(&star), true).map_err(|f| f.message)?;
+        said(list.note(&numbers(&star), &|p| {
+            p.favourite = true;
+            true
+        }))?;
+        said(book().mark(Mark::Favourite, &files(&star), false))?;
+    }
+    if !put_away.is_empty() {
+        immich::archive(&ids(&put_away), true).map_err(|f| f.message)?;
+        said(list.note(&numbers(&put_away), &|p| {
+            p.archived = true;
+            true
+        }))?;
+        said(book().mark(Mark::Archive, &files(&put_away), false))?;
+    }
+    if !bin.is_empty() {
+        immich::trash_assets(&ids(&bin)).map_err(|f| f.message)?;
+        said(list.note(&numbers(&bin), &|_| false))?;
+        said(book().restore(files(&bin).iter().map(PathBuf::as_path)))?;
+    }
+    Ok(())
 }
 
 /// What an export copies: what a search finds, or what was chosen one by
@@ -403,7 +399,7 @@ impl Wanted {
     fn read(b: &Value) -> Result<Self, Fail> {
         match b.get("picked") {
             None | Some(Value::Null) => ask(b).map(Self::Found),
-            Some(p) => picked(p, &filter).map(Self::Picked),
+            Some(p) => archive_picked(p).map(Self::Picked),
         }
     }
 
@@ -432,76 +428,6 @@ impl Wanted {
     }
 }
 
-/// What the picker's filters ask of a disk (Import).
-fn wish(b: &Value) -> Result<import::Wish, Fail> {
-    Ok(import::Wish {
-        folder: match b.get("folder") {
-            None | Some(Value::Null) => None,
-            Some(n) => Some(
-                n.as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or_else(|| Fail::new("request.json", "\"folder\" must be a number."))?,
-            ),
-        },
-        format: text(b, "format")?.map(str::to_ascii_lowercase),
-        words: text(b, "search")?
-            .unwrap_or_default()
-            .to_lowercase()
-            .split_whitespace()
-            .map(str::to_string)
-            .collect(),
-    })
-}
-
-/// `POST media/import/list {folder, format, search, offset, groups}`: one
-/// page of the photos and videos the last look found, for the picker.
-pub fn import_list(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
-    let offset = b["offset"].as_u64().unwrap_or(0);
-    let p = importjob::list(
-        b["look"].as_u64(),
-        &wish(b)?,
-        &groups(&b["groups"], &wish)?,
-        offset,
-        way,
-    )?;
-    let days = importjob::Days::default();
-    days.learn(p.rows.iter().map(|r| r.date));
-    let files: Vec<Value> = p
-        .rows
-        .iter()
-        .map(|r| {
-            let names: Vec<_> = r.path.iter().map(|n| n.to_string_lossy()).collect();
-            let (name, dir) = names.split_last().map_or(("", &[][..]), |(n, d)| (&**n, d));
-            // Only names the screen can say back: others have no picture.
-            let at: Option<Vec<&str>> = r.path.iter().map(|n| n.to_str()).collect();
-            json!({"id": pick::hex(r.id), "name": display_safe(name, 200),
-                "folder": dir.iter().map(|n| display_safe(n, 80)).collect::<Vec<_>>(),
-                "kind": Kind::of(name).word(), "size_bytes": r.size,
-                "day": days.day(r.date).day_folder(),
-                "group": r.group, "path": at})
-        })
-        .collect();
-    let next = offset + files.len() as u64;
-    Ok(Response::json(
-        200,
-        &json!({"files": files, "all": p.all, "bytes": p.bytes, "more": next < p.all,
-            "offset": offset, "next": next, "formats": p.formats}),
-    ))
-}
-
-/// `POST media/import/sum {picked}`: how many photos and videos that is.
-pub fn import_sum(way: Option<&Hold>, b: &Value) -> Result<Response, Fail> {
-    let (files, bytes) = importjob::sum(b["look"].as_u64(), &import_picked(&b["picked"])?, way)?;
-    Ok(Response::json(
-        200,
-        &json!({"files": files, "bytes": bytes}),
-    ))
-}
-
-pub fn import_picked(v: &Value) -> Result<Picked<import::Wish>, Fail> {
-    picked(v, &wish)
-}
-
 /// A file as the screen gets it and gives it back.
 pub fn key(k: &Key) -> Value {
     match k {
@@ -520,109 +446,6 @@ pub fn fresh() -> Result<(), String> {
         return Err("the photo service is not running".into());
     }
     read_gallery()
-}
-
-/// `POST files/list {path, search, kind, format, device, sort, offset}`.
-pub fn list(b: &Value) -> Result<Response, Fail> {
-    let a = ask(b)?;
-    let groups = groups(&b["groups"], &filter)?;
-    refresh(false);
-    let p = filelist::page(&a, &mut |say| each(say)).map_err(filelist::unread)?;
-    // The picker shows a small picture of each: which of the archive's own
-    // files does the gallery have one of?
-    let ids = if a.flat {
-        let at: Vec<&Path> = p
-            .files
-            .iter()
-            .filter_map(|f| match &f.key {
-                Key::Archive(at) => Some(at.as_path()),
-                Key::Gallery(_) => None,
-            })
-            .collect();
-        gallery().ids_of(&at).unwrap_or_else(|e| {
-            eprintln!("alpd: files: the list of phone photos was not read: {e}");
-            Default::default()
-        })
-    } else {
-        Default::default()
-    };
-    let mut v = shown(&a, Path::new(archive::FILES_MNT), &p, &|f, v| {
-        v["id"] = pick::hex(f.id()).into();
-        if a.flat {
-            v["group"] = pick::last_group(&groups, |g| g.finds(f)).into();
-            v["folder"] = f.folder().into();
-            if let Key::Archive(at) = &f.key
-                && let Some(id) = ids.get(at)
-            {
-                v["small"] = json!({"gallery": id});
-            }
-        }
-    });
-    let now = reading().now;
-    // Where photos can be moved to: the connected phones, then those that
-    // only their photos name.
-    let w = notes().load();
-    let mut phones: Vec<String> = pairing::devices()
-        .iter()
-        .filter(|d| !d.revoked)
-        .map(|d| w.folder(&own_words(d)))
-        .collect();
-    let named = p.devices.iter().zip(&p.device_kinds);
-    phones.extend(
-        named
-            .filter(|(d, k)| **k == filelist::DeviceKind::Phone && *d != whose::OTHER_FILES)
-            .map(|(d, _)| d.clone()),
-    );
-    let mut had = std::collections::BTreeSet::new();
-    phones.retain(|d| had.insert(d.clone()));
-    v["phones"] = json!(phones);
-    v["tags"] = json!(w.all_tags().into_iter().take(20).collect::<Vec<_>>());
-    // The first reading of a gallery: the list is still growing.
-    v["reading"] = json!(now.filter(|_| !gallery().complete()));
-    Ok(Response::json(200, &v))
-}
-
-/// One page of the files `each` gives; those with a place are below `root`.
-pub fn page(a: &Ask, root: &Path, each: filelist::Each) -> Result<Value, Fail> {
-    let p = filelist::page(a, each).map_err(filelist::unread)?;
-    Ok(shown(a, root, &p, &|_, _| {}))
-}
-
-/// A page as the screen reads it; `more` adds to a file what else it asks.
-fn shown(
-    a: &Ask,
-    root: &Path,
-    p: &filelist::Page,
-    more: &dyn Fn(&filelist::File, &mut Value),
-) -> Value {
-    let files: Vec<Value> = p
-        .files
-        .iter()
-        // The person may have deleted it since.
-        .filter(|f| match &f.key {
-            // One that only cannot be looked at now is still there.
-            Key::Archive(at) => !std::fs::symlink_metadata(root.join(at))
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-            Key::Gallery(_) => true,
-        })
-        .map(|f| {
-            let mut v = json!({"name": f.name, "kind": f.kind.word(), "size_bytes": f.size,
-                "day": f.day.map(layout::Day::day_folder), "device": f.device,
-                "tags": f.tags, "usual": whose::folder_of(&f.name),
-                "folder": f.folder(), "key": key(&f.key)});
-            more(f, &mut v);
-            v
-        })
-        .collect();
-    json!({
-        "folders": p.folders.iter().map(|(n, c)| json!({"name": n, "files": c})).collect::<Vec<_>>(),
-        "files": files, "all": p.all, "bytes": p.bytes, "more": p.more,
-        "offset": a.offset, "next": a.offset + p.files.len(),
-        "formats": p.formats, "devices": p.devices,
-        "device_files": p.device_files,
-        "device_kinds": p.device_kinds.iter().map(|k| k.word()).collect::<Vec<_>>(),
-        "dirs": p.dirs,
-    })
 }
 
 /// How many files these find, and how much that is.
@@ -646,14 +469,12 @@ fn needs_gallery(w: &Wanted) -> bool {
     let Wanted::Found(a) = w else {
         return true;
     };
-    let folder = a.path.first().map(String::as_str);
-    let own = [
-        layout::IMPORTED,
-        Kind::Document.folder(),
-        Kind::Other.folder(),
-    ];
-    !folder.is_some_and(|f| own.contains(&f))
-        && !matches!(a.kind, Some(Kind::Document | Kind::Other))
+    let no_photo = |k: Option<Kind>| matches!(k, Some(Kind::Document | Kind::Other));
+    let of_place = match a.place {
+        Place::Kind(k) => Some(k),
+        _ => None,
+    };
+    !no_photo(a.kind) && !no_photo(of_place)
 }
 
 /// `POST files/export/find {path, search, kind, device}` or `{picked}`: what
@@ -716,21 +537,20 @@ pub fn export_start(b: &Value) -> Result<Response, Fail> {
     Ok(Response::json(202, &json!({})))
 }
 
-/// The photos and videos among what was chosen, as [`Notes`] knows them. An
-/// imported file keeps the place it has on the disk, as all others do.
-fn chosen(b: &Value) -> Result<Vec<String>, Fail> {
+/// What was chosen, as [`Notes`] knows it: all of it, or only the photos and
+/// videos. An imported file keeps the place it has on the disk, as all others
+/// do.
+fn chosen(b: &Value, pictures: bool) -> Result<Vec<String>, Fail> {
     let mut ids = Vec::new();
     Wanted::read(b)?
         .each(&mut |f| match f.key {
+            _ if pictures && !f.picture() => {}
             Key::Gallery(id) => ids.push(id),
-            Key::Archive(at) if matches!(f.kind, Kind::Photo | Kind::Video) => {
-                ids.push(whose::id_of(&at));
-            }
-            Key::Archive(_) => {}
+            Key::Archive(at) => ids.push(whose::id_of(&at)),
         })
         .map_err(filelist::unread)?;
     if ids.is_empty() {
-        return Err(Fail::new("files.none", "No photo was selected."));
+        return Err(Fail::new("files.none", "Nothing is selected."));
     }
     Ok(ids)
 }
@@ -757,14 +577,14 @@ pub fn move_to(b: &Value) -> Result<Response, Fail> {
         .ok_or_else(|| Fail::new("request.json", "\"device\" is not a phone."))?
         .to_string();
     let folder = named(b, "folder")?;
-    let ids = chosen(b)?;
+    let ids = chosen(b, true)?;
     noted(notes().put(&ids, &device, &folder), ids.len())
 }
 
 /// `POST files/tag {picked, tag}`.
 pub fn tag(b: &Value) -> Result<Response, Fail> {
     let tag = named(b, "tag")?;
-    let ids = chosen(b)?;
+    let ids = chosen(b, false)?;
     noted(notes().tag(&ids, &tag), ids.len())
 }
 
@@ -1036,28 +856,6 @@ mod tests {
     }
 
     #[test]
-    fn what_a_page_may_ask() {
-        let a = ask(
-            &json!({"path": ["Photos", "Pixel"], "search": "dog", "kind": "photo",
-            "format": "JPG", "sort": "date", "offset": 200}),
-        )
-        .unwrap();
-        assert_eq!(a.path, ["Photos", "Pixel"]);
-        assert_eq!((a.kind, a.sort), (Some(Kind::Photo), Sort::Date));
-        assert_eq!((a.format.as_deref(), a.offset), (Some("jpg"), 200));
-        assert_eq!(ask(&json!({})).unwrap(), Ask::default());
-        for bad in [
-            json!({"path": ["..", "etc"]}),
-            json!({"path": "Photos"}),
-            json!({"kind": "all"}),
-            json!({"sort": 1}),
-            json!({"search": "x".repeat(2000)}),
-        ] {
-            assert!(ask(&bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
     fn videos_are_played_in_ranges() {
         let data: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
         let mut f = std::io::Cursor::new(data.clone());
@@ -1111,34 +909,5 @@ mod tests {
                 view(q)
             );
         }
-    }
-
-    #[test]
-    fn a_choice_of_files_is_checked() {
-        let ok = json!({"files": ["00000000000000ff"], "groups": [{"kind": "photo", "path": ["Photos"]}],
-            "except": [["0000000000000001", 1]]});
-        let p = picked(&ok, &filter).unwrap();
-        assert!(p.files.contains(&255) && p.except[&1] == 1 && p.groups.len() == 1);
-        assert!(picked(&json!({}), &filter).unwrap().is_empty());
-        for bad in [
-            json!([]),
-            json!({"files": ["../../etc/passwd"]}),
-            json!({"files": [255]}),
-            json!({"files": vec!["00000000000000ff"; pick::MOST + 1]}),
-            json!({"groups": [{"path": ["..", "x"]}]}),
-            json!({"groups": vec![json!({}); pick::MOST_GROUPS + 1]}),
-            json!({"except": [["00000000000000ff"]]}),
-        ] {
-            assert!(picked(&bad, &filter).is_err(), "{bad}");
-        }
-        assert!(wish(&json!({"folder": "1"})).is_err());
-        assert_eq!(
-            wish(&json!({"folder": 2, "format": "JPG", "search": " A  b "})).unwrap(),
-            import::Wish {
-                folder: Some(2),
-                format: Some("jpg".into()),
-                words: vec!["a".into(), "b".into()],
-            }
-        );
     }
 }

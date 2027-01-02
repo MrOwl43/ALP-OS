@@ -10,15 +10,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
 use crate::immich::unix_of_iso;
 use crate::import::{unword, word};
 use crate::layout::{self, Day};
-use crate::whose::Notes;
+use crate::whose::{Notes, number, text};
 
 const PAGE: usize = 1000;
 /// With more changes than this, the whole list is read again.
@@ -43,6 +44,40 @@ pub struct Asset {
     pub store: Option<PathBuf>,
     /// The id of a live photo's moving half.
     pub live: Option<String>,
+    pub favourite: bool,
+    /// In the Archive: the gallery's timeline does not show it.
+    pub archived: bool,
+    /// [`crate::filelist::shape`]
+    pub shape: u8,
+}
+
+/// What the gallery knows of an imported file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Known {
+    pub id: u128,
+    pub favourite: bool,
+    pub archived: bool,
+    pub shape: u8,
+}
+
+/// Every imported file the gallery shows, by its place: two numbers each, so
+/// a million need little memory.
+#[derive(Default)]
+pub struct Imported(Vec<(u64, Known)>);
+
+fn short(at: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    at.hash(&mut h);
+    h.finish()
+}
+
+impl Imported {
+    pub fn of(&self, at: &Path) -> Option<&Known> {
+        let n = short(at);
+        let i = self.0.binary_search_by_key(&n, |(k, _)| *k).ok()?;
+        Some(&self.0[i].1)
+    }
 }
 
 /// An id of the photo service.
@@ -93,6 +128,12 @@ impl Asset {
                 at: below(&v["originalPath"], IMPORTS),
                 store: in_store(&v["originalPath"]),
                 live: id_of(&v["livePhotoVideoId"]),
+                favourite: v["isFavorite"] == true,
+                archived: v["visibility"] == "archive",
+                shape: {
+                    let (w, h) = crate::immich::measures(e);
+                    crate::filelist::shape(w.unwrap_or(0), h.unwrap_or(0))
+                },
             }),
         ))
     }
@@ -105,7 +146,7 @@ impl Asset {
             t => word(Path::new(t)),
         };
         format!(
-            "{} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {}{} {}",
             self.id,
             self.size,
             self.day.map_or("-".into(), Day::day_folder),
@@ -114,12 +155,15 @@ impl Asset {
             self.at.as_deref().map_or("-".into(), word),
             self.store.as_deref().map_or("-".into(), word),
             self.live.as_deref().unwrap_or("-"),
+            if self.favourite { "f" } else { "-" },
+            if self.archived { "a" } else { "-" },
+            self.shape,
         )
     }
 
     fn parse(l: &str) -> Option<Self> {
         let w: Vec<&str> = l.split(' ').collect();
-        let [id, size, day, name, device, at, store, live] = w[..] else {
+        let [id, size, day, name, device, at, store, live, flags, shape] = w[..] else {
             return None;
         };
         let one = |t: &str| match t {
@@ -139,17 +183,18 @@ impl Asset {
             at: path(at)?,
             store: path(store)?,
             live: (live != "-").then(|| live.to_string()),
+            favourite: flags.starts_with('f'),
+            archived: flags.ends_with('a'),
+            shape: shape.parse().ok()?,
         })
     }
 }
 
 /// One writer at a time: a reading, or deleted photos leaving the list.
-static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static WRITES: Mutex<()> = Mutex::new(());
 
 fn writes() -> std::sync::MutexGuard<'static, ()> {
-    WRITES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    WRITES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The list's files.
@@ -193,15 +238,15 @@ impl List {
 
     /// The last word about every photo that changed, and how many words
     /// there are in the file.
-    fn changed(&self) -> io::Result<(HashMap<String, Option<Asset>>, usize)> {
+    fn changed(&self) -> io::Result<(Changed, usize)> {
         let mut by = HashMap::new();
         let mut words = 0;
         match fs::File::open(&self.changes) {
-            Ok(f) => lines(f, &mut |l| {
+            Ok(f) => lines(f, &mut |pos, l| {
                 if let Some(id) = l.strip_prefix("gone ") {
                     by.insert(id.to_string(), None);
                 } else if let Some(a) = Asset::parse(l) {
-                    by.insert(a.id.clone(), Some(a));
+                    by.insert(a.id.clone(), Some((pos, a)));
                 } else {
                     return;
                 }
@@ -229,26 +274,122 @@ impl List {
     /// Every photo and video, one after the other. While the first reading
     /// is under way: those it has so far. An error: not all were said.
     pub fn each(&self, say: &mut dyn FnMut(Asset)) -> io::Result<()> {
+        self.each_at(&mut |_, _, a| say(a))
+    }
+
+    /// [`Self::each`] with where its line begins, and whether that is among
+    /// the changes ([`Self::at`]).
+    pub fn each_at(&self, say: &mut dyn FnMut(u64, bool, Asset)) -> io::Result<()> {
         let all = self.open()?;
         let (mut changed, _) = self.changed()?;
         if let Some(all) = all {
-            lines(all, &mut |l| {
+            lines(all, &mut |pos, l| {
                 let id = l.split(' ').next().unwrap_or_default();
                 match changed.remove(id) {
-                    Some(Some(a)) => say(a),
+                    Some(Some((pos, a))) => say(pos, true, a),
                     Some(None) => {}
                     None => {
                         if let Some(a) = Asset::parse(l) {
-                            say(a);
+                            say(pos, false, a);
                         }
                     }
                 }
             })?;
         }
-        for a in changed.into_values().flatten() {
-            say(a);
+        for (pos, a) in changed.into_values().flatten() {
+            say(pos, true, a);
         }
         Ok(())
+    }
+
+    /// The photos whose lines begin there.
+    pub fn at(&self, places: &[u64], changed: bool) -> io::Result<Vec<Option<Asset>>> {
+        let f = match changed {
+            true => Some(fs::File::open(&self.changes)?),
+            false => self.open()?,
+        };
+        Ok(match f {
+            Some(f) => lines_at(f, places)?
+                .iter()
+                .map(|l| Asset::parse(l))
+                .collect(),
+            None => vec![None; places.len()],
+        })
+    }
+
+    /// The files of the list now ([`Stamp`]).
+    pub fn stamps(&self) -> [Stamp; 2] {
+        let all = [&self.all, &self.unfinished()]
+            .into_iter()
+            .map(|p| Stamp::of(p))
+            .find(|s| *s != Stamp::default());
+        [all.unwrap_or_default(), Stamp::of(&self.changes)]
+    }
+
+    /// Every imported file the gallery shows. Kept until the list changes.
+    pub fn imported(&self) -> io::Result<Arc<Imported>> {
+        type Kept = Option<(PathBuf, [Stamp; 2], Arc<Imported>)>;
+        static KEPT: Mutex<Kept> = Mutex::new(None);
+        let now = self.stamps();
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, then, known)) = kept.as_ref()
+            && (at, then) == (&self.all, &now)
+        {
+            return Ok(known.clone());
+        }
+        let mut all = Vec::new();
+        self.each(&mut |a| {
+            if let (Some(at), Some(id)) = (&a.at, number(&a.id)) {
+                let (favourite, archived, shape) = (a.favourite, a.archived, a.shape);
+                all.push((
+                    short(at),
+                    Known {
+                        id,
+                        favourite,
+                        archived,
+                        shape,
+                    },
+                ));
+            }
+        })?;
+        all.sort_unstable_by_key(|(k, _)| *k);
+        let all = Arc::new(Imported(all));
+        *kept = Some((self.all.clone(), now, all.clone()));
+        Ok(all)
+    }
+
+    /// What was just changed in the photo service stands on the list at once;
+    /// its next reading says the same. While the list is being read that says
+    /// it alone.
+    pub fn note(&self, ids: &HashSet<u128>, change: &dyn Fn(&mut Asset) -> bool) -> io::Result<()> {
+        let Ok(_one) = WRITES.try_lock() else {
+            return Ok(());
+        };
+        let mut add = String::new();
+        self.each(&mut |mut a| {
+            if number(&a.id).is_some_and(|n| ids.contains(&n)) {
+                add += &match change(&mut a) {
+                    true => a.line(),
+                    false => format!("gone {}", a.id),
+                };
+                add.push('\n');
+            }
+        })?;
+        self.add(&add)
+    }
+
+    fn add(&self, lines: &str) -> io::Result<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.changes)?;
+        // A line cut off by a power cut ends here.
+        f.write_all(b"\n")?;
+        f.write_all(lines.as_bytes())?;
+        f.sync_all()
     }
 
     pub fn count(&self) -> io::Result<u64> {
@@ -259,13 +400,7 @@ impl List {
 
     /// The photo service's id of an imported file.
     pub fn id_of(&self, at: &Path) -> io::Result<Option<String>> {
-        let mut id = None;
-        self.each(&mut |a| {
-            if a.at.as_deref() == Some(at) {
-                id = Some(a.id);
-            }
-        })?;
-        Ok(id)
+        Ok(self.imported()?.of(at).map(|k| text(k.id)))
     }
 
     /// The photo service's ids of these imported files.
@@ -295,20 +430,6 @@ impl List {
             Notes::new(folder).without(gone)?;
         }
         Ok(())
-    }
-
-    /// The same for many files at once.
-    pub fn ids_of(&self, at: &[&Path]) -> io::Result<HashMap<PathBuf, String>> {
-        let at: HashSet<&Path> = at.iter().copied().collect();
-        let mut ids = HashMap::new();
-        if !at.is_empty() {
-            self.each(&mut |a| {
-                if let Some(p) = a.at.filter(|p| at.contains(p.as_path())) {
-                    ids.insert(p, a.id);
-                }
-            })?;
-        }
-        Ok(ids)
     }
 
     /// Read the whole gallery. `now`: the time before it began. `go_on`:
@@ -432,7 +553,7 @@ impl List {
                 if let Some(a) = &a {
                     see(a, created(v));
                 }
-                if before.get(&id) == Some(&a) {
+                if before.get(&id).map(|b| b.as_ref().map(|(_, b)| b)) == Some(a.as_ref()) {
                     continue;
                 }
                 add += &a.map_or_else(|| format!("gone {id}"), |a| a.line());
@@ -450,19 +571,7 @@ impl List {
                 return Err("the photo service gave the same page again".into());
             }
         }
-        if !add.is_empty() {
-            fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.changes)
-                .and_then(|mut f| {
-                    // A line cut off by a power cut ends here.
-                    f.write_all(b"\n")?;
-                    f.write_all(add.as_bytes())?;
-                    f.sync_all()
-                })
-                .map_err(|e| e.to_string())?;
-        }
+        self.add(&add).map_err(|e| e.to_string())?;
         self.set_since(now)?;
         Ok(true)
     }
@@ -475,18 +584,77 @@ impl List {
     }
 }
 
-/// Every line of `f`. One with bytes that are no text (a disk error) is
-/// handed on as such and says nothing; the ones after it still count.
-fn lines(f: fs::File, say: &mut dyn FnMut(&str)) -> io::Result<()> {
+type Changed = HashMap<String, Option<(u64, Asset)>>;
+
+/// Every line of `f` and where it begins. One with bytes that are no text (a
+/// disk error) is handed on as such and says nothing; the ones after it still
+/// count.
+pub(crate) fn lines(f: fs::File, say: &mut dyn FnMut(u64, &str)) -> io::Result<()> {
     let mut f = BufReader::new(f);
     let mut l = Vec::new();
+    let mut at = 0;
     loop {
         l.clear();
-        if f.read_until(b'\n', &mut l)? == 0 {
+        let n = f.read_until(b'\n', &mut l)?;
+        if n == 0 {
             return Ok(());
         }
-        let l = l.strip_suffix(b"\n").unwrap_or(&l);
-        say(&String::from_utf8_lossy(l));
+        let text = l.strip_suffix(b"\n").unwrap_or(&l);
+        say(at, &String::from_utf8_lossy(text));
+        at += n as u64;
+    }
+}
+
+/// The lines that begin at these places.
+pub(crate) fn lines_at(f: fs::File, places: &[u64]) -> io::Result<Vec<String>> {
+    let mut f = BufReader::new(f);
+    let mut all = Vec::with_capacity(places.len());
+    for at in places {
+        f.seek(SeekFrom::Start(*at))?;
+        let mut l = Vec::new();
+        f.read_until(b'\n', &mut l)?;
+        let text = l.strip_suffix(b"\n").unwrap_or(&l);
+        all.push(String::from_utf8_lossy(text).into_owned());
+    }
+    Ok(all)
+}
+
+/// A list's file as it was: another one has the place by now, or this one
+/// grew.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stamp {
+    file: (u64, u64),
+    len: u64,
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    /// Nothing there is a stamp too.
+    pub fn of(at: &Path) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(at).map_or_else(
+            |_| Self::default(),
+            |m| Self {
+                file: (m.dev(), m.ino()),
+                len: m.len(),
+                changed: (m.mtime(), m.mtime_nsec()),
+            },
+        )
+    }
+
+    /// For a list that is in no file: a number made of what is on it.
+    pub fn number(n: u64) -> Self {
+        Self {
+            file: (u64::MAX, n),
+            len: 1,
+            changed: (0, 0),
+        }
+    }
+
+    /// Is every line of `self` still where it was in `now`? Lines are only
+    /// added to a list; anything else is a new file.
+    pub fn still(&self, now: &Self) -> bool {
+        self.len == 0 || (self.file == now.file && self.len <= now.len)
     }
 }
 

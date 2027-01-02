@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use crate::fail::Fail;
 use crate::vault::{self, Error};
-use crate::{archive, export, import, importjob, index, pool, secret_move, work};
+use crate::{archive, export, filefound, import, importjob, index, pool, secret_move, work};
 
 /// The folder in the archive, one that is being made, and one that is being
 /// deleted.
@@ -1182,6 +1182,7 @@ fn close_if_free() {
 /// What the screen knew about work in the folder goes with it.
 fn forget_jobs() {
     importjob::forget_secret();
+    filefound::LISTS.forget(filefound::SECRET);
     export::forget_secret();
     secret_move::forget();
 }
