@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Draws the boot menu's pictures (rEFInd, ADR 0065) as in demo 0.70.
 // rEFInd shows no name beside a picture, so each picture carries its own.
+// Three sizes (1, 1.5, 2), and the page with the title in five shapes:
+// crates/alp-start picks by the screen.
 // Run from the repository root (needs Playwright and the fonts Inter and
 // DejaVu Sans Mono); the drawings come from assets/icons:
 //   node tools/make-refind-art.mjs image/refind/art
@@ -13,7 +15,6 @@ const { chromium } = require('playwright');
 
 const [out] = process.argv.slice(2);
 if (!out) { console.error('usage: make-refind-art.mjs <out-dir>'); process.exit(2); }
-fs.mkdirSync(out, { recursive: true });
 
 const BIG = 144, TILE = BIG * 9 / 8; // rEFInd: the frame is 9/8 of the icon
 const SMALL = 78, TOOL = SMALL * 4 / 3; // and 4/3 of a tool's icon
@@ -38,52 +39,61 @@ const quiet = {
   'os_errors.png': [icon('checklist'), 'Start errors only'],
 };
 const b = await chromium.launch();
-const p = await b.newPage({ deviceScaleFactor: 1 });
-await p.setContent(`<html><head><style>*{box-sizing:border-box;margin:0}
+// A letter is a whole number of pixels wide in each size.
+for (const [scale, cell, line] of [[1, 11, 22], [1.5, 17, 33], [2, 22, 44]]) {
+  fs.mkdirSync(path.join(out, String(scale)), { recursive: true });
+  const p = await b.newPage({ deviceScaleFactor: scale });
+  await p.setContent(`<html><head><style>*{box-sizing:border-box;margin:0}
 body{font-family:Inter,sans-serif;color:#33363c;background:transparent}
 svg{display:block;width:100%;height:100%}
 .tile{width:${BIG}px;height:${BIG}px;text-align:center}
 .grey{color:#7a7f87;filter:grayscale(1)}
 .mono{font-family:'DejaVu Sans Mono',monospace}</style></head><body><div id="r"></div></body></html>`);
-async function shot(name, w, h, html, transparent = true) {
-  await p.setViewportSize({ width: w, height: h });
-  const fault = await p.evaluate(async (t) => {
-    const r = document.getElementById('r');
-    r.innerHTML = t;
-    await document.fonts.ready;
-    if (!document.fonts.check('14px Inter') || !document.fonts.check("18px 'DejaVu Sans Mono'")) return 'font';
-    return document.documentElement.scrollWidth > innerWidth || document.documentElement.scrollHeight > innerHeight
-      || [...r.querySelectorAll('.fit')].some((e) => e.scrollWidth > e.clientWidth);
-  }, html);
-  if (fault) throw new Error(`${name}: something does not fit (${fault})`);
-  await p.screenshot({ path: path.join(out, name), omitBackground: transparent, clip: { x: 0, y: 0, width: w, height: h } });
+  async function shot(name, w, h, html, transparent = true) {
+    await p.setViewportSize({ width: w, height: h });
+    const fault = await p.evaluate(async (t) => {
+      const r = document.getElementById('r');
+      r.innerHTML = t;
+      await document.fonts.ready;
+      if (!document.fonts.check('14px Inter') || !document.fonts.check("18px 'DejaVu Sans Mono'")) return 'font';
+      return document.documentElement.scrollWidth > innerWidth || document.documentElement.scrollHeight > innerHeight
+        || [...r.querySelectorAll('.fit')].some((e) => e.scrollWidth > e.clientWidth);
+    }, html);
+    if (fault) throw new Error(`${name}: something does not fit (${fault})`);
+    await p.screenshot({ path: path.join(out, String(scale), name), omitBackground: transparent, clip: { x: 0, y: 0, width: w, height: h } });
+  }
+  for (const [name, [svg, title, sub]] of Object.entries(systems)) {
+    await shot(name, BIG, BIG, `<div class="tile" style="padding-top:5px">
+      <div style="width:84px;height:84px;margin:0 auto 12px">${svg}</div>
+      <div class="fit" style="font-size:20px;font-weight:700;line-height:24px;white-space:nowrap">${title}</div>
+      <div class="fit" style="font-size:14px;line-height:17px;color:#5d636c;white-space:nowrap">${sub}</div></div>`);
+  }
+  for (const [name, [svg, title]] of Object.entries(quiet)) {
+    await shot(name, BIG, BIG, `<div class="tile grey" style="padding-top:38px">
+      <div style="width:38px;height:38px;margin:0 auto 12px">${svg}</div>
+      <div class="fit" style="font-size:14px;line-height:18px;color:#5d636c;white-space:nowrap">${title}</div></div>`);
+  }
+  // The gear, and its name under it while it is chosen.
+  const GEAR = (TOOL - 64) / 2, TOP = 4;
+  await shot('func_firmware.png', SMALL, SMALL,
+    `<div class="grey" style="width:34px;height:34px;margin:${TOP + 15 - (TOOL - SMALL) / 2}px auto 0">${icon('settings')}</div>`);
+  const frame = (w, h, r) => `width:${w}px;height:${h}px;border:3px solid #0071e3;border-radius:${r}px;background:#eaf3fe`;
+  await shot('selection_big.png', TILE, TILE, `<div style="${frame(TILE, TILE, 22)}"></div>`);
+  await shot('selection_small.png', TOOL, TOOL,
+    `<div style="padding-top:${TOP}px"><div style="${frame(64, 64, 14)};margin:0 ${GEAR}px"></div>
+     <div class="fit" style="margin-top:8px;font-size:14px;font-weight:600;line-height:18px;text-align:center;white-space:nowrap">BIOS settings</div></div>`);
+  // The page is stretched over the screen, so there is one for each shape.
+  // The title stands 80 px above the row, which is in the middle.
+  for (const [shape, h] of [['', 768], ['-21x9', 576], ['-16x10', 854], ['-3x2', 911], ['-4x3', 1024]]) {
+    await shot(`background${shape}.png`, 1366, h, `<div style="width:1366px;height:${h}px;background:#fff;text-align:center;padding-top:${h / 2 - TILE / 2 - 80}px">
+      <div style="font-size:28px;font-weight:700;line-height:34px">Choose how to start</div></div>`, false);
+  }
+  // The letters of the line that counts: the characters 32 to 126 and, at the
+  // end, an empty place for any other (rEFInd libeg/text.c).
+  const cells = [...Array(95).keys(), 0].map((n) => `<i>&#${n + 32};</i>`).join('');
+  await shot('font.png', 96 * cell / scale, line / scale, `<style>i{font-style:normal;width:${cell / scale}px;height:${line / scale}px;flex:none;text-align:center}</style>
+    <div class="mono" style="display:flex;white-space:pre;font-size:${cell / scale * 1.661}px;line-height:${line / scale}px">${cells}</div>`);
+  await p.close();
 }
-for (const [name, [svg, title, sub]] of Object.entries(systems)) {
-  await shot(name, BIG, BIG, `<div class="tile" style="padding-top:5px">
-    <div style="width:84px;height:84px;margin:0 auto 12px">${svg}</div>
-    <div class="fit" style="font-size:20px;font-weight:700;line-height:24px;white-space:nowrap">${title}</div>
-    <div class="fit" style="font-size:14px;line-height:17px;color:#5d636c;white-space:nowrap">${sub}</div></div>`);
-}
-for (const [name, [svg, title]] of Object.entries(quiet)) {
-  await shot(name, BIG, BIG, `<div class="tile grey" style="padding-top:38px">
-    <div style="width:38px;height:38px;margin:0 auto 12px">${svg}</div>
-    <div class="fit" style="font-size:14px;line-height:18px;color:#5d636c;white-space:nowrap">${title}</div></div>`);
-}
-// The gear, and its name under it while it is chosen.
-const GEAR = (TOOL - 64) / 2, TOP = 4;
-await shot('func_firmware.png', SMALL, SMALL,
-  `<div class="grey" style="width:34px;height:34px;margin:${TOP + 15 - (TOOL - SMALL) / 2}px auto 0">${icon('settings')}</div>`);
-const frame = (w, h, r) => `width:${w}px;height:${h}px;border:3px solid #0071e3;border-radius:${r}px;background:#eaf3fe`;
-await shot('selection_big.png', TILE, TILE, `<div style="${frame(TILE, TILE, 22)}"></div>`);
-await shot('selection_small.png', TOOL, TOOL,
-  `<div style="padding-top:${TOP}px"><div style="${frame(64, 64, 14)};margin:0 ${GEAR}px"></div>
-   <div class="fit" style="margin-top:8px;font-size:14px;font-weight:600;line-height:18px;text-align:center;white-space:nowrap">BIOS settings</div></div>`);
-await shot('background.png', 1366, 768, `<div style="width:1366px;height:768px;background:#fff;text-align:center;padding-top:223px">
-   <div style="font-size:28px;font-weight:700;line-height:34px">Choose how to start</div></div>`, false);
-// The letters of the line that counts: the characters 32 to 126 and, at the
-// end, an empty place for any other (rEFInd libeg/text.c).
-const cells = [...Array(95).keys(), 0].map((n) => `<i>&#${n + 32};</i>`).join('');
-await shot('font.png', 96 * 11, 22, `<style>i{font-style:normal;width:11px;height:22px;flex:none;text-align:center}</style>
-  <div class="mono" style="display:flex;white-space:pre;font-size:18.27px;line-height:22px">${cells}</div>`);
 await b.close();
 console.log(`wrote the pictures to ${out}`);

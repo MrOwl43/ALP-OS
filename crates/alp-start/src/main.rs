@@ -6,21 +6,13 @@
 
 #[cfg(target_os = "uefi")]
 mod start {
-    use alp_start::{DIRECT_ENTRY, OLDER_MAC, USUAL, older_mac};
-    use uefi::boot::{
-        self, LoadImageSource, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol,
-    };
-    use uefi::data_types::{CStr16, CString16, Handle};
+    use alp_start::{DIRECT_ENTRY, OLDER_MAC, USUAL, firmware, older_mac};
+    use uefi::boot;
+    use uefi::data_types::{CStr16, CString16};
     use uefi::prelude::*;
-    use uefi::proto::BootPolicy;
-    use uefi::proto::ProtocolPointer;
-    use uefi::proto::device_path::DevicePath;
-    use uefi::proto::device_path::build::{DevicePathBuilder, media::FilePath};
-    use uefi::proto::loaded_image::LoadedImage;
     use uefi::runtime::{self, VariableAttributes, VariableVendor};
     use uefi::system;
 
-    const SYSTEMD_BOOT: &CStr16 = cstr16!(r"\EFI\systemd\systemd-bootx64.efi");
     /// systemd's own variables (its Boot Loader Interface).
     const LOADER: VariableVendor =
         VariableVendor(uefi::guid!("4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"));
@@ -33,7 +25,7 @@ mod start {
     #[entry]
     fn main() -> Status {
         name_the_entry();
-        match hand_over() {
+        match firmware::load(firmware::SYSTEMD_BOOT).and_then(boot::start_image) {
             Ok(()) => Status::SUCCESS,
             // The menu shows it and stays.
             Err(e) => e.status(),
@@ -56,50 +48,6 @@ mod start {
         // For the logs: this start came through the ALP-OS icon, and what was
         // chosen here (alp-live, startway.rs).
         let _ = runtime::set_variable(WAY, &ALP_OS, this_start, way);
-    }
-
-    /// The protocol as it is, without taking it away from anyone: an exclusive
-    /// open would first stop the driver that reads the disk.
-    #[allow(unsafe_code)]
-    fn look_at<P: ProtocolPointer + ?Sized>(handle: Handle) -> uefi::Result<ScopedProtocol<P>> {
-        let params = OpenProtocolParams {
-            handle,
-            agent: boot::image_handle(),
-            controller: None,
-        };
-        // SAFETY: both protocols are only read, and used up before the next
-        // file starts. Nothing unloads this file or its disk until then: one
-        // program runs at a time here.
-        unsafe { boot::open_protocol(params, OpenProtocolAttributes::GetProtocol) }
-    }
-
-    /// Start systemd-boot from the disk that this file came from.
-    fn hand_over() -> uefi::Result {
-        let me = boot::image_handle();
-        let disk = look_at::<LoadedImage>(me)?
-            .device()
-            .ok_or(Status::NO_MEDIA)?;
-        let mut room = alloc::vec::Vec::new();
-        let from = look_at::<DevicePath>(disk)?;
-        let mut path = DevicePathBuilder::with_vec(&mut room);
-        for node in from.node_iter() {
-            path = path.push(&node).map_err(|_| Status::OUT_OF_RESOURCES)?;
-        }
-        let path = path
-            .push(&FilePath {
-                path_name: SYSTEMD_BOOT,
-            })
-            .and_then(DevicePathBuilder::finalize)
-            .map_err(|_| Status::OUT_OF_RESOURCES)?;
-        let next = boot::load_image(
-            me,
-            LoadImageSource::FromDevicePath {
-                device_path: path,
-                boot_policy: BootPolicy::ExactMatch,
-            },
-        )?;
-        drop(from);
-        boot::start_image(next)
     }
 }
 

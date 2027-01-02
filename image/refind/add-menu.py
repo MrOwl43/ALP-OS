@@ -4,8 +4,9 @@
 
 Runs after image/older-macs/add-entry.py (mkosi.conf.d order). rEFInd
 (the author's release 0.14.2, fetched and checked by tools/fetch-refind.sh
-into refind/build/) becomes the firmware's fallback
-start file EFI/BOOT/BOOTX64.EFI; systemd-boot stays in EFI/systemd/ and is
+into refind/build/) is EFI/BOOT/refind_x64.efi. The firmware's fallback start
+file EFI/BOOT/BOOTX64.EFI is crates/alp-start's alp-menu, which starts it in
+the size that fits the screen (ADR 0108); systemd-boot stays in EFI/systemd/ and is
 behind the "ALP-OS" entry, so the newest version, boot counting and the automatic
 step back after a failed update work as before. Its own menu is skipped
 (loader.conf timeout 0; a key held at start still shows it). Between the two
@@ -72,19 +73,25 @@ def profiles(uki_bytes):
     return out
 
 
-def check_art(text):
+def check_art(art, text):
     """Every picture that the menu can ask for is there. A missing one would
     show as a black and yellow square (field report 0.3.4)."""
-    need = set(re.findall(r"icons\\(\w+\.png)", text))
+    need = set(re.findall(r"icons[-.\d]*\\([-\w]+\.png)", text))
     need |= {"os_win.png", "os_win8.png", "os_mac.png", "os_linux.png", "os_unknown.png",
              "func_firmware.png"}
-    gone = sorted(n for n in need if not os.path.isfile(os.path.join(ART, n)))
+    gone = sorted(n for n in need if not os.path.isfile(os.path.join(art, n)))
     if gone:
-        fail(f"pictures missing in refind/art: {', '.join(gone)}")
+        fail(f"pictures missing in {art}: {', '.join(gone)}")
 
 
-def entry(title, icon, loader, options=None, quiet=False):
-    lines = [f'menuentry "{title}" {{', f"    icon \\EFI\\BOOT\\icons\\{icon}",
+# The sizes of the menu and the shapes of its page, as the ends of the names of
+# their files. crates/alp-start picks one of each by the screen (ADR 0108).
+SIZES = {"1": "", "1.5": "-1.5", "2": "-2"}
+SHAPES = ("", "-21x9", "-16x10", "-3x2", "-4x3")
+
+
+def entry(title, icon, loader, options=None, quiet=False, end=""):
+    lines = [f'menuentry "{title}" {{', f"    icon \\EFI\\BOOT\\icons{end}\\{icon}",
              f"    loader {loader}"]
     if options is not None:
         if '"' in options:
@@ -98,11 +105,12 @@ def entry(title, icon, loader, options=None, quiet=False):
     return "\n".join(lines) + "\n"
 
 
-def conf(cmd_default, extra):
-    """{file name: text}. One small file for each entry with a command line:
-    of a file cut after 1024 bytes rEFInd shows the entries up to there and
+def conf(cmd_default, extra, size="1"):
+    """{file name: text} of the menu in one size: the settings for each shape,
+    and one small file for each entry with a command line. Of a file cut after 1024 bytes rEFInd shows the entries up to there and
     says nothing, and that is the picture of field report 0.3.4 (two of four
-    entries; ADR 0065). rEFInd reads "include" in refind.conf only."""
+    entries; ADR 0065). rEFInd reads "include" in the settings only."""
+    end, icons = SIZES[size], "icons" + SIZES[size]
     initrd = om.INITRD.replace("/", "\\")
     kernel = om.KERNEL.replace("/", "\\")
     text = [
@@ -117,14 +125,14 @@ def conf(cmd_default, extra):
         # there is no room for them, and rEFInd 0.14.2 then draws a picture
         # that does not exist (menu.c, ClearWithBackground).
         "hideui label,hints,arrows,badges,editor",
-        "font icons\\font.png",
-        "banner icons\\background.png",
+        f"font {icons}\\font.png",
+        f"banner {icons}\\background.png",
         "banner_scale fillscreen",
-        "selection_big icons\\selection_big.png",
-        "selection_small icons\\selection_small.png",
-        "icons_dir icons",
-        "big_icon_size 144",
-        "small_icon_size 78",
+        f"selection_big {icons}\\selection_big.png",
+        f"selection_small {icons}\\selection_small.png",
+        f"icons_dir {icons}",
+        f"big_icon_size {int(144 * float(size))}",
+        f"small_icon_size {int(78 * float(size))}",
         "showtools firmware",
         "scanfor manual,internal,external",
         # Our own start files are the manual entries; Windows and macOS
@@ -136,16 +144,18 @@ def conf(cmd_default, extra):
     ]
     out = "\n".join(text) + "\n"
     out += entry("ALP-OS", "os_alp.png", "\\EFI\\BOOT\\alp-start.efi",
-                 quiet="splash" in cmd_default.split())
+                 quiet="splash" in cmd_default.split(), end=end)
     files = {}
-    files["mac.conf"] = entry("ALP-OS (older Macs)", "os_alpmac.png", kernel,
+    files[f"mac{end}.conf"] = entry("ALP-OS (older Macs)", "os_alpmac.png", kernel,
                  f"{cmd_default} initrd={initrd}",
-                 quiet="splash" in cmd_default.split())
-    files["safe.conf"] = entry("ALP-OS (safe graphics)", "os_safe.png", kernel,
-                 f"{extra['safe-graphics']} initrd={initrd}")
-    files["errors.conf"] = entry("ALP-OS (show start errors only)", "os_errors.png", kernel,
-                 f"{extra['errors-only']} initrd={initrd}")
-    files["refind.conf"] = out + "".join(f"include {n}\n" for n in files)
+                 quiet="splash" in cmd_default.split(), end=end)
+    files[f"safe{end}.conf"] = entry("ALP-OS (safe graphics)", "os_safe.png", kernel,
+                 f"{extra['safe-graphics']} initrd={initrd}", end=end)
+    files[f"errors{end}.conf"] = entry("ALP-OS (show start errors only)", "os_errors.png", kernel,
+                 f"{extra['errors-only']} initrd={initrd}", end=end)
+    out += "".join(f"include {n}\n" for n in files)
+    for shape in SHAPES:
+        files[f"refind{end}{shape}.conf"] = out.replace("background.png", f"background{shape}.png")
     for name, text in files.items():
         if len(text.encode()) > 1024:
             fail(f"{name} is longer than 1024 bytes")
@@ -160,9 +170,10 @@ def main():
     if not os.path.isfile(efi):
         fail(f"{efi} missing: run tools/fetch-refind.sh (or ALP_BOOT_MENU=classic)")
     outdir = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("OUTPUTDIR", "/work/out")
-    start = os.path.join(BUILD, "alp-start.efi")
-    if not os.path.isfile(start):
-        fail(f"{start} missing: just _stage builds it (crates/alp-start)")
+    first, start = (os.path.join(BUILD, n) for n in ("alp-menu.efi", "alp-start.efi"))
+    for own in (first, start):
+        if not os.path.isfile(own):
+            fail(f"{own} missing: just _stage builds it (crates/alp-start)")
     raws = sorted(
         os.path.join(outdir, n) for n in os.listdir(outdir)
         if n.endswith(".raw") and os.path.isfile(os.path.join(outdir, n))
@@ -194,9 +205,12 @@ def main():
                 print(f"boot-menu: {name} {len(body)} {body[:60]!r}" if name in (".profile", ".cmdline")
                       else f"boot-menu: {name} {len(body)}")
             fail(f"the start file ({len(data)} bytes) has no {', '.join(sorted(missing))} entry")
-        menu = conf(om.started_from(cmd_default, esp_uuid),
-                    {k: om.started_from(v, esp_uuid) for k, v in extra.items()})
-        check_art("".join(menu.values()))
+        menu = {}
+        for size in SIZES:
+            one = conf(om.started_from(cmd_default, esp_uuid),
+                       {k: om.started_from(v, esp_uuid) for k, v in extra.items()}, size)
+            check_art(os.path.join(ART, size), "".join(one.values()))
+            menu.update(one)
         for name, text in menu.items():
             with open(os.path.join(tmp, name), "w") as f:
                 f.write(text)
@@ -216,14 +230,16 @@ def main():
         om.mtools("mcopy", "-o", "-i", esp, os.path.join(tmp, "loader-installed.conf"),
                   "::/loader/loader-installed.conf")
         om.mtools("mcopy", "-o", "-i", esp, loader, "::/loader/loader.conf")
-        om.mtools("mmd", "-i", esp, "::/EFI/BOOT/icons")
-        om.mtools("mcopy", "-o", "-i", esp, efi, "::/EFI/BOOT/BOOTX64.EFI")
+        om.mtools("mcopy", "-o", "-i", esp, first, "::/EFI/BOOT/BOOTX64.EFI")
+        om.mtools("mcopy", "-o", "-i", esp, efi, "::/EFI/BOOT/refind_x64.efi")
         om.mtools("mcopy", "-o", "-i", esp, start, "::/EFI/BOOT/alp-start.efi")
         for name in sorted(menu):
             om.mtools("mcopy", "-o", "-i", esp, os.path.join(tmp, name), f"::/EFI/BOOT/{name}")
-        for name in sorted(os.listdir(ART)):
-            if name.endswith(".png"):
-                om.mtools("mcopy", "-o", "-i", esp, os.path.join(ART, name), f"::/EFI/BOOT/icons/{name}")
+        for size, end in SIZES.items():
+            om.mtools("mmd", "-i", esp, f"::/EFI/BOOT/icons{end}")
+            for name in sorted(os.listdir(os.path.join(ART, size))):
+                om.mtools("mcopy", "-o", "-i", esp, os.path.join(ART, size, name),
+                          f"::/EFI/BOOT/icons{end}/{name}")
         lic = os.path.join(BUILD, "COPYING")
         if os.path.isfile(lic):
             om.mtools("mcopy", "-o", "-i", esp, lic, "::/EFI/BOOT/refind-COPYING.txt")

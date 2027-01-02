@@ -21,7 +21,8 @@ need=(efivarfs usr/lib/alp/alp-own-root usr/lib/udev/rules.d/61-alp-own-root.rul
     usr/lib/alp/alp-early-start usr/lib/systemd/system/alp-early-watch.service
     usr/lib/systemd/system/emergency.service.d/50-alp.conf)
 if mdir -b -i "$esp" ::/EFI/BOOT/refind.conf >/dev/null 2>&1; then
-    mdir -b -i "$esp" ::/EFI/BOOT/alp-start.efi >/dev/null
+    # What BOOTX64.EFI starts (ADR 0108), and the menu's ALP-OS icon.
+    mdir -b -i "$esp" ::/EFI/BOOT/refind_x64.efi ::/EFI/BOOT/alp-start.efi >/dev/null
 fi
 # With the loading screen: without these two it would come up as text.
 if grep -qa 'splash plymouth\.' "$tmp/uki.efi"; then

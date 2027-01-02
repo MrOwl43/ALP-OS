@@ -26,6 +26,17 @@ the menu the screen must stay white until the first page.
    the kernel's text console is dark on white without a cursor (kernel-parameters.txt,
    fbcon.rst). It is what the computer shows between the menu and the loading screen and
    between that and the first page.
+7. **The menu fits the screen.** rEFInd has one size for all: on a 3840 screen ours was half as
+   large as on a laptop. Its own doubling stops as soon as the settings name a size, and its
+   `resolution` waits for a key without end when the screen lacks that mode. So the pictures and
+   settings are made in three sizes (1, from a width of 1921 on 1.5, from 2560 on 2), and the page
+   with the title in five shapes, because rEFInd stretches it over the screen.
+   `crates/alp-start` has a second program, `alp-menu`, as the first file of a start
+   (`BOOTX64.EFI`). It reads the screen and starts rEFInd with its own option `-c <settings>`.
+   `alp-start` cannot do this: it stands behind the ALP-OS icon, so it runs after the menu.
+   **It fails open:** an unknown screen, a missing file or words that rEFInd does not take give
+   the usual menu, and without rEFInd systemd-boot starts. The choice is one function with its
+   tests (`settings()`); the image is not built when a picture of any size is missing.
 
 ## Different from the demo, and why
 
@@ -35,11 +46,11 @@ the menu the screen must stay white until the first page.
 - "BIOS settings" stands under the gear itself. The line of the seconds is lower, because
   rEFInd keeps a line free above it.
 - The details of the loading screen open with D. Esc belongs to Plymouth (ADR 0075).
-- On a screen wider than 1920 rEFInd doubles the pictures but not our letters, so the line of
-  the seconds is small there.
 
 ## Consequences
 
-- The admin's text login on tty2 has no cursor until a program turns it on.
+- The admin's text login on tty2 turns its cursor on again (`/usr/lib/issue.d/alp-cursor.issue`).
+- The text console is dark on white everywhere, also after "Start errors only" and when the
+  kernel stops.
 - `tests/ci/t-bootmenu-01.sh`, `t-bootload-01.sh` and `check-boot.sh` check the parts. rEFInd and
   the change from one picture to the next run only on a real computer: to be seen there.

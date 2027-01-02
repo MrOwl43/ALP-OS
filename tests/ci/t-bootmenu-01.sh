@@ -16,6 +16,7 @@ cp -r image/older-macs "$SRCDIR/"
 cp -r image/refind/add-menu.py image/refind/art "$SRCDIR/refind/"
 echo "stand-in" >"$SRCDIR/refind/build/refind_x64.efi"
 echo "start" >"$SRCDIR/refind/build/alp-start.efi"
+echo "first" >"$SRCDIR/refind/build/alp-menu.efi"
 
 # A start file with the two extra profiles (PE sections as ukify writes them).
 uki() {
@@ -74,73 +75,96 @@ def size(p):
     d = open(p, "rb").read(24)
     assert d[:8] == b"\x89PNG\r\n\x1a\n", p
     return struct.unpack(">II", d[16:24])
-conf = ""
-for line in open(there(r"\EFI\BOOT\refind.conf")).read().splitlines(True):
-    if line.startswith("include "):
-        line = open(there("\\EFI\\BOOT\\" + line.split()[1])).read()
-    conf += line
+def whole(name):
+    conf = ""
+    for line in open(there("\\EFI\\BOOT\\" + name)).read().splitlines(True):
+        if line.startswith("include "):
+            line = open(there("\\EFI\\BOOT\\" + line.split()[1])).read()
+        conf += line
+    return conf
 for n in os.listdir(os.path.join(root, "EFI/BOOT")):
     assert not n.endswith(".conf") or os.path.getsize(os.path.join(root, "EFI/BOOT", n)) <= 1024, n
-entries = re.findall(r'menuentry "([^"]+)" \{\n    icon (\S+)\n    loader (\S+)\n(?:    options "([^"]*)"\n)?(?:    (graphics on)\n)?\}', conf)
-assert [e[0] for e in entries] == ["ALP-OS", "ALP-OS (older Macs)", "ALP-OS (safe graphics)",
-                                   "ALP-OS (show start errors only)"], entries
-big = int(re.search(r"^big_icon_size (\d+)$", conf, re.M)[1])
-small = int(re.search(r"^small_icon_size (\d+)$", conf, re.M)[1])
-for title, icon, loader, options, _ in entries:
-    assert size(there(icon)) == (big, big), icon
-    there(loader)
-    if loader.endswith("linux.efi"):
-        there(options.split("initrd=")[1])
-        assert options.count("roothash=abc") == 1
-# These start without systemd-boot, so the command line says which disk it was.
-esp = f"alp.esp={uuid}"
-want = {"ALP-OS": "", "ALP-OS (older Macs)": f"console=tty0 roothash=abc splash {esp} initrd",
-        "ALP-OS (safe graphics)": f"console=tty0 roothash=abc nomodeset {esp} initrd",
-        "ALP-OS (show start errors only)": f"console=tty0 roothash=abc loglevel=3 {esp} initrd"}
-# The first icon: the program that picks the way (ADR 0090), and both ways.
-assert entries[0][2] == r"\EFI\BOOT\alp-start.efi", entries
-there(r"\EFI\systemd\systemd-bootx64.efi")
-name = re.search(r'DIRECT_ENTRY: &str = "([^"]+)"', open("crates/alp-start/src/lib.rs").read())[1]
-mac = open(there("\\loader\\entries\\" + name)).read()
-assert f"\noptions console=tty0 roothash=abc splash {esp} initrd=" in mac, mac
-for title, _, _, options, _ in entries:
-    assert options.split("=\\")[0] == want[title], (title, options)
-# The menu's white stays up to the loading screen (ADR 0075); the two
-# entries for finding faults show text.
-assert [bool(e[4]) for e in entries] == [True, True, False, False], entries
-icons = "\\EFI\\BOOT\\icons\\"
-for n in ("os_win", "os_win8", "os_mac", "os_linux", "os_unknown"):
-    assert size(there(f"{icons}{n}.png")) == (big, big), n
-assert size(there(icons + "func_firmware.png")) == (small, small)
-assert size(there(icons + "selection_big.png")) == (big * 9 // 8,) * 2
-assert size(there(icons + "selection_small.png")) == (small * 4 // 3,) * 2
-assert size(there(icons + "background.png")) == (1366, 768)
-# 96 letters beside each other (rEFInd libeg/text.c).
-assert re.search(r"^font icons\\font.png$", conf, re.M)
-letters = size(there(icons + "font.png"))
-assert letters[0] % 96 == 0, letters
-# The seconds are seen: the line stands under both rows (rEFInd
-# MainMenuStyle()) and is on the screen from 1024 x 600 up.
-assert re.search(r"^timeout 10$", conf, re.M)
-line = letters[1] + 4
-assert 600 // 2 + big * 9 // 16 + 16 + small * 4 // 3 + 16 + 2 * line <= 600
-# Six entries side by side on the smallest usual screen (rEFInd InitScroll).
-assert 1280 // (big * 9 // 8 + 8) - 1 >= 6
-assert re.search(r"^showtools firmware$", conf, re.M)
-hidden = re.search(r"^hideui (\S+)$", conf, re.M)[1].split(",")
-assert {"label", "arrows", "editor"} <= set(hidden)
+# The sizes and shapes of crates/alp-start; of each size the narrowest and
+# lowest screen.
+own = open("crates/alp-start/src/lib.rs").read()
+sizes, shapes = (re.findall(r'from: (\d+), end: "([^"]*)"', own.split(f"pub const {n}: ")[1].split("];")[0])
+                 for n in ("SIZES", "SHAPES"))
+assert [s[1] for s in sizes] == ["-2", "-1.5", ""] and len(shapes) == 5, (sizes, shapes)
+for scale, end, narrow, low in [(1, "", 1280, 600), (1.5, sizes[1][1], int(sizes[1][0]), 1080),
+                                (2, sizes[0][1], int(sizes[0][0]), 1080)]:
+    folder = "icons" + end
+    conf = whole(f"refind{end}.conf")
+    for _, shape in shapes:
+        page = f"{folder}\\background{shape}.png"
+        assert whole(f"refind{end}{shape}.conf") == conf.replace(f"{folder}\\background.png", page), shape
+        assert size(there("\\EFI\\BOOT\\" + page))[0] == round(1366 * scale), page
+    entries = re.findall(r'menuentry "([^"]+)" \{\n    icon (\S+)\n    loader (\S+)\n(?:    options "([^"]*)"\n)?(?:    (graphics on)\n)?\}', conf)
+    assert [e[0] for e in entries] == ["ALP-OS", "ALP-OS (older Macs)", "ALP-OS (safe graphics)",
+                                       "ALP-OS (show start errors only)"], entries
+    big = int(re.search(r"^big_icon_size (\d+)$", conf, re.M)[1])
+    small = int(re.search(r"^small_icon_size (\d+)$", conf, re.M)[1])
+    for title, icon, loader, options, _ in entries:
+        assert size(there(icon)) == (big, big), icon
+        there(loader)
+        if loader.endswith("linux.efi"):
+            there(options.split("initrd=")[1])
+            assert options.count("roothash=abc") == 1
+    # These start without systemd-boot, so the command line says which disk it was.
+    esp = f"alp.esp={uuid}"
+    want = {"ALP-OS": "", "ALP-OS (older Macs)": f"console=tty0 roothash=abc splash {esp} initrd",
+            "ALP-OS (safe graphics)": f"console=tty0 roothash=abc nomodeset {esp} initrd",
+            "ALP-OS (show start errors only)": f"console=tty0 roothash=abc loglevel=3 {esp} initrd"}
+    # The first icon: the program that picks the way (ADR 0090), and both ways.
+    assert entries[0][2] == r"\EFI\BOOT\alp-start.efi", entries
+    there(r"\EFI\systemd\systemd-bootx64.efi")
+    name = re.search(r'DIRECT_ENTRY: &str = "([^"]+)"', open("crates/alp-start/src/lib.rs").read())[1]
+    mac = open(there("\\loader\\entries\\" + name)).read()
+    assert f"\noptions console=tty0 roothash=abc splash {esp} initrd=" in mac, mac
+    for title, _, _, options, _ in entries:
+        assert options.split("=\\")[0] == want[title], (title, options)
+    # The menu's white stays up to the loading screen (ADR 0075); the two
+    # entries for finding faults show text.
+    assert [bool(e[4]) for e in entries] == [True, True, False, False], entries
+    icons = f"\\EFI\\BOOT\\{folder}\\"
+    for n in ("os_win", "os_win8", "os_mac", "os_linux", "os_unknown"):
+        assert size(there(f"{icons}{n}.png")) == (big, big), n
+    assert size(there(icons + "func_firmware.png")) == (small, small)
+    assert size(there(icons + "selection_big.png")) == (big * 9 // 8,) * 2
+    assert size(there(icons + "selection_small.png")) == (small * 4 // 3,) * 2
+    assert f"\nbanner {folder}\\background.png\n" in conf
+    # 96 letters beside each other (rEFInd libeg/text.c).
+    assert f"\nfont {folder}\\font.png\n" in conf
+    letters = size(there(icons + "font.png"))
+    assert letters[0] % 96 == 0, letters
+    # The seconds are seen: the line stands under both rows (rEFInd
+    # MainMenuStyle()) and is on the lowest screen of this width.
+    assert re.search(r"^timeout 10$", conf, re.M)
+    line = letters[1] + 4
+    assert low // 2 + big * 9 // 16 + 16 + small * 4 // 3 + 16 + 2 * line <= low
+    # Six entries side by side on the narrowest screen (rEFInd InitScroll).
+    assert narrow // (big * 9 // 8 + 8) - 1 >= 6
+    assert re.search(r"^showtools firmware$", conf, re.M)
+    hidden = re.search(r"^hideui (\S+)$", conf, re.M)[1].split(",")
+    assert {"label", "arrows", "editor"} <= set(hidden)
 assert "timeout 0" in open(there(r"\loader\loader.conf")).read()
 assert "timeout 3" in open(there(r"\loader\loader-installed.conf")).read()
 PY
-echo "  ok: four entries, their files and every picture"
+echo "  ok: three sizes, each with four entries, their files and every picture"
 
 image safe-graphics:nomodeset
 if build >/dev/null 2>&1; then bad "a start file without 'errors only' was accepted"; fi
 image safe-graphics:nomodeset errors-only:loglevel=3
-rm "$SRCDIR/refind/art/func_firmware.png"
-if build >/dev/null 2>&1; then bad "a missing picture was accepted"; fi
-cp image/refind/art/func_firmware.png "$SRCDIR/refind/art/"
-rm "$SRCDIR/refind/build/alp-start.efi"
-if build >/dev/null 2>&1; then bad "a menu without the start program was accepted"; fi
-echo "  ok: the build stops without an entry, a picture or the start program"
+for size in 1 1.5 2; do
+    for picture in func_firmware background-4x3; do
+        rm "$SRCDIR/refind/art/$size/$picture.png"
+        if build >/dev/null 2>&1; then bad "$picture missing in size $size was accepted"; fi
+        cp "image/refind/art/$size/$picture.png" "$SRCDIR/refind/art/$size/"
+    done
+done
+for own in alp-menu alp-start; do
+    mv "$SRCDIR/refind/build/$own.efi" "$tmp/own"
+    if build >/dev/null 2>&1; then bad "a menu without $own was accepted"; fi
+    mv "$tmp/own" "$SRCDIR/refind/build/$own.efi"
+done
+echo "  ok: the build stops without an entry, a picture or a start program"
 echo "PASS: T-BOOTMENU-01"
