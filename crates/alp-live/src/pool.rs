@@ -1169,19 +1169,40 @@ fn listed(disk: Option<&str>) -> Result<Vec<inspect::blockdev::Disk>, String> {
         d => d.map(|d| format!("/dev/{d}")),
     };
     let _ = run("udevadm", &["settle", "--timeout=30"]);
-    // The installer's own lsblk columns (alp-installer LSBLK_LIST_ARGS).
     let mut args = vec![
         "--json",
         "--bytes",
         "--tree",
         "--output",
-        "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,UUID,MOUNTPOINTS",
+        inspect::blockdev::LIST_COLUMNS,
     ];
     args.extend(dev.as_deref());
     let json = output("lsblk", &args).map_err(|_| "that disk is not connected".to_string())?;
     let cards = inspect::sd_cards(&inspect::Roots::system().sys);
     inspect::blockdev::parse_lsblk(&json, &cards)
         .map_err(|_| "that disk could not be read".to_string())
+}
+
+/// The old archive of several disks that `disk` is, or may be, one of
+/// ([`inspect::archive_share`]), for the warning before it is erased. Null:
+/// nothing to say, or the disks could not be listed.
+pub fn archive_share(disk: &str) -> serde_json::Value {
+    let Ok(mut all) = listed(None) else {
+        return serde_json::Value::Null;
+    };
+    let ours = crate::archive::archive_partuuids();
+    for d in &mut all {
+        d.own_archive = d
+            .partitions
+            .iter()
+            .any(|p| ours.iter().any(|u| p.partuuid.eq_ignore_ascii_case(u)));
+    }
+    inspect::archive_share::count_disks(all.iter_mut().filter(|d| !d.own_archive));
+    let list: Vec<_> = all.iter().collect();
+    list.iter()
+        .find(|d| d.name == disk)
+        .map(|d| inspect::archive_share::share_json(&list, d))
+        .unwrap_or_default()
 }
 
 /// The disks of the old archive that `disk` is one of, and how many of them

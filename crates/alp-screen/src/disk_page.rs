@@ -530,8 +530,7 @@ impl DiskPage {
                     None => self.list.append(&self.card(c, classes)),
                 }
                 if c.half {
-                    let why = self.texts.t("disk.half");
-                    self.list.append(&style::Note::new("info", &why).root);
+                    self.list.append(&self.half_note());
                 }
                 for (_, w) in self.warnings.borrow().iter().filter(|w| w.0 == c.disk) {
                     self.list.append(&style::Note::new("warn", w).root);
@@ -563,6 +562,9 @@ impl DiskPage {
                 let row = self.card(c, &["disk-card", "disk-card-locked"]);
                 row.set_sensitive(false);
                 rows.append(&row);
+                if c.half {
+                    rows.append(&self.half_note());
+                }
             }
             let fold = folded(&self.texts.t("disk.locked.title"), &head, &rows);
             self.list.append(&fold);
@@ -575,6 +577,11 @@ impl DiskPage {
         }
         self.list
             .append(&self.legend(!holds_os.is_empty(), has_rec, old, has_system, has_locked));
+    }
+
+    /// Why an old archive is not offered to restore beside ALP-OS's disk.
+    fn half_note(&self) -> gtk4::Box {
+        style::Note::new("info", &self.texts.t("disk.half")).root
     }
 
     /// "Already chosen for ALP-OS": which disk, in one line.
@@ -845,6 +852,7 @@ impl DiskPage {
         };
         w.icon = drive_name(card);
         w.whole_disk = whole_disk;
+        w.archive = card.archive_line.clone();
         let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
         let shade2 = shade.clone();
         let host = self

@@ -220,6 +220,9 @@ pub struct Estimate {
     /// Bytes in use on the partitions that could be looked at (read-only),
     /// None when none could.
     pub bytes_used: Option<u64>,
+    /// The old archive of several disks it is one of
+    /// ([`crate::pool::archive_share`]); null: none.
+    pub archive_share: serde_json::Value,
 }
 
 /// A BitLocker-encrypted part: its data is lost for good.
@@ -374,9 +377,15 @@ pub fn estimate(disk_id: &str, shown: &[String]) -> Result<Estimate, PrepareRefu
     let size_bytes = wipe::size_of(&dev).map_err(|_| PrepareRefusal::NotFound)?;
     let all = archive::candidates();
     let mine: Vec<_> = all.iter().filter(|(p, _)| p.disk == name).collect();
+    let warnings = warnings_of(&name, &mine);
     Ok(Estimate {
         size_bytes,
-        warnings: warnings_of(&name, &mine),
+        archive_share: if warnings.contains(&WARN_ALP_POOL) {
+            crate::pool::archive_share(&name)
+        } else {
+            serde_json::Value::Null
+        },
+        warnings,
         bytes_used: bytes_used(&mine),
     })
 }

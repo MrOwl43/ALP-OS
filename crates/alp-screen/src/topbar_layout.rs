@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What the top bar shows on each page (demo 0.28 `render()`), kept apart
-//! from GTK so it can be tested: power on the left on every page; on setup
-//! pages the setup's progress ("Act n · name" with four bars) in the middle
-//! and only the battery and the light/dark switch on the right; on app
-//! pages the logo and name on the left, the clock in the middle, and the
-//! light/dark switch, notifications, keyboard layout (only with more than
-//! one), network, battery (only with one) and Settings on the right.
+//! What the top bar shows on each page (demo 0.70), kept apart from GTK so it
+//! can be tested: power on the left on every page; on setup pages the
+//! setup's progress (four bars and the act's name) in the middle and only
+//! the battery and the light/dark switch on the right; on app pages the
+//! clock in the middle, and the bell, the light/dark switch, keyboard layout
+//! (only with more than one), network, battery (only with one) and Settings
+//! on the right.
 
 /// The four acts of the first setup (demo `ACTN`), as text keys.
 pub const ACT_KEYS: [&str; 4] = ["act.hello", "act.decide", "act.make", "act.connect"];
@@ -34,13 +34,12 @@ pub enum Item {
     Network,
     Battery,
     Settings,
+    Home,
 }
 
 /// What a page's top bar shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
-    /// Logo and name on the left (app pages).
-    pub logo: bool,
     /// The setup's act in the middle (setup pages); else the clock.
     pub act: Option<u8>,
     /// The right side, left to right.
@@ -57,14 +56,10 @@ pub fn layout(page: &str, setup: bool, layouts: usize, battery: bool) -> Layout 
             right.push(Item::Battery);
         }
         right.push(Item::Theme);
-        return Layout {
-            logo: false,
-            act,
-            right,
-        };
+        return Layout { act, right };
     }
-    right.push(Item::Theme);
     right.push(Item::Bell);
+    right.push(Item::Theme);
     if layouts > 1 {
         right.push(Item::Keyboard);
     }
@@ -72,12 +67,14 @@ pub fn layout(page: &str, setup: bool, layouts: usize, battery: bool) -> Layout 
     if battery {
         right.push(Item::Battery);
     }
-    right.push(Item::Settings);
-    Layout {
-        logo: true,
-        act: None,
-        right,
+    // A page has no button that leads to itself.
+    if page != "settings" {
+        right.push(Item::Settings);
     }
+    if page != "home" {
+        right.push(Item::Home);
+    }
+    Layout { act: None, right }
 }
 
 #[cfg(test)]
@@ -88,7 +85,6 @@ mod tests {
     fn setup_pages_show_the_act_battery_and_theme_only() {
         let l = layout("setup-password", true, 2, true);
         assert_eq!(l.act, Some(2));
-        assert!(!l.logo);
         assert_eq!(l.right, vec![Item::Battery, Item::Theme]);
         assert_eq!(
             layout("start-welcome", true, 1, false).right,
@@ -99,21 +95,26 @@ mod tests {
     #[test]
     fn app_pages_follow_the_demo_order() {
         let l = layout("home", false, 1, false);
-        assert!(l.logo && l.act.is_none());
+        assert!(l.act.is_none());
         assert_eq!(
             l.right,
-            vec![Item::Theme, Item::Bell, Item::Network, Item::Settings]
+            vec![Item::Bell, Item::Theme, Item::Network, Item::Settings]
         );
         assert_eq!(
             layout("settings", false, 2, true).right,
             vec![
-                Item::Theme,
                 Item::Bell,
+                Item::Theme,
                 Item::Keyboard,
                 Item::Network,
                 Item::Battery,
-                Item::Settings
+                Item::Home
             ]
+        );
+        assert!(
+            layout("notes", false, 1, false)
+                .right
+                .ends_with(&[Item::Settings, Item::Home])
         );
     }
 

@@ -64,17 +64,11 @@ impl MsgLogUi {
         let sc = style::scroll(&list);
         sc.set_vexpand(true);
         body.append(&sc);
-        let back = gtk4::Button::builder()
-            .label(ctx.t("common.back"))
-            .css_classes(["pill", "way-back"])
-            .halign(gtk4::Align::End)
-            .build();
-        let page = col(0);
+        let back = style::button("go-previous-symbolic", &ctx.t("common.back"), &["pill"]);
         style::edge(&body, 960);
         body.set_margin_top(style::px(18));
         body.set_margin_bottom(style::px(10));
-        page.append(&body);
-        page.append(&style::foot_bar(back.upcast_ref()));
+        let page = style::sheet_window(&body, &back, &[]);
         ctx.stack.add_named(&page, Some(PAGE));
         let me = Rc::new(Self {
             ctx: ctx.clone(),

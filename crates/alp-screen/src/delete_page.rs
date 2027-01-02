@@ -344,6 +344,12 @@ impl DeletePage {
                 let body = strong(&body, &["lead"]);
                 body.set_max_width_chars(46);
                 inner.append(&body);
+                if let Some(said) = &w.archive {
+                    let l = line(said, &["wiz-unsure"]);
+                    l.set_max_width_chars(46);
+                    l.set_halign(gtk4::Align::Center);
+                    inner.append(&l);
+                }
                 row.set_spacing(style::px(12));
                 row.set_margin_top(style::px(8));
                 row.append(&cancel);

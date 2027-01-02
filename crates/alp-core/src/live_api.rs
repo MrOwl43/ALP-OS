@@ -6901,6 +6901,7 @@ impl Live {
                 "files": Value::Null,
                 "confirm": confirm,
                 "warnings": e.warnings,
+                "archive_share": e.archive_share,
                 "quick": {"text": format::QUICK_TEXT, "seconds": 60},
             }),
         ))

@@ -9,7 +9,7 @@ use alp_hw::RaidProfile;
 use alp_hw::inspect::blockdev::{
     Assessed, Contents, Context, Role, Transport, Verdict, maybe_one_archive, size_text,
 };
-use alp_hw::inspect::disk_rules;
+use alp_hw::inspect::{archive_share, disk_rules};
 use serde_json::{Value, json};
 
 use crate::plan::InstallPlan;
@@ -166,6 +166,7 @@ fn offers(a: &Assessed, ctx: &Context) -> Option<Value> {
 /// Every connected disk, usable or not. A disk that cannot be used carries
 /// the reason's translation key and English text; the screen greys it out.
 pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
+    let every: Vec<_> = list.iter().map(|a| &a.disk).collect();
     let disks: Vec<Value> = list
         .iter()
         .map(|a| {
@@ -189,6 +190,8 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
             if let Some(o) = offers(a, ctx) {
                 v["offers"] = o;
             }
+            // The warning before it is erased names the archive's other disks.
+            v["archive_share"] = archive_share::share_json(&every, d);
             match &a.verdict {
                 Verdict::Usable { roles, contents: c } => {
                     v["usable"] = json!(true);
@@ -407,9 +410,6 @@ mod tests {
         assert_eq!(o("sda", "restore")["show"], "hidden");
     }
 
-    /// An old ALP-Archive never blocks a disk inside the computer (owner
-    /// 2026-12-30): it can be destroyed for ALP-OS or for a new archive.
-    /// ALP-OS never goes on a disk plugged in from outside.
     #[test]
     fn an_old_archive_names_the_disks_that_may_hold_the_rest_of_it() {
         let old = |name: &str, fs: &str, uuid: &str| {
@@ -428,8 +428,20 @@ mod tests {
         assert_eq!(same("sdb"), json!(["sda", "sde"]));
         assert_eq!(same("sdd"), json!(["sde"]));
         assert_eq!(same("sde"), json!(["sda", "sdb", "sdd"]));
+        // The warning before one is erased names only what is certain.
+        let share = |name: &str| by_name(&v, name)["archive_share"].clone();
+        let other = json!([{"name": "sdb", "model": "Old", "size": "500 GB"}]);
+        assert_eq!(
+            share("sda"),
+            json!({"disks": null, "others": other, "sure": true})
+        );
+        assert_eq!(share("sdd"), json!(null));
+        assert_eq!(share("sde"), json!(null));
     }
 
+    /// An old ALP-Archive never blocks a disk inside the computer (owner
+    /// 2026-12-30): it can be destroyed for ALP-OS or for a new archive.
+    /// ALP-OS never goes on a disk plugged in from outside.
     #[test]
     fn an_old_archive_can_be_destroyed_for_alp_os_and_for_a_new_archive() {
         let old = |name: &str, tran: &str| {

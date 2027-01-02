@@ -4,7 +4,7 @@
 //! can take or the one plain reason it cannot be used.
 //!
 //! Pure functions over the output of
-//! `lsblk --json --bytes --tree --output NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,UUID,MOUNTPOINTS`
+//! `lsblk --json --bytes --tree --output` and [`LIST_COLUMNS`]
 //! and, for a partition lsblk could not name, `blkid -p -o export`. Nothing
 //! here touches a disk; the caller runs the commands.
 //!
@@ -182,6 +182,9 @@ pub struct Partition {
     /// What a read-only look inside found ([`discover_looked`]); `None`:
     /// not looked at, or the look failed (then it counts as files).
     pub look: Option<Look>,
+    /// An unencrypted archive part: how many disks the archive has, as it
+    /// says itself ([`super::archive_share::count_disks`]); `None`: not read.
+    pub archive_disks: Option<u64>,
 }
 
 /// What a read-only look inside one partition's file system found
@@ -550,6 +553,7 @@ fn partition(v: &Value) -> Partition {
         boot_flag: text(v, "partflags").eq_ignore_ascii_case(MBR_BOOT_FLAG),
         mounted: mounted_tree(v),
         look: None,
+        archive_disks: None,
     }
 }
 
@@ -785,15 +789,26 @@ pub fn reopenable_encrypted(d: &Disk) -> bool {
     reopenable(d) && d.partitions.iter().all(|p| p.fstype == "crypto_LUKS")
 }
 
+/// The columns of `lsblk` that [`parse_lsblk`] reads.
+pub const LIST_COLUMNS: &str = "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,UUID,MOUNTPOINTS";
+
+/// The file system label of every part of an ALP-Archive.
+pub const POOL_LABEL: &str = "alp-pool";
+
+/// The partitions of `d` that hold, or may hold, a part of an ALP-Archive.
+pub(super) fn archive_parts(d: &Disk) -> impl Iterator<Item = &Partition> {
+    d.partitions
+        .iter()
+        .filter(|p| p.fs_label == POOL_LABEL || (p.label == "alp-data" && !p.fstype.is_empty()))
+}
+
 /// Could an archive's part on `a` and one on `b` be halves of the same
 /// ALP-Archive? Erasing one of them would then take what the other needs.
 /// No only when both are unencrypted and say they are different archives:
 /// an encrypted one does not tell before it is opened.
 pub fn maybe_one_archive(a: &Disk, b: &Disk) -> bool {
     let parts = |d: &'_ Disk| {
-        d.partitions
-            .iter()
-            .filter(|p| p.label == "alp-data" && !p.fstype.is_empty())
+        archive_parts(d)
             .map(|p| (p.fstype == "btrfs" && !p.fs_uuid.is_empty()).then(|| p.fs_uuid.clone()))
             .collect::<Vec<_>>()
     };
@@ -1424,12 +1439,14 @@ pub fn discover_looked(
             d.fstype = UNREAD.into();
         }
     }
-    // An archive disk is only "unfinished" (free to take again) when its
-    // partitions really carry nothing: lsblk's empty answer may be a read
-    // error or an entry udev did not fill yet, never proof (K018-04).
+    // An archive's part is only empty when it really carries nothing: lsblk's
+    // empty answer may be a read error or an entry udev did not fill yet,
+    // never proof. An "unfinished" disk is free to take again (K018-04), and
+    // one that holds half an archive must not be erased beside the other
+    // half ([`maybe_one_archive`]).
     for d in disks
         .iter_mut()
-        .filter(|d| unfinished_archive(d) || unfinished_install(d))
+        .filter(|d| unfinished_archive(d) || unfinished_install(d) || !refused(d))
     {
         let empty = |p: &&mut Partition| p.label == "alp-data" && p.fstype.is_empty();
         for p in d.partitions.iter_mut().filter(empty) {
@@ -2248,6 +2265,42 @@ mod tests {
         // With anything on it, it stays an archive.
         let l = run("alp", Some("sdc"));
         assert_eq!(reason_of(&l, "sdb"), Reason::AlpArchive);
+    }
+
+    /// An old ALP-OS disk that also holds half an archive: no word about its
+    /// part from `lsblk` is not proof that nothing is there.
+    #[test]
+    fn a_part_lsblk_says_nothing_about_may_be_half_an_archive() {
+        let disk = |name: &str, parts: serde_json::Value| {
+            serde_json::json!({"name": name, "type": "disk", "size": 500_000_000_000u64,
+                "model": "Old", "tran": "sata", "pttype": "gpt", "children": parts})
+        };
+        let part = |name: &str, label: &str, fs: Option<&str>, pool: Option<&str>| {
+            serde_json::json!({"name": name, "type": "part", "size": 100_000_000_000u64,
+                "pttype": "gpt", "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+                "partlabel": label, "fstype": fs, "label": pool, "uuid": fs.map(|_| "aa"),
+                "mountpoints": [null]})
+        };
+        let list = serde_json::json!({"blockdevices": [
+            disk("sda", serde_json::json!([
+                part("sda1", "alp-state", Some("ext4"), None),
+                part("sda2", "alp-data", None, None)])),
+            disk("sdb", serde_json::json!([part("sdb1", "alp-data", Some("btrfs"), Some("alp-pool"))])),
+        ]})
+        .to_string();
+        let half = |answer: Option<&str>| {
+            let mut asked = Vec::new();
+            let l = discover_probed(&list, &ctx(Some("sdc")), &mut |n| {
+                asked.push(n.to_string());
+                answer.map(str::to_string)
+            })
+            .unwrap();
+            assert_eq!(asked, ["sda2"]);
+            maybe_one_archive(&l[0].disk, &l[1].disk)
+        };
+        assert!(half(None), "a part that cannot be read");
+        assert!(half(Some(r#"{"signatures": [{"type": "btrfs"}]}"#)));
+        assert!(!half(Some(r#"{"signatures": []}"#)), "really empty");
     }
 
     #[test]

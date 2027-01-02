@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The screen's look: the owner's clickable demo 0.28, in dark and light.
+//! The screen's look: the owner's clickable demo 0.70, in dark and light.
 //!
-//! Pages stand on a plain background (no floating window, no wallpaper):
-//! a 92 px icon tile, the title and one line in the middle, then rows that
-//! are cards of their own; one blue main button. Home and the lock screen
-//! have the colour the person chose or their own photo, and tiles with a border in their own
-//! colour. The two colour sets are the demo's `#frame` variables, as named
+//! Pages are sheets of paper in a landscape ([`scenery`]), with one pine
+//! green for everything that can be pressed; red and amber only where they
+//! mean something. Home, its windows and the lock screen stand on the colour
+//! the person chose or on their own photo instead. The two colour sets are the demo's `#frame` variables, as named
 //! colours ([`DARK`], [`LIGHT`]); every rule of the style sheet uses those
 //! names, so a page never sets a colour itself.
 //!
@@ -28,14 +27,15 @@ use std::rc::Rc;
 
 pub mod held;
 pub mod motion;
+mod scenery;
 mod wrap;
 pub use wrap::wrap;
 
 /// The demo's two appearances (Welcome and Settings > Display).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Look {
-    #[default]
     Dark,
+    #[default]
     Light,
 }
 
@@ -46,49 +46,56 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// The demo starts dark.
-    pub const DEFAULT: Theme = Theme { look: Look::Dark };
+    /// The demo starts light.
+    pub const DEFAULT: Theme = Theme { look: Look::Light };
 }
 
-/// The demo's dark colours (`#frame`): `a_*` surfaces and texts, `h_*` the
-/// icon tile at the top of a page, `i_*` icons.
+/// The demo's dark colours (`#frame.v62`): `a_*` surfaces and texts, `h_*`
+/// the icon tile at the top of a page, `i_*` icons.
 const DARK: &str = "
-@define-color a_bg #242424; @define-color a_surf #303030; @define-color a_surf2 #3a3a3a;
-@define-color a_hov #464646; @define-color a_top #1c1c1c; @define-color a_txt #ffffff;
-@define-color a_sub #c4c6cc; @define-color a_mut #9aa0aa; @define-color a_inp #1c1c1c;
-@define-color a_line #4a4a4a; @define-color a_sel #2c3a4d; @define-color a_hb #2b2f38;
-@define-color a_cg #17402b; @define-color a_cgt #8ff0b3; @define-color a_ca #4d3a10;
-@define-color a_cat #ffd166; @define-color a_cr #4d1d1f; @define-color a_crt #ff9a8a;
-@define-color a_cb #17314f; @define-color a_cbt #9cc4f5; @define-color a_vio #dc8add;
-@define-color a_tea #5ff5e6; @define-color a_hero #303030;
-@define-color a_veil rgba(10,15,24,0.48);
-@define-color a_step #83baff; @define-color a_rule #424242; @define-color a_tile #404040;
-@define-color h_gr #173a28; @define-color h_or #4a3318; @define-color h_bl #17314f;
-@define-color h_go #473814; @define-color h_pu #33204a; @define-color h_lm #2b3410;
-@define-color i_ok #57e389; @define-color i_warn #f5c211; @define-color i_or #ff9a3d;
-@define-color i_bad #ff7b63; @define-color i_blue #62a0ea; @define-color i_vio #dc8add;
-@define-color i_tea #33d1c9; @define-color i_lime #bbdb4d;
+@define-color a_bg #17211f; @define-color a_surf #202c2a; @define-color a_surf2 #2b3936;
+@define-color a_hov #364844; @define-color a_top #131b1a; @define-color a_txt #f1f4ee;
+@define-color a_sub #b9c6bf; @define-color a_mut #94a49c; @define-color a_inp #111918;
+@define-color a_line #40524d; @define-color a_sel #24403a; @define-color a_hb #26332f;
+@define-color a_paper #18221f; @define-color a_glass rgba(20,29,27,0.85);
+@define-color a_sage #28403a; @define-color a_pine #9fd4c2; @define-color a_shade rgba(0,0,0,0.5);
+@define-color a_cg #1d4334; @define-color a_cgt #a5e8c5; @define-color a_ca #4a3a17;
+@define-color a_cat #ffd98a; @define-color a_cr #4f2320; @define-color a_crt #ffc2b8;
+@define-color a_cb #20404c; @define-color a_cbt #b2def0; @define-color a_vio #dcb5ee;
+@define-color a_tea #9fd4c2; @define-color a_hero #26332f;
+@define-color a_enc #1d3550; @define-color a_enct #8fc1f7;
+@define-color a_open #323a19; @define-color a_opent #c4dc6a;
+@define-color a_veil rgba(15,25,23,0.4);
+@define-color a_step #9fd4c2; @define-color a_rule rgba(255,255,255,0.12); @define-color a_tile #202c2a;
+@define-color h_gr #28403a; @define-color h_or #4a3a17; @define-color h_bl #28403a;
+@define-color h_go #f3d489; @define-color h_pu #3a2c4a; @define-color h_lm #323a19;
+@define-color i_ok #7fdcaf; @define-color i_warn #ffd98a; @define-color i_or #ffb86b;
+@define-color i_bad #ff8f80; @define-color i_blue #9fd4c2; @define-color i_vio #9fd4c2;
+@define-color i_tea #9fd4c2; @define-color i_lime #c4dc6a;
 @define-color a_dis alpha(@a_acc, 0.42); @define-color a_dis_fg alpha(@a_acc_fg, 0.6);
 ";
 
-/// The demo's light colours (`#frame.light`). Icons are darker here, as in
-/// the demo (`brightness(.72)`).
+/// The demo's light colours (`#frame.v62.light`).
 const LIGHT: &str = "
-@define-color a_bg #f3f3f1; @define-color a_surf #ffffff; @define-color a_surf2 #e4e4e1;
-@define-color a_hov #d8d8d4; @define-color a_top #e9e9e6; @define-color a_txt #1d1d1f;
-@define-color a_sub #4a4a52; @define-color a_mut #6b6b74; @define-color a_inp #ffffff;
-@define-color a_line #bdbdb8; @define-color a_sel #dfeafb; @define-color a_hb #eaf1fb;
-@define-color a_cg #d7f3e1; @define-color a_cgt #0d6b36; @define-color a_ca #fff0c4;
-@define-color a_cat #7a5200; @define-color a_cr #fde0dd; @define-color a_crt #a3191b;
-@define-color a_cb #dcebff; @define-color a_cbt #134f9e; @define-color a_vio #7b3fc4;
-@define-color a_tea #006666; @define-color a_hero #e4e4e1;
-@define-color a_veil rgba(255,255,255,0.5);
-@define-color a_step #185fae; @define-color a_rule #e2e2e2; @define-color a_tile #ffffff;
-@define-color h_gr #d3f1df; @define-color h_or #fbe5cc; @define-color h_bl #d8e6fa;
-@define-color h_go #fff2c9; @define-color h_pu #ead9f3; @define-color h_lm #eaf2c0;
-@define-color i_ok #1f8a4c; @define-color i_warn #9a6700; @define-color i_or #b85c00;
-@define-color i_bad #c4351c; @define-color i_blue #1a5fb4; @define-color i_vio #8a3fb0;
-@define-color i_tea #0b7a75; @define-color i_lime #5c7300;
+@define-color a_bg #fbfaf4; @define-color a_surf #ffffff; @define-color a_surf2 #eef0e6;
+@define-color a_hov #e1e5d6; @define-color a_top #f6f5ec; @define-color a_txt #16302f;
+@define-color a_sub #435a55; @define-color a_mut #536761; @define-color a_inp #ffffff;
+@define-color a_line #bccac0; @define-color a_sel #e4eee6; @define-color a_hb #f1f3e8;
+@define-color a_paper #fbfaf4; @define-color a_glass rgba(251,250,244,0.88);
+@define-color a_sage #e1ece3; @define-color a_pine #1f5c50; @define-color a_shade rgba(23,51,44,0.2);
+@define-color a_cg #dcefe1; @define-color a_cgt #175238; @define-color a_ca #fbeccb;
+@define-color a_cat #6e4a00; @define-color a_cr #fbe0db; @define-color a_crt #97231a;
+@define-color a_cb #dcebf2; @define-color a_cbt #1b4f68; @define-color a_vio #7b3fc4;
+@define-color a_tea #1f5c50; @define-color a_hero #e4eee6;
+@define-color a_enc #e2eefb; @define-color a_enct #2563a8;
+@define-color a_open #eef3d6; @define-color a_opent #5f6f16;
+@define-color a_veil rgba(251,250,244,0.2);
+@define-color a_step #1f5c50; @define-color a_rule rgba(22,48,47,0.11); @define-color a_tile #ffffff;
+@define-color h_gr #e1ece3; @define-color h_or #fbeccb; @define-color h_bl #e1ece3;
+@define-color h_go #f3d489; @define-color h_pu #ead9f3; @define-color h_lm #eef3d6;
+@define-color i_ok #23875a; @define-color i_warn #6e4a00; @define-color i_or #a85d00;
+@define-color i_bad #b3261e; @define-color i_blue #1f5c50; @define-color i_vio #1f5c50;
+@define-color i_tea #1f5c50; @define-color i_lime #5f6f16;
 @define-color a_dis alpha(@a_acc, 0.62); @define-color a_dis_fg alpha(@a_acc_fg, 0.9);
 ";
 
@@ -113,7 +120,7 @@ thread_local! {
     /// The text and control size chosen for this screen (1.0 = 96 dpi).
     static SCALE: Cell<f64> = const { Cell::new(1.0) };
     static PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
-    static LOOK: Cell<Look> = const { Cell::new(Look::Dark) };
+    static LOOK: Cell<Look> = const { Cell::new(Look::Light) };
     static COLOURS: Cell<Colours> = const { Cell::new(Colours::DEFAULT) };
     /// The demo icons drawn so far (image, id, size at 1.0, colour), drawn
     /// again when the look or the scale changes.
@@ -122,6 +129,9 @@ thread_local! {
     static ICONS: RefCell<Vec<(glib::WeakRef<gtk4::Image>, i32)>> = const { RefCell::new(Vec::new()) };
     /// Widgets whose width follows the scale; the width at 1.0.
     static WIDTHS: RefCell<Vec<(glib::WeakRef<gtk4::Widget>, i32)>> = const { RefCell::new(Vec::new()) };
+    /// The version of ALP-OS, and the labels that show it ([`set_version`]).
+    static VERSION: RefCell<String> = const { RefCell::new(String::new()) };
+    static VERSIONS: RefCell<Vec<glib::WeakRef<gtk4::Label>>> = const { RefCell::new(Vec::new()) };
     static CLAMPS: RefCell<Vec<(glib::WeakRef<adw::Clamp>, i32)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -333,6 +343,7 @@ pub fn set_look(look: Look) -> bool {
         return false;
     }
     show_look();
+    scenery::show(look);
     load_css();
     DRAWN.with(|v| {
         v.borrow_mut().retain(|d| match d.image.upgrade() {
@@ -363,6 +374,7 @@ pub fn install(theme: &Theme) {
     if let Some(d) = gtk4::gdk::Display::default() {
         gtk4::IconTheme::for_display(&d).add_search_path(ICON_DIR);
     }
+    scenery::show(theme.look);
     load_css();
 }
 
@@ -484,6 +496,16 @@ pub fn widen_beside(page: &adw::PreferencesPage, width: i32, right: i32) {
     }
 }
 
+/// The name of a page of Settings, at the top of its column: it scrolls with
+/// the page (demo 0.70).
+pub fn page_name(page: &adw::PreferencesPage, name: &str) {
+    if let Some(column) = column_of(page.upcast_ref())
+        && let Some(b) = column.child().and_downcast::<gtk4::Box>()
+    {
+        b.prepend(&text(name, &["title-set"], false));
+    }
+}
+
 fn column_of(w: &gtk4::Widget) -> Option<adw::Clamp> {
     if let Some(c) = w.downcast_ref::<adw::Clamp>() {
         return Some(c.clone());
@@ -534,15 +556,14 @@ impl Tone {
     /// the drawn icons.
     fn ink(self, look: Look) -> &'static str {
         let (dark, light) = match self {
-            Tone::Ok => ("#57e389", "#1f8a4c"),
-            Tone::Warn => ("#f5c211", "#9a6700"),
-            Tone::Bad => ("#ff7b63", "#c4351c"),
-            Tone::Blue => ("#62a0ea", "#1a5fb4"),
-            Tone::Violet => ("#dc8add", "#8a3fb0"),
-            Tone::Teal => ("#33d1c9", "#0b7a75"),
-            Tone::Lime => ("#bbdb4d", "#5c7300"),
-            Tone::Orange => ("#ffa348", "#b05000"),
-            Tone::Grey => ("#c4c6cc", "#4a4a52"),
+            Tone::Ok => ("#7fdcaf", "#23875a"),
+            Tone::Warn => ("#ffd98a", "#6e4a00"),
+            Tone::Bad => ("#ff8f80", "#b3261e"),
+            // One green for every icon: a colour only where it says something.
+            Tone::Blue | Tone::Violet | Tone::Teal => ("#9fd4c2", "#1f5c50"),
+            Tone::Lime => ("#c4dc6a", "#5f6f16"),
+            Tone::Orange => ("#ffb86b", "#a85d00"),
+            Tone::Grey => ("#b9c6bf", "#435a55"),
         };
         match look {
             Look::Dark => dark,
@@ -745,8 +766,8 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
     // so are the solid tiles of the setup choice.
     let (color, dark) = match tone {
         _ if i.has_css_class("on-colour") => ("#ffffff", true),
-        _ if i.has_css_class("in-words") && LOOK.get() == Look::Dark => ("#ffffff", true),
-        _ if i.has_css_class("in-words") => ("#1d1d1f", false),
+        _ if i.has_css_class("in-words") && LOOK.get() == Look::Dark => ("#f1f4ee", true),
+        _ if i.has_css_class("in-words") => ("#16302f", false),
         // On the light green of Import: its dark green.
         _ if i.has_css_class("grass") => ("#184418", false),
         _ if i.has_css_class("on-lime") => ("#233300", false),
@@ -758,8 +779,7 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
         _ if i.has_css_class("ink-restore") => ("#9a6700", false),
         _ if i.has_css_class("ink-internal") => ("#d9652b", LOOK.get() == Look::Dark),
         _ if i.has_css_class("ink-portable") => ("#b768bd", LOOK.get() == Look::Dark),
-        // The disks of the setup are one blue in both looks.
-        _ if i.has_css_class("disk-blue") => ("#3584e4", LOOK.get() == Look::Dark),
+        _ if i.has_css_class("gold") => ("#5b3f00", false),
         _ if i.has_css_class("on-yellow") => ("#06201f", false),
         Tone::Warn if i.has_css_class("ring") => ("#b36b00", false),
         Tone::Bad if i.has_css_class("ring") => ("#c4000f", false),
@@ -969,7 +989,6 @@ pub fn hero_large(name: &str, tone: Tone) -> gtk4::Image {
 }
 
 /// The status on a disc: Home and the lock screen (52 px).
-#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 pub fn hero_ring(name: &str, tone: Tone) -> gtk4::Image {
     let i = drawn_or_theme(name, 30, tone);
     for c in ["hero-badge", "ring"] {
@@ -1052,15 +1071,19 @@ pub fn button(icon_name: &str, text: &str, classes: &[&str]) -> gtk4::Button {
         content.add_css_class("goes-on");
     }
     arrow_last(&content, icon_name);
-    gtk4::Button::builder()
+    let b = gtk4::Button::builder()
         .child(&content)
         .css_classes(classes.to_vec())
-        .build()
+        .build();
+    // The way back of a page looks the same everywhere (demo 0.70).
+    if icon_name == "go-previous-symbolic" && classes.contains(&"pill") {
+        b.add_css_class("back");
+    }
+    b
 }
 
 /// The bottom bar's main button with a drawing before its words and the
 /// arrow after them (demo 0.28: Lock on Home).
-#[allow(dead_code)] // for main.rs: docs/plans/0.3-demo-same-main.patch
 pub fn forward_button(icon_name: &str, text: &str) -> gtk4::Button {
     let b = button(icon_name, text, &["suggested-action", "pill"]);
     if let Some(row) = b.child().and_downcast::<gtk4::Box>() {
@@ -1854,8 +1877,51 @@ pub(crate) fn a_why_line_stands_in_the_middle(win: &adw::ApplicationWindow) {
     assert!(off() < 40.0, "{}", off());
 }
 
-/// The bottom bar (demo 0.28 `.foot`): the page's buttons, Back and "why"
-/// line on one full-width strip in the top bar's colour, always in view.
+/// Shows `no` beside "ALP-OS" in every bottom bar (owner, 2026-12-24: which
+/// build is this, from its first screen on?).
+pub fn set_version(no: Option<&str>) {
+    let no = no.unwrap_or_default();
+    if VERSION.with(|v| v.replace(no.to_string()) != no) {
+        VERSIONS.with(|v| {
+            v.borrow_mut().retain(|l| match l.upgrade() {
+                Some(l) => {
+                    l.set_label(no);
+                    true
+                }
+                None => false,
+            });
+        });
+    }
+}
+
+/// The sign, the name and the version at the left of a bottom bar.
+fn foot_brand() -> gtk4::Box {
+    let b = gtk4::Box::builder()
+        .spacing(px(8))
+        .valign(gtk4::Align::Center)
+        .css_classes(["foot-brand"])
+        .build();
+    b.append(&draw("alp", 26));
+    let words = gtk4::Box::builder().spacing(px(6)).build();
+    let name = text("ALP-OS", &["brand-name"], false);
+    let no = text(&VERSION.with(|v| v.borrow().clone()), &["brand-no"], false);
+    for l in [&name, &no] {
+        l.set_wrap(false);
+        l.set_valign(gtk4::Align::BaselineCenter);
+        words.append(l);
+    }
+    VERSIONS.with(|v| {
+        push_live(&mut v.borrow_mut(), no.downgrade(), |l| {
+            l.upgrade().is_some()
+        })
+    });
+    b.append(&words);
+    b
+}
+
+/// The bottom bar (demo 0.70 `.foot`): "ALP-OS" and its version, then the
+/// page's buttons, Back and "why" line on one full-width strip of glass,
+/// always in view.
 pub fn foot_bar(footer: &gtk4::Widget) -> gtk4::Box {
     footer.set_valign(gtk4::Align::Center);
     words_may_wrap(footer);
@@ -1863,6 +1929,7 @@ pub fn foot_bar(footer: &gtk4::Widget) -> gtk4::Box {
         .css_classes(["footbar"])
         .valign(gtk4::Align::End)
         .build();
+    bar.append(&foot_brand());
     if footer.is::<gtk4::Button>() {
         // One button: on the right, its own size (demo: the main action).
         bar.append(&gtk4::Box::builder().hexpand(true).build());
@@ -1874,6 +1941,44 @@ pub fn foot_bar(footer: &gtk4::Widget) -> gtk4::Box {
     }
     bar.append(footer);
     bar
+}
+
+/// A window over the landscape (demo 0.70 `.win62`): one rounded sheet of
+/// paper with the page's `content`, and under it the bottom bar with the way
+/// back on the left and `more` on the right. The class `full` on the answer
+/// gives it the whole width (Files, the gallery).
+pub fn sheet_window(
+    content: &impl IsA<gtk4::Widget>,
+    back: &gtk4::Button,
+    more: &[&gtk4::Widget],
+) -> gtk4::Box {
+    let body = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .overflow(gtk4::Overflow::Hidden)
+        .vexpand(true)
+        .css_classes(["win-body"])
+        .build();
+    content.set_vexpand(true);
+    body.append(content);
+    back.add_css_class("back");
+    back.add_css_class("suggested-action");
+    back.set_valign(gtk4::Align::Center);
+    let row = gtk4::Box::builder().spacing(px(10)).build();
+    row.append(back);
+    row.append(&gtk4::Box::builder().hexpand(true).build());
+    for w in more {
+        w.set_valign(gtk4::Align::Center);
+        row.append(*w);
+    }
+    let foot = foot_bar(row.upcast_ref());
+    foot.add_css_class("win-foot");
+    let page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .css_classes(["win"])
+        .build();
+    page.append(&body);
+    page.append(&foot);
+    page
 }
 
 /// Words on the buttons of a footer stand in one line where there is room,

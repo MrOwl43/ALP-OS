@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The top bar on every page, as in demo 0.28 (`render()`, owner-approved):
-//! power on the left; on setup pages the setup's progress in the middle and
-//! only the battery and the light/dark switch on the right; on app pages
-//! the logo and name on the left, the clock in the middle, and the
-//! light/dark switch, notifications, network, battery and Settings on the
-//! right. Which items show is [`alp_screen::topbar_layout`]. The keyboard
+//! The top bar on every page, as in demo 0.70: power on the left; on setup
+//! pages the setup's progress in the middle and only the battery and the
+//! light/dark switch on the right; on app pages the clock in the middle, and
+//! the bell, the light/dark switch, network, battery, Settings and Home on
+//! the right. The name and the version stand in the bottom bar. Which items show is [`alp_screen::topbar_layout`]. The keyboard
 //! layout button shows only with more than one layout (ADR 0059).
 
 use std::cell::Cell;
@@ -62,7 +61,7 @@ const BOLT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 2
 
 /// The bar's text colour (`.topbar` in style.rs).
 fn ink() -> &'static str {
-    if style::dark() { "#ffffff" } else { "#1d1d1f" }
+    if style::dark() { "#f1f4ee" } else { "#16302f" }
 }
 
 /// Power stands out from the other buttons (demo: `.pwr`).
@@ -90,9 +89,6 @@ pub struct TopBar {
     pub battery_btn: gtk4::Button,
     /// The clock: opens Settings > Date and time (owner, 2026-12-07).
     pub clock_btn: gtk4::Button,
-    logo: gtk4::Box,
-    title: gtk4::Label,
-    tag: gtk4::Label,
     acts: gtk4::Box,
     act_bars: Vec<gtk4::Box>,
     act_name: gtk4::Label,
@@ -103,7 +99,6 @@ pub struct TopBar {
     right: gtk4::Box,
     dot: gtk4::Box,
     power_g: Glyph,
-    logo_g: Glyph,
     theme_g: Glyph,
     bell_g: Glyph,
     kb_g: Glyph,
@@ -112,6 +107,7 @@ pub struct TopBar {
     /// The level and look `bat_img` was last drawn with.
     bat_drawn: Cell<Option<(u8, bool)>>,
     gear_g: Glyph,
+    home_g: Glyph,
     painted_dark: Cell<bool>,
 }
 
@@ -130,32 +126,12 @@ impl TopBar {
         style::name(&power, &texts.t("tray.power"));
         power.set_visible(false);
 
-        let logo_g = Glyph::new("alp", 34);
-        let title = gtk4::Label::builder()
-            .label(texts.t("bar.name"))
-            .css_classes(["brand"])
-            .build();
-        let tag = gtk4::Label::builder()
-            .css_classes(["tag"])
-            .valign(gtk4::Align::Center)
-            .visible(false)
-            .build();
-        let logo = gtk4::Box::builder().spacing(style::px(8)).build();
-        // Its place is 26 wide, as in the demo.
-        logo_g.img.add_css_class("bar-logo");
-        logo.append(&logo_g.img);
-        logo.append(&title);
-        logo.append(&tag);
-        let home = style::button(
-            "go-home-symbolic",
-            &texts.t("tray.home"),
-            &["home-btn", "flat"],
-        );
-        home.set_valign(gtk4::Align::Center);
+        let home_g = Glyph::new("home", 22);
+        let home = flat(&home_g.img);
+        style::name(&home, &texts.t("tray.home"));
         home.set_visible(false);
         let start = gtk4::Box::builder().spacing(style::px(14)).build();
         start.append(&power);
-        start.append(&logo);
 
         // Middle: the setup's act, or the clock.
         let acts = gtk4::Box::builder()
@@ -241,8 +217,8 @@ impl TopBar {
         settings.set_visible(false);
         let end = gtk4::Box::builder().spacing(style::px(4)).build();
         for w in [
-            theme.upcast_ref::<gtk4::Widget>(),
-            errors.upcast_ref(),
+            errors.upcast_ref::<gtk4::Widget>(),
+            theme.upcast_ref(),
             keyboard.upcast_ref(),
             net_btn.upcast_ref(),
             battery_btn.upcast_ref(),
@@ -270,9 +246,6 @@ impl TopBar {
             net_btn,
             battery_btn,
             clock_btn,
-            logo,
-            title,
-            tag,
             acts,
             act_bars,
             act_name,
@@ -283,7 +256,6 @@ impl TopBar {
             right,
             dot,
             power_g,
-            logo_g,
             theme_g,
             bell_g,
             kb_g,
@@ -291,6 +263,7 @@ impl TopBar {
             bat_img,
             bat_drawn: Cell::new(None),
             gear_g,
+            home_g,
             painted_dark: Cell::new(style::dark()),
         };
         bar.show_theme(texts);
@@ -328,12 +301,12 @@ impl TopBar {
             style::paint_drawing(&self.bolt, BOLT, 14, ink());
             for g in [
                 &self.power_g,
-                &self.logo_g,
                 &self.theme_g,
                 &self.bell_g,
                 &self.kb_g,
                 &self.net_g,
                 &self.gear_g,
+                &self.home_g,
             ] {
                 g.paint();
             }
@@ -349,21 +322,9 @@ impl TopBar {
         let l = layout(page, setup, layouts, b.battery.is_some());
         let has = |i: Item| l.right.contains(&i);
 
-        // Left: logo and name on app pages.
-        // The version tag stays on every page, setup and lock included
-        // (owner, 2026-12-24: which build is this, from its first screen?);
-        // only the logo and the name follow the layout.
-        self.logo.set_visible(l.logo || b.version.is_some());
-        self.logo_g.img.set_visible(l.logo);
-        self.title.set_visible(l.logo);
-        let name = match page {
-            "settings" if !crate::pages::shell::has_done() => t.t("bar.settings"),
-            "gallery" => t.t("bar.gallery"),
-            _ => t.t("bar.name"),
-        };
-        self.title.set_label(&name);
-        self.tag.set_label(b.version.as_deref().unwrap_or_default());
-        self.tag.set_visible(b.version.is_some());
+        // The version stands in the bottom bar of every page, setup and lock
+        // included (owner, 2026-12-24).
+        style::set_version(b.version.as_deref());
         // Not while disks are being written (install, archive being made).
         self.power
             .set_visible(open && !matches!(page, "install-progress" | "setup-pool"));
@@ -380,11 +341,7 @@ impl TopBar {
                         bar.add_css_class("now");
                     }
                 }
-                let words = t
-                    .t("act.line")
-                    .replace("{n}", &n.to_string())
-                    .replace("{name}", &t.t(ACT_KEYS[n - 1]));
-                self.act_name.set_label(&words);
+                self.act_name.set_label(&t.t(ACT_KEYS[n - 1]));
                 self.acts.set_visible(true);
                 self.clock_btn.set_visible(false);
             }
@@ -467,8 +424,12 @@ impl TopBar {
 
         // The setup shows the battery before the light/dark switch, the app
         // pages after it (demo).
-        let after = setup.then(|| self.battery_btn.upcast_ref::<gtk4::Widget>());
-        self.right.reorder_child_after(&self.theme, after);
+        let after: &gtk4::Widget = if setup {
+            self.battery_btn.upcast_ref()
+        } else {
+            self.errors.upcast_ref()
+        };
+        self.right.reorder_child_after(&self.theme, Some(after));
 
         // Notifications: only on app pages; they lead into Settings, so
         // only when signed in.
@@ -478,8 +439,7 @@ impl TopBar {
         self.errors.set_sensitive(open);
         self.keyboard.set_visible(has(Item::Keyboard));
         self.theme.set_visible(has(Item::Theme));
-        let gear = signed_in && has(Item::Settings);
-        self.settings.set_visible(gear);
-        self.home.set_visible(gear && page != "home");
+        self.settings.set_visible(signed_in && has(Item::Settings));
+        self.home.set_visible(signed_in && has(Item::Home));
     }
 }

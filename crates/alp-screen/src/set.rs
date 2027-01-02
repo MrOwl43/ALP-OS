@@ -447,8 +447,8 @@ impl DisplayPrefs {
             modes: has(w, "display_modes"),
             natural_pref: has(w, "natural_scrolling"),
             auto_scale: w["display"]["auto_scale"].as_f64(),
-            // The demo starts dark.
-            dark: p["ui_dark"].as_bool().unwrap_or(true),
+            // Light until the person chooses (ADR 0102).
+            dark: p["ui_dark"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -822,6 +822,8 @@ pub struct Estimate {
     pub warnings: Vec<String>,
     pub quick_text: Option<String>,
     pub photos_not_in_archive: u64,
+    /// One disk of an old archive of several: the warning says so.
+    pub archive_line: Option<String>,
 }
 
 pub fn estimate(v: &Value) -> Estimate {
@@ -833,6 +835,7 @@ pub fn estimate(v: &Value) -> Estimate {
         warnings: strings(&v["warnings"]),
         quick_text: s(&v["quick"]["text"]),
         photos_not_in_archive: v["photos_not_in_archive"].as_u64().unwrap_or(0),
+        archive_line: crate::delete_wizard::archive_line(&v["archive_share"]),
     }
 }
 
@@ -2282,6 +2285,10 @@ mod tests {
         assert!(p.idle_pref && p.modes && !p.lock_hide_pref && !p.natural_pref);
         assert_eq!(p.lock_hide, ["space"]);
         assert_eq!(DisplayPrefs::from_state(&json!({})).idle, 300);
+        // Light until the person chooses (ADR 0102).
+        let dark = |prefs| DisplayPrefs::from_state(&json!({ "prefs": prefs })).dark;
+        assert!(!dark(json!({})));
+        assert!(dark(json!({"ui_dark": true})));
     }
 
     #[test]

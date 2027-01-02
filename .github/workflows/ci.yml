@@ -94,6 +94,7 @@ jobs:
       # With the fonts of the image (a-kiosk.conf).
       - run: |
           sudo apt-get install -y -q --no-install-recommends dbus fonts-noto-core fonts-dejavu-core
+          sudo install -D -m 0644 -t /usr/share/fonts/truetype/alp assets/fonts/Inter.ttf assets/fonts/Fraunces.ttf
           sudo mkdir -p /usr/share/alp && sudo cp -r ui /usr/share/alp/
           cargo build -p alp-screen --features gui --locked
           tests/ui/screen-widths.sh

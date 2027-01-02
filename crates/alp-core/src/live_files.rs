@@ -183,7 +183,7 @@ pub fn sent(req: &Request) -> Response {
         (Some(id), Some(who)) => whose::began(id, who, sender, notes),
         // Nobody signed in: nothing to remember, but nginx writes a line
         // about it, and its file must stay small (it is in memory).
-        _ => whose::look(sender, &notes()),
+        _ => whose::look_if_free(sender, &notes()),
     }
     Response::json(200, &json!({}))
 }

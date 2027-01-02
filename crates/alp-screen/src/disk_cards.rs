@@ -130,6 +130,8 @@ pub struct Card {
     /// An old archive that may have its other half on the disk chosen for
     /// ALP-OS: no "Restore", and the page says why.
     pub half: bool,
+    /// One disk of an old archive of several: the warning says so.
+    pub archive_line: Option<String>,
 }
 
 /// The cards of one page, in the demo's groups.
@@ -302,6 +304,7 @@ fn plain_cards(disks: &[Disk], page: Page) -> Cards {
                 .then_some(d.old_encrypted),
             outside: d.usb || d.internal == Some(false),
             half: false,
+            archive_line: d.archive_line.clone(),
         };
         if card.locked.is_some() || card.buttons.is_empty() {
             out.locked.push(card);
@@ -1200,6 +1203,28 @@ mod tests {
             cards_for(&home(), Page::FullSystem, Some("sda")),
             cards(&home(), Page::FullSystem)
         );
+    }
+
+    /// Every way to erase the disk runs from one of these cards.
+    #[test]
+    fn a_disk_of_an_archive_of_several_says_so_on_every_page() {
+        let mut d = home();
+        for disk in &mut d {
+            disk.archive_line = Some(format!("with {}", disk.name));
+        }
+        for page in [
+            Page::FullSystem,
+            Page::FullArchive,
+            Page::LiveArchive,
+            Page::SecondDisk,
+        ] {
+            let c = cards_for(&d, page, None);
+            let all: Vec<&Card> = c.old_archives.iter().chain(&c.disks).collect();
+            assert!(!all.is_empty(), "{page:?}");
+            for c in all {
+                assert_eq!(c.archive_line, Some(format!("with {}", c.disk)), "{page:?}");
+            }
+        }
     }
 
     #[test]
