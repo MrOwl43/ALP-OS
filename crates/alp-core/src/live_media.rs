@@ -121,7 +121,7 @@ fn look() -> Value {
             let v: Value = list
                 .iter()
                 .map(|m| {
-                    json!({"id": m.id, "label": m.label, "fs_type": m.fs_type,
+                    json!({"id": m.id, "kind": m.kind, "label": m.label, "fs_type": m.fs_type,
                        "size_bytes": m.size_bytes, "mounted": m.mounted, "refused": m.refused})
                 })
                 .collect::<Vec<_>>()

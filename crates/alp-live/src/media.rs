@@ -66,6 +66,8 @@ const MAX_NAME: usize = 255;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Media {
     pub id: String,
+    /// What it is, for its picture only: `ssd`, `hdd`, `stick` or `card`.
+    pub kind: &'static str,
     pub label: String,
     pub fs_type: String,
     pub size_bytes: u64,
@@ -355,6 +357,17 @@ fn is_mounted(at: &Path) -> bool {
     })
 }
 
+/// What the disk `name` is, for its picture. A card in a USB reader cannot be
+/// told from a stick.
+fn kind_of(name: &str, removable: bool, ssd: bool) -> &'static str {
+    match () {
+        _ if name.starts_with("mmcblk") => "card",
+        _ if removable => "stick",
+        _ if ssd => "ssd",
+        _ => "hdd",
+    }
+}
+
 /// Every partition of every external disk, with an id and its verdict.
 pub fn list() -> Result<Vec<Media>, Fail> {
     let _g = locked();
@@ -362,7 +375,15 @@ pub fn list() -> Result<Vec<Media>, Fail> {
     let adisks = archive_disks(&parts);
     let mut ids = load_ids()?;
     let mut out = Vec::new();
-    for p in parts.iter().filter(|p| p.external) {
+    let outside: Vec<&Part> = parts.iter().filter(|p| p.external).collect();
+    let removable = |p: &Part| crate::fileman::sys_is(&p.disk, "removable", "1");
+    // Only a disk that stays in its case can be an SSD; the look costs time.
+    let ssds = if outside.iter().any(|p| !removable(p)) {
+        crate::disks::usb_ssds()
+    } else {
+        Vec::new()
+    };
+    for p in outside {
         let key = part_key(p);
         let id = match ids.iter().find(|(_, k)| **k == key) {
             Some((id, _)) => id.clone(),
@@ -376,6 +397,7 @@ pub fn list() -> Result<Vec<Media>, Fail> {
         out.push(Media {
             mounted: is_mounted(&mount_point(&id)),
             id,
+            kind: kind_of(&p.disk, removable(p), ssds.contains(&p.disk)),
             label: crate::fail::display_safe(&p.label, 64),
             fs_type: p.fs_type.clone(),
             size_bytes: p.size_bytes,
@@ -1045,6 +1067,14 @@ mod tests {
             size_bytes: 1,
             read_only: false,
         }
+    }
+
+    #[test]
+    fn a_disk_is_what_it_says() {
+        assert_eq!(kind_of("mmcblk0", false, false), "card");
+        assert_eq!(kind_of("sdb", true, false), "stick");
+        assert_eq!(kind_of("sdb", false, true), "ssd");
+        assert_eq!(kind_of("sdb", false, false), "hdd");
     }
 
     #[test]
