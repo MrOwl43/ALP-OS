@@ -284,8 +284,9 @@ pub fn everything(t: &Texts, o: &Offer, m: &Menu) -> [Group; 4] {
             title: "files3.more_places",
             entries: vec![
                 own(ARCHIVE, "archive", "files3.archive"),
-                own(SECRET, "lock", "files3.secret"),
                 own(BIN, "bin", "files3.bin"),
+                // Always the last one.
+                own(SECRET, "lock", "files3.secret"),
             ],
         },
     ]
@@ -370,7 +371,8 @@ mod tests {
         };
         let all = places(&m, Source::Files);
         assert_eq!(all.len(), 5 + 2 + 1 + 3);
-        assert!(all.contains(&"secret".into()) && all.contains(&"device:Pixel".into()));
+        assert_eq!(all[all.len() - 3..], ["archive", "bin", "secret"]);
+        assert!(all.contains(&"device:Pixel".into()));
         m.flip("device:Pixel");
         m.flip("archive");
         m.flip(ALL);
