@@ -683,13 +683,13 @@ impl DangerHandle {
         if let Some(c) = self.cancel.upgrade() {
             c.set_sensitive(false);
         }
-        if let Some(b) = self
-            .button
-            .borrow()
-            .as_ref()
-            .and_then(glib::WeakRef::upgrade)
-        {
-            b.set_sensitive(false);
+        self.button_on(false);
+    }
+
+    fn button_on(&self, on: bool) {
+        let b = self.button.borrow().clone();
+        if let Some(b) = b.and_then(|b| b.upgrade()) {
+            b.set_sensitive(on);
         }
     }
 
@@ -704,14 +704,7 @@ impl DangerHandle {
         if let Some(c) = self.cancel.upgrade() {
             c.set_sensitive(true);
         }
-        if let Some(b) = self
-            .button
-            .borrow()
-            .as_ref()
-            .and_then(glib::WeakRef::upgrade)
-        {
-            b.set_sensitive(true);
-        }
+        self.button_on(true);
         if let Some(s) = self.slide.borrow().as_ref() {
             s.rearm();
         }

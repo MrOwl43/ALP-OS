@@ -910,7 +910,7 @@ fn build(app: &adw::Application) {
         let s = ui.setup.clone();
         *where_.on_pick.borrow_mut() = Some(Box::new(move |p| s.picked(p)));
         let s = ui.setup.clone();
-        *where_.on_applied.borrow_mut() = Some(Box::new(move |ok| s.pick_applied(ok)));
+        *where_.on_applied.borrow_mut() = Some(Rc::new(move |ok| s.pick_applied(ok)));
         let w = where_.clone();
         *ui.setup.on_forget.borrow_mut() = Some(Box::new(move || w.reset_copy()));
         let (w, i) = (where_.clone(), inst.clone());
@@ -946,13 +946,13 @@ fn build(app: &adw::Application) {
             Some(Rc::new(move |locked| i.open_ways_after_password(locked)));
         let s = ui.setup.clone();
         *ui.inst.on_first_pick.borrow_mut() =
-            Some(Box::new(move |p| s.picked(p.map(where_page::Pick::Disks))));
+            Some(Rc::new(move |p| s.picked(p.map(where_page::Pick::Disks))));
         let w = where_.clone();
         *ui.inst.back_pool.borrow_mut() = Some(Box::new(move || w.back_here()));
         // The disk chosen could not be erased and prepared: the Where page
         // again with the reason (the password is saved already).
         let s = ui.setup.clone();
-        *ui.inst.on_erase_started.borrow_mut() = Some(Box::new(move || s.erase_started()));
+        *ui.inst.on_erase_started.borrow_mut() = Some(Rc::new(move || s.erase_started()));
         let (w, s, i) = (where_.clone(), ui.setup.clone(), Rc::downgrade(&inst));
         *ui.inst.on_erase_failed.borrow_mut() = Some(Box::new(move |why| {
             s.pick_applied(false);

@@ -239,7 +239,7 @@ pub type WhyHook = Box<dyn Fn(String)>;
 pub type StickPickHook = Box<dyn Fn(StickPick)>;
 
 /// Gets the first start's answer ([`InstallUi::on_first_pick`]).
-pub type FirstPickHook = Box<dyn Fn(Option<DisksPick>)>;
+pub type FirstPickHook = Rc<dyn Fn(Option<DisksPick>)>;
 
 pub struct InstallUi {
     /// Back from the choose page during the first setup (wired in
@@ -314,7 +314,7 @@ pub struct InstallUi {
     /// setup, which shows the Where page again with the reason.
     pub on_erase_failed: RefCell<Option<WhyHook>>,
     /// That erase started: the setup stops waiting; the progress shows.
-    pub on_erase_started: RefCell<Option<Box<dyn Fn()>>>,
+    pub on_erase_started: RefCell<Option<Rc<dyn Fn()>>>,
     /// Setup v3: the system disk picked in the setup, for the photos page.
     setup_system: RefCell<Option<String>>,
     /// First start, password not sent yet: the pages only ask.
@@ -1048,9 +1048,8 @@ impl InstallUi {
                     }
                     (_, Mode::FirstStart | Mode::SetupPhotos) => {
                         // Before the password is sent: back to it.
-                        if u.pre.get()
-                            && let Some(f) = u.on_first_pick.borrow().as_ref()
-                        {
+                        let f = u.on_first_pick.borrow().clone();
+                        if let Some(f) = f.filter(|_| u.pre.get()) {
                             f(None);
                         }
                         return;
@@ -2684,8 +2683,9 @@ impl InstallUi {
             }
             InstallMsg::Started(Ok(_)) => {
                 self.starting.set(false);
+                let f = self.on_erase_started.borrow().clone();
                 if self.auto_start.replace(false)
-                    && let Some(f) = self.on_erase_started.borrow().as_ref()
+                    && let Some(f) = f
                 {
                     f();
                 }

@@ -1,33 +1,101 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Check for RefCell borrows held through the block in if/while/match statements.
-# This can cause panics when a nested borrow_mut() is taken while a borrow() is still alive.
-# Usage: tests/ci/check-refcell-if-let.sh
+# Finds RefCell borrows that are held through the block of an if let, a while
+# let or a match: a borrow_mut() inside the block, however deep, ends the app.
+# Looks in every folder of the screen's code and at statements over several
+# lines. A borrow inside a closure, or in a plain condition beside the let, is
+# over before the block begins.
+# Usage: tests/ci/check-refcell-if-let.sh [folder]
 set -euo pipefail
-repo=$(cd "$(dirname "$0")/../.." && pwd)
-cd "$repo"
+cd "$(dirname "$0")/../.."
+exec python3 -I - "${1:-crates/alp-screen/src}" <<'EOF'
+import pathlib
+import re
+import sys
 
-allowlist_file="tests/ci/refcell-if-let.allow"
-declare -A allowed
-while IFS= read -r line; do
-    [[ -z "$line" || "${line:0:1}" == "#" ]] && continue
-    allowed["$line"]=1
-done < "$allowlist_file"
+ALLOW = pathlib.Path("tests/ci/refcell-if-let.allow")
+HEAD = re.compile(r"\b(?:(if|while)(?=\s+(?:let\b|[^{;]*?&&\s*let\b))|match\b)")
+BORROW = re.compile(r"\.\s*borrow(?:_mut)?\(\)")
+OPEN, CLOSE = "([", ")]"
 
-any_failure=0
 
-while IFS= read -r hit; do
-    if [[ -z "${allowed[$hit]+_}" ]]; then
-        any_failure=1
-        path=${hit%%:*}
-        line_text=${hit#*:}
-        echo "FAIL: ${path}: borrow held through the block: ${line_text}" >&2
-        echo "  take the value out first: let v = x.borrow().clone(); if let Some(f) = v { ... }" >&2
-    fi
-done < <(grep -HE '\b(if let|while let|match)\b[^{]*\.borrow(_mut)?\(\)' crates/alp-screen/src/*.rs || true)
+def head(s, at):
+    """What stands between the word at `at` and its block."""
+    depth = 0
+    for n in range(at, len(s)):
+        c = s[n]
+        if c in OPEN:
+            depth += 1
+        elif c in CLOSE:
+            depth -= 1
+        elif depth == 0 and c in "{;":
+            return s[at:n] if c == "{" else ""
+        if depth < 0:
+            return ""
+    return ""
 
-if [[ $any_failure -ne 0 ]]; then
-    exit 1
-fi
 
-echo "ok: refcell if-let"
+def no_closures(s):
+    """Without what stands in closures: `f(|x| ...)` is `f()`."""
+    out, n = [], 0
+    while n < len(s):
+        m = re.compile(r"(?<=[(,])(\s*(?:move\s*)?\|[^|]*\|)").match(s, n)
+        if not m:
+            out.append(s[n])
+            n += 1
+            continue
+        depth, n = 0, m.end()
+        while n < len(s) and not (depth == 0 and s[n] in ")],"):
+            depth += (s[n] in "([{") - (s[n] in ")]}")
+            n += 1
+    return "".join(out)
+
+
+def parts(s):
+    """The conditions of an if, at every && that is not in brackets."""
+    depth, last, out = 0, 0, []
+    for n, c in enumerate(s):
+        depth += (c in OPEN) - (c in CLOSE)
+        if depth == 0 and s.startswith("&&", n):
+            out.append(s[last:n])
+            last = n + 2
+    return out + [s[last:]]
+
+
+def held(word, s):
+    s = no_closures(s)
+    if word:
+        s = " ".join(p for p in parts(s) if re.match(r"\s*let\b", p))
+    return BORROW.search(s)
+
+
+def hits(root):
+    for p in sorted(pathlib.Path(root).rglob("*.rs")):
+        text = p.read_text(encoding="utf-8")
+        code = re.sub(r"//[^\n]*", lambda m: " " * len(m.group()), text)
+        for m in HEAD.finditer(code):
+            s = head(code, m.end())
+            if not held(m.group(1), s):
+                continue
+            a = text.rfind("\n", 0, m.start()) + 1
+            line = text[a : text.find("\n", a)]
+            whole = text[m.start() : m.end()] + s
+            if "\n" in whole:
+                line = " ".join(whole.split())
+            yield p, text.count("\n", 0, m.start()) + 1, line
+
+
+allowed = {
+    x for x in ALLOW.read_text(encoding="utf-8").splitlines() if x and x[0] != "#"
+}
+bad = [h for h in hits(sys.argv[1]) if f"{h[0]}:{h[2]}" not in allowed]
+for p, n, line in bad:
+    print(f"FAIL: {p}:{n}: borrow held through the block: {line.strip()}", file=sys.stderr)
+if bad:
+    print(
+        "  take the value out first: let v = x.borrow().clone(); if let Some(f) = v { ... }",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+print("ok: refcell if-let")
+EOF

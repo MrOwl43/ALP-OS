@@ -31,7 +31,7 @@ pub struct PhotosUi {
     /// "Restart gallery" once alpd says it is not starting (UX strategy
     /// 0.2.89: no wait without a way out).
     restart: gtk4::Button,
-    on_restart: RefCell<Option<Box<dyn Fn()>>>,
+    on_restart: RefCell<Option<Rc<dyn Fn()>>>,
     texts: Rc<Texts>,
     /// The running gallery window (at most one).
     child: RefCell<Option<WebChild>>,
@@ -114,9 +114,8 @@ impl PhotosUi {
         });
         let u = Rc::downgrade(&ui);
         restart.connect_clicked(move |b| {
-            if let Some(u) = u.upgrade()
-                && let Some(f) = u.on_restart.borrow().as_ref()
-            {
+            let f = u.upgrade().and_then(|u| u.on_restart.borrow().clone());
+            if let Some(f) = f {
                 b.set_sensitive(false);
                 f();
             }
@@ -134,7 +133,7 @@ impl PhotosUi {
     }
 
     pub fn set_on_restart(&self, f: impl Fn() + 'static) {
-        *self.on_restart.borrow_mut() = Some(Box::new(f));
+        *self.on_restart.borrow_mut() = Some(Rc::new(f));
     }
 
     /// alpd answered the restart: a no can be asked again.
@@ -271,10 +270,11 @@ impl PhotosUi {
 
     /// Takes the gallery window out of sight; it stays loaded.
     pub fn hide(&self) {
-        if self.shown.replace(false)
-            && let Some(c) = self.child.borrow().as_ref()
-        {
-            c.tell(Tell::Hide);
+        if self.shown.replace(false) {
+            let child = self.child.borrow();
+            if let Some(c) = child.as_ref() {
+                c.tell(Tell::Hide);
+            }
         }
     }
 

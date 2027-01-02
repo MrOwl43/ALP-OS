@@ -117,11 +117,11 @@ impl DisksUi {
     /// Follows the state: the check line and the format progress.
     pub fn update(self: &Rc<Self>, w: &Value) {
         *self.state.borrow_mut() = w.clone();
-        if let Some(v) = self.view.borrow().as_ref()
-            && let Some(l) = v.check.borrow().as_ref()
+        let line = (self.view.borrow().as_ref()).and_then(|v| v.check.borrow().clone());
+        if let Some(l) = line
             && let Some(j) = set::job(w, "disk.check")
         {
-            say_check(l, &j);
+            say_check(&l, &j);
         }
         let run = self.run.borrow().clone();
         if let Some(r) = run {
@@ -423,8 +423,9 @@ impl DisksUi {
         let res = style::text("", &["dim-label"], false);
         res.set_visible(false);
         // Back on the disk that is being checked, or was.
+        let job = set::job(&self.state.borrow(), "disk.check");
         if *self.checked.borrow() == d.id
-            && let Some(j) = set::job(&self.state.borrow(), "disk.check")
+            && let Some(j) = job
         {
             res.set_visible(true);
             say_check(&res, &j);

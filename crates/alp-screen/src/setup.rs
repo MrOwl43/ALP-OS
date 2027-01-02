@@ -4277,7 +4277,8 @@ impl SetupUi {
                 let on_install = visible
                     .as_deref()
                     .is_some_and(|v| v == "install" || v.starts_with("install-"));
-                if !on_install && let Some(f) = self.show_disks.borrow().as_ref() {
+                let f = self.show_disks.borrow().clone();
+                if let Some(f) = f.filter(|_| !on_install) {
                     f(false);
                 }
                 return true;

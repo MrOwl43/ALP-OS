@@ -232,9 +232,8 @@ impl Inner {
     }
 
     fn rest(&self) {
-        if let Some(now) = self.now.borrow().as_ref() {
-            self.pose(now, now.picture.still());
-        }
+        let now = self.now.borrow();
+        now.iter().for_each(|n| self.pose(n, n.picture.still()));
     }
 
     fn zoom(&self) -> f64 {

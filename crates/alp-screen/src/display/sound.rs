@@ -167,7 +167,8 @@ impl SoundUi {
     /// Once the slider rests for a moment.
     fn send_soon(self: &Rc<Self>) {
         self.moved.set(Some(Instant::now()));
-        if let Some(id) = self.send.borrow_mut().take() {
+        let waits = self.send.take();
+        if let Some(id) = waits {
             id.remove();
         }
         let v = self.clone();

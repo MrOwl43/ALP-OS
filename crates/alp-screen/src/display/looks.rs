@@ -22,7 +22,7 @@ pub struct Looks {
     behind_row: adw::ActionRow,
     best_row: adw::ActionRow,
     /// Opens Files at the photos that suit a background.
-    on_best: RefCell<Option<Box<dyn Fn()>>>,
+    on_best: RefCell<Option<Rc<dyn Fn()>>>,
     colour_btn: gtk4::Button,
     behind: Cell<Behind>,
     /// Buttons are being set from the state, not by the person.
@@ -126,7 +126,8 @@ impl Looks {
             ),
             (&colour_btn, |me| me.set_behind(json!({}))),
             (&find, |me| {
-                if let Some(f) = me.on_best.borrow().as_ref() {
+                let f = me.on_best.borrow().clone();
+                if let Some(f) = f {
                     f();
                 }
             }),
@@ -143,7 +144,7 @@ impl Looks {
     }
 
     pub fn set_on_best(&self, f: impl Fn() + 'static) {
-        self.on_best.replace(Some(Box::new(f)));
+        self.on_best.replace(Some(Rc::new(f)));
     }
 
     pub fn rows(&self) -> &[gtk4::Widget] {

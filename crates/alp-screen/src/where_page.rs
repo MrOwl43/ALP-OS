@@ -95,7 +95,7 @@ pub enum Pick {
 pub type PickHook = Box<dyn Fn(Option<Pick>)>;
 
 /// Told whether the answer picked before the password was applied.
-pub type AppliedHook = Box<dyn Fn(bool)>;
+pub type AppliedHook = Rc<dyn Fn(bool)>;
 
 impl Pick {
     /// What is made when `encrypt` is the answer: encryption needs a
@@ -1241,8 +1241,9 @@ impl WhereUi {
 
     /// Tells setup.rs how the answer picked before the password went.
     fn applied(&self, ok: bool) {
+        let f = self.on_applied.borrow().clone();
         if self.applying.replace(false)
-            && let Some(f) = self.on_applied.borrow().as_ref()
+            && let Some(f) = f
         {
             f(ok);
         }
