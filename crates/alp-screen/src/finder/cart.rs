@@ -180,7 +180,7 @@ impl Finder {
             }
             if c.more > 0 {
                 to.append(&line(
-                    &many(&self.ctx.texts, "files3.cart.more", c.more),
+                    &many(&self.ctx.texts, "files3.cart.rest", c.more),
                     &["fi-cart-more"],
                 ));
             }

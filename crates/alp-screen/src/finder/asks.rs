@@ -437,10 +437,21 @@ impl Finder {
             }
             return;
         }
-        let n = self.chosen_files();
-        if n == 0 {
+        if self.chosen_files() == 0 {
             return;
         }
+        // As the bin is now: the question is about exactly these files.
+        let picked = self.chosen_steps();
+        let now = json!({"place": "bin", "now": true, "picked": picked});
+        self.change("live/files/chosen", now, move |me, v| {
+            match v["files"].as_u64().unwrap_or(0) {
+                0 => me.load(),
+                n => me.ask_delete(n, json!({"picked": picked, "these": v["these"]})),
+            }
+        });
+    }
+
+    fn ask_delete(self: &Rc<Self>, n: u64, these: Value) {
         let t = &self.ctx.texts;
         let words = many(t, "files3.delete.title", n);
         let back = {
@@ -451,7 +462,7 @@ impl Finder {
                 }
             }
         };
-        let (w, picked, b2) = (Rc::downgrade(self), self.chosen_steps(), back.clone());
+        let (w, b2) = (Rc::downgrade(self), back.clone());
         danger(
             &self.ctx,
             Danger {
@@ -468,32 +479,42 @@ impl Finder {
                 on_confirm: Rc::new(move |_| {
                     b2();
                     if let Some(me) = w.upgrade() {
-                        me.delete_with_password(&picked);
+                        me.delete_with_password(&these);
                     }
                 }),
             },
         );
     }
 
-    fn delete_with_password(self: &Rc<Self>, picked: &Value) {
-        let (w, picked) = (Rc::downgrade(self), picked.clone());
+    fn delete_with_password(self: &Rc<Self>, these: &Value) {
+        let (w, these) = (Rc::downgrade(self), these.clone());
         crate::dialogs::ask_password(&self.ctx, &self.root, "trash.pw.title", move |pw| {
             let Some(me) = w.upgrade() else { return };
-            let picked = picked.clone();
-            let me2 = me.clone();
+            let (me2, mut body) = (me.clone(), these.clone());
             me.ctx.run(
                 move |c| {
-                    c.post_slow(
-                        "live/files/delete",
-                        &json!({"picked": picked, "password": pw.as_str()}),
-                    )
+                    body["password"] = pw.as_str().into();
+                    c.post_slow("live/files/delete", &body)
                 },
                 move |r| match r {
                     Ok(v) => {
-                        let n = v["files"].as_u64().unwrap_or(0);
-                        me2.done(&many(&me2.ctx.texts, "files3.deleted.n", n), None);
+                        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+                        let t = &me2.ctx.texts;
+                        let mut words = many(t, "files3.deleted.n", n("files"));
+                        if n("failed") > 0 {
+                            words += " ";
+                            words += &many(t, "files3.undeleted", n("failed"));
+                        }
+                        me2.done(&words, None);
                     }
-                    Err(e) => me2.failed(&e),
+                    Err(e) => {
+                        if e.key == "files.bin_changed" {
+                            // What was chosen is not what is there.
+                            me2.pick_end();
+                            me2.load();
+                        }
+                        me2.failed(&e);
+                    }
                 },
             );
         });

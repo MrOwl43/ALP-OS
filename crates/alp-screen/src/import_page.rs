@@ -325,14 +325,20 @@ impl ImportUi {
         }
     }
 
+    /// The disks that were copied before it count, too.
+    fn with_before(&self, c: Copy) -> Copy {
+        let before = self.before.borrow().clone();
+        match before {
+            Some(b) => c.after(&b),
+            None => c,
+        }
+    }
+
     fn draw_copy(&self) {
         let Some(c) = self.now.borrow().clone() else {
             return;
         };
-        let c = match self.before.borrow().as_ref() {
-            Some(b) => c.after(b),
-            None => c,
-        };
+        let c = self.with_before(c);
         self.page.progress.show(Some(&c));
     }
 
@@ -443,10 +449,7 @@ impl ImportUi {
             }
             Press::Eject => {
                 let me = self.clone();
-                let all = match self.before.borrow().as_ref() {
-                    Some(b) => c.after(b),
-                    None => c,
-                };
+                let all = self.with_before(c);
                 self.page.eject(&all, move || {
                     me.forget_end();
                     me.page.finder.say(&me.ctx.t("import3.unplug"), None);

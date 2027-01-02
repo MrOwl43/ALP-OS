@@ -551,7 +551,7 @@ impl Finder {
     /// no disk to read.
     pub fn show_reading(self: &Rc<Self>, id: Option<&str>, words: &str) {
         self.seq.set(self.seq.get() + 1);
-        if let Some(l) = self.leaves.borrow().first() {
+        if let Some(l) = self.leaf_at(0) {
             l.now.take();
             l.next.take();
             l.sheet.show(Rows::default());
@@ -1116,12 +1116,12 @@ impl Finder {
             return;
         }
         let at = l.place_of(&name).or_else(|| {
+            let view = self.state.borrow().view;
             let first = l.list.borrow().all_folders;
-            l.place_of_file(&name)
-                .map(|n| match self.state.borrow().view {
-                    View::Folders => first + n,
-                    View::Gallery => n,
-                })
+            l.place_of_file(&name).map(|n| match view {
+                View::Folders => first + n,
+                View::Gallery => n,
+            })
         });
         if let Some(item) = at {
             self.mark_one(0, item);
