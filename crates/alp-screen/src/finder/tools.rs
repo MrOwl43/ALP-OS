@@ -234,7 +234,7 @@ impl Finder {
 
     /// The words of the tools; without them only their signs.
     pub(super) fn words_on(&self) -> bool {
-        self.words.get()
+        self.words.get() && (self.chooser() || self.shown().words)
     }
 
     pub(super) fn on_click(
@@ -321,6 +321,10 @@ impl Finder {
         right.set_visible(right.first_child().is_some());
     }
 
+    pub(super) fn smart_there(&self) -> bool {
+        self.can_smart.get().unwrap_or_else(|| super::SMART.get())
+    }
+
     /// The field, and the switch of smart search where there is one.
     pub(super) fn draw_search(&self, s: &alp_screen::finder_view::State) {
         let t = &self.ctx.texts;
@@ -330,7 +334,7 @@ impl Finder {
             self.tools.set(&s.search);
             self.tools.clear.set_visible(!s.search.is_empty());
         }
-        let can = self.can_smart.get() && s.source.archive();
+        let can = self.smart_there() && s.source.archive();
         let finds = can && s.smart;
         self.tools.search.set_placeholder_text(Some(&t.t(if finds {
             "files3.search"
@@ -345,10 +349,15 @@ impl Finder {
         let b = &self.tools.smart;
         b.set_visible(can);
         let inner = row_box(5, &[]);
-        if (s.view == View::Gallery || !self.words_on() || s.source.cart()) && !self.chooser() {
-            inner.append(&sign("spark", 15));
+        let chooser = self.chooser();
+        // In a narrow page only the switch itself stands there.
+        if chooser || !self.shown().tight {
+            let alone = s.view == View::Gallery || !self.words_on() || s.source.cart();
+            if alone && !chooser {
+                inner.append(&sign("spark", 15));
+            }
+            inner.append(&gtk4::Label::new(Some(&t.t("files3.smart"))));
         }
-        inner.append(&gtk4::Label::new(Some(&t.t("files3.smart"))));
         let knob = gtk4::Box::builder()
             .css_classes(["fi-knob"])
             .valign(gtk4::Align::Center)
@@ -412,13 +421,13 @@ impl Finder {
         }
         self.on_click(&b, |me, _| me.pick_mode(!me.picking.get()));
         way.append(&b);
-        if !s.source.cart() {
+        if !s.source.cart() && self.shown().words {
             let w = t.t(words_key(said));
             let b = tool("text", Some(&w), &w);
             self.on_click(&b, |me, _| me.toggle_words());
             way.append(&b);
         }
-        let on = self.pane_on.get();
+        let on = self.shown().pane;
         let w = t.t(pane_key(s.source, on));
         let b = tool(
             if s.source.cart() { "list" } else { "info" },

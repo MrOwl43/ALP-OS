@@ -332,7 +332,11 @@ impl Finder {
             b.append(&x);
         }
         if self.target().is_some() && !self.fits() {
-            b.append(&style::text(&t.t("export3.full"), &["fi-red"], false));
+            b.append(&style::text(
+                &t.t("export3.full"),
+                &["fi-red", "fi-full"],
+                false,
+            ));
         }
         to.append(&b);
     }
@@ -343,7 +347,7 @@ impl Finder {
         to.append(&line(&t.t("import3.connected"), &["fi-sg"]));
         let disks = self.disks.borrow();
         if disks.is_empty() {
-            to.append(&style::text(&t.t("import3.none_here"), &["fi-small"], true));
+            to.append(&style::text(&t.t("import3.none_here"), &["fi-none"], true));
         }
         let here = self.state.borrow().place.clone();
         for d in disks.iter() {
@@ -381,6 +385,7 @@ impl Finder {
                     me.press_place(&id);
                 }
             });
+            self.side.add_place(&d.id, &b);
             to.append(&b);
         }
         for h in self.hints.borrow().iter() {

@@ -401,6 +401,13 @@ pub fn home(w: &Value) -> Option<(Status, Option<Card>)> {
     s.available.then(|| (s, card_view::parse(&w["gpu"])))
 }
 
+/// Smart search is switched on, and this computer has it.
+#[must_use]
+pub fn on(w: &Value) -> bool {
+    let s = parse(&w["search"]);
+    s.available && s.on
+}
+
 /// Smart search cannot go on: Home "needs a look".
 #[must_use]
 pub fn failed(w: &Value) -> bool {
@@ -480,7 +487,10 @@ mod tests {
         ] {
             assert!(!parse(&v).available, "{v}");
             assert!(home(&json!({ "search": v })).is_none());
+            assert!(!on(&json!({ "search": v })));
         }
+        let there = |b: bool| json!({"search": {"available": b, "on": true}});
+        assert!(on(&there(true)) && !on(&there(false)));
     }
 
     #[test]

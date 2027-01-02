@@ -325,8 +325,8 @@ pub struct Page {
     pub picking: bool,
     /// The information, or the list of what is chosen, shows beside it.
     pub pane: bool,
-    /// The tools say their names.
-    pub words: bool,
+    /// The tools say their names; `None`: they have no room to.
+    pub words: Option<bool>,
     /// Files were copied: how many.
     pub copied: Option<u64>,
 }
@@ -384,8 +384,8 @@ pub fn of_page(t: &Texts, s: &State, p: Page) -> Vec<Entry> {
         if s.source.cart() { "list" } else { "info" },
         t.t(pane_key(s.source, pane)),
     )));
-    if s.source.cart() {
-        v.push(Entry::Item(item(Act::Words, "text", t.t(words_key(words)))));
+    if let Some(on) = words.filter(|_| s.source.cart()) {
+        v.push(Entry::Item(item(Act::Words, "text", t.t(words_key(on)))));
     }
     v
 }
@@ -652,7 +652,7 @@ mod tests {
             &s,
             Page {
                 pane: true,
-                words: true,
+                words: Some(true),
                 ..Page::default()
             },
         ));

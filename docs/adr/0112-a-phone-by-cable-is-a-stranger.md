@@ -14,7 +14,8 @@ written by whoever made, or changed, the phone.
 
 - **alpd never speaks with a phone.** It reads what the kernel says about the plug, and no more: Apple's
   numbers for an iPhone, and a part that calls itself `MTP` for any other. So nothing has to try every
-  USB device that is plugged in, and a phone that only charges is not in the list.
+  USB device that is plugged in. Android offers that part from the start and leaves it empty until "File
+  transfer" is chosen; a phone with its developer settings on is in the list only after that.
 - **A unit of its own speaks with it**, `alp-phone@<bus>-<device>.service`, as a user without rights, and
   shows the phone's files at `/run/alp/phone/<bus>-<device>`. alpd starts it when a person opens this
   phone on the Import page, never by itself, and ends it when the phone is gone.

@@ -305,6 +305,7 @@ impl ImportUi {
 
     /// alpd's state changed (every few seconds).
     pub fn update(self: &Rc<Self>, state: &Value) {
+        self.page.finder.fit();
         let phones = cable_view::phones(state);
         let mut now = copy_view::to_read(state);
         now.extend(phones.iter().map(|p| p.media(&self.ctx.texts)));
@@ -403,7 +404,8 @@ impl ImportUi {
         p.whole.set_visible(!end && !self.busy());
         CopyPage::say(
             &p.whole,
-            &if found && whole > 0 {
+            // In a narrow page the number stands under the files only.
+            &if found && whole > 0 && p.finder.shown().words {
                 t.fill("import3.whole.n", &[("what", &files(t, whole))])
             } else {
                 t.t("import3.whole.none")

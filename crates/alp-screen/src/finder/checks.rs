@@ -10,6 +10,8 @@ use std::time::Instant;
 
 use libadwaita::prelude::*;
 
+use alp_screen::finder_view::{ALL, BIN};
+
 use super::*;
 
 fn spin(done: impl Fn() -> bool) {
@@ -166,6 +168,18 @@ pub fn run(base: &Ctx, win: &libadwaita::ApplicationWindow) {
         spin(near);
         assert!(near(), "{look:?}: {left}, back at {:?}", me.top_item());
         me.unmark();
+    }
+
+    // A dialog of the checks before these would keep the keyboard.
+    while let Some(d) = win.visible_dialog() {
+        d.force_close();
+    }
+    spin(|| win.visible_dialog().is_none());
+    // The side menu is drawn anew for each place; the keyboard stays on it.
+    for place in [BIN, ALL] {
+        me.side.hold(place);
+        me.press_place(place);
+        assert_eq!(me.side.held().as_deref(), Some(place));
     }
 
     the_hands(&me, &root);

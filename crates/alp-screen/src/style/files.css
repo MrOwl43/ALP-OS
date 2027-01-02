@@ -9,6 +9,8 @@
 .fi button.tile-btn, .fi-menu button.tile-btn, .fi-said button.tile-btn { font-size: 10.5pt; font-weight: normal; color: @a_txt; border-radius: 7px; }
 .fi button.tile-btn:focus-visible, .fi-menu button.tile-btn:focus-visible { outline: 2px solid @a_acc; outline-offset: -1px; }
 .fi button.tile-btn:disabled { opacity: 0.3; }
+/* The keyboard stands on a file or folder there, which has its own ring. */
+.fi .fi-main:focus:focus-visible { outline: none; }
 .fi-small { font-size: 9pt; font-weight: normal; color: @a_sub; }
 .fi-red { font-size: 9.75pt; color: @a_crt; }
 .fi-page-title { font-family: "Fraunces", "Noto Serif", serif; font-weight: 560; font-size: 15pt; min-height: 28px; padding: 9px 20px; border-bottom: 1px solid @a_rule; }
@@ -197,8 +199,10 @@ image.fi-c6 { background: none; color: #f5c211; }
 .fi button.fi-target:checked { background-color: alpha(@a_acc, 0.24); }
 .fi-radio { min-width: 13px; min-height: 13px; border-radius: 99px; border: 2px solid @a_sub; }
 .fi-target:checked .fi-radio { min-width: 7px; min-height: 7px; border: 5px solid @a_acc; background-color: #ffffff; }
+.fi-full { margin: 6px 8px 0 8px; font-size: 9.75pt; }
 .fi-no-disk { margin: 6px 8px; color: @a_sub; }
 .fi-count { min-width: 9px; padding: 2px 6px; border-radius: 99px; font-size: 9pt; font-weight: 700; background-color: @a_acc; color: @a_acc_fg; }
+.fi-none { margin-top: 30px; color: @a_sub; }
 .fi-hint { margin: 8px; }
 
 /* ---- menus ---- */

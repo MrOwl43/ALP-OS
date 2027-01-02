@@ -171,6 +171,7 @@ impl ExportUi {
 
     /// alpd's state changed (every few seconds).
     pub fn update(self: &Rc<Self>, state: &Value) {
+        self.page.finder.fit();
         let now = copy_view::to_write(state);
         if *self.disks.borrow() != now {
             let here = |id: &String| now.iter().any(|m| m.id == *id);

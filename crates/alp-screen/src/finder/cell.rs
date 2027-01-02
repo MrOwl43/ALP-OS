@@ -38,7 +38,8 @@ pub fn column_box(space: i32, classes: &[&str]) -> gtk4::Box {
 /// `inside` in `width` pixels, whatever is in it: what stands beside the
 /// files never moves them.
 pub fn in_width(inside: &impl IsA<gtk4::Widget>, width: i32) -> gtk4::Overlay {
-    let room = gtk4::Box::builder().width_request(style::px(width)).build();
+    let room = gtk4::Box::builder().build();
+    style::wide(&room, width);
     let o = gtk4::Overlay::builder().child(&room).build();
     o.set_hexpand(false);
     o.add_overlay(inside);

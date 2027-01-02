@@ -17,6 +17,7 @@ use crate::i18n::Texts;
 pub mod info;
 pub mod menus;
 pub mod pick;
+pub mod room;
 pub mod rows;
 pub mod side;
 

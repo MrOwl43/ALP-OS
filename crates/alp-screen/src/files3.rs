@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alp_screen::finder_view::{Source, Total, files, many};
+use alp_screen::search_view;
 use alp_screen::secret_view::{Moving, Phase, SecretView};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -130,7 +131,6 @@ impl FilesUi {
             page.add_css_class("full");
             // What is on the page stands beside the way back.
             if let Some(row) = back.parent().and_downcast::<gtk4::Box>() {
-                finder.status.set_margin_start(style::px(206));
                 row.insert_child_after(&finder.status, Some(&back));
             }
             ctx.stack.add_named(&page, Some(PAGE));
@@ -494,6 +494,8 @@ impl FilesUi {
 
     /// alpd's state changed (every few seconds).
     pub fn update(self: &Rc<Self>, state: &Value) {
+        crate::finder::smart_is(search_view::on(state));
+        self.finder.fit();
         self.import.update(state);
         self.export.update(state);
         let old = self.secret.view();

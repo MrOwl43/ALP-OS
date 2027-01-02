@@ -15,6 +15,7 @@ use alp_screen::cable_view::Phone;
 use alp_screen::drive_icons::Drive;
 use alp_screen::files_view::FileType;
 use alp_screen::finder_view::pick::{Count, Steps};
+use alp_screen::finder_view::room::{Parts, Room, room};
 use alp_screen::finder_view::rows::{self, Item, Rows};
 use alp_screen::finder_view::side::{Menu, Offer};
 use alp_screen::finder_view::{
@@ -59,6 +60,8 @@ const SIDE_W: i32 = 206;
 const DISKS_W: i32 = 238;
 const PANE_W: i32 = 252;
 const CART_W: i32 = 278;
+/// Left and right of the window of Import and Export.
+const AROUND: i32 = 28;
 const COLUMN_W: i32 = 230;
 const DAY_W: i32 = 150;
 const KIND_W: i32 = 120;
@@ -144,6 +147,23 @@ struct Marked {
     what: What,
 }
 
+fn side_width(source: Source) -> i32 {
+    match source {
+        Source::Import => DISKS_W,
+        _ => SIDE_W,
+    }
+}
+
+thread_local! {
+    static SMART: Cell<bool> = const { Cell::new(false) };
+}
+
+/// alpd's state says whether smart search is on: for a page whose list has
+/// not come yet, or its field would change while the person looks at it.
+pub fn smart_is(on: bool) {
+    SMART.set(on);
+}
+
 /// What is done once the choice was counted.
 type Then = Box<dyn FnOnce(&Rc<Finder>)>;
 
@@ -209,8 +229,12 @@ pub struct Finder {
     /// Where Shift begins.
     anchor: Cell<Option<(usize, usize)>>,
     words: Cell<bool>,
-    pane_on: Cell<bool>,
-    can_smart: Cell<bool>,
+    /// The person showed or hid what stands beside the files.
+    pane_on: Cell<Option<bool>>,
+    /// The screen and the text size that the page was laid out for.
+    fitted: Cell<(i32, f64)>,
+    /// The list said whether smart search is on; `None` before the first.
+    can_smart: Cell<Option<bool>>,
     look_only: Cell<bool>,
     disks: RefCell<Vec<Disk>>,
     /// Export: where to.
@@ -394,11 +418,7 @@ impl Finder {
         if source == Source::Import {
             state.place.clear();
         }
-        let side = side::Side::new(if source == Source::Import {
-            DISKS_W
-        } else {
-            SIDE_W
-        });
+        let side = side::Side::new(side_width(source));
         let tools = tools::Tools::new(me, &ctx.texts);
         let pane = pane::Pane::new(if source.cart() { CART_W } else { PANE_W });
         pane.root.set_visible(source != Source::Photo);
@@ -484,8 +504,9 @@ impl Finder {
             cursor: Cell::new(None),
             anchor: Cell::new(None),
             words: Cell::new(true),
-            pane_on: Cell::new(true),
-            can_smart: Cell::new(false),
+            pane_on: Cell::new(None),
+            fitted: Cell::new((0, 0.0)),
+            can_smart: Cell::new(None),
             look_only: Cell::new(false),
             disks: RefCell::default(),
             target: RefCell::default(),
@@ -526,6 +547,7 @@ impl Finder {
         self.draw_tools();
         self.draw_pane();
         self.draw_status();
+        self.fit();
     }
 
     /// The slider for the size of the pictures, for the page's foot.
@@ -728,6 +750,7 @@ impl Finder {
 
     /// The page opens: what can be chosen in the side menu, and the files.
     pub fn open(self: &Rc<Self>) {
+        self.fit();
         self.load();
         self.load_places();
     }
@@ -912,9 +935,36 @@ impl Finder {
     }
 
     fn toggle_pane(self: &Rc<Self>) {
-        self.pane_on.set(!self.pane_on.get());
-        self.pane.root.set_visible(self.pane_on.get());
-        self.draw_way();
+        self.pane_on.set(Some(!self.shown().pane));
+        self.lay_out();
+    }
+
+    /// What the page has room for.
+    pub fn shown(&self) -> Room {
+        let source = self.source();
+        // Import and Export stand in a window with the screen around it.
+        let around = if source.cart() { AROUND } else { 0 };
+        let width = f64::from(style::screen_size().0) / style::scale();
+        let parts = Parts {
+            side: side_width(source),
+            pane: if source.cart() { CART_W } else { PANE_W },
+        };
+        room(source, width as i32 - around, parts, self.pane_on.get())
+    }
+
+    /// The same page for another screen or text size.
+    pub fn fit(self: &Rc<Self>) {
+        let now = (style::screen_size().0, style::scale());
+        if self.fitted.replace(now) != now && !self.chooser() {
+            self.lay_out();
+        }
+    }
+
+    fn lay_out(self: &Rc<Self>) {
+        let r = self.shown();
+        self.side.root.set_visible(r.side);
+        self.pane.root.set_visible(r.pane);
+        self.draw_tools();
         self.draw_pane();
         self.draw_status();
     }
@@ -1080,7 +1130,7 @@ impl Finder {
         if at == 0 {
             self.note.set("");
             let smart = list.list.borrow().smart;
-            if self.can_smart.replace(smart) != smart {
+            if self.can_smart.replace(Some(smart)) != Some(smart) {
                 self.draw_tools();
             } else {
                 self.draw_filters();
@@ -1442,8 +1492,7 @@ impl Finder {
         sheet::empty(b);
         let s = self.state.borrow().clone();
         let t = &self.ctx.texts;
-        let (icon, words, more) =
-            nothing(&s, self.can_smart.get(), !self.disks.borrow().is_empty());
+        let (icon, words, more) = nothing(&s, self.smart_there(), !self.disks.borrow().is_empty());
         if let Some(i) = chooser::empty_sign(icon) {
             b.append(&i);
         }

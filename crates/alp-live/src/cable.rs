@@ -100,9 +100,9 @@ fn word_of(at: &Path) -> String {
     w
 }
 
-/// It offers its files: one of its parts calls itself MTP, as Android's does
-/// while "File transfer" is chosen on the phone. A phone that only charges
-/// offers nothing.
+/// It offers its files: one of its parts calls itself MTP. Android's is there
+/// from the start, and empty until "File transfer" is chosen on the phone. A
+/// phone with its developer settings on offers it only then.
 fn shows_files(at: &Path) -> bool {
     (fs::read_dir(at).into_iter().flatten().flatten())
         .filter(|e| e.file_name().to_string_lossy().contains(':'))
@@ -392,7 +392,7 @@ mod tests {
         d.plug("usb1", &other("1d6b", "0002", "1"));
         d.plug("2-1", &other("05ac", "12a8", "9"));
         d.plug("2-2", &other("05ac", "024f", "10"));
-        // The first only charges until its owner chooses "File transfer".
+        // The first does not offer its files yet.
         assert_eq!(d.phones().len(), 1);
         d.plug("1-2/1-2:1.1", &[("interface", "MTP")]);
         let all = d.phones();

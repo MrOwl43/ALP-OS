@@ -15,8 +15,14 @@ use crate::style;
 /// An empty menu at `x`, `y` of `over`. It is gone once it closes.
 pub fn popover(over: &impl IsA<gtk4::Widget>, x: f64, y: f64) -> (gtk4::Popover, gtk4::Box) {
     let b = column_box(0, &[]);
-    let p = gtk4::Popover::builder()
+    let scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .propagate_natural_width(true)
         .child(&b)
+        .build();
+    let p = gtk4::Popover::builder()
+        .child(&scroll)
         .has_arrow(false)
         .position(gtk4::PositionType::Bottom)
         .halign(gtk4::Align::Start)
@@ -34,6 +40,38 @@ pub fn popover(over: &impl IsA<gtk4::Widget>, x: f64, y: f64) -> (gtk4::Popover,
         });
     });
     (p, b)
+}
+
+/// Opens it where it is whole on the screen. A menu that fits neither under
+/// nor over the pointer would not show at all: it moves up as far as it has
+/// to, and one that is longer than the screen can be scrolled.
+pub fn open(p: &gtk4::Popover) {
+    if let (Some(over), Some(scroll)) =
+        (p.parent(), p.child().and_downcast::<gtk4::ScrolledWindow>())
+        && let Some(root) = over.root()
+        && let Some(top) = over.compute_point(&root, &gtk4::graphene::Point::new(0.0, 0.0))
+    {
+        let all = root.height();
+        scroll.set_max_content_height((all - style::px(40)).max(1));
+        // The menu itself has no height before it shows.
+        let (_, height, ..) = scroll.measure(gtk4::Orientation::Vertical, -1);
+        let height = height + style::px(24);
+        let (_, at) = p.pointing_to();
+        let y = top.y() as i32 + at.y();
+        let up = moved_up(y, height, all);
+        p.set_pointing_to(Some(&gdk::Rectangle::new(at.x(), at.y() - up, 1, 1)));
+    }
+    p.popup();
+}
+
+/// How far a menu of `height` at `y` moves up on a screen of `all`; not at
+/// all when it fits under that place or over it.
+fn moved_up(y: i32, height: i32, all: i32) -> i32 {
+    if y + height <= all || height <= y {
+        0
+    } else {
+        (y + height - all).min(y)
+    }
 }
 
 /// Under the button `b`, in the coordinates of `over`.
@@ -120,5 +158,18 @@ pub fn show(
             }
         }
     }
-    p.popup();
+    open(&p);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_up;
+
+    #[test]
+    fn a_menu_moves_only_when_it_has_no_room_under_or_over_its_place() {
+        assert_eq!(moved_up(100, 500, 768), 0);
+        assert_eq!(moved_up(600, 500, 768), 0, "it opens upwards");
+        assert_eq!(moved_up(360, 550, 768), 142);
+        assert_eq!(moved_up(300, 900, 768), 300, "it starts at the top");
+    }
 }

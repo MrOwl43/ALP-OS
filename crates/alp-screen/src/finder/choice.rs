@@ -630,10 +630,16 @@ impl Finder {
         let s = self.state.borrow();
         self.slider
             .set_visible(s.view == View::Gallery || s.look == Look::Icons);
-        // In the foot of Files it ends where the files do.
-        let beside = s.source == Source::Files && self.pane_on.get();
+        // In the foot of Files it ends where the files do, if there is room.
+        let r = self.shown();
+        let beside = s.source == Source::Files && r.pane && r.side;
         self.slider
             .set_margin_end(if beside { style::px(super::PANE_W) } else { 0 });
+        if matches!(s.source, Source::Files | Source::Secret) {
+            // And what is on the page begins where they do.
+            let from = if r.words { super::SIDE_W } else { 20 };
+            self.status.set_margin_start(style::px(from));
+        }
     }
 
     pub(super) fn draw_status(&self) {
@@ -665,8 +671,9 @@ impl Finder {
             _ => String::new(),
         };
         // Without the list beside them, how much is ticked stands here.
-        let hidden = cart && !self.pane_on.get() && picked.files > 0;
-        self.status_hold.set_visible(hidden);
+        let r = self.shown();
+        let hidden = cart && !r.pane && picked.files > 0;
+        self.status_hold.set_visible(hidden && r.words);
         self.status_words.set_label(&if hidden {
             let n = files(t, picked.files);
             format!(

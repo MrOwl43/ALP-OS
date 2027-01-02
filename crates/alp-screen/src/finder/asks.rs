@@ -134,8 +134,8 @@ impl Finder {
             &self.state.borrow(),
             menus::Page {
                 picking: self.picking.get(),
-                pane: self.pane_on.get(),
-                words: self.words.get(),
+                pane: self.shown().pane,
+                words: self.shown().words.then(|| self.words.get()),
                 copied: self.copied.borrow().as_ref().map(|c| c.1),
             },
         );

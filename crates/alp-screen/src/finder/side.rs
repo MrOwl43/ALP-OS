@@ -45,6 +45,8 @@ pub struct Side {
     pub root: gtk4::Overlay,
     list: gtk4::Box,
     low: gtk4::Box,
+    /// The places in it, as alpd calls them.
+    places: RefCell<Vec<(String, gtk4::Button)>>,
 }
 
 impl Side {
@@ -62,12 +64,44 @@ impl Side {
             root: in_width(&root, width),
             list,
             low,
+            places: RefCell::default(),
+        }
+    }
+
+    pub(super) fn add_place(&self, place: &str, b: &gtk4::Button) {
+        self.places
+            .borrow_mut()
+            .push((place.to_string(), b.clone()));
+    }
+
+    /// The place that the keyboard stands on.
+    pub(super) fn held(&self) -> Option<String> {
+        let all = self.places.borrow();
+        all.iter().find(|p| p.1.is_focus()).map(|p| p.0.clone())
+    }
+
+    /// The keyboard stands there again, after the menu was drawn anew.
+    pub(super) fn hold(&self, place: &str) {
+        let all = self.places.borrow();
+        let b = all.iter().find(|p| p.0 == place).map(|p| p.1.clone());
+        drop(all);
+        if let Some(b) = b {
+            b.grab_focus();
         }
     }
 }
 
 impl Finder {
     pub(super) fn draw_side(self: &Rc<Self>) {
+        let held = self.side.held();
+        self.side.places.take();
+        self.draw_places();
+        if let Some(place) = held {
+            self.side.hold(&place);
+        }
+    }
+
+    fn draw_places(self: &Rc<Self>) {
         let (list, low) = (self.side.list.clone(), self.side.low.clone());
         sheet::empty(&list);
         sheet::empty(&low);
@@ -157,6 +191,7 @@ impl Finder {
                 me.press_place(&place);
             }
         });
+        self.side.add_place(&e.place, &b);
         if menu && e.place != SECRET {
             self.place_menu(&b, e.place.clone());
         }
@@ -211,7 +246,7 @@ impl Finder {
             let (key, n) = match place.split_once(':') {
                 Some(("device", _)) => ("files3.colour.icon", DEVICE_COLOURS),
                 Some(("tag", _)) => ("files3.colour.tag", COLOURS.len()),
-                _ => return p.popup(),
+                _ => return menu::open(&p),
             };
             m.append(&menu::title(&me.ctx.t(key)));
             let now = me.menu.borrow().colour(&place).unwrap_or("").to_string();
@@ -227,7 +262,7 @@ impl Finder {
                     }),
                 );
             }
-            p.popup();
+            menu::open(&p);
         });
         b.add_controller(click);
     }
@@ -251,13 +286,7 @@ impl Finder {
         let (p, b) = menu::popover(&self.root, x, y);
         p.add_css_class("fi-tune-menu");
         let inner = column_box(0, &[]);
-        let scroll = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(style::px(600).min((self.root.height() - y as i32).max(200)))
-            .child(&inner)
-            .build();
-        b.append(&scroll);
+        b.append(&inner);
         let m = Rc::new(Tune {
             finder: self.clone(),
             inner,
@@ -269,7 +298,7 @@ impl Finder {
         p.connect_closed(move |_| {
             keep.take();
         });
-        p.popup();
+        menu::open(&p);
     }
 
     /// A tag gets another name, on every file that has it.
