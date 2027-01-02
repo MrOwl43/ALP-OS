@@ -8,8 +8,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use alp_screen::export_view::disks;
-use alp_screen::import_view;
+use alp_screen::copy_view::to_write;
+use alp_screen::finder_view::size;
 use alp_screen::notes_view::log_messages;
 use alp_screen::set::Media;
 use gtk4::glib;
@@ -29,7 +29,7 @@ fn name(ctx: &Ctx, m: &Media) -> String {
 /// report ALP-OS's own report drive while that is on a USB stick.
 fn places(state: &Value, report: bool) -> (Vec<Media>, bool) {
     let own = report && state["hardware"]["on_stick"].as_bool() == Some(true);
-    (disks(state), own)
+    (to_write(state), own)
 }
 
 /// The button, and the place under it for the question and the answer.
@@ -187,7 +187,7 @@ impl Saver {
         };
         for m in drives {
             let words = match m.size_bytes.filter(|b| *b > 0) {
-                Some(b) => format!("{} · {}", name(&self.ctx, m), import_view::size(b)),
+                Some(b) => format!("{} · {}", name(&self.ctx, m), size(b)),
                 None => name(&self.ctx, m),
             };
             let (me, m) = (self.clone(), m.clone());

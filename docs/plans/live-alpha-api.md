@@ -1090,7 +1090,7 @@ the archive's disk; allowed file systems only).
   - `reading`: the gallery is read for the first time and the list still grows (photos so far).
 - **A choice** is a list of steps, the last one about a file decides: `picked: [["+", {filter}], ["-", "<id>"], …]`. A filter is what the
   list takes. At most 3000 single files and 200 filters (`422 files.too_many`). An id that is on no list is no file.
-  `POST files/chosen {picked, place, list, lines}` → `{files, bytes, kinds, folders, days, lines, more_lines}`: how much is chosen, of each
+  `POST files/chosen {picked, place, list, lines}` → `{files, bytes, kinds, favourites, archived, folders, days, lines, more_lines}`: how much is chosen, of each
   folder and day of `list` too; with `lines: true` also as lines a person can read (`{folder, files, bytes, file}`).
   `POST files/ids {place, list, from, to}` → `{ids}`: the files between two clicks.
 - `GET files/places` → 200 `{devices [{name, kind, files}], tags, phones}`: the side menu. `kind`: `phone`, `camera`, `action`, `computer`,

@@ -396,7 +396,7 @@ pub fn progress(t: &Texts, w: &Value) -> Option<Progress> {
             ],
         ));
     }
-    if let Some(l) = crate::import_view::left(t, a["seconds_left"].as_u64()) {
+    if let Some(l) = crate::copy_view::left(t, a["seconds_left"].as_u64()) {
         detail.push(l);
     }
     let words = w["archive"]["encrypted"] == true && w["archive"]["recovery"] == "set";

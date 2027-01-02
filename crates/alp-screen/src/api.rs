@@ -269,12 +269,17 @@ impl Client {
         path: &[String],
         max: usize,
     ) -> Result<(String, Vec<u8>), ApiError> {
-        let q = format!(
+        self.get_raw(&Self::file_query(media, path), max, "media.unreadable")
+    }
+
+    /// The query of a file on the disk `media`, also for a video's parts
+    /// ([`Client::get_part`]).
+    pub fn file_query(media: &str, path: &[String]) -> String {
+        format!(
             "live/media/file?media={}&path={}",
             percent_encode(media),
             percent_encode(&serde_json::to_string(path).unwrap_or_default())
-        );
-        self.get_raw(&q, max, "media.unreadable")
+        )
     }
 
     /// A picture or the beginning of a text of the archive itself

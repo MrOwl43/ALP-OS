@@ -6,8 +6,9 @@
 
 use serde_json::Value;
 
+use crate::copy_view::left;
+use crate::finder_view::many;
 use crate::i18n::Texts;
-use crate::import_view::{count, left};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Phase {
@@ -250,12 +251,12 @@ impl SecretView {
                 failed,
                 lost,
             } => {
-                let mut l = count(t, "secret.moved", *files);
+                let mut l = many(t, "secret.moved", *files);
                 if *failed > 0 {
-                    l = format!("{l} {}", count(t, "secret.moved.not", *failed));
+                    l = format!("{l} {}", many(t, "secret.moved.not", *failed));
                 }
                 if *lost > 0 {
-                    l = format!("{l} {}", count(t, "secret.moved.lost", *lost));
+                    l = format!("{l} {}", many(t, "secret.moved.lost", *lost));
                 }
                 l
             }

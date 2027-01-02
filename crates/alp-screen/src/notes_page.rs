@@ -27,6 +27,17 @@ pub mod logsave;
 /// The page's name in the window's stack.
 pub const PAGE: &str = "notes";
 
+fn boxed(rows: &[&gtk4::Widget]) -> gtk4::ListBox {
+    let l = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    for r in rows {
+        l.append(*r);
+    }
+    l
+}
+
 pub struct NotesPage {
     ctx: Ctx,
     /// The Settings tab: the way to the page and to the log.
@@ -102,7 +113,7 @@ impl NotesPage {
         open.set_valign(gtk4::Align::Center);
         row.add_suffix(&open);
         row.set_activatable_widget(Some(&open));
-        root.append(&crate::import_page::boxed(&[row.upcast_ref()]));
+        root.append(&boxed(&[row.upcast_ref()]));
 
         // The page.
         let body = col(12);

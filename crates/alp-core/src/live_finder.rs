@@ -412,11 +412,14 @@ pub fn counted(
     };
     let mut basket = Basket::default();
     let lines = b["lines"] == true;
+    let (mut favourites, mut archived) = (0u64, 0u64);
     let c: Chosen = filefound::chosen(
         found.as_deref(),
         rows,
         &|f| p.has(f.id(), |g| g.finds(f)),
         &mut |f, on| {
+            favourites += u64::from(on && f.favourite);
+            archived += u64::from(on && f.archived);
             if lines {
                 basket.take(f, on);
             }
@@ -426,6 +429,9 @@ pub fn counted(
     let mut v = total(&c.total);
     v["folders"] = json!(c.folders);
     v["days"] = json!(c.days);
+    // What the menu offers: to add them, or to take them out again.
+    v["favourites"] = favourites.into();
+    v["archived"] = archived.into();
     if lines {
         let (lines, more) = basket.lines(of == DISK);
         v["lines"] = lines.iter().map(line).collect();

@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use crate::import_view::size;
+use crate::finder_view::size;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {

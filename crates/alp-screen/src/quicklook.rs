@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use alp_screen::api::Client;
-use alp_screen::files_view::{Facts, FileItem, FileType, Info};
+use alp_screen::files_view::{Facts, FileType, Info};
+use alp_screen::finder_view::File;
 use alp_screen::videorelay::Relay;
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
@@ -44,13 +45,29 @@ const WAIT: i32 = 64;
 /// In full screen the bar and the arrows go after this long without the mouse.
 const QUIET: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Where the files are: inside the Secret folder or not, the text of the
-/// button for the file shown (none: no button), whether a video starts at
-/// once (Play video), and the kind of each device.
+/// The files to go through: how many, and each by its place. `None`: that
+/// one is still on its way; [`more`] says when others came.
+pub struct Files {
+    pub count: usize,
+    pub get: Box<dyn Fn(usize) -> Option<File>>,
+}
+
+/// Where the files are, and how the preview begins.
+#[derive(Default)]
 pub struct Place<'a> {
+    /// Inside the Secret folder.
     pub inside: bool,
+    /// On this disk, not in the archive.
+    pub disk: Option<String>,
+    /// The text of the button for the file shown (none: no button).
     pub act: Option<&'a str>,
+    /// A video starts at once.
     pub play: bool,
+    /// On the whole screen.
+    pub full: bool,
+    /// With its information.
+    pub info: bool,
+    /// The kind of each device.
     pub kinds: Vec<(String, String)>,
 }
 
@@ -63,10 +80,13 @@ struct Playing {
 pub struct QuickLook {
     ctx: Ctx,
     dialog: adw::Dialog,
-    files: Vec<FileItem>,
+    files: Files,
     at: Cell<usize>,
+    /// The file shown waits for its page of the list.
+    waits: Cell<bool>,
     /// Inside the Secret folder: its own view, and no Move button.
     inside: bool,
+    disk: Option<String>,
     kinds: Vec<(String, String)>,
     title: gtk4::Label,
     count: gtk4::Label,
@@ -106,7 +126,7 @@ pub struct QuickLook {
     /// The page follows: the file now shown (its place in `files`).
     on_at: Box<dyn Fn(usize)>,
     /// Move to (or out of) the Secret folder, for the file shown.
-    on_act: Box<dyn Fn(&FileItem)>,
+    on_act: Box<dyn Fn(&File)>,
 }
 
 fn heading(words: &str) -> gtk4::Label {
@@ -122,7 +142,7 @@ fn heading(words: &str) -> gtk4::Label {
 pub(crate) fn info_into(
     ctx: &Ctx,
     holder: &gtk4::Box,
-    f: &FileItem,
+    f: &File,
     kind: Option<String>,
     inside: bool,
 ) {
@@ -151,13 +171,7 @@ pub(crate) fn info_into(
     );
 }
 
-fn draw_info(
-    ctx: &Ctx,
-    holder: &gtk4::Box,
-    f: &FileItem,
-    kind: Option<&str>,
-    facts: Option<&Facts>,
-) {
+fn draw_info(ctx: &Ctx, holder: &gtk4::Box, f: &File, kind: Option<&str>, facts: Option<&Facts>) {
     while let Some(c) = holder.first_child() {
         holder.remove(&c);
     }
@@ -216,6 +230,13 @@ fn draw_info(
     holder.append(&path);
 }
 
+/// The names of a file's folders and its own, on a disk.
+fn names(key: &Value) -> Vec<String> {
+    (key["at"].as_array().into_iter().flatten())
+        .filter_map(|n| n.as_str().map(str::to_string))
+        .collect()
+}
+
 /// The screen locks, or something opens over the pages: a preview in full
 /// screen is no dialog, so it is taken away here.
 pub fn forget_full() {
@@ -239,13 +260,13 @@ pub fn forget() {
 pub fn show(
     ctx: &Ctx,
     parent: &impl IsA<gtk4::Widget>,
-    files: Vec<FileItem>,
+    files: Files,
     at: usize,
     place: Place<'_>,
     on_at: impl Fn(usize) + 'static,
-    on_act: impl Fn(&FileItem) + 'static,
+    on_act: impl Fn(&File) + 'static,
 ) -> Option<Rc<QuickLook>> {
-    if at >= files.len() {
+    if at >= files.count {
         return None;
     }
     let close = gtk4::Button::builder()
@@ -409,7 +430,9 @@ pub fn show(
         dialog: dialog.clone(),
         files,
         at: Cell::new(at),
+        waits: Cell::new(false),
         inside: place.inside,
+        disk: place.disk,
         kinds: place.kinds,
         title,
         count,
@@ -480,7 +503,9 @@ pub fn show(
         let m = Rc::downgrade(&me);
         act.connect_clicked(move |_| {
             if let Some(m) = m.upgrade() {
-                let f = m.files[m.at.get()].clone();
+                let Some(f) = (m.files.get)(m.at.get()) else {
+                    return;
+                };
                 m.more.popdown();
                 m.close();
                 (m.on_act)(&f);
@@ -570,11 +595,26 @@ pub fn show(
         });
     }
     OPEN.set(Rc::downgrade(&me));
+    if place.info {
+        INFO_OFF.set(false);
+    }
     me.size();
     me.draw();
     dialog.present(Some(parent));
     dialog.grab_focus();
+    if place.full {
+        me.toggle_full();
+    }
     Some(me)
+}
+
+/// More files of the list came: the one that is waited for may be there.
+pub fn more() {
+    if let Some(m) = OPEN.with_borrow(Weak::upgrade)
+        && m.waits.get()
+    {
+        m.draw();
+    }
 }
 
 /// Locking with a preview open (called by lockdown's one GTK test).
@@ -591,26 +631,18 @@ pub(crate) fn full_screen_goes_when_it_locks(ctx: &Ctx, win: &adw::ApplicationWi
             glib::MainContext::default().iteration(false);
         }
     };
-    let file = || FileItem {
-        name: "a.jpg".into(),
-        kind: FileType::Photo,
-        size_bytes: 1,
-        day: String::new(),
-        device: String::new(),
-        folder: Vec::new(),
-        key: Value::Null,
-        id: String::new(),
-        tags: Vec::new(),
-        usual: String::new(),
-    };
     let open = || {
         let place = Place {
             inside: true,
-            act: None,
-            play: false,
-            kinds: Vec::new(),
+            ..Place::default()
         };
-        show(ctx, &list, vec![file(), file()], 0, place, |_| {}, |_| {}).unwrap()
+        let files = Files {
+            count: 2,
+            get: Box::new(|_| {
+                File::read(&serde_json::json!({"id": "1", "name": "a.jpg", "kind": "photo"}))
+            }),
+        };
+        show(ctx, &list, files, 0, place, |_| {}, |_| {}).unwrap()
     };
     let gone = |weak: &Weak<QuickLook>, body: &gtk4::Box, what: &str| {
         assert!(body.parent().is_none_or(|p| p != layer), "{what}: covers");
@@ -660,7 +692,7 @@ impl QuickLook {
         let Some(n) = self.at.get().checked_add_signed(by) else {
             return;
         };
-        if n >= self.files.len() {
+        if n >= self.files.count {
             return;
         }
         self.at.set(n);
@@ -851,32 +883,51 @@ impl QuickLook {
 
     fn draw(self: &Rc<Self>) {
         let n = self.at.get();
-        let f = &self.files[n];
         let ctx = &self.ctx;
         let my = self.seq.get() + 1;
         self.seq.set(my);
         self.stop_video();
-        self.title.set_label(&f.name);
-        self.dialog.set_title(&f.name);
         self.count.set_label(&ctx.fill(
             "files3.ql.count",
             &[
                 ("n", &(n + 1).to_string()),
-                ("all", &self.files.len().to_string()),
+                ("all", &self.files.count.to_string()),
             ],
         ));
         self.prev.set_sensitive(n > 0);
-        self.next.set_sensitive(n + 1 < self.files.len());
+        self.next.set_sensitive(n + 1 < self.files.count);
+        while let Some(c) = self.stage.first_child() {
+            self.stage.remove(&c);
+        }
+        let file = (self.files.get)(n);
+        self.waits.set(file.is_none());
+        let wait = gtk4::Spinner::builder()
+            .spinning(true)
+            .width_request(style::px(WAIT))
+            .height_request(style::px(WAIT))
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        let Some(f) = file else {
+            self.title.set_label("");
+            self.act.set_sensitive(false);
+            self.stage.append(&wait);
+            return;
+        };
+        let f = &f;
+        self.title.set_label(&f.name);
+        self.dialog.set_title(&f.name);
         self.act.set_sensitive(!f.key.is_null());
         let kind = self
             .kinds
             .iter()
             .find(|(d, _)| *d == f.device)
             .map(|(_, k)| k.clone());
-        info_into(ctx, &self.facts, f, kind, self.inside);
-        while let Some(c) = self.stage.first_child() {
-            self.stage.remove(&c);
-        }
+        // Nothing is read from a disk that is only looked at.
+        let quiet = self.inside || self.disk.is_some();
+        info_into(ctx, &self.facts, f, kind, quiet);
         let video = f.kind == FileType::Video;
         let playable = video && !self.inside;
         self.hint.set_label(&ctx.t(if playable {
@@ -889,16 +940,8 @@ impl QuickLook {
             self.stage.append(&v);
             return;
         }
-        let wait = gtk4::Spinner::builder()
-            .spinning(true)
-            .width_request(style::px(WAIT))
-            .height_request(style::px(WAIT))
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::Center)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
         self.stage.append(&wait);
+        let disk = self.disk.clone();
         let (key, inside, kind) = (f.key.clone(), self.inside, f.kind);
         let spoken = f.name.clone();
         let me = Rc::downgrade(self);
@@ -907,7 +950,11 @@ impl QuickLook {
                 if key.is_null() {
                     return None;
                 }
-                let (mime, bytes) = c.view_file(&key, PICTURE_MAX, inside).ok()?;
+                let got = match &disk {
+                    Some(d) => c.get_file(d, &names(&key), PICTURE_MAX),
+                    None => c.view_file(&key, PICTURE_MAX, inside),
+                };
+                let (mime, bytes) = got.ok()?;
                 // Unpacked here: a large photo takes a while.
                 Some(if mime.starts_with("text/") {
                     (bytes, None)
@@ -979,8 +1026,11 @@ impl QuickLook {
 
     /// The video `f`, played by GTK from the relay (`videorelay`); `play`:
     /// it starts at once. `None`: it cannot be played here.
-    fn video(self: &Rc<Self>, f: &FileItem, play: bool) -> Option<gtk4::Widget> {
-        let q = Client::play_query(&f.key)?;
+    fn video(self: &Rc<Self>, f: &File, play: bool) -> Option<gtk4::Widget> {
+        let q = match &self.disk {
+            Some(d) => Client::file_query(d, &names(&f.key)),
+            None => Client::play_query(&f.key)?,
+        };
         let relay = match Relay::start(self.ctx.client.clone(), q) {
             Ok(r) => r,
             Err(e) => {
@@ -1029,8 +1079,7 @@ impl QuickLook {
             .vexpand(true)
             .valign(gtk4::Align::Center)
             .build();
-        let (id, tone) = crate::files3::icon_of(kind);
-        let sign = crate::files3::drawn(id, 96, tone);
+        let sign = crate::finder::kind_sign(kind, 96);
         sign.set_halign(gtk4::Align::Center);
         b.append(&sign);
         let l = style::text(&self.ctx.t(key), &["ql-hint"], false);

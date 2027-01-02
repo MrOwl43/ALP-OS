@@ -1,3 +1,252 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /* Files, Import, Export, Archive, Recycle bin and the file chooser.
-   Read after sheet.css, so a rule here wins over the same rule there. */
+   Read after sheet.css, so a rule here wins over the same rule there.
+   Measures of demo 0.70's `.f49`; a button here carries `tile-btn`, which
+   takes the look of a common button off it. */
+
+/* ---- the frame ---- */
+.fi { background-color: @a_paper; color: @a_txt; font-size: 10.5pt; }
+.fi button.tile-btn, .fi-menu button.tile-btn, .fi-said button.tile-btn { font-size: 10.5pt; font-weight: normal; color: @a_txt; border-radius: 7px; }
+.fi button.tile-btn:focus-visible, .fi-menu button.tile-btn:focus-visible { outline: 2px solid @a_acc; outline-offset: -1px; }
+.fi button.tile-btn:disabled { opacity: 0.3; }
+.fi-small { font-size: 9pt; font-weight: normal; color: @a_sub; }
+.fi-red { font-size: 9.75pt; color: @a_crt; }
+.fi-page-title { font-family: "Fraunces", "Noto Serif", serif; font-weight: 560; font-size: 19.8pt; padding: 14px 20px 10px 20px; }
+
+/* ---- the side menu ---- */
+.fi-side { background-color: mix(@a_paper, @a_txt, 0.04); }
+.fi-places { padding: 12px 10px 10px 10px; }
+.fi-low { padding: 8px 10px 10px 10px; }
+.fi-sg { font-size: 8.6pt; font-weight: 700; color: @a_mut; padding: 12px 8px 4px 8px; }
+.fi-places > *:first-child .fi-sg, .fi-places > .fi-sg:first-child { padding-top: 2px; }
+.fi button.fi-sd { padding: 5px 8px; min-height: 20px; }
+.fi button.fi-sd:hover { background-color: alpha(@a_txt, 0.08); }
+.fi button.fi-sd.on { background-color: alpha(@a_acc, 0.24); font-weight: 600; }
+.fi button.fi-sd.on .fi-small { color: @a_txt; }
+.fi button.fi-tune { padding: 5px; color: @a_sub; border-radius: 6px; }
+.fi button.fi-tune:hover { background-color: alpha(@a_txt, 0.08); color: @a_txt; }
+.fi-point { border-radius: 99px; }
+.fi-c0 { background-color: @a_txt; }
+.fi-c1 { background-color: #62a0ea; }
+.fi-c2 { background-color: #57e389; }
+.fi-c3 { background-color: #ffa348; }
+.fi-c4 { background-color: #f66151; }
+.fi-c5 { background-color: #dc8add; }
+.fi-c6 { background-color: #f5c211; }
+image.fi-c0 { background: none; color: @a_txt; }
+image.fi-c1 { background: none; color: #62a0ea; }
+image.fi-c2 { background: none; color: #57e389; }
+image.fi-c3 { background: none; color: #ffa348; }
+image.fi-c4 { background: none; color: #f66151; }
+image.fi-c5 { background: none; color: #dc8add; }
+image.fi-c6 { background: none; color: #f5c211; }
+
+/* ---- the tools over the files ---- */
+.fi-t1 { padding: 12px 16px 6px 16px; }
+.fi-t2 { padding: 0 16px; min-height: 36px; }
+.fi-t3 { padding: 0 16px 8px 16px; }
+.fi .fi-nv button.fi-tb { min-width: 30px; min-height: 32px; padding: 0; }
+.fi-sgm { background-color: alpha(@a_txt, 0.09); border-radius: 9px; padding: 2px; }
+.fi-sgm button.tile-btn { padding: 0 10px; min-height: 28px; }
+.fi-sgm button.tile-btn.on { background-color: mix(@a_paper, @a_txt, 0.2); font-weight: 600; }
+.fi-sgm.big button.tile-btn.on { background-color: @a_acc; color: @a_acc_fg; }
+.fi-t3 .fi-sgm button.tile-btn { min-height: 23px; font-size: 9.75pt; }
+.fi button.fi-tb { min-height: 30px; padding: 0 9px; }
+.fi button.fi-tb:hover { background-color: alpha(@a_txt, 0.08); }
+.fi button.fi-tb.on { background-color: alpha(@a_txt, 0.14); }
+.fi button.fi-pick { border: 1px solid alpha(#888888, 0.53); }
+.fi button.fi-pick.on { background-color: @a_acc; border-color: transparent; color: @a_acc_fg; }
+.fi-sr { min-height: 32px; padding: 0 4px 0 10px; border-radius: 9px; background-color: alpha(@a_txt, 0.09); }
+.fi-sr:focus-within { box-shadow: 0 0 0 2px @a_acc; }
+.fi-sr text { background: none; color: @a_txt; }
+.fi-sr text > placeholder { color: @a_sub; opacity: 1; }
+.fi button.fi-x { padding: 4px 6px; color: @a_sub; }
+.fi button.fi-smart { min-height: 24px; padding: 0 6px; font-size: 9.4pt; color: @a_sub; }
+.fi button.fi-smart.on { color: @a_txt; }
+.fi-knob { min-width: 26px; min-height: 15px; border-radius: 9px; background-color: alpha(@a_txt, 0.35); }
+.fi-smart.on .fi-knob { background-color: @a_acc; }
+.fi-smart.on .fi-dot { margin-left: 13px; }
+.fi-dot { min-width: 11px; min-height: 11px; margin: 2px; border-radius: 99px; background-color: #ffffff; }
+.fi-cb button.tile-btn { padding: 4px 6px; border-radius: 6px; color: @a_sub; }
+.fi-cb button.tile-btn:hover { background-color: alpha(@a_txt, 0.08); }
+.fi-cb button.tile-btn.last { color: @a_txt; font-weight: 700; font-size: 12.75pt; }
+.fi-cb > label { color: @a_mut; }
+/* A chip is a button, or a menu with a button of its own in it. */
+.fi dropdown.fi-chip { min-height: 0; }
+.fi dropdown.fi-chip > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-height: 27px; padding: 0 10px 0 12px; border-radius: 99px; font-size: 9.75pt; font-weight: normal; background-color: alpha(@a_txt, 0.08); }
+.fi dropdown.fi-chip > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: alpha(@a_txt, 0.14); }
+.fi dropdown.fi-chip.on > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: alpha(@a_acc, 0.24); font-weight: 600; }
+.fi dropdown.fi-chip row { min-height: 0; padding: 0; margin: 0; }
+.fi dropdown.fi-chip arrow { min-width: 12px; min-height: 12px; }
+.fi button.fi-chip { min-height: 27px; padding: 0 12px; border-radius: 99px; font-size: 9.75pt; background-color: alpha(@a_txt, 0.08); }
+.fi button.fi-chip:hover { background-color: alpha(@a_txt, 0.14); }
+.fi-bin-words { color: @a_sub; }
+.fi button.fi-link, .fi button.fi-hold, .fi-foot button.fi-link { padding: 2px 6px; color: @a_cbt; }
+.fi button.fi-link:hover { text-decoration: underline; }
+.fi button.fi-red { color: @a_crt; }
+
+/* ---- the files ---- */
+.fi-rows { background: none; padding: 2px 0 16px 0; }
+.fi-rows > row { background: none; padding: 0; margin: 0; min-height: 0; border: none; box-shadow: none; outline: none; }
+.fi-columns .fi-co .fi-rows { padding: 6px; }
+.fi-th { background-color: alpha(@a_txt, 0.08); border-radius: 4px; }
+.fi-kind { color: @a_sub; }
+/* Buttons in a row of a list: sheet.css gives those a ground. */
+.fi .fi-rows row button.fi-month.tile-btn { font-weight: 700; font-size: 10.5pt; min-height: 0; padding: 8px 0 6px 0; background: none; color: @a_txt; }
+.fi .fi-rows row button.fi-day.tile-btn { font-weight: 600; font-size: 9.75pt; min-height: 0; padding: 0 0 6px 0; background: none; color: @a_sub; }
+.fi .fi-rows row button.fi-rest.tile-btn, .fi button.fi-rest { margin-top: 14px; padding: 7px 14px; border-radius: 99px; background-color: alpha(@a_txt, 0.08); }
+
+.fi-tk { min-width: 17px; min-height: 17px; margin: 7px; border-radius: 99px; border: 2px solid #ffffff; background-color: rgba(0,0,0,0.4); color: transparent; opacity: 0; }
+.fi.picking .fi-tk, .fi.cart .fi-tk { opacity: 1; }
+.fi-tk .fi-dash { min-width: 9px; min-height: 2.5px; border-radius: 2px; background-color: transparent; }
+.fi.picking .sel .fi-tk, .fi.cart .sel .fi-tk, .fi.picking .sel > box > .fi-tk, .fi.cart .sel > box > .fi-tk { background-color: @a_acc; border-color: #ffffff; color: #ffffff; }
+.fi.picking .prt .fi-tk, .fi.cart .prt .fi-tk { background-color: @a_acc; border-color: #ffffff; }
+.fi.picking .prt .fi-dash, .fi.cart .prt .fi-dash { background-color: #ffffff; }
+.fi-icon .fi-tk { margin: 4px; }
+.fi-tk.fi-in-line { min-width: 14px; min-height: 14px; margin: 0; border-color: @a_sub; background-color: transparent; }
+.fi .fi-tk.fi-of-day { min-width: 15px; min-height: 15px; margin: 0; border-color: @a_sub; background-color: transparent; }
+.fi button.tile-btn:hover .fi-of-day { border-color: @a_acc; }
+
+.fi-gt { border-radius: 4px; }
+.fi-gt.sel, .fi-gt.mk, .fi-gt.cur { outline: 3px solid @a_acc; outline-offset: -3px; }
+.fi-star { color: #ffffff; margin: 7px; -gtk-icon-shadow: 0 0 2px #000000; }
+.fi-star-in { color: #e5a50a; }
+.fi-ar { margin: 7px; padding: 3px; border-radius: 6px; color: #ffffff; background-color: rgba(0,0,0,0.67); }
+.fi-ar-in { color: @a_sub; }
+.fi-points-box { margin: 7px; padding: 3px 5px; border-radius: 99px; background-color: rgba(0,0,0,0.55); }
+.fi-age { margin: 6px; padding: 2px 7px; border-radius: 99px; font-size: 8.6pt; color: #ffffff; background-color: rgba(0,0,0,0.67); }
+.fi-age.fi-soon { background-color: #b3261e; }
+.fi-small.fi-soon, .fi-fact.fi-soon { color: @a_crt; }
+.fi-play { min-width: 30px; min-height: 30px; border-radius: 99px; background-color: rgba(0,0,0,0.5); color: #ffffff; }
+.fi-play image { margin-left: 8px; }
+
+.fi-icon { border-radius: 9px; }
+.fi-ii { padding: 8px 6px; }
+.fi-icon:hover { background-color: alpha(@a_txt, 0.08); }
+.fi-icon.sel { background-color: alpha(@a_acc, 0.24); }
+.fi-icon.mk, .fi-icon.cur, .fi-lr.mk, .fi-lr.cur, .fi-cr.mk, .fi-cr.cur { box-shadow: 0 0 0 2px @a_acc; }
+.fi-name { font-weight: 500; font-size: 9.75pt; padding: 1px 5px; border-radius: 5px; }
+.fi-icon.sel .fi-name { background-color: @a_acc; color: @a_acc_fg; }
+
+.fi-lh { min-height: 30px; margin: 0 16px; padding: 0 8px 0 36px; border-bottom: 1px solid @a_rule; }
+.fi-lh button.tile-btn { padding: 4px 0; font-size: 9.4pt; color: @a_sub; }
+.fi-lh button.tile-btn.on { color: @a_txt; font-weight: 700; }
+.fi-lr { min-height: 36px; padding: 0 8px; border-radius: 7px; }
+.fi-lr.fi-odd { background-color: alpha(@a_txt, 0.03); }
+.fi-lr:hover, .fi-cr:hover { background-color: alpha(@a_txt, 0.08); }
+.fi-fact { font-size: 9.75pt; color: @a_sub; }
+.fi-file { font-weight: 500; }
+.fi-lr.sel, .fi-cr.sel { background-color: @a_acc; color: @a_acc_fg; }
+.fi-lr.sel .fi-fact, .fi-lr.sel .fi-ar-in { color: @a_acc_fg; }
+
+.fi-co { border-right: 1px solid @a_rule; }
+.fi-cr { min-height: 21px; padding: 5px 7px; border-radius: 6px; }
+.fi-cr.op { background-color: alpha(@a_txt, 0.14); }
+.fi-cr.kc { box-shadow: 0 0 0 2px @a_acc; }
+
+.fi-years { margin-right: 6px; }
+.fi-years button.tile-btn { font-size: 9pt; padding: 3px 5px; border-radius: 6px; color: @a_sub; background-color: @a_paper; }
+.fi-years button.tile-btn:hover { color: @a_txt; background-color: @a_hov; }
+
+.fi-empty { padding: 30px; color: @a_sub; }
+.fi-empty-title { font-size: 13.5pt; font-weight: 700; color: @a_txt; }
+
+.fi-status { min-height: 34px; padding: 0 16px; border-top: 1px solid @a_rule; color: @a_sub; font-size: 9.75pt; }
+.win-foot .fi-status { border: none; padding: 0; min-height: 0; }
+.fi-size scale { min-height: 0; }
+.fi-size scale trough { min-height: 4px; }
+.fi-size scale slider { min-width: 16px; min-height: 16px; margin: -6px; }
+
+/* ---- beside the files: what is known, or the list to copy ---- */
+.fi-pane { border-left: 1px solid @a_rule; }
+.fi-pane-in { padding: 16px; }
+.fi-pane-title { margin: 12px 0 8px 0; font-size: 11.25pt; font-weight: 700; }
+.fi-pane-sign { min-height: 120px; }
+.fi button.fi-pane-picture { border-radius: 7px; }
+.fi-pane-tools { margin-bottom: 8px; }
+.fi-pane-tools button.tile-btn { min-width: 38px; min-height: 34px; border-radius: 8px; background-color: alpha(@a_txt, 0.08); }
+.fi-pane-tools button.tile-btn:hover { background-color: alpha(@a_txt, 0.14); }
+.fi-pane-tools button.tile-btn.on { color: #e5a50a; }
+.fi-facts { font-size: 9.75pt; }
+.fi-facts > box { padding: 5px 0; border-top: 1px solid @a_rule; }
+.fi-fact-name { color: @a_sub; }
+
+.fi.cart .fi-pane-in { padding: 0 8px 8px 8px; }
+.fi-cart-head { padding: 14px 8px 10px 8px; }
+.fi-cart-title { font-size: 12pt; font-weight: 700; }
+.fi-cart-sum { font-size: 9.75pt; color: @a_sub; }
+.fi-cart-disk { margin: 8px 8px 4px 8px; font-size: 9.4pt; font-weight: 700; color: @a_sub; }
+.fi-cart-line { border-radius: 8px; }
+.fi-cart-line:hover { background-color: alpha(@a_txt, 0.08); }
+.fi-cart-line button.tile-btn { padding: 6px 4px 6px 8px; border-radius: 8px; }
+.fi-cart-line button.fi-cart-x { padding: 8px; color: @a_sub; }
+.fi-cart-line button.fi-cart-x:hover { color: @a_txt; background-color: alpha(@a_txt, 0.08); }
+.fi-cart-name { font-weight: 500; }
+.fi-cart-more { padding: 6px 8px; font-size: 9.75pt; color: @a_sub; }
+.fi-cart-none { padding: 20px 16px; font-size: 9.75pt; color: @a_sub; }
+.fi-cart-none-title { font-size: 10.9pt; font-weight: 700; color: @a_txt; }
+.fi.cart button.fi-hold { margin: 8px 16px 14px 16px; min-height: 36px; border-radius: 9px; font-weight: 600; color: @a_txt; background-color: alpha(@a_txt, 0.1); }
+.fi.cart button.fi-hold:hover { background-color: alpha(@a_txt, 0.17); }
+.fi-hold-fill { background-color: #bf4f51; border-radius: 9px; }
+.fi.cart button.fi-hold.held { color: #ffffff; }
+.fi-targets { padding: 6px 8px 12px 8px; border-top: 1px solid @a_rule; }
+.fi button.fi-target { padding: 8px; border-radius: 9px; }
+.fi button.fi-target:hover { background-color: alpha(@a_txt, 0.08); }
+.fi button.fi-target:checked { background-color: alpha(@a_acc, 0.24); }
+.fi-radio { min-width: 13px; min-height: 13px; border-radius: 99px; border: 2px solid @a_sub; }
+.fi-target:checked .fi-radio { min-width: 7px; min-height: 7px; border: 5px solid @a_acc; background-color: #ffffff; }
+.fi-no-disk { margin: 6px 8px; color: @a_sub; }
+.fi-count { min-width: 9px; padding: 2px 6px; border-radius: 99px; font-size: 9pt; font-weight: 700; background-color: @a_acc; color: @a_acc_fg; }
+.fi-hint { margin: 8px; }
+
+/* ---- menus ---- */
+popover.fi-menu > contents { padding: 6px; min-width: 224px; border-radius: 11px; background-color: @a_surf; color: @a_txt; border: 1px solid @a_line; box-shadow: 0 12px 34px rgba(0,0,0,0.47); }
+.fi-menu-title { margin: 3px 10px 5px 10px; font-size: 9.4pt; font-weight: 600; color: @a_sub; }
+.fi-menu-line { margin: 5px 8px; min-height: 1px; background-color: alpha(@a_txt, 0.13); }
+.fi-menu button.fi-menu-item { padding: 6px 9px; }
+.fi-menu button.fi-menu-item:disabled { opacity: 0.4; }
+.fi-menu button.fi-menu-item.fi-red { color: @a_crt; }
+.fi-menu button.fi-menu-item:hover { background-color: @a_acc; color: @a_acc_fg; }
+.fi-keys { font-size: 9pt; color: @a_sub; padding-left: 14px; }
+.fi-menu-item:hover .fi-keys { color: @a_acc_fg; }
+.fi-menu-fixed { padding: 6px 9px; color: @a_sub; }
+.fi-ck { min-width: 14px; min-height: 14px; border-radius: 5px; border: 1.5px solid @a_sub; color: transparent; }
+.fi-ck.on { background-color: @a_acc; border-color: @a_acc; color: #ffffff; }
+.fi-ck.fi-ck-fixed { border-color: transparent; background: none; color: @a_sub; }
+.fi-menu-item:hover .fi-ck { border-color: #ffffff; }
+.fi-menu button.fi-pen { padding: 7px; color: @a_sub; }
+.fi-menu .fi-tag-name { min-height: 32px; padding: 0 9px; border-radius: 7px; }
+.fi-tag-colours { padding: 3px 9px 6px 9px; }
+.fi-tag-error { padding: 4px 12px 5px 12px; font-size: 9.4pt; color: @a_crt; }
+.fi-menu button.fi-swatch { min-width: 18px; min-height: 18px; border-radius: 99px; }
+.fi-menu button.fi-swatch.on { outline: 2px solid @a_txt; outline-offset: 2px; }
+
+/* ---- over the page ---- */
+.fi-band { background-color: alpha(#3584e4, 0.2); border: 1px solid #3584e4; }
+.fi-said { margin-bottom: 20px; padding: 8px 10px 8px 16px; border-radius: 12px; background-color: @a_surf2; color: @a_txt; border: 1px solid @a_line; box-shadow: 0 8px 26px rgba(0,0,0,0.4); }
+.fi-said button.fi-undo { padding: 5px 12px; font-weight: 600; color: @a_cbt; }
+.fi-said button.fi-undo:hover, .fi-said button.fi-hush:hover { background-color: alpha(@a_txt, 0.08); }
+.fi-said button.fi-hush { padding: 6px; color: @a_sub; }
+.alp button.fi-choice { padding: 5px 14px; min-height: 22px; border-radius: 99px; border: 2px solid transparent; background-color: @a_surf2; }
+.alp button.fi-choice:checked { border-color: @a_acc; background-color: @a_sel; }
+.fi-ask-head { font-weight: 600; }
+.fi-foot { padding: 12px 16px; border-top: 1px solid @a_rule; }
+
+/* ---- a copy that runs, and how it ended ---- */
+.fi-copy-over { background-color: alpha(@a_paper, 0.93); }
+.fi-copy { padding: 26px 28px; border-radius: 18px; background-color: @a_surf; color: @a_txt; font-size: 10.5pt; box-shadow: 0 14px 44px rgba(0,0,0,0.38); }
+.fi-copy-sign { min-width: 90px; min-height: 90px; border-radius: 9px; background-color: alpha(@a_txt, 0.08); color: @a_pine; }
+.fi-copy-title { font-size: 16.5pt; font-weight: 700; }
+.fi-copy progressbar.fi-copy-bar { margin: 20px 0 14px 0; }
+.fi-copy progressbar.fi-copy-bar trough { min-height: 10px; border-radius: 9px; background-color: alpha(@a_txt, 0.13); }
+.fi-copy progressbar.fi-copy-bar progress { min-height: 10px; border-radius: 9px; background-color: @a_acc; }
+.fi-copy progressbar.fi-copy-bar.small { margin: 0; }
+.fi-copy progressbar.fi-copy-bar.small trough, .fi-copy progressbar.fi-copy-bar.small progress { min-height: 6px; }
+.fi-copy progressbar.fi-copy-bar.small progress { background-color: #2ec27e; }
+.fi-copy-number { font-size: 12.75pt; font-weight: 700; }
+.fi-graph { margin: 14px 0; color: @a_acc; }
+.fi-copy-checked > image { color: #2ec27e; }
+.fi-copy-round { min-width: 78px; min-height: 78px; margin-bottom: 12px; border-radius: 99px; background-color: #2ec27e; color: #ffffff; }
+.fi-copy-round.warn { background-color: #ffa348; }
+.fi-warn { margin: 6px 0; color: @a_cat; }
+.fi-copy-buttons { margin-top: 18px; }

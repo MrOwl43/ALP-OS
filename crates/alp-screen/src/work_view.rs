@@ -7,8 +7,8 @@
 
 use serde_json::Value;
 
+use crate::copy_view;
 use crate::i18n::Texts;
-use crate::import_view;
 
 /// How a line looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +69,7 @@ fn row(w: &Value, t: &Texts) -> Option<Row> {
         "failed" => (Look::Failed, say("work.state.failed")),
         _ => (
             Look::Working,
-            import_view::left(t, w["seconds_left"].as_u64()),
+            copy_view::left(t, w["seconds_left"].as_u64()),
         ),
     };
     let percent = w["percent"].as_u64().map(|p| p.min(100) as u8);
