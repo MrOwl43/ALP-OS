@@ -116,7 +116,7 @@
   },
   "trash": {
     "enabled": true,
-    "days": 160
+    "days": 120
   },
   "user": {
     "deleteDelay": 7

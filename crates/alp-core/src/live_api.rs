@@ -1780,7 +1780,7 @@ impl Live {
     /// `DELETE gallery/trash`: the gallery's own Delete (owner, 2026-12-23).
     /// nginx sends the page's `DELETE /api/assets` here (127.0.0.1:8412
     /// only), with the console's cookie. The photos go to the photo
-    /// service's trash, which keeps them 160 days and gives them back on
+    /// service's trash, which keeps them 120 days and gives them back on
     /// Restore; deleting for good (`force`) is refused: only the password
     /// empties the trash. Answers in the photo service's own shape, which
     /// the page shows as it is.

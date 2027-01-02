@@ -331,7 +331,7 @@ impl AdvancedUi {
         });
         people.row().set_visible(false);
         gallery_group.add(people.row());
-        // Demo 0.31: the recycle bin keeps deleted photos 160 days; emptying
+        // Demo 0.31: the recycle bin keeps deleted photos 120 days; emptying
         // it sooner takes three screens and the password.
         let trash_row = row(
             &ctx.t("trash.title"),

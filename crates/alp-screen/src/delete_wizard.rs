@@ -461,7 +461,7 @@ impl Wizard {
             Loss::PhotoTrash(n) => (
                 "Empty the recycle bin?".into(),
                 format!(
-                    "You are about to permanently delete *{}*. Without this step they would be removed automatically after 160 days. This cannot be undone.",
+                    "You are about to permanently delete *{}*. Without this step they would be removed automatically after 120 days. This cannot be undone.",
                     Self::trash_words(*n)
                 ),
             ),

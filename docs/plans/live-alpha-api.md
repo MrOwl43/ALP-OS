@@ -1434,7 +1434,7 @@ Errors: `409 archive.not_open`, `500 recovery.failed`.
 
 Body `{ "ids": ["<immich asset id>", …], "password": "…" }` (1–1000 ids).
 Moves these photos and videos of the family account to Immich's trash
-(kept 30 days). Errors: `403 password.wrong`, `429 password.wait`,
+(kept 120 days). Errors: `403 password.wrong`, `429 password.wait`,
 `400 request.json`, `409 archive.not_open`, `503 immich.starting`.
 
 ### `POST /api/v1/live/gallery/trash/empty` → 200 `{}`
@@ -1443,7 +1443,7 @@ Body `{ "password": "…" }`. Deletes the trash for good. Same errors.
 The gallery itself (view, scroll, search in the kiosk) is not in this
 change.
 
-### `GET /api/v1/live/gallery/trash/list` → 200 `{ "items": [...], "days": 160 }`
+### `GET /api/v1/live/gallery/trash/list` → 200 `{ "items": [...], "days": 120 }`
 
 The recycle bin in Files (demo 0.38): what is in the photo service's trash,
 newest first, at most 2000. Each item `{ id, name, kind ("photo"|"video"),

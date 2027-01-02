@@ -1382,7 +1382,7 @@ fn asset_picture(id: &str, size: &str) -> Result<(&'static str, Vec<u8>), Fail> 
     }
 }
 
-/// Move the family's photos `ids` to Immich's trash (kept 160 days, immich.json).
+/// Move the family's photos `ids` to Immich's trash (kept 120 days, immich.json).
 pub fn trash_assets(ids: &[String]) -> Result<usize, Fail> {
     as_family(|auth| {
         let r = call(
@@ -1678,7 +1678,7 @@ pub fn empty_trash() -> Result<(), Fail> {
 
 /// How long the photo service keeps what is in its trash
 /// (`trash.days` in immich.json).
-pub const TRASH_DAYS: i64 = 160;
+pub const TRASH_DAYS: i64 = 120;
 
 /// The most the recycle bin lists at once (Files, demo 0.38).
 pub const TRASH_LIST_MAX: usize = 2000;
@@ -3114,6 +3114,16 @@ mod tests {
         let v = trashed(&a, 20811).unwrap();
         assert_eq!(v["kind"], "video");
         assert_eq!(v["days_left"], TRASH_DAYS - 10);
+        // The photo service and the texts mean the same number of days.
+        let ships: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../image/extra/usr/share/alp/immich/immich.json"
+        ))
+        .unwrap();
+        assert_eq!(ships["trash"]["days"], TRASH_DAYS);
+        let en: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        let text = en["trash.d"].as_str().unwrap();
+        assert!(text.contains(&format!("{TRASH_DAYS} days")), "{text}");
         assert_eq!(v["size_bytes"], 7);
         let mut kept = a.clone();
         kept["isTrashed"] = json!(false);
