@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! "Setting up ALP-OS." (demo 0.70) and the list of steps on it, which the
 //! restore and the installer in Settings use too: a ring turns on the step
-//! at work, done steps are ticked, the ones to come are quiet.
+//! at work, done steps are ticked, the ones to come are quiet. And the page
+//! that comes in its place when it stopped.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
 use alp_screen::i18n::Texts;
 use alp_screen::making_view::{Row, State};
+use alp_screen::stopped_view::{Stop, Way};
 use gtk4::prelude::*;
 
 use super::SetupUi;
 use super::page::Head;
 use crate::plan::parts::{self, Foot, act};
-use crate::style;
 use crate::style::art::{Art, art};
+use crate::style::{self, Tone};
 
 /// The steps of a long job.
 pub struct Steps {
@@ -116,16 +118,6 @@ impl Steps {
         }
     }
 
-    /// It stopped: no ring turns on the step it was at.
-    pub fn stop(&self) {
-        for (r, d) in self.rows.borrow_mut().iter_mut() {
-            if r.state == State::Now {
-                r.state = State::Wait;
-                d.show(r);
-            }
-        }
-    }
-
     /// The steps with these words: those before `now` done, `now` at work
     /// (`None`: stopped, no ring turns).
     pub fn at(&self, words: &[String], now: Option<usize>) {
@@ -147,11 +139,36 @@ impl Steps {
     }
 }
 
+/// "We couldn't set up ALP-OS": why, and what was deleted until then.
+pub struct Stopped {
+    pub root: gtk4::Box,
+    head: Head,
+    why: style::Note,
+}
+
+impl Stopped {
+    pub fn new(t: &Texts) -> Self {
+        let head = Head::new(&t.t("stopped.title"), "").over(&style::hero("alp:warn", Tone::Bad));
+        let why = style::Note::new("bad", "");
+        why.root.set_margin_top(style::px(14));
+        let root = parts::column(0);
+        root.append(&head.root);
+        root.append(&why.root);
+        Self { root, head, why }
+    }
+
+    pub fn show(&self, why: &str, changed: &str) {
+        self.head.say_lead(changed);
+        self.why.say("bad", why);
+    }
+}
+
 pub struct Page {
     pub root: gtk4::Box,
     pub steps: Steps,
-    /// Why it stopped.
-    why: style::Note,
+    work: gtk4::Box,
+    failed: Stopped,
+    stop: Cell<Option<Stop>>,
     foot: Foot,
     /// A disk of the old archive is lost: opened without it.
     without: gtk4::Button,
@@ -161,25 +178,25 @@ impl Page {
     pub fn new(t: &Texts, me: &Weak<SetupUi>) -> Self {
         let head = Head::new(&t.t("build.title"), &t.t("build.sub")).over(&art(Art::House, 94));
         let steps = Steps::new();
-        let why = style::Note::new("bad", "");
-        why.root.set_margin_top(style::px(14));
+        let work = parts::column(0);
+        work.append(&head.root);
+        work.append(&steps.root);
+        let failed = Stopped::new(t);
         let inside = parts::column(0);
-        inside.append(&head.root);
-        inside.append(&steps.root);
-        inside.append(&why.root);
-        let foot = Foot::ahead(t, &t.t("common.tryagain"));
+        inside.append(&work);
+        inside.append(&failed.root);
+        let foot = Foot::ahead(t, "");
         let without = foot.beside(&t.t("restore.without"));
-        without.set_visible(false);
         let go = act(me, |u| u.making_button(false));
         foot.go.connect_clicked(move |_| go());
         let go = act(me, |u| u.making_button(true));
         without.connect_clicked(move |_| go());
-        let back = act(me, |u| u.stopped_back());
-        foot.back.connect_clicked(move |_| back());
         let p = Page {
             root: parts::page(&inside, &foot, style::SETUP_W, false),
             steps,
-            why,
+            work,
+            failed,
+            stop: Cell::default(),
             foot,
             without,
         };
@@ -189,29 +206,28 @@ impl Page {
 
     /// Nothing to press while it works.
     pub fn at_work(&self) {
-        self.stopped("", None);
-        self.foot.back.set_visible(false);
+        self.stop.set(None);
+        self.work.set_visible(true);
+        self.failed.root.set_visible(false);
+        self.foot.go.set_visible(false);
+        self.without.set_visible(false);
     }
 
-    /// It stopped: `why`, with "Try again", or Back.
-    pub fn stopped(&self, why: &str, way: Option<Way>) {
-        self.why.say("bad", why);
-        if way.is_some() {
-            self.steps.stop();
-        }
-        self.foot.back.set_visible(way == Some(Way::Back));
-        self.foot
-            .go
-            .set_visible(matches!(way, Some(Way::Again | Way::Without)));
-        self.without.set_visible(way == Some(Way::Without));
+    /// It stopped at `stop`: `why`, what was `changed`, and the one way on.
+    pub fn stopped(&self, t: &Texts, stop: Stop, why: &str, changed: &str) {
+        self.stop.set(Some(stop));
+        let way = stop.way();
+        self.work.set_visible(false);
+        self.failed.root.set_visible(true);
+        self.failed.show(why, changed);
+        style::set_button_text(&self.foot.go, &t.t(way.key()));
+        self.foot.go.set_visible(true);
+        self.without.set_visible(way == Way::Without);
+        self.foot.go.grab_focus();
     }
-}
 
-/// What the person can do after it stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Way {
-    Back,
-    Again,
-    /// Again, or without the disk that is lost.
-    Without,
+    /// Where it stopped, while the person has not gone on.
+    pub fn stop(&self) -> Option<Stop> {
+        self.stop.get()
+    }
 }

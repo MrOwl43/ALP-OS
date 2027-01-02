@@ -43,6 +43,8 @@ pub struct Making {
     /// The gallery is saved and the open archive closed before anything else.
     closes: bool,
     at: usize,
+    /// A disk was written, or is now.
+    began: bool,
 }
 
 /// The rows before the deleted disks, for an archive that comes along.
@@ -76,6 +78,11 @@ impl Making {
         self.first() + self.gone.len()
     }
 
+    /// The same disks once more, from the first step.
+    pub fn restart(&mut self) {
+        (self.at, self.began) = (0, false);
+    }
+
     /// Nothing was said yet.
     pub fn is_new(&self) -> bool {
         self.at == 0
@@ -100,6 +107,36 @@ impl Making {
             Now::Done => n + 3,
         };
         self.at = self.at.max(at);
+        self.began |= match now {
+            Now::Start => false,
+            Now::Job { key, .. } => matches!(
+                key,
+                "install.partition" | "install.copy" | "install.seed" | "install.done"
+            ),
+            Now::Archive | Now::Done => true,
+        };
+    }
+
+    /// A disk was written: it is not what was agreed to any more.
+    pub fn has_begun(&self) -> bool {
+        self.began
+    }
+
+    /// What was deleted until now; a disk that is being deleted counts. Two
+    /// disks of one model are told apart by nothing the installer says:
+    /// both count.
+    pub fn deleted(&self) -> Vec<&Gone> {
+        let at = match self.at.checked_sub(self.first()) {
+            Some(at) if self.began => at,
+            _ => return Vec::new(),
+        };
+        let now = self.gone.get(at).map(|g| &g.model);
+        self.gone
+            .iter()
+            .enumerate()
+            .filter(|(i, g)| *i <= at || Some(&g.model) == now)
+            .map(|(_, g)| g)
+            .collect()
     }
 
     /// The rows of an installation from Settings: its archive is made once
@@ -259,6 +296,39 @@ mod tests {
             m.now(Now::Job { key, message });
             assert_eq!(now(&m), Some(at), "{key}");
         }
+    }
+
+    #[test]
+    fn what_was_deleted_is_known_at_every_step() {
+        let mut m = two();
+        let gone = |m: &Making| -> Vec<String> {
+            m.deleted().into_iter().map(|g| g.model.clone()).collect()
+        };
+        let job = |key, message| Now::Job { key, message };
+        m.now(Now::Start);
+        m.now(job("install.check", "Checking the disks again…"));
+        assert!(gone(&m).is_empty(), "nothing is written before the check");
+        m.now(job("install.partition", "Preparing the disk Samsung 980…"));
+        assert_eq!(gone(&m), ["Samsung 980"]);
+        m.now(job("install.partition", "Preparing the disk WD Elements…"));
+        assert_eq!(gone(&m), ["Samsung 980", "WD Elements"]);
+        m.now(Now::Archive);
+        assert_eq!(gone(&m).len(), 2);
+
+        let mut m = Making::new(vec![gone_twin(), gone_twin()]);
+        m.now(job("install.partition", "Preparing the disk WD Elements…"));
+        assert_eq!(m.deleted().len(), 2);
+
+        let mut m = Making::keeping(two().gone);
+        m.now(job("install.save", "x"));
+        m.now(job("install.close", "x"));
+        assert!(m.deleted().is_empty());
+        m.now(job("install.partition", "Preparing the disk Samsung 980…"));
+        assert_eq!(gone(&m), ["Samsung 980"]);
+    }
+
+    fn gone_twin() -> Gone {
+        gone("WD Elements", Loss::Files, "WD Elements (4 TB)")
     }
 
     #[test]

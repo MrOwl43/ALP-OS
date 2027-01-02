@@ -15,10 +15,10 @@ use alp_screen::making_view::{Making, Now};
 use alp_screen::model::install::{self, Job};
 use alp_screen::model::setup::{Prep, PwSave, SIGNED_OUT_GRACE};
 use alp_screen::plan_view::flow::Saved;
+use alp_screen::stopped_view::{self, Stop};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::making::Way;
 use super::page::error_text;
 use super::{FAILED, MAKING, SetupMsg, SetupUi, WORDS, wipe_secrets};
 use crate::Msg;
@@ -46,7 +46,6 @@ pub(super) struct Target {
     /// alpd would not prepare; the reason stays on the page.
     refused: Cell<bool>,
     finish_sent: Cell<bool>,
-    finish_failed: Cell<bool>,
     /// It is done again from the first question.
     pub redo: Cell<bool>,
 }
@@ -57,7 +56,6 @@ impl Target {
             &self.prepare_sent,
             &self.refused,
             &self.finish_sent,
-            &self.finish_failed,
             &self.redo,
         ] {
             c.set(false);
@@ -125,12 +123,12 @@ impl SetupUi {
 
     /// "Setting up ALP-OS.", or the steps of a restore.
     fn show_work(&self, now: Now) {
+        self.making.borrow_mut().now(now);
         if self.restores() {
             return self.show_restoring(0);
         }
         let rows = {
-            let mut m = self.making.borrow_mut();
-            m.now(now);
+            let m = self.making.borrow();
             match self.saved.get() && matches!(self.answer(), Some(Answer::Install(..))) {
                 true => m.installer_rows(&self.texts),
                 false => m.rows(&self.texts),
@@ -270,11 +268,28 @@ impl SetupUi {
         }
     }
 
-    /// The disks could not be prepared: the answer about them again, with
-    /// the reason. Everything else that was answered stays.
+    /// What was deleted until now, as the page after a failure says it.
+    pub(super) fn said_deleted(&self) -> String {
+        stopped_view::deleted(&self.texts, &self.making.borrow().deleted())
+    }
+
+    fn show_stop(&self, stop: Stop, why: &str) {
+        self.stack.set_visible_child_name(MAKING);
+        self.making_page
+            .stopped(&self.texts, stop, why, &self.said_deleted());
+    }
+
+    /// The disks could not be prepared.
     pub(super) fn stopped(&self, why: &str) {
         self.work.set(Work::Idle);
         self.restoring.ran.set(false);
+        let asked = self.answer().is_some() && self.links().is_some();
+        self.show_stop(Stop::Disks { asked }, why);
+    }
+
+    /// The disks are asked for again; everything else that was answered
+    /// stays.
+    fn choose_again(&self) {
         let encrypted = self.encrypt.get();
         let saved = |restore: bool| Saved {
             restore: Some(restore),
@@ -286,18 +301,15 @@ impl SetupUi {
             (Some(Answer::Install(..)), Some(plan)) => {
                 let pw = self.setup_pw.take();
                 *self.held.borrow_mut() = pw;
-                plan.open_stopped(why);
+                plan.back_to_answer();
             }
             (Some(Answer::Stick(..)), Some(plan)) => {
-                plan.open_after_password(saved(false), Some(why));
+                plan.open_after_password(saved(false), None);
             }
             (Some(Answer::Restore(..)), Some(plan)) => {
-                plan.open_after_password(saved(true), Some(why));
+                plan.open_after_password(saved(true), None);
             }
-            _ => {
-                self.stack.set_visible_child_name(MAKING);
-                self.making_page.stopped(why, Some(Way::Again));
-            }
+            _ => self.open_phase(),
         }
     }
 
@@ -317,6 +329,11 @@ impl SetupUi {
         }
         // The first read may still tell of a job before this one.
         if j.result.as_deref().is_some_and(|r| r != "ok") && reads > 0 {
+            // How far it came, when it failed between two reads.
+            self.making.borrow_mut().now(Now::Job {
+                key: &j.key,
+                message: &j.message,
+            });
             self.stopped(&j.detail);
         }
     }
@@ -354,11 +371,11 @@ impl SetupUi {
             }
             return;
         }
-        let (why, way) = match one_missing {
-            true => (self.texts.t("restore.missing.one"), Way::Without),
-            false => (why.to_string(), Way::Again),
+        let why = match one_missing {
+            true => self.texts.t("restore.missing.one"),
+            false => why.to_string(),
         };
-        self.making_page.stopped(&why, Some(way));
+        self.show_stop(Stop::Pool { one_missing }, &why);
     }
 
     /// The archive is made (or an old one without encryption opened).
@@ -391,7 +408,6 @@ impl SetupUi {
     /// The archive of an installation on this computer, prepared from the
     /// stick. Returns whether the recovery words wait on their page.
     pub(super) fn preparing(&self, prep: &Prep) {
-        let t = &self.texts;
         match prep {
             Prep::Words => {
                 self.words_of_install(true);
@@ -417,14 +433,13 @@ impl SetupUi {
                     // The screen restarted after the install: the password
                     // is gone (it is never written down).
                     self.target.refused.set(true);
-                    self.making_page
-                        .stopped(&t.t("setup.prep.lost"), Some(Way::Back));
+                    self.show_stop(Stop::Prepare, &self.texts.t("setup.prep.lost"));
                 }
             }
             Prep::Running(_) => self.show_work(Now::Archive),
             Prep::Failed(why) => {
                 self.show_work(Now::Archive);
-                self.making_page.stopped(why, Some(Way::Back));
+                self.show_stop(Stop::Prepare, why);
             }
             Prep::Ready => {
                 self.show_work(Now::Done);
@@ -462,8 +477,7 @@ impl SetupUi {
             && !matches!(e.key.as_str(), "install.busy" | "install.prepared")
         {
             self.target.refused.set(true);
-            self.making_page
-                .stopped(&error_text(&self.texts, &e), Some(Way::Back));
+            self.show_stop(Stop::Prepare, &error_text(&self.texts, &e));
         }
     }
 
@@ -471,38 +485,39 @@ impl SetupUi {
         // No way back: the archive on the installed disk is ready, only the
         // end is asked for again.
         if let Err(e) = r {
-            self.target.finish_failed.set(true);
-            self.stack.set_visible_child_name(MAKING);
-            self.making_page
-                .stopped(&error_text(&self.texts, &e), Some(Way::Again));
+            self.show_stop(Stop::End, &error_text(&self.texts, &e));
         }
     }
 
-    /// "Try again" on "Setting up", or `without` the disk that is lost.
+    /// The button of the page after a failure, or the one that opens the
+    /// archive `without` the disk that is lost.
     pub(super) fn making_button(&self, without: bool) {
+        let Some(stop) = self.making_page.stop() else {
+            return;
+        };
         if without {
             self.restoring.without_lost.set(true);
         }
         self.making_page.at_work();
-        if self.target.finish_failed.replace(false) {
-            self.target.finish_sent.set(false);
-            self.preparing(&Prep::Ready);
-        } else if self.facts.borrow().choose {
-            self.show_work(Now::Start);
-            self.prepare_disks();
-        } else {
-            self.start_pool();
+        match stop {
+            Stop::Disks { asked: true } | Stop::Kept { .. } => self.choose_again(),
+            // Installed once more, from the first question.
+            Stop::Prepare => {
+                self.forget();
+                self.target.reset();
+                self.target.redo.set(true);
+                self.open_phase();
+            }
+            Stop::End => {
+                self.target.finish_sent.set(false);
+                self.preparing(&Prep::Ready);
+            }
+            Stop::Disks { asked: false } | Stop::Pool { .. } if self.facts.borrow().choose => {
+                self.show_work(Now::Start);
+                self.prepare_disks();
+            }
+            Stop::Disks { asked: false } | Stop::Pool { .. } => self.start_pool(),
         }
-    }
-
-    /// Back after the archive on this computer could not be prepared: it is
-    /// installed once more, from the first question.
-    pub(super) fn stopped_back(&self) {
-        self.forget();
-        self.target.reset();
-        self.target.redo.set(true);
-        self.making_page.at_work();
-        self.open_phase();
     }
 }
 

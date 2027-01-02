@@ -221,7 +221,8 @@ impl PlanUi {
         self.show();
     }
 
-    /// From the password page's Back: the page of the answer.
+    /// From the password page's Back, or after the disks could not be
+    /// prepared: the page of the answer.
     pub fn back_to_answer(self: &Rc<Self>) {
         self.load();
         self.show();
@@ -240,14 +241,6 @@ impl PlanUi {
         self.flow.borrow_mut().after_password(saved);
         self.load();
         *self.failed.borrow_mut() = why.map(str::to_string);
-        self.show();
-    }
-
-    /// The disks could not be prepared, or changed after "Ready to set up":
-    /// the page of the answer, with the reason.
-    pub fn open_stopped(self: &Rc<Self>, why: &str) {
-        self.load();
-        *self.failed.borrow_mut() = Some(why.to_string());
         self.show();
     }
 

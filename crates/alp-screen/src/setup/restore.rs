@@ -559,7 +559,7 @@ impl SetupUi {
         let page = &self.restore_ui.failed;
         page.without.set_visible(one);
         page.foot.back.set_visible(self.can_leave());
-        page.show(t, why, one);
+        page.show(t, why, one, &self.said_deleted());
         self.stack.set_visible_child_name(FAILED);
     }
 

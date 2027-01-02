@@ -666,6 +666,10 @@ impl SetupUi {
         if self.work_goes_on(step) {
             return true;
         }
+        // Why it stopped stays until the person goes on.
+        if self.making_page.stop().is_some() && step.is_some_and(is_question) {
+            return true;
+        }
         self.keep_only_what(step);
         // The secret of an old archive is being checked: these pages stay
         // until alpd asks for it.

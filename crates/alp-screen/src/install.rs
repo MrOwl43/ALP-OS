@@ -4,7 +4,7 @@
 //! it says once more what is deleted, starts alpd's installer and shows how
 //! far it is. The new system's own first start asks for the rest.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, mpsc};
 
@@ -14,13 +14,14 @@ use alp_screen::making_view::{Making, Now};
 use alp_screen::model::install::Job;
 use alp_screen::plan_view::spots::Spots;
 use alp_screen::ready_view;
+use alp_screen::stopped_view::{self, Stop, Way};
 use gtk4::prelude::*;
 use serde_json::Value;
 
 use crate::Msg;
 use crate::plan::DisksPick;
 use crate::plan::parts::{self, Foot, act};
-use crate::setup::making::Steps;
+use crate::setup::making::{Steps, Stopped};
 use crate::setup::page::{Deletes, Head, error_text};
 use crate::setup::{carry, ready};
 use crate::style::art::{Art, art};
@@ -38,7 +39,7 @@ pub struct InstallUi {
     client: Arc<Client>,
     tx: mpsc::Sender<Msg>,
     stack: gtk4::Stack,
-    /// What was agreed to, until it is started.
+    /// What was agreed to; the same once more when nothing was written.
     pick: RefCell<Option<DisksPick>>,
     making: RefCell<Making>,
     /// Back from the last question.
@@ -47,8 +48,12 @@ pub struct InstallUi {
     rows: gtk4::Box,
     confirm: Foot,
     steps: Steps,
-    /// How it ended; the button restarts, or Back after a failure.
+    work: gtk4::Box,
+    /// It is installed; the button restarts.
     end: style::Note,
+    /// Or why it is not; the button is then [`Way::Again`] or "Choose again".
+    failed: Stopped,
+    way: Cell<Option<Way>>,
     foot: Foot,
 }
 
@@ -71,8 +76,11 @@ impl InstallUi {
                 .build(),
             confirm: Foot::new(&t, &[]),
             steps: Steps::new(),
-            end: style::Note::new("bad", ""),
-            foot: Foot::ahead(&t, &t.t("power.restart.yes")),
+            work: parts::column(0),
+            end: style::Note::new("ok", ""),
+            failed: Stopped::new(&t),
+            way: Cell::default(),
+            foot: Foot::ahead(&t, ""),
             pick: RefCell::default(),
             making: RefCell::default(),
             stack: stack.clone(),
@@ -105,13 +113,19 @@ impl InstallUi {
         let t = &self.texts;
         let inside = parts::column(0);
         let head = Head::new(&t.t("build.title"), &t.t("build.sub")).over(&art(Art::House, 94));
-        inside.append(&head.root);
-        inside.append(&self.steps.root);
+        self.work.append(&head.root);
+        self.work.append(&self.steps.root);
         self.end.root.set_margin_top(style::px(14));
-        inside.append(&self.end.root);
+        self.work.append(&self.end.root);
+        inside.append(&self.work);
+        inside.append(&self.failed.root);
         let me = Rc::downgrade(self);
-        let go = act(&me, |me| {
-            let _ = me.tx.send(Msg::PowerStart(true));
+        let go = act(&me, |me| match me.way.get() {
+            None => {
+                let _ = me.tx.send(Msg::PowerStart(true));
+            }
+            Some(Way::Choose) => (me.back)(),
+            Some(Way::Again | Way::Without) => me.start(),
         });
         self.foot.go.connect_clicked(move |_| go());
         let back = act(&me, |me| (me.back)());
@@ -126,6 +140,7 @@ impl InstallUi {
             Some(_) => Making::keeping(spots.gone.clone()),
             None => Making::new(spots.gone.clone()),
         };
+        self.way.set(None);
         self.deletes.show(ready_view::warning(&self.texts, spots));
         parts::clear(&self.rows);
         for l in ready_view::disks(&self.texts, spots, motion::computer()) {
@@ -137,10 +152,14 @@ impl InstallUi {
         self.confirm.back.grab_focus();
     }
 
-    /// Each yes starts it once.
+    /// Starts what was agreed to. alpd refuses it when a disk is not what it
+    /// was then.
     fn start(&self) {
-        let Some(p) = self.pick.take() else { return };
+        let Some(p) = self.pick.borrow().clone() else {
+            return (self.back)();
+        };
         self.confirm.go.set_sensitive(false);
+        self.foot.go.set_sensitive(false);
         self.confirm.say("", true);
         let body = carry::with_yes(p.choice, &p.erase, &p.token);
         let (c, tx) = (self.client.clone(), self.tx.clone());
@@ -157,13 +176,25 @@ impl InstallUi {
                 self.at_work();
                 self.stack.set_visible_child_name(PROGRESS);
             }
-            // Back plans the disks as they are now.
-            Err(e) => self.confirm.fail(&error_text(&self.texts, &e)),
+            Err(e) => {
+                self.foot.go.set_sensitive(true);
+                let why = error_text(&self.texts, &e);
+                match self.way.get() {
+                    Some(_) => self.stopped(&why),
+                    // Back plans the disks as they are now.
+                    None => self.confirm.fail(&why),
+                }
+            }
         }
     }
 
     fn at_work(&self) {
+        self.making.borrow_mut().restart();
         self.end.set("");
+        self.way.set(None);
+        self.work.set_visible(true);
+        self.failed.root.set_visible(false);
+        self.foot.go.set_sensitive(true);
         self.foot.go.set_visible(false);
         self.foot.back.set_visible(false);
         self.show_rows(Now::Start);
@@ -176,6 +207,25 @@ impl InstallUi {
             m.installer_rows(&self.texts)
         };
         self.steps.show(&rows);
+    }
+
+    /// Nothing is installed: why, what was deleted, and the way on.
+    fn stopped(&self, why: &str) {
+        let t = &self.texts;
+        let (written, said) = {
+            let m = self.making.borrow();
+            let gone = m.deleted();
+            (m.has_begun(), stopped_view::deleted(t, &gone))
+        };
+        let way = Stop::Kept { written }.way();
+        self.way.set(Some(way));
+        self.work.set_visible(false);
+        self.failed.root.set_visible(true);
+        self.failed
+            .show(why, &format!("{said} {}", t.t("stopped.kept")));
+        style::set_button_text(&self.foot.go, &t.t(way.key()));
+        self.foot.go.set_visible(true);
+        self.foot.back.set_visible(way != Way::Choose);
     }
 
     /// The installer's job, as often as alpd is read after the setup.
@@ -191,19 +241,29 @@ impl InstallUi {
         }
         let t = &self.texts;
         match j.result.as_deref() {
-            None => self.show_rows(Now::Job {
-                key: &j.key,
-                message: &j.message,
-            }),
+            None => {
+                if self.way.get().is_some() {
+                    self.at_work();
+                }
+                self.show_rows(Now::Job {
+                    key: &j.key,
+                    message: &j.message,
+                });
+            }
             Some("ok") => {
                 self.show_rows(Now::Archive);
                 self.end.say("ok", &t.t("install.done"));
+                style::set_button_text(&self.foot.go, &t.t("power.restart.yes"));
                 self.foot.go.set_visible(true);
             }
+            // Said once: the person may be trying again already.
+            Some(_) if self.way.get().is_some() => {}
             Some(_) => {
-                self.steps.stop();
-                self.end.say("bad", &j.detail);
-                self.foot.back.set_visible(true);
+                self.making.borrow_mut().now(Now::Job {
+                    key: &j.key,
+                    message: &j.message,
+                });
+                self.stopped(&j.detail);
             }
         }
     }

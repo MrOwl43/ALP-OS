@@ -496,10 +496,11 @@ impl Failed {
     }
 
     /// `one`: a disk of the archive is not connected.
-    pub fn show(&self, t: &Texts, why: &str, one: bool) {
+    /// `deleted`: what was until then, as a sentence.
+    pub fn show(&self, t: &Texts, why: &str, one: bool, deleted: &str) {
         self.head.say_lead(&match one {
             true => t.t("restore.missing.one"),
-            false => format!("{why} {}", t.t("restorefail.sub")),
+            false => format!("{why} {deleted}"),
         });
         self.check.set_visible(!one);
         self.foot.say("", false);
