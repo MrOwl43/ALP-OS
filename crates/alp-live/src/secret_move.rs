@@ -1004,6 +1004,7 @@ fn places() -> Places {
         catalog: secret::catalog(),
         owner: None,
         settle: importjob::settle,
+        now: |_| {},
         sent: import::Sent::NONE,
     }
 }
@@ -1580,6 +1581,7 @@ mod tests {
                 catalog: d.join("in/alp/files.catalog"),
                 owner: None,
                 settle: || Ok(()),
+                now: |_| {},
                 sent: import::Sent::NONE,
             };
             fs::create_dir_all(&to.archive).unwrap();

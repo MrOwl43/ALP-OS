@@ -428,17 +428,6 @@ impl Wanted {
     }
 }
 
-/// A file as the screen gets it and gives it back.
-pub fn key(k: &Key) -> Value {
-    match k {
-        Key::Gallery(id) => json!({"gallery": id}),
-        Key::Archive(at) => match at.iter().map(|n| n.to_str()).collect::<Option<Vec<_>>>() {
-            Some(names) => json!({"at": names}),
-            None => Value::Null,
-        },
-    }
-}
-
 /// Bring the gallery's list up to date now, for who needs it before going
 /// on (a move into the Secret folder).
 pub fn fresh() -> Result<(), String> {
@@ -765,7 +754,7 @@ pub fn info(req: &Request) -> Result<Response, Fail> {
 pub fn picture(k: &Key) -> Result<Response, Fail> {
     match k {
         Key::Gallery(id) => immich::asset_preview(id).map(|(ct, body)| send(ct, body)),
-        Key::Archive(_) => place(&key(k)["at"]).and_then(|at| archive_view(&at, false)),
+        Key::Archive(_) => place(&k.json()["at"]).and_then(|at| archive_view(&at, false)),
     }
 }
 

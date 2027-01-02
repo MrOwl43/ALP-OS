@@ -30,7 +30,7 @@ use alp_live::{bin_files, immich, importjob, secret_move};
 use serde_json::{Value, json};
 
 use crate::console::Response;
-use crate::live_files::{self, book, gallery, key, notes};
+use crate::live_files::{self, book, gallery, notes};
 use crate::live_media::path_names;
 
 /// Ids in one range (a click with Shift).
@@ -353,7 +353,7 @@ pub fn file(f: &File) -> Value {
         "id": pick::hex(f.id()), "name": f.name, "kind": f.kind.word(), "size_bytes": f.size,
         "day": f.day.map(Day::day_folder), "device": f.device, "folder": f.folder(),
         "tags": f.tags, "favourite": f.favourite, "archived": f.archived,
-        "days_left": f.days_left, "key": key(&f.key),
+        "days_left": f.days_left, "key": f.key.json(),
         // A photo of the archive's own folders has its small picture there.
         "small": matches!(f.key, Key::Archive(_)).then(|| f.asset_id()).flatten(),
         "usual": whose::folder_of(&f.name),

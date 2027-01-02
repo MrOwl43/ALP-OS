@@ -131,6 +131,8 @@ pub struct Places {
     pub settle: fn() -> std::io::Result<()>,
     /// Photos that a phone sent with the app: not copied a second time.
     pub sent: Sent,
+    /// Told which file of the disk is copied now.
+    pub now: fn(&Path),
 }
 
 /// What phones sent, for [`Places`]: the photo service keeps it, not our
@@ -1971,6 +1973,7 @@ impl Work<'_> {
                     break;
                 }
             }
+            (self.p.now)(&i.path);
             let shown = At {
                 bytes: self.at.bytes + waits,
                 ..self.at
@@ -2490,6 +2493,7 @@ mod tests {
                 notes: d.join("notes"),
                 catalog: d.join("catalog"),
                 owner: None,
+                now: |_| {},
                 settle: || Ok(()),
                 sent: Sent::NONE,
             };

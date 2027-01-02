@@ -122,6 +122,19 @@ pub enum Key {
     Gallery(String),
 }
 
+impl Key {
+    /// As the screen gets it and gives it back.
+    pub fn json(&self) -> serde_json::Value {
+        match self {
+            Key::Gallery(id) => serde_json::json!({"gallery": id}),
+            Key::Archive(at) => match at.iter().map(|n| n.to_str()).collect::<Option<Vec<_>>>() {
+                Some(names) => serde_json::json!({"at": names}),
+                None => serde_json::Value::Null,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {
     pub key: Key,

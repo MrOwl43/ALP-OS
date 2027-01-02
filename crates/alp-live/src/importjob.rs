@@ -78,6 +78,8 @@ struct Job {
     /// It goes into the Secret folder: everything known about it, also in
     /// this list, belongs to that folder.
     secret: bool,
+    /// The file that is copied now, on the disk.
+    now: Option<PathBuf>,
     /// Why it stopped: a key, and words for the screen.
     why: Option<(&'static str, String)>,
     started: Option<Instant>,
@@ -207,6 +209,8 @@ fn places(root: &Path, same: &str, secret: bool) -> Places {
             settle,
             // Not even that it is in the gallery is told in there.
             sent: import::Sent::NONE,
+            // Nor is a name of it told outside.
+            now: |_| {},
         };
     }
     Places {
@@ -220,6 +224,7 @@ fn places(root: &Path, same: &str, secret: bool) -> Places {
             list: sent,
             shown: immich::asset_shown,
         },
+        now: |at| update(|j| j.now = Some(at.into())),
     }
 }
 
@@ -648,6 +653,7 @@ pub fn start(of: Option<u64>, picked: Choice, secret: Option<Hold>) -> Result<()
         }
         update(|j| {
             j.at = at;
+            j.now = None;
             j.into = into;
             j.phase = if res.is_ok() {
                 Phase::Done
@@ -985,6 +991,11 @@ pub fn json() -> Value {
         "photos": j.at.photos, "videos": j.at.videos,
         "same": j.at.same, "failed": j.at.failed,
         "seconds_left": left,
+        // For the disk `media`, as `media/file` takes it.
+        "now": j.now.as_ref().and_then(|at| {
+            let names: Vec<&str> = at.iter().map(|n| n.to_str()).collect::<Option<_>>()?;
+            Some(json!({"name": names.last(), "key": {"path": names}}))
+        }),
         "into": {"first": j.into.0.as_ref().map(|p| p.iter()
                     .map(|n| n.to_string_lossy()).collect::<Vec<_>>()),
                  "count": j.into.1},

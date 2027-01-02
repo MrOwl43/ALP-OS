@@ -24,7 +24,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use alp_live::fail::Fail;
-use alp_live::{logsave, media};
+use alp_live::{index, logsave, media};
 use serde_json::{Value, json};
 
 use crate::board::Board;
@@ -142,12 +142,14 @@ fn forget_state() {
     LAST.forget();
 }
 
-/// `POST media/open {media}`: mount the disk read-only.
+/// `POST media/open {media}`: mount the disk read-only, and say how much
+/// room it has.
 pub fn open(b: &Value) -> Result<Response, Fail> {
     let id = media_id(b)?;
-    media::mount_ro(&id)?;
+    let m = media::mount_ro(&id)?;
+    let free = index::usage(&m.root.to_string_lossy()).map(|(_, free)| free);
     forget_state();
-    Ok(Response::json(200, &json!({})))
+    Ok(Response::json(200, &json!({ "free_bytes": free })))
 }
 
 /// `POST media/list {media, path, offset}`: one page of a folder.

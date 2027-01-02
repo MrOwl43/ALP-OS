@@ -1025,10 +1025,10 @@ its opaque `id` from `state.media`; a path is a JSON list of names the server li
 disk's role again (only external disks, never the stick, the computer's disks or
 the archive's disk; allowed file systems only).
 
-- `state.media` (signed in only; `[]` otherwise): `[{id, label, fs_type, size_bytes,
-  mounted, refused}]`; `refused` is the reason as text, or `null`. Refreshed at most
+- `state.media` (signed in only; `[]` otherwise): `[{id, kind, label, fs_type, size_bytes,
+  mounted, refused}]`; `kind` is `ssd`, `hdd`, `stick` or `card`; `refused` is the reason as text, or `null`. Refreshed at most
   every 5 s, and at once after open and eject.
-- `POST media/open {media}` → 200 `{}`: mounted read-only (`ro,nosuid,nodev,noexec,
+- `POST media/open {media}` → 200 `{free_bytes}` (`null`: not known): mounted read-only (`ro,nosuid,nodev,noexec,
   nosymfollow`, the partition read-only in the kernel).
 - `POST media/list {media, path, offset}` → 200 `{entries: [{name, dir, size_bytes}],
   truncated, skipped}`; at most 500 entries per page; links and special files are
@@ -1042,7 +1042,8 @@ the archive's disk; allowed file systems only).
 - `state.import` (signed-in console only): `secret` (it goes into the Secret folder), `phase` `none`, `looking`, `found`, `running`, `done` or
   `stopped`; `media`, `label`; `found {photos, videos, beside, bytes, known, unread}` (`known`: imported from
   this disk before); `files`, `all_files`, `bytes`, `all_bytes`, `photos`, `videos`, `same` (in the
-  archive already), `failed` (not readable), `seconds_left`; `folders [{name, others, photos, videos, beside, bytes}]` (at most 200;
+  archive already), `failed` (not readable), `seconds_left`; `now {name, key}`: the file that is copied now, with
+  its key for `media/file` (never for the Secret folder); `folders [{name, others, photos, videos, beside, bytes}]` (at most 200;
   `name`: up to two names from the top, none for files in the root; `others`: all that found no place);
   `into {first, count}`: where the new files are on the Files page; `error {key, message}`:
   `import.stopped`, `import.unplugged`, `import.full`, `import.dates` (the metadata program does not work), `import.failed`.

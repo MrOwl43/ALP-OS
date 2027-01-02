@@ -671,6 +671,8 @@ struct Job {
     /// Out of the Secret folder.
     secret: bool,
     at: At,
+    /// The file that is copied now: its name, and its key for its picture.
+    now: Option<(String, Value)>,
     why: Option<(&'static str, String)>,
     started: Instant,
 }
@@ -842,6 +844,7 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
                 },
                 All::Later(_) => At::default(),
             },
+            now: None,
             why: None,
             started: Instant::now(),
         });
@@ -896,6 +899,11 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
                 all,
                 &mut |copy| {
                     files(&mut |f| {
+                        // No name of the Secret folder is told outside it.
+                        if secret.is_none() {
+                            let now = (f.name.clone(), f.key.json());
+                            update(|j| j.now = Some(now));
+                        }
                         Item::of(&f, &top, &immich::asset_file)
                             .into_iter()
                             .all(&mut *copy)
@@ -928,6 +936,7 @@ pub fn start(media: &str, all: All, mut files: Files, secret: Option<Hold>) -> R
         );
         update(|j| {
             j.at = at;
+            j.now = None;
             j.phase = if stopped.is_none() {
                 Phase::Done
             } else {
@@ -985,6 +994,7 @@ pub fn json() -> Value {
         "bytes": copied, "all_bytes": j.at.all_bytes,
         "same": j.at.same, "failed": j.at.failed, "large": j.at.large,
         "seconds_left": left,
+        "now": j.now.as_ref().map(|(name, key)| json!({"name": name, "key": key})),
         "error": j.why.as_ref().map(|(k, m)| json!({"key": k, "message": m})),
     })
 }

@@ -47,6 +47,7 @@ fn places(from: &str, secret: bool) -> Places {
         catalog,
         owner,
         settle,
+        now: |_| {},
         sent: import::Sent::NONE,
     }
 }
