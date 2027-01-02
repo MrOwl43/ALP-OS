@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use alp_screen::api::ApiError;
+use alp_screen::computer_view;
 use alp_screen::start::{self, Rating};
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -27,7 +28,7 @@ pub struct Page {
     rated: gtk4::Box,
     inside: gtk4::Box,
     /// What the details were drawn from.
-    drawn: RefCell<Option<(Vec<start::Check>, Option<Rating>)>>,
+    drawn: RefCell<Option<(Vec<computer_view::Row>, Option<Rating>)>>,
     small: style::Note,
     net: Network,
     zone: adw::ActionRow,
@@ -306,7 +307,7 @@ impl Page {
                 String::new()
             },
         );
-        let now = Some((checks, rating));
+        let now = Some((computer_view::rows(w, t), rating));
         if *self.drawn.borrow() != now {
             self.draw_computer(now.as_ref());
             self.drawn.replace(now);
@@ -320,39 +321,23 @@ impl Page {
             )));
     }
 
-    fn draw_computer(&self, now: Option<&(Vec<start::Check>, Option<Rating>)>) {
+    fn draw_computer(&self, now: Option<&(Vec<computer_view::Row>, Option<Rating>)>) {
         let t = &self.asks.texts;
         clear(&self.rated);
         clear(&self.inside);
-        let Some((checks, rating)) = now else { return };
+        let Some((rows, rating)) = now else { return };
         let table = gtk4::Grid::builder()
             .row_spacing(style::px(6))
             .column_spacing(style::px(20))
             .css_classes(["hw-table"])
             .build();
-        for (n, c) in checks.iter().enumerate() {
-            let name = crate::setup::text(t, &format!("hw.item.{}", c.id), &c.item);
-            let wrong = start::wrong(c);
-            let mut says = c.value.clone();
-            if wrong {
-                let advice = crate::setup::text(t, &format!("hw.note.{}", c.id), &c.advice);
-                says = [says, advice]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" \u{b7} ");
-            }
-            table.attach(
-                &style::text(&name, &["dim-label"], false),
-                0,
-                n as i32,
-                1,
-                1,
-            );
-            let value = style::text(&says, if wrong { &["warning"] } else { &[] }, false);
+        for (n, r) in rows.iter().enumerate() {
+            let n = n as i32;
+            table.attach(&style::text(&r.label, &["dim-label"], false), 0, n, 1, 1);
+            let value = style::text(&r.says, if r.wrong { &["warning"] } else { &[] }, false);
             value.set_hexpand(true);
             value.set_halign(gtk4::Align::End);
-            table.attach(&value, 1, n as i32, 1, 1);
+            table.attach(&value, 1, n, 1, 1);
         }
         self.inside.append(&table);
         if let Some(r) = rating {

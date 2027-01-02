@@ -12,6 +12,7 @@ pub mod backup_status;
 pub mod bootpage;
 pub mod card_view;
 pub mod colours;
+pub mod computer_view;
 pub mod delete_wizard;
 pub mod disk_cards;
 pub mod diskfacts;

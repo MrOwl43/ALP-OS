@@ -12,7 +12,7 @@ pub struct Spec {
     pub values: Vec<String>,
 }
 
-fn gb(b: u64) -> String {
+pub(crate) fn gb(b: u64) -> String {
     if b >= 1_000_000_000_000 {
         let tb = format!("{:.1}", b as f64 / 1e12);
         format!("{} TB", tb.strip_suffix(".0").unwrap_or(&tb))
@@ -364,7 +364,7 @@ mod tests {
             Some(vec!["Samsung SSD · 500 GB · SATA · Built in".into()])
         );
         assert_eq!(get("Security chip"), Some(vec!["TPM 2.0".into()]));
-        assert_eq!(get("Secure boot"), Some(vec!["Off".into()]));
+        assert_eq!(get("Secure Boot"), Some(vec!["Off".into()]));
         assert_eq!(
             get("Battery"),
             Some(vec!["91% of its original capacity".into()])
