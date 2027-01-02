@@ -848,14 +848,6 @@ pub fn demo_icon(id: &str, size: i32, color: &str) -> gtk4::Image {
     i
 }
 
-/// The demo's icon `id` in two colours only (the mark on a folder).
-pub fn two_colour_icon(id: &str, size: i32, ink: &str, paper: &str) -> Option<gtk4::gdk::Texture> {
-    let svg = alp_screen::icons::svg(alp_screen::icons::known(id)?, dark())?;
-    let svg = alp_screen::icons::two_colours(svg, ink, paper);
-    let drawn = alp_screen::icons::tinted(&svg, ink, (px(size) * 3).max(1) as u32);
-    gtk4::gdk::Texture::from_bytes(&glib::Bytes::from_owned(drawn.into_bytes())).ok()
-}
-
 /// Draws one of the demo's icons into `i` again (another icon or colour,
 /// such as after the light/dark switch).
 pub fn paint_demo_icon(i: &gtk4::Image, id: &str, size: i32, color: &str) {
@@ -1458,12 +1450,6 @@ impl Help {
         let h = Help { button, words };
         h.set(more, spoken);
         h
-    }
-
-    /// Words with Pango markup (bold) in the bubble: only the screen's own
-    /// texts, never anything a file or a person wrote.
-    pub fn set_markup(&self, more: &str) {
-        self.words.set_markup(more);
     }
 
     /// New words in the bubble; `spoken` is the "?"'s name for screen
