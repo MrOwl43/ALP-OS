@@ -465,6 +465,7 @@ mod tests {
             boot_flag: false,
             mounted: false,
             look: None,
+            archive_disks: None,
         }
     }
 

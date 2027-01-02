@@ -31,6 +31,7 @@
 
 use std::process::ExitCode;
 
+use alp_hw::inspect::archive_share::count_disks;
 use alp_hw::inspect::blockdev::{
     self, Assessed, Context, Limits, Ours, Reason, Verdict, discover_looked, reopenable,
 };
@@ -297,7 +298,12 @@ fn main() -> ExitCode {
         )
         .map_err(|e| e.to_string())
     }) {
-        Ok(d) => d,
+        Ok(mut d) => {
+            if guard.is_some() {
+                count_disks(d.iter_mut().map(|a| &mut a.disk));
+            }
+            d
+        }
         Err(e) => return fail("ALP-INST-400", &e),
     };
     // Free again: the install takes it itself for its own list.

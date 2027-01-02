@@ -1183,6 +1183,28 @@ fn listed(disk: Option<&str>) -> Result<Vec<inspect::blockdev::Disk>, String> {
         .map_err(|_| "that disk could not be read".to_string())
 }
 
+/// The old archive of several disks that `disk` is, or may be, one of
+/// ([`inspect::archive_share`]), for the warning before it is erased. Null:
+/// nothing to say, or the disks could not be listed.
+pub fn archive_share(disk: &str) -> serde_json::Value {
+    let Ok(mut all) = listed(None) else {
+        return serde_json::Value::Null;
+    };
+    let ours = crate::archive::archive_partuuids();
+    for d in &mut all {
+        d.own_archive = d
+            .partitions
+            .iter()
+            .any(|p| ours.iter().any(|u| p.partuuid.eq_ignore_ascii_case(u)));
+    }
+    inspect::archive_share::count_disks(all.iter_mut().filter(|d| !d.own_archive));
+    let list: Vec<_> = all.iter().collect();
+    list.iter()
+        .find(|d| d.name == disk)
+        .map(|d| inspect::archive_share::share_json(&list, d))
+        .unwrap_or_default()
+}
+
 /// The disks of the old archive that `disk` is one of, and how many of them
 /// are not connected.
 #[derive(Debug, Clone, PartialEq, Eq)]

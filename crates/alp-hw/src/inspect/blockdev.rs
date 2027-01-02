@@ -182,6 +182,9 @@ pub struct Partition {
     /// What a read-only look inside found ([`discover_looked`]); `None`:
     /// not looked at, or the look failed (then it counts as files).
     pub look: Option<Look>,
+    /// An unencrypted archive part: how many disks the archive has, as it
+    /// says itself ([`super::archive_share::count_disks`]); `None`: not read.
+    pub archive_disks: Option<u64>,
 }
 
 /// What a read-only look inside one partition's file system found
@@ -550,6 +553,7 @@ fn partition(v: &Value) -> Partition {
         boot_flag: text(v, "partflags").eq_ignore_ascii_case(MBR_BOOT_FLAG),
         mounted: mounted_tree(v),
         look: None,
+        archive_disks: None,
     }
 }
 
@@ -788,15 +792,23 @@ pub fn reopenable_encrypted(d: &Disk) -> bool {
 /// The columns of `lsblk` that [`parse_lsblk`] reads.
 pub const LIST_COLUMNS: &str = "NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,UUID,MOUNTPOINTS";
 
+/// The file system label of every part of an ALP-Archive.
+pub const POOL_LABEL: &str = "alp-pool";
+
+/// The partitions of `d` that hold, or may hold, a part of an ALP-Archive.
+pub(super) fn archive_parts(d: &Disk) -> impl Iterator<Item = &Partition> {
+    d.partitions
+        .iter()
+        .filter(|p| p.fs_label == POOL_LABEL || (p.label == "alp-data" && !p.fstype.is_empty()))
+}
+
 /// Could an archive's part on `a` and one on `b` be halves of the same
 /// ALP-Archive? Erasing one of them would then take what the other needs.
 /// No only when both are unencrypted and say they are different archives:
 /// an encrypted one does not tell before it is opened.
 pub fn maybe_one_archive(a: &Disk, b: &Disk) -> bool {
     let parts = |d: &'_ Disk| {
-        d.partitions
-            .iter()
-            .filter(|p| p.fs_label == "alp-pool" || (p.label == "alp-data" && !p.fstype.is_empty()))
+        archive_parts(d)
             .map(|p| (p.fstype == "btrfs" && !p.fs_uuid.is_empty()).then(|| p.fs_uuid.clone()))
             .collect::<Vec<_>>()
     };

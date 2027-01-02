@@ -822,6 +822,8 @@ pub struct Estimate {
     pub warnings: Vec<String>,
     pub quick_text: Option<String>,
     pub photos_not_in_archive: u64,
+    /// One disk of an old archive of several: the warning says so.
+    pub archive_line: Option<String>,
 }
 
 pub fn estimate(v: &Value) -> Estimate {
@@ -833,6 +835,7 @@ pub fn estimate(v: &Value) -> Estimate {
         warnings: strings(&v["warnings"]),
         quick_text: s(&v["quick"]["text"]),
         photos_not_in_archive: v["photos_not_in_archive"].as_u64().unwrap_or(0),
+        archive_line: crate::delete_wizard::archive_line(&v["archive_share"]),
     }
 }
 

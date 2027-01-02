@@ -243,6 +243,9 @@ pub mod install {
         /// Disks that may hold the rest of that old archive
         /// (`same_archive`): with ALP-OS put on one, it cannot be restored.
         pub same_archive: Vec<String>,
+        /// What the warning says before it is erased, when it is one disk
+        /// of an old archive of several (`archive_share`).
+        pub archive_line: Option<String>,
         /// Built into the computer (`internal`, the disk rules' test);
         /// `None` from an older alpd that does not say.
         pub internal: Option<bool>,
@@ -397,6 +400,7 @@ pub mod install {
                                 && d["reopenable"].as_bool().unwrap_or(false)
                                 && d["old_encrypted"].as_bool().unwrap_or(true),
                             same_archive: lines(&d["same_archive"]),
+                            archive_line: crate::delete_wizard::archive_line(&d["archive_share"]),
                             kind: kind(d),
                             usb_ssd: d["ssd"] == true,
                             usb_drive: d["usb_drive"] == true,

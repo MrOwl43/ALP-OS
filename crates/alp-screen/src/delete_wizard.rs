@@ -142,6 +142,45 @@ impl Loss {
     }
 }
 
+/// The line of the warning for one disk of an old archive of several
+/// (`archive_share` of a disk, or of `disks/format/estimate`; ADR 0103):
+/// its other disks by the names of their cards. `None`: nothing to say.
+pub fn archive_line(share: &Value) -> Option<String> {
+    let others: Vec<String> = share["others"]
+        .as_array()?
+        .iter()
+        .map(|o| {
+            let word = |k: &str| o[k].as_str().unwrap_or_default();
+            let name = Some(word("model")).filter(|m| !m.is_empty());
+            format!("{} ({})", name.unwrap_or(word("name")), word("size"))
+        })
+        .collect();
+    let named = others.join(" and ");
+    if share["sure"] != true {
+        return (!others.is_empty())
+            .then(|| format!("This disk may be part of the same ALP-Archive as {named}."));
+    }
+    let known = others.len() as u64 + 1;
+    let all = share["disks"].as_u64().unwrap_or(known).max(known);
+    let count = match all {
+        2 => "two".to_string(),
+        3 => "three".into(),
+        4 => "four".into(),
+        n => n.to_string(),
+    };
+    let rest = match (others.len() as u64, all) {
+        (0, 2) => "The other one is not connected.".to_string(),
+        (0, _) => "The others are not connected.".into(),
+        (1, 2) => format!("The other one is {named}."),
+        (1, _) => format!("Another one is {named}."),
+        (n, all) if n + 1 == all => format!("The others are {named}."),
+        _ => format!("Others are {named}."),
+    };
+    Some(format!(
+        "This disk is part of an ALP-Archive of {count} disks. {rest}"
+    ))
+}
+
 /// One screen of the wizard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -197,6 +236,9 @@ pub struct Wizard {
     /// first).
     pub choice: Option<Choice>,
     pub way: Option<Way>,
+    /// The popup's last line: the old archive's other disks
+    /// ([`archive_line`]).
+    pub archive: Option<String>,
 }
 
 impl Wizard {
@@ -213,6 +255,7 @@ impl Wizard {
             icon: "alp:exthdd",
             choice: None,
             way: None,
+            archive: None,
         }
     }
 
@@ -254,6 +297,7 @@ impl Wizard {
             icon: "alp:hdd",
             choice: None,
             way: None,
+            archive: None,
         })
     }
 
@@ -513,6 +557,65 @@ mod tests {
 
     fn windows() -> Value {
         json!({"do": "delete", "loss": "windows", "confirm": ["popup", "stop", "last_chance"]})
+    }
+
+    #[test]
+    fn the_warning_names_the_other_disks_of_the_archive() {
+        let wd = json!({"name": "sdb", "model": "WD Elements", "size": "4 TB"});
+        let bare = json!({"name": "sdc", "model": "", "size": "2 TB"});
+        let say = |disks: Value, others: Value, sure: bool| {
+            archive_line(&json!({"disks": disks, "others": others, "sure": sure}))
+        };
+        let two = "This disk is part of an ALP-Archive of two disks.";
+        let three = "This disk is part of an ALP-Archive of three disks.";
+        for (disks, others, sure, line) in [
+            (
+                json!(2),
+                json!([wd]),
+                true,
+                format!("{two} The other one is WD Elements (4 TB)."),
+            ),
+            (
+                json!(null),
+                json!([wd]),
+                true,
+                format!("{two} The other one is WD Elements (4 TB)."),
+            ),
+            (
+                json!(2),
+                json!([]),
+                true,
+                format!("{two} The other one is not connected."),
+            ),
+            (
+                json!(3),
+                json!([wd]),
+                true,
+                format!("{three} Another one is WD Elements (4 TB)."),
+            ),
+            (
+                json!(3),
+                json!([wd, bare]),
+                true,
+                format!("{three} The others are WD Elements (4 TB) and sdc (2 TB)."),
+            ),
+            (
+                json!(3),
+                json!([]),
+                true,
+                format!("{three} The others are not connected."),
+            ),
+            (
+                json!(null),
+                json!([wd]),
+                false,
+                "This disk may be part of the same ALP-Archive as WD Elements (4 TB).".into(),
+            ),
+        ] {
+            assert_eq!(say(disks, others, sure), Some(line));
+        }
+        assert_eq!(say(json!(null), json!([]), false), None);
+        assert_eq!(archive_line(&Value::Null), None);
     }
 
     #[test]

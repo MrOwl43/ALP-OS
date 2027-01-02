@@ -867,6 +867,7 @@ impl DisksUi {
             let t = ctx.t(&k);
             lose.push(if t == k { w.clone() } else { t });
         }
+        lose.extend(est.archive_line.clone());
         let keep = vec![
             ctx.t("fmt.keep.archive"),
             ctx.t("fmt.keep.phones"),

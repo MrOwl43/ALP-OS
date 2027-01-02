@@ -675,6 +675,7 @@ mod tests {
             boot_flag: false,
             mounted: false,
             look: None,
+            archive_disks: None,
         }];
         a.verdict = Verdict::NotUsable(Reason::AlpArchive);
         l
@@ -802,6 +803,7 @@ mod tests {
             boot_flag: false,
             mounted: false,
             look: None,
+            archive_disks: None,
         });
         l
     }
@@ -1364,6 +1366,7 @@ mod tests {
                 boot_flag: false,
                 mounted: false,
                 look,
+                archive_disks: None,
             });
             l
         };
