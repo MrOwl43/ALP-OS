@@ -1,0 +1,91 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The steps of alp-phone@<bus>-<device>.service (ADR 0112):
+#   prepare  root: the folders, and the phone's device file for alp-phone.
+#   speak    alp-phone: the program that speaks with the phone.
+#   show     root: once there is something to see, shows it to alpd, to read
+#            only. alpd reads nothing that is not mounted exactly so.
+#   away     root: takes it away again, also when the phone hangs.
+# What the phone says of itself is never used as a word of a command, but for
+# an iPhone's own number, and that only when it is hexadecimal.
+set -eu
+step=${1:-}
+plug=${2:-}
+case $plug in
+    [0-9][0-9][0-9]-[0-9][0-9][0-9]) ;;
+    *) echo "alp-phone-mount: no plug" >&2; exit 2 ;;
+esac
+own=/run/alp-phone/$plug
+shown=/run/alp/phone/$plug
+
+# word DEVICE NAME: one word of the kernel's about a plug.
+word() { cat "$1/$2" 2>/dev/null || true; }
+
+# The kernel's folder of this plug.
+find_device() {
+    for d in /sys/bus/usb/devices/*; do
+        [ -e "$d/busnum" ] || continue
+        if [ "$(printf '%03d-%03d' "$(word "$d" busnum)" "$(word "$d" devnum)")" = "$plug" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
+    echo "alp-phone-mount: nothing is at this plug any more" >&2
+    # The unit does not try again after this one (RestartPreventExitStatus=).
+    return 3
+}
+
+# is_fuse PLACE: a FUSE mount is there. From the kernel's list: asking the
+# place itself would wait for a phone that hangs.
+is_fuse() {
+    awk -v at="$1" '$5 == at { for (i = 6; i < NF; i++) if ($i == "-") k = $(i + 1) }
+        END { exit k !~ /^fuse(\.|$)/ }' /proc/self/mountinfo
+}
+
+case $step in
+prepare)
+    # Without a phone, "speak" is the one to end the unit.
+    device=$(find_device) || exit 0
+    # Left by a phone that hung: a new mount must not go on top of it.
+    "$0" away "$plug"
+    install -d -m 0700 -o root -g root /run/alp/phone "$shown"
+    # An iPhone is reached through usbmuxd alone.
+    if [ "$(word "$device" idVendor)" != 05ac ]; then
+        node=/dev/bus/usb/$(echo "$plug" | tr - /)
+        chgrp alp-phone "$node"
+        chmod 0660 "$node"
+    fi
+    ;;
+speak)
+    device=$(find_device)
+    if [ "$(word "$device" idVendor)" = 05ac ]; then
+        number=$(word "$device" serial)
+        case $number in
+            '' | *[!0-9A-Fa-f]*) echo "alp-phone-mount: this iPhone has no number" >&2; exit 1 ;;
+        esac
+        # usbmuxd writes the short number with a dash after the eighth.
+        if [ "${#number}" = 24 ]; then
+            number=$(echo "$number" | cut -c1-8)-$(echo "$number" | cut -c9-)
+        fi
+        exec ifuse "$own" -f -u "$number" -o ro,nosuid,nodev,noexec,allow_other
+    fi
+    # The unit lets it open this phone only, so it finds no other.
+    exec go-mtpfs -allow-other "$own"
+    ;;
+show)
+    until is_fuse "$own"; do
+        kill -0 "${MAINPID:?}" 2>/dev/null || exit 1
+        sleep 0.2
+    done
+    mount --bind -o ro,nosuid,nodev,noexec "$own" "$shown"
+    # Now only the one to read is left.
+    umount -l "$own"
+    ;;
+away)
+    for at in "$shown" "$own"; do
+        while is_fuse "$at"; do umount -l "$at"; done
+    done
+    [ ! -d "$shown" ] || rmdir "$shown"
+    ;;
+*) echo "alp-phone-mount: no step" >&2; exit 2 ;;
+esac

@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# A phone by cable (ADR 0112), %i = <bus>-<device> of its plug: speaks with
+# the phone and shows its files, to read only, at /run/alp/phone/%i. Only alpd
+# starts it, when a person opens this phone on the Import page (no [Install],
+# no udev rule), and alpd stops it when the phone is gone.
+#
+# What speaks with the phone runs as alp-phone, without rights, and can open
+# no device but this one phone. It tries again until the phone's owner has
+# unlocked it and allowed it there.
+#
+# No ProtectSystem=, PrivateTmp= or anything else that gives the unit mounts
+# of its own, and nothing that sets NoNewPrivileges= (the seccomp options do,
+# for a unit with User=): what it mounts has to be seen by alpd, and a user
+# without rights can mount FUSE only through the setuid fusermount3. The
+# capabilities below are for fusermount3; alp-phone itself holds none.
+[Unit]
+Description=Photos of the phone at plug %i (started by alpd)
+StartLimitIntervalSec=0
+# A new alpd starts it again when a person asks.
+PartOf=alpd.service
+
+[Service]
+Type=exec
+ExecStartPre=+/usr/lib/alp/alp-phone-mount prepare %i
+ExecStart=/usr/lib/alp/alp-phone-mount speak %i
+ExecStartPost=+/usr/lib/alp/alp-phone-mount show %i
+ExecStopPost=+/usr/lib/alp/alp-phone-mount away %i
+Restart=always
+RestartSec=2s
+# The phone is gone.
+RestartPreventExitStatus=3
+TimeoutStartSec=60s
+TimeoutStopSec=10s
+
+User=alp-phone
+Group=alp-phone
+SupplementaryGroups=
+RuntimeDirectory=alp-phone/%i
+RuntimeDirectoryMode=0700
+WorkingDirectory=/
+UMask=0077
+
+# The one phone, and FUSE.
+DevicePolicy=closed
+DeviceAllow=/dev/fuse rw
+DeviceAllow=/dev/bus/usb/%I rw
+# Nothing it is told by a phone can reach the network or fill the computer.
+IPAddressDeny=any
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=128
+LimitCORE=0
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE
+AmbientCapabilities=
+KeyringMode=private
+OOMPolicy=stop
