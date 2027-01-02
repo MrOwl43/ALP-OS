@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Three texts and one jump of rEFInd's start file, and one check of it
+"""Three texts and three places in the code of rEFInd's start file, and one
+check of it
 (ADR 0065).
 
 - The firmware tool is named "BIOS settings" (rEFInd has no setting for
@@ -9,6 +10,11 @@
 - That line is drawn although the names are hidden: "hideui label" hides
   both, and the pictures carry the names already. MainMenuStyle() tests
   the setting once for this line; its jump over the drawing goes.
+- The last second is "1 second", without "s", and a second that has begun is
+  counted whole, so no "0 seconds" shows. RunGenericMenu() rounds tenths to
+  the nearest second (+5; now +9) and writes the line into a buffer of 255
+  bytes; now it may be 42 bytes and one for each second long, which cuts off
+  the "s" of the last one only: 43 bytes hold 20 letters and the end.
 - A picture that a disk of the computer brings along (.VolumeIcon) is not
   used: it would stand in the menu without a name.
 
@@ -34,6 +40,12 @@ CLEARS_TOOLS = bytes.fromhex("4531c0bac000000041bc01000000488d0d")
 # The four bytes of the address are left out of the search.
 COUNT_TEST, COUNT_JUMP, COUNT_NEXT = b"\xf6\x05", bytes.fromhex("027560"), bytes.fromhex("4989cfe8")
 NO_JUMP = bytes.fromhex("029090")
+# add rax,5; div rcx: add rax,9.
+# mov edx,0xff; push rax; mov r9,[rbx+0x38]: lea edx,[rax+42]; (2 bytes idle).
+CODE = (
+    (bytes.fromhex("4883c00548f7f1"), bytes.fromhex("4883c00948f7f1")),
+    (bytes.fromhex("baff000000504c8b4b38"), bytes.fromhex("8d502a6690504c8b4b38")),
+)
 
 
 def count_is_seen(data):
@@ -59,20 +71,27 @@ def relabel(data):
         if data.count(old) != 1:
             raise ValueError(f"expected '{old_text}' once, found it {data.count(old)} times")
         data = data.replace(old, new)
+    for old, new in CODE:
+        if data.count(old) != 1:
+            raise ValueError(f"expected the code {old.hex()} once, found it {data.count(old)} times")
+        data = data.replace(old, new)
     return count_is_seen(data)
 
 
 def self_test():
     texts = [(t + "\0").encode("utf-16-le") for t, _ in TEXTS]
     count = COUNT_TEST + b"1234" + COUNT_JUMP + COUNT_NEXT
-    good = b"ab" + CLEARS_TOOLS + count + b"".join(texts) + b"cd"
+    code = b"".join(old for old, _ in CODE)
+    good = b"ab" + CLEARS_TOOLS + count + code + b"".join(texts) + b"cd"
     out = relabel(good)
     assert COUNT_TEST + b"1234" + NO_JUMP + COUNT_NEXT in out
     assert len(out) == len(good) and out[:2] == b"ab" and out[-2:] == b"cd"
     for old, new in TEXTS:
         assert (new + "\0").encode("utf-16-le") in out
         assert (old + "\0").encode("utf-16-le") not in out
-    for bad in (b"", good + texts[0], good.replace(CLEARS_TOOLS, b""),
+    for old, new in CODE:
+        assert len(old) == len(new) and new in out and old not in out
+    for bad in (b"", good + texts[0], good.replace(CLEARS_TOOLS, b""), good + code,
                 good + count, good.replace(count, b"")):
         try:
             relabel(bad)

@@ -33,7 +33,7 @@ install -m 0644 "$tmp/refind_x64.efi" "$out/refind_x64.efi"
 tools/refind-label.py "$out/refind_x64.efi"
 {
     cat "$tmp/CREDITS" "$tmp/COPYING"
-    printf '\n%s\n%s\n' "ALP-OS changed three texts and one jump in this start file (tools/refind-label.py, 2027-01-02)." \
+    printf '\n%s\n%s\n%s\n' "ALP-OS changed three texts and three places in the code of this start file (2027-01-02): tools/refind-label.py" "in https://github.com/MrOwl43/ALP-OS." \
         "Its source: https://downloads.sourceforge.net/project/refind/${VERSION}/refind-src-${VERSION}.tar.gz"
 } >"$out/COPYING"
 echo "rEFInd $VERSION in $out"
