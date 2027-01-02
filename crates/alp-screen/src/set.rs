@@ -1025,6 +1025,8 @@ pub struct Media {
     pub label: Option<String>,
     pub fs_type: Option<String>,
     pub size_bytes: Option<u64>,
+    /// What it is, for its picture: `ssd`, `hdd`, `stick` or `card`.
+    pub kind: Option<String>,
     /// Why alpd will not open it (shown as text).
     pub refused: Option<String>,
 }
@@ -1040,6 +1042,7 @@ pub fn media(w: &Value) -> Vec<Media> {
                         label: s(&m["label"]).filter(|l| !l.is_empty()),
                         fs_type: s(&m["fs_type"]),
                         size_bytes: m["size_bytes"].as_u64(),
+                        kind: s(&m["kind"]),
                         refused: s(&m["refused"]).filter(|r| !r.is_empty()),
                     })
                 })
