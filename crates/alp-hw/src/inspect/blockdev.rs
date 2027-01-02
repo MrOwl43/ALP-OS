@@ -4,7 +4,7 @@
 //! can take or the one plain reason it cannot be used.
 //!
 //! Pure functions over the output of
-//! `lsblk --json --bytes --tree --output NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,MOUNTPOINTS`
+//! `lsblk --json --bytes --tree --output NAME,PATH,TYPE,SIZE,MODEL,TRAN,RM,HOTPLUG,ROTA,RO,PTTYPE,PARTTYPE,PARTUUID,PARTLABEL,PARTFLAGS,FSTYPE,LABEL,UUID,MOUNTPOINTS`
 //! and, for a partition lsblk could not name, `blkid -p -o export`. Nothing
 //! here touches a disk; the caller runs the commands.
 //!
@@ -172,6 +172,9 @@ pub struct Partition {
     pub fstype: String,
     /// File system label (`LABEL`); empty when none.
     pub fs_label: String,
+    /// The file system's own number (`UUID`; empty: not given). Every disk
+    /// of one Btrfs archive has the same.
+    pub fs_uuid: String,
     /// MBR active flag.
     pub boot_flag: bool,
     /// The partition or anything opened on top of it is mounted.
@@ -421,7 +424,7 @@ impl Partition {
         matches!(self.look, Some(Look::Empty | Look::Files))
     }
 
-    /// Takes the file system type and label from `blkid -p -o export`
+    /// Takes the file system type, label and number from `blkid -p -o export`
     /// output when lsblk had none. Never overwrites what lsblk found.
     pub fn fill_from_blkid(&mut self, export: &str) {
         let kv = parse_blkid_export(export);
@@ -430,6 +433,9 @@ impl Partition {
             self.fstype = get("TYPE").unwrap_or_default();
             if self.fs_label.is_empty() {
                 self.fs_label = get("LABEL").unwrap_or_default();
+            }
+            if self.fs_uuid.is_empty() {
+                self.fs_uuid = get("UUID").unwrap_or_default().to_ascii_lowercase();
             }
         }
     }
@@ -540,6 +546,7 @@ fn partition(v: &Value) -> Partition {
         partuuid: text(v, "partuuid").to_ascii_lowercase(),
         fstype: text(v, "fstype"),
         fs_label: text(v, "label"),
+        fs_uuid: text(v, "uuid").to_ascii_lowercase(),
         boot_flag: text(v, "partflags").eq_ignore_ascii_case(MBR_BOOT_FLAG),
         mounted: mounted_tree(v),
         look: None,
@@ -776,6 +783,27 @@ pub fn reopenable(d: &Disk) -> bool {
 /// is not an old archive.
 pub fn reopenable_encrypted(d: &Disk) -> bool {
     reopenable(d) && d.partitions.iter().all(|p| p.fstype == "crypto_LUKS")
+}
+
+/// Could an archive's part on `a` and one on `b` be halves of the same
+/// ALP-Archive? Erasing one of them would then take what the other needs.
+/// No only when both are unencrypted and say they are different archives:
+/// an encrypted one does not tell before it is opened.
+pub fn maybe_one_archive(a: &Disk, b: &Disk) -> bool {
+    let parts = |d: &'_ Disk| {
+        d.partitions
+            .iter()
+            .filter(|p| p.label == "alp-data" && !p.fstype.is_empty())
+            .map(|p| (p.fstype == "btrfs" && !p.fs_uuid.is_empty()).then(|| p.fs_uuid.clone()))
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (parts(a), parts(b));
+    a.iter().any(|x| {
+        b.iter().any(|y| match (x, y) {
+            (Some(x), Some(y)) => x == y,
+            _ => true,
+        })
+    })
 }
 
 /// The most specific operating system on the disk, if any (plan (b)).

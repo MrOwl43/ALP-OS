@@ -2253,6 +2253,7 @@
  "install.way.two": "When running from the USB stick, ask about a second hard disk for the ALP-Archive",
  "disk.map.os": "ALP-OS",
  "disk.map.archive": "ALP-Archive",
+ "disk.half": "Part of this old ALP-Archive may be on the disk you chose for ALP-OS. To restore it, install ALP-OS on another disk.",
  "disk.locked.title": "Hard disks you cannot use here",
  "disk.legend.rec": "Recommended",
  "disk.legend.old": "Old ALP-Archive you can restore",

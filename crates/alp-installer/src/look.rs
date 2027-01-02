@@ -461,6 +461,7 @@ mod tests {
             partuuid: String::new(),
             fstype: fstype.into(),
             fs_label: String::new(),
+            fs_uuid: String::new(),
             boot_flag: false,
             mounted: false,
             look: None,

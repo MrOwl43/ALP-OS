@@ -11,7 +11,7 @@
 //! change refuses the whole plan (spec block 7: never touch a disk the user
 //! did not confirm).
 
-use alp_hw::inspect::blockdev::{Assessed, Contents, Disk, Role, Verdict};
+use alp_hw::inspect::blockdev::{Assessed, Contents, Disk, Role, Verdict, maybe_one_archive};
 use alp_hw::{HwError, Protection, RaidProfile, Result};
 
 use crate::capacity;
@@ -512,6 +512,14 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
                 "disk {name} is not an archive that can be opened again"
             )));
         }
+        // An old archive of two disks: never erase one and open the other.
+        if let StartPath::InstallTo { system_disk } = &choice.path
+            && maybe_one_archive(&find(discovery, system_disk)?.disk, &a.disk)
+        {
+            return Err(refuse(format!(
+                "disks {system_disk} and {name} may hold the same archive; install on another disk to restore it"
+            )));
+        }
         // Looked at before the first disk is erased.
         let at = steps
             .iter()
@@ -663,12 +671,53 @@ mod tests {
             label: "alp-data".into(),
             fstype: "crypto_LUKS".into(),
             fs_label: "alp-pool".into(),
+            fs_uuid: String::new(),
             boot_flag: false,
             mounted: false,
             look: None,
         }];
         a.verdict = Verdict::NotUsable(Reason::AlpArchive);
         l
+    }
+
+    /// Field report of the code review: an old archive of two disks, one of
+    /// them chosen for ALP-OS. The other must not be opened again after it.
+    #[test]
+    fn half_an_old_archive_is_never_erased_for_the_other() {
+        let one = |sda: (&str, &str), sde: (&str, &str)| {
+            let mut l = with_archive();
+            let part = l
+                .iter()
+                .find(|a| a.disk.name == "sde")
+                .unwrap()
+                .disk
+                .partitions[0]
+                .clone();
+            for (name, (kind, uuid)) in [("sda", sda), ("sde", sde)] {
+                let d = &mut l.iter_mut().find(|a| a.disk.name == name).unwrap().disk;
+                let mut p = part.clone();
+                p.name = format!("{name}1");
+                (p.fstype, p.fs_uuid) = (kind.into(), uuid.into());
+                d.partitions = vec![p];
+            }
+            let mut c = install("sda", &[], ProfileChoice::Auto);
+            c.reopen_disks = vec!["sde".into()];
+            plan(&l, &c)
+        };
+        let refused = [
+            (("btrfs", "aa"), ("btrfs", "aa")),
+            // Not known to be different ones.
+            (("btrfs", ""), ("btrfs", "aa")),
+            (("crypto_LUKS", "aa"), ("crypto_LUKS", "bb")),
+            (("crypto_LUKS", "aa"), ("btrfs", "bb")),
+        ];
+        for (a, b) in refused {
+            let e = one(a, b).unwrap_err().to_string();
+            assert!(e.contains("may hold the same archive"), "{a:?} {b:?}: {e}");
+        }
+        one(("btrfs", "aa"), ("btrfs", "bb")).unwrap();
+        // An ALP-OS disk whose room for photos was never used.
+        one(("", ""), ("crypto_LUKS", "bb")).unwrap();
     }
 
     #[test]
@@ -742,6 +791,7 @@ mod tests {
             partuuid: String::new(),
             name: "sdc8".into(),
             size_bytes: 20 * GB,
+            fs_uuid: String::new(),
             part_type: PartType::Gpt("0FC63DAF-8483-4772-8E79-3D69D8477DE4".into()),
             label: "alp-data".into(),
             fstype: fstype.into(),
@@ -1303,6 +1353,7 @@ mod tests {
                 partuuid: String::new(),
                 name: "sdd1".into(),
                 size_bytes: GB,
+                fs_uuid: String::new(),
                 part_type: PartType::Unknown,
                 label: String::new(),
                 fstype: "ntfs".into(),

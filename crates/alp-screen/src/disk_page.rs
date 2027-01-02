@@ -529,6 +529,10 @@ impl DiskPage {
                     }
                     None => self.list.append(&self.card(c, classes)),
                 }
+                if c.half {
+                    let why = self.texts.t("disk.half");
+                    self.list.append(&style::Note::new("info", &why).root);
+                }
                 for (_, w) in self.warnings.borrow().iter().filter(|w| w.0 == c.disk) {
                     self.list.append(&style::Note::new("warn", w).root);
                 }

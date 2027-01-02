@@ -6,7 +6,9 @@
 //! `alp-screen` (`model::install`).
 
 use alp_hw::RaidProfile;
-use alp_hw::inspect::blockdev::{Assessed, Contents, Context, Role, Transport, Verdict, size_text};
+use alp_hw::inspect::blockdev::{
+    Assessed, Contents, Context, Role, Transport, Verdict, maybe_one_archive, size_text,
+};
 use alp_hw::inspect::disk_rules;
 use serde_json::{Value, json};
 
@@ -198,10 +200,22 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
                     v["reason"] = json!({"key": r.key(), "text": r.text()});
                     // An old archive disk: the screen offers "open it
                     // again" (never erase) when this is true.
-                    v["reopenable"] = json!(alp_hw::inspect::blockdev::reopenable(d));
+                    let reopen = alp_hw::inspect::blockdev::reopenable(d);
+                    v["reopenable"] = json!(reopen);
                     // Its members are encrypted: it opens only with its
                     // keys (the stick cannot restore it yet, ADR 0041).
                     v["old_encrypted"] = json!(alp_hw::inspect::blockdev::reopenable_encrypted(d));
+                    // Disks that may hold the rest of it: with ALP-OS put
+                    // on one of them, this one is not offered to restore.
+                    if reopen {
+                        v["same_archive"] = json!(
+                            list.iter()
+                                .map(|o| &o.disk)
+                                .filter(|o| o.name != d.name && maybe_one_archive(o, d))
+                                .map(|o| &o.name)
+                                .collect::<Vec<_>>()
+                        );
+                    }
                 }
             }
             v
@@ -396,6 +410,26 @@ mod tests {
     /// An old ALP-Archive never blocks a disk inside the computer (owner
     /// 2026-12-30): it can be destroyed for ALP-OS or for a new archive.
     /// ALP-OS never goes on a disk plugged in from outside.
+    #[test]
+    fn an_old_archive_names_the_disks_that_may_hold_the_rest_of_it() {
+        let old = |name: &str, fs: &str, uuid: &str| {
+            json!({"name": name, "type": "disk", "size": 500 * GB, "model": "Old",
+                "tran": "sata", "pttype": "gpt", "children": [
+                {"name": format!("{name}1"), "type": "part", "size": 499 * GB,
+                 "pttype": "gpt", "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4",
+                 "partlabel": "alp-data", "fstype": fs, "label": "alp-pool",
+                 "uuid": uuid, "mountpoints": [null]}]})
+        };
+        let list = json!({"blockdevices": [old("sda", "btrfs", "AA"), old("sdb", "btrfs", "aa"),
+            old("sdd", "btrfs", "bb"), old("sde", "crypto_LUKS", "cc")]});
+        let v = disks(&discover(&list.to_string(), &ctx()).unwrap(), &ctx());
+        let same = |name: &str| by_name(&v, name)["same_archive"].clone();
+        assert_eq!(same("sda"), json!(["sdb", "sde"]));
+        assert_eq!(same("sdb"), json!(["sda", "sde"]));
+        assert_eq!(same("sdd"), json!(["sde"]));
+        assert_eq!(same("sde"), json!(["sda", "sdb", "sdd"]));
+    }
+
     #[test]
     fn an_old_archive_can_be_destroyed_for_alp_os_and_for_a_new_archive() {
         let old = |name: &str, tran: &str| {
