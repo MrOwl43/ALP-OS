@@ -18,6 +18,9 @@ use super::signs::sign;
 use super::{Finder, Out, menu, sheet};
 use crate::style;
 
+/// What an entry of a place's menu does.
+type Act = Box<dyn Fn(&Rc<Finder>)>;
+
 /// The class of one of the colours to choose from.
 fn colour_class(c: &str) -> String {
     let n = COLOURS.iter().position(|x| x.0 == c).unwrap_or(0);
@@ -176,7 +179,7 @@ impl Finder {
             };
             g.set_state(gtk4::EventSequenceState::Claimed);
             let (p, m) = menu::popover(&b, x, y);
-            let add = |icon: &gtk4::Widget, words: &str, on: bool, f: Box<dyn Fn(&Rc<Self>)>| {
+            let add = |icon: &gtk4::Widget, words: &str, on: bool, f: Act| {
                 let end = on.then(|| sign("check", 14));
                 let e = menu::entry(icon, words, end.as_ref().map(|e| e.upcast_ref()));
                 let (w, p) = (Rc::downgrade(&me), p.downgrade());

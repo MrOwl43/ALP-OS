@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use alp_screen::copy_view::{self, Copy, Look, Phase, name_of};
-use alp_screen::finder_view::{Source, files, many, size};
+use alp_screen::finder_view::{Source, files, many};
 use alp_screen::set::Media;
 use gtk4::prelude::*;
 use serde_json::{Value, json};
@@ -378,7 +378,7 @@ impl ImportUi {
                 t.t("import3.these.none")
             },
             n > 0 && found,
-            n > 0,
+            true,
         );
     }
 
@@ -467,10 +467,8 @@ pub fn disk_of(ctx: &Ctx, m: &Media) -> Disk {
     Disk {
         id: m.id.clone(),
         name: name_of(&ctx.texts, m.label.as_deref()),
-        icon: "usb",
-        sub: (m.size_bytes.filter(|b| *b > 0))
-            .map(size)
-            .unwrap_or_default(),
+        drive: copy_view::drive(m),
+        sub: copy_view::about(&ctx.texts, m),
         free: None,
     }
 }

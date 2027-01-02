@@ -884,6 +884,7 @@ pub fn nothing(s: &State, smart: bool, disks: bool) -> (&'static str, &'static s
     }
     match (s.source, s.place.as_str()) {
         (Source::Import, _) if disks => ("all", "import3.empty", ""),
+        (Source::Photo, _) => ("all", "files3.choose.none", ""),
         (Source::Import, _) => ("usb", "import3.connect", ""),
         (_, FAVOURITES) => ("star", "files3.fav.none", "files3.fav.none.sub"),
         (_, BIN) => ("bin", "files3.bin.none", ""),
@@ -901,6 +902,13 @@ pub const KEYS: &[&str] = &[
     "files3.archive.none.sub",
     "files3.bin",
     "files3.bin.none",
+    "files3.choose",
+    "files3.choose.chosen",
+    "files3.choose.how",
+    "files3.choose.none",
+    "files3.choose.title",
+    "files3.choose.use",
+    "files3.choose.use.none",
     "files3.f.device",
     "files3.f.format",
     "files3.f.tag",

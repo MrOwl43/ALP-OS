@@ -67,7 +67,7 @@ pub fn open(ctx: &Ctx, parent: &impl IsA<gtk4::Widget>) {
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .css_classes(["fi-small"])
         .build();
-    let (clear, cancel) = (small("files3.sort.clear"), small("files3.cancel"));
+    let (clear, cancel) = (small("files3.sort.clear"), small("common.cancel"));
     clear.add_css_class("fi-link");
     let go = gtk4::Button::builder()
         .css_classes(["suggested-action"])

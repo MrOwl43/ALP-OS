@@ -192,7 +192,7 @@ mod tests {
         win.set_content(Some(&stack));
 
         crate::keytests::run(&ctx, win);
-        crate::files3::checks::run(&ctx, win);
+        crate::finder::checks::run(&ctx, win);
         win.set_content(Some(&stack));
 
         open.set(false);

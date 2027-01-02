@@ -143,6 +143,7 @@ impl Finder {
                 p.set_accessible_role(gtk4::AccessibleRole::Presentation);
                 // Over the sign, so the box keeps its size when it comes.
                 mark.set_opacity(0.0);
+                frame.add_css_class("fi-has");
                 frame.add_overlay(&p);
                 if video {
                     let play = gtk4::Box::builder()
@@ -380,15 +381,14 @@ impl Finder {
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .justify(gtk4::Justification::Center)
             .build();
-        let small;
-        match self.item_at(0, item) {
+        let small = match self.item_at(0, item) {
             Item::Folder(n) => {
                 let d = self.folder_at(0, n).unwrap_or_default();
                 let p = signs::folder(self.state.borrow().size * 6 / 10);
                 p.set_valign(gtk4::Align::End);
                 pc.set_child(Some(&p));
                 name.set_label(&d.name);
-                small = (!d.name.is_empty()).then(|| line(&finder_view::files(t, d.files), &[]));
+                (!d.name.is_empty()).then(|| line(&finder_view::files(t, d.files), &[]))
             }
             Item::File(n) => {
                 let f = self.file_of(0, n);
@@ -408,9 +408,9 @@ impl Finder {
                     }
                     name.set_label(&f.name);
                 }
-                small = f.as_ref().and_then(|f| self.age(f, &[]));
+                f.as_ref().and_then(|f| self.age(f, &[]))
             }
-        }
+        };
         words.append(&name);
         b.append(&words);
         if let Some(l) = small {
@@ -438,7 +438,7 @@ impl Finder {
     fn list_line(self: &Rc<Self>, item: usize) -> gtk4::Widget {
         let t = &self.ctx.texts;
         let b = row_box(10, &["fi-item", "fi-lr"]);
-        if item % 2 == 0 {
+        if item.is_multiple_of(2) {
             b.add_css_class("fi-odd");
         }
         let mark = tick(&["fi-in-line"]);
@@ -452,9 +452,11 @@ impl Finder {
                 name.append(&signs::folder(26));
                 (
                     d.name.clone(),
-                    (!d.day.is_empty())
-                        .then(|| line(&finder_view::day(t, &d.day), &[]))
-                        .unwrap_or_else(|| line("", &[])),
+                    if d.day.is_empty() {
+                        line("", &[])
+                    } else {
+                        line(&finder_view::day(t, &d.day), &[])
+                    },
                     t.t("files3.kind.folder"),
                     if d.files > 0 {
                         size(d.bytes)
@@ -572,11 +574,11 @@ impl Finder {
         let Some(start) = n.get(1..).and_then(|n| n.parse::<usize>().ok()) else {
             return;
         };
+        let part = self.part_of_days(start, month);
         // Room for the tick only while something is chosen.
         if let Some(mark) = w.first_child().and_then(|b| b.first_child()) {
-            mark.set_visible(self.picking.get() || self.source().cart());
+            mark.set_visible(self.picking.get() || part != Part::None);
         }
-        let part = self.part_of_days(start, month);
         for (class, on) in [("sel", part == Part::All), ("prt", part == Part::Some)] {
             if on {
                 w.add_css_class(class);

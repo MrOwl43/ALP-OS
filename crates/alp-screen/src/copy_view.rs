@@ -8,8 +8,10 @@ use std::time::Instant;
 
 use serde_json::Value;
 
+use crate::drive_icons::{Drive, Kind};
 use crate::finder_view::{many, number, size};
 use crate::i18n::Texts;
+use crate::model::home;
 use crate::set::{self, Media};
 
 /// Where alpd's import or export is.
@@ -106,6 +108,33 @@ pub fn name_of(t: &Texts, label: Option<&str>) -> String {
     label
         .filter(|l| !l.is_empty())
         .map_or_else(|| t.t("import3.disk"), str::to_string)
+}
+
+/// The picture of a disk that was plugged in.
+pub fn drive(m: &Media) -> Drive {
+    Drive::new(
+        match m.kind.as_deref() {
+            Some("card") => Kind::Card,
+            Some("stick") => Kind::Stick,
+            Some("ssd") => Kind::Ssd,
+            _ => Kind::Hdd,
+        },
+        true,
+    )
+}
+
+/// `Memory card · 64 GB`.
+pub fn about(t: &Texts, m: &Media) -> String {
+    let kind = t.t(match drive(m).kind {
+        Kind::Card => "import3.kind.card",
+        Kind::Stick => "import3.kind.stick",
+        Kind::Ssd => "import3.kind.ssd",
+        Kind::Hdd => "import3.kind.hdd",
+    });
+    match m.size_bytes.filter(|b| *b > 0) {
+        Some(b) => format!("{kind} · {}", home::size(b)),
+        None => kind,
+    }
 }
 
 /// The disks Import can read.
@@ -465,6 +494,10 @@ pub const KEYS: &[&str] = &[
     "import3.failed.one",
     "import3.hours",
     "import3.identical",
+    "import3.kind.card",
+    "import3.kind.hdd",
+    "import3.kind.ssd",
+    "import3.kind.stick",
     "import3.left.hours",
     "import3.left.minute",
     "import3.left.minutes",

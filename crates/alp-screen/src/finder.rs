@@ -11,6 +11,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use alp_screen::api::ApiError;
+use alp_screen::drive_icons::Drive;
 use alp_screen::files_view::FileType;
 use alp_screen::finder_view::pick::{Line, Steps};
 use alp_screen::finder_view::rows::{self, Item, Rows};
@@ -28,6 +29,8 @@ use crate::style;
 mod asks;
 mod cart;
 mod cell;
+#[cfg(test)]
+pub(crate) mod checks;
 mod choice;
 mod hands;
 mod listing;
@@ -90,11 +93,11 @@ pub enum Out {
 }
 
 /// A disk Import can read or Export can write.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Disk {
     pub id: String,
     pub name: String,
-    pub icon: &'static str,
+    pub drive: Drive,
     /// "Memory card · 64 GB", "612 GB free of 1 TB".
     pub sub: String,
     /// Bytes free, where it is written to.
@@ -1034,6 +1037,10 @@ impl Finder {
         }
         let whereabouts = s.whereabouts();
         let same = *self.drawn.borrow() == whereabouts;
+        if !same && leaf.next.borrow().is_some() {
+            // Still the list of the place before: the new one is on its way.
+            return;
+        }
         let back = self.returning.take();
         let top = if same {
             self.top_item()
@@ -1045,8 +1052,8 @@ impl Finder {
         let to = top.and_then(|i| made.row_of(i));
         self.drawn.replace(whereabouts);
         leaf.sheet.show(made);
-        if let Some(r) = to.filter(|r| *r > 0) {
-            leaf.sheet.start_at(r);
+        if !same || to.is_some_and(|r| r > 0) {
+            leaf.sheet.start_at(to.unwrap_or(0));
         }
         self.show_sought();
     }

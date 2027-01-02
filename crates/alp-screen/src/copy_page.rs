@@ -8,6 +8,7 @@ use std::rc::Rc;
 use alp_screen::copy_view::Copy;
 use alp_screen::finder_view::Source;
 use gtk4::prelude::*;
+use libadwaita as adw;
 use serde_json::{Value, json};
 
 use crate::dialogs::Ctx;
@@ -37,7 +38,6 @@ impl CopyPage {
         back: impl Fn() + 'static,
     ) -> Self {
         let title = gtk4::Label::builder()
-            .xalign(0.0)
             .css_classes(["fi-page-title"])
             .build();
         let finder = Finder::new(ctx, source, out);
@@ -54,9 +54,9 @@ impl CopyPage {
         inside.append(&over);
         let b = style::button("go-previous-symbolic", &ctx.t("common.back"), &["pill"]);
         b.connect_clicked(move |_| back());
-        let (whole, go) = (gtk4::Button::new(), gtk4::Button::new());
+        let forward = || style::button("go-next-symbolic", "", &["pill"]);
+        let (whole, go) = (forward(), forward());
         let page = style::sheet_window(&inside, &b, &[whole.upcast_ref(), go.upcast_ref()]);
-        page.add_css_class("full");
         ctx.stack.add_named(&page, Some(name));
         CopyPage {
             ctx: ctx.clone(),
@@ -81,7 +81,17 @@ impl CopyPage {
 
     /// The button `b` says `words`; `main`: it is the one that goes on.
     pub fn say(b: &gtk4::Button, words: &str, on: bool, main: bool) {
-        b.set_label(words);
+        // Only the one that goes on has an arrow.
+        if main == b.child().is_some_and(|c| c.is::<adw::ButtonContent>()) {
+            style::set_button_text(b, words);
+        } else if main {
+            let as_drawn = style::button("go-next-symbolic", words, &[]);
+            let child = as_drawn.child();
+            as_drawn.set_child(None::<&gtk4::Widget>);
+            b.set_child(child.as_ref());
+        } else {
+            b.set_label(words);
+        }
         b.set_sensitive(on);
         if main {
             b.add_css_class("suggested-action");

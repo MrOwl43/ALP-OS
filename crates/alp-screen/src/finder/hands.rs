@@ -241,7 +241,9 @@ impl Finder {
         if ctrl && !one {
             return self.flip_with_marked(at, item);
         }
-        let ticks = cart || self.picking.get();
+        // On the list beside Import what is ticked shows its tick, so a click
+        // takes it back.
+        let ticks = self.picking.get() || cart && self.part_of(at, item) != Part::None;
         if tick && ticks || self.picking.get() && !(cart && folder) {
             return self.flip(at, item);
         }

@@ -96,6 +96,11 @@ fn hold_button(words: &str, tip: &str, done: impl Fn() + 'static) -> gtk4::Butto
     b
 }
 
+/// A disk as every screen draws it.
+fn picture(d: &Disk, size: i32) -> gtk4::Image {
+    style::glyph(d.drive.icon(), style::Tone::Blue, size)
+}
+
 impl Finder {
     pub(super) fn draw_cart(self: &Rc<Self>) {
         let t = self.ctx.texts.clone();
@@ -166,7 +171,7 @@ impl Finder {
             };
             if let Some(d) = disk.filter(|_| named) {
                 let h = row_box(7, &["fi-cart-disk"]);
-                h.append(&sign(d.icon, 15));
+                h.append(&picture(&d, 15));
                 h.append(&line(&d.name, &[]));
                 to.append(&h);
             }
@@ -190,7 +195,7 @@ impl Finder {
         // the one that was read last.
         let here = disk == self.cart_key();
         let picture: gtk4::Widget = match &l.file {
-            Some(f) => self.thumb(Some(f).filter(|_| here), style::px(36), style::px(26), true),
+            Some(f) => self.thumb(here.then_some(f), style::px(36), style::px(26), true),
             None => signs::folder(26).upcast(),
         };
         picture.set_size_request(style::px(36), style::px(26));
@@ -204,6 +209,7 @@ impl Finder {
         let go = gtk4::Button::builder()
             .child(&inner)
             .tooltip_text(l.way(t))
+            .css_classes(["tile-btn"])
             .hexpand(true)
             .build();
         let (w, l2, d) = (Rc::downgrade(self), l.clone(), disk.to_string());
@@ -288,7 +294,7 @@ impl Finder {
         let mut first: Option<gtk4::ToggleButton> = None;
         for d in disks {
             let inner = row_box(10, &[]);
-            inner.append(&sign(d.icon, 20));
+            inner.append(&picture(&d, 20));
             let words = column_box(0, &[]);
             words.set_hexpand(true);
             words.append(&line(&d.name, &["fi-cart-name"]));
@@ -334,7 +340,7 @@ impl Finder {
         let here = self.state.borrow().place.clone();
         for d in disks.iter() {
             let inner = row_box(10, &[]);
-            inner.append(&sign(d.icon, 22));
+            inner.append(&picture(d, 22));
             let words = column_box(0, &[]);
             words.set_hexpand(true);
             words.append(&line(&d.name, &["fi-cart-name"]));

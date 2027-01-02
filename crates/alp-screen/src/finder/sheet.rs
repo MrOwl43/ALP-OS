@@ -242,14 +242,14 @@ impl Sheet {
 
     /// The row at the top of the page.
     pub fn top(&self) -> Option<usize> {
-        let mut w = self.scroll.pick(8.0, 1.0, gtk4::PickFlags::DEFAULT);
-        while let Some(x) = w {
-            if let Some(n) = number(&x, 'r') {
-                return Some(n);
-            }
-            w = x.parent();
-        }
-        None
+        (self.in_view().iter())
+            .filter(|(_, b)| b.is_mapped())
+            .filter(|(_, b)| {
+                b.compute_bounds(&self.scroll)
+                    .is_some_and(|r| r.y() + r.height() > 1.0)
+            })
+            .map(|(n, _)| *n as usize)
+            .min()
     }
 
     /// Brings an item into view.
