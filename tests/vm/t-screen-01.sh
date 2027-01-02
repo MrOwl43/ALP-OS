@@ -99,7 +99,7 @@ press() {
     echo "WALK $1 $(grep -o 'page=[^ ]*' "$f.status" 2>/dev/null || echo page=none)"
 }
 press status 1
-for p in next next next back back back next next next; do press "$p" 8; done
+for p in next back next back; do press "$p" 8; done
 journalctl -b -o cat --no-pager | grep 'test press not possible' | tail -n 5 | sed 's/^/WALK-LOG /'
 EOF
 )
@@ -172,13 +172,13 @@ if grep -qE '^WHERE-DISKS=.*"locked"' <<<"$out"; then echo "FAIL: first start: t
 expect "first start: keeping the stick without an archive disk says why" '^KEEP-PLAN=.*(data disk|archive disk)'
 if grep -qE '^KEEP-PLAN=.*"locked"' <<<"$out"; then echo "FAIL: first start: install/plan asked for a password" >&2; fail=1; fi
 expect "first start: the time zone can be chosen before a password" '^PREFS=200'
-# The walk, in order (setup v3: the time zone has its own page after Network).
+# The walk, in order (demo 0.70): Welcome, then the disks. Which of their
+# pages comes first depends on what the VM has plugged in.
 pages=$(grep -E '^WALK [a-z]+ page=' <<<"$out" | tr -d '\r' | sed 's/.*page=//' | tr '\n' ' ' || true)
-want="start-welcome start-network start-zone install start-zone start-network start-welcome start-network start-zone install "
-if [[ $pages == "$want" ]]; then
-    echo "ok:   the setup pages walk Welcome, Network, Time zone, place; Back to Welcome; forward again"
+if [[ $pages =~ ^plan-welcome\ (plan-(disks|yours))\ plan-welcome\ ([a-z-]+)\ plan-welcome\ $ && ${BASH_REMATCH[1]} == "${BASH_REMATCH[3]}" ]]; then
+    echo "ok:   the setup pages walk from Welcome to the disks (${BASH_REMATCH[1]}) and back, twice"
 else
-    echo "FAIL: the setup pages walked: ${pages:-nothing} (expected: $want)" >&2
+    echo "FAIL: the setup pages walked: ${pages:-nothing} (expected: plan-welcome, plan-disks or plan-yours, and back, twice)" >&2
     fail=1
 fi
 expect "first start: the hardware check is in the state" '^HW-CHECKS=yes'

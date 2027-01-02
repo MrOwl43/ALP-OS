@@ -44,7 +44,7 @@ for at in "1024x768 1.5" "1280x800 2" "1366x768 2"; do
     one "$size" "$scale" disk lock
     one "$size" "$scale" search home
     one "$size" "$scale" search settings
-    for page in settings files3 notes install; do
+    for page in settings files3 notes; do
         one "$size" "$scale" phone "$page"
     done
 done
