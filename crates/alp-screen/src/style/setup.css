@@ -71,7 +71,6 @@ label.set-more { color: @a_txt; font-weight: 650; margin-top: 10px; }
 .milestones > .done .ms-dot { border-color: @a_acc; background-color: @a_acc; color: @a_acc_fg; }
 .milestones > .del label.ms-words { color: @a_crt; font-weight: 700; }
 .milestones label.ms-note { color: @a_mut; font-weight: 400; }
-.milestones label.ms-percent { color: @a_sub; font-weight: 700; font-feature-settings: "tnum"; }
 label.title-1.welcome-big { font-size: 54pt; }
 
 /* Recovery words. */

@@ -224,7 +224,6 @@ pub struct Waiting {
     sign: gtk4::Image,
     title: gtk4::Label,
     line: gtk4::Label,
-    bar: gtk4::ProgressBar,
     pub restart: gtk4::Button,
     since: Cell<Option<Instant>>,
 }
@@ -238,12 +237,6 @@ impl Waiting {
         let sign = style::glyph("alp:warn", Tone::Warn, 44);
         let title = style::text("", &["wait-title"], true);
         let line = style::text("", &["dim-label"], true);
-        let bar = gtk4::ProgressBar::builder()
-            .css_classes(["wait-bar"])
-            .width_request(style::px(360))
-            .halign(gtk4::Align::Center)
-            .margin_top(style::px(18))
-            .build();
         let restart = gtk4::Button::builder()
             .label(t.t("gallery.restart"))
             .halign(gtk4::Align::Center)
@@ -259,7 +252,6 @@ impl Waiting {
             sign.upcast_ref(),
             title.upcast_ref(),
             line.upcast_ref(),
-            bar.upcast_ref(),
             restart.upcast_ref(),
         ] {
             root.append(w);
@@ -283,7 +275,6 @@ impl Waiting {
             sign,
             title,
             line,
-            bar,
             restart,
             since: Cell::new(None),
         }
@@ -314,12 +305,10 @@ impl Waiting {
         self.sign.set_visible(!starts);
         self.restart.set_visible(!starts);
         self.restart.set_sensitive(true);
-        self.bar.set_visible(matches!(w, Wait::Starting { .. }));
         let (title, line) = match w {
             Wait::Stopped => (t.t("pair.stopped"), t.t("pair.stopped.d")),
             Wait::Words => (t.t("pair.wait.title"), words.to_string()),
-            Wait::Starting { slow, part } => {
-                self.bar.set_fraction(part);
+            Wait::Starting { slow } => {
                 let key = match (slow, code) {
                     (false, true) => "pair.wait.soon",
                     (true, true) => "pair.wait.slow",

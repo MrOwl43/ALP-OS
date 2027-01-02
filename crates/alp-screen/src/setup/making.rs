@@ -27,7 +27,6 @@ struct Drawn {
     root: gtk4::Box,
     dot: gtk4::Stack,
     spin: gtk4::Spinner,
-    percent: gtk4::Label,
 }
 
 impl Drawn {
@@ -47,23 +46,10 @@ impl Drawn {
         if let Some(n) = &r.note {
             root.append(&style::text(n, &["ms-note"], false));
         }
-        let percent = gtk4::Label::builder()
-            .css_classes(["ms-percent"])
-            .hexpand(true)
-            .halign(gtk4::Align::End)
-            .visible(r.percent.is_some())
-            .build();
-        root.append(&percent);
-        if r.percent.is_some() {
+        if r.delete {
             root.add_css_class("del");
-            words.set_hexpand(true);
         }
-        let d = Drawn {
-            root,
-            dot,
-            spin,
-            percent,
-        };
+        let d = Drawn { root, dot, spin };
         d.show(r);
         d
     }
@@ -82,9 +68,6 @@ impl Drawn {
         self.spin.set_spinning(r.state == State::Now);
         self.root
             .update_state(&[gtk4::accessible::State::Busy(r.state == State::Now)]);
-        if let Some(p) = r.percent {
-            self.percent.set_label(&format!("{p}%"));
-        }
     }
 }
 
@@ -111,9 +94,8 @@ impl Steps {
 
     /// The same steps are changed in place, so that a ring goes on turning.
     pub fn show(&self, rows: &[Row]) {
-        let same = |a: &Row, b: &Row| {
-            a.words == b.words && a.note == b.note && a.percent.is_some() == b.percent.is_some()
-        };
+        let same =
+            |a: &Row, b: &Row| a.words == b.words && a.note == b.note && a.delete == b.delete;
         let mut old = self.rows.borrow_mut();
         let all = old.len() == rows.len() && old.iter().zip(rows).all(|((a, _), b)| same(a, b));
         if !all {
@@ -147,7 +129,7 @@ impl Steps {
                     Some(n) if i == n => State::Now,
                     _ => State::Wait,
                 },
-                percent: None,
+                delete: false,
                 note: None,
             })
             .collect();

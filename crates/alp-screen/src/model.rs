@@ -1426,9 +1426,8 @@ pub mod pairing {
     /// connect (demo 0.70).
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub enum Wait {
-        /// The gallery starts. `part` of the bar is full, by the time gone:
-        /// the gallery tells no percentage, so the bar never fills up.
-        Starting { slow: bool, part: f64 },
+        /// The gallery starts; `slow`: longer than it usually takes.
+        Starting { slow: bool },
         /// It did not start: "Restart gallery".
         Stopped,
         /// Anything else is said in its own words.
@@ -1443,7 +1442,6 @@ pub mod pairing {
         match key {
             "pair.gallery_starting" => Wait::Starting {
                 slow: seconds >= SLOW_AFTER,
-                part: 0.94 * (1.0 - (-(seconds as f64) / 40.0).exp()),
             },
             "pair.gallery_stopped" => Wait::Stopped,
             _ => Wait::Words,
@@ -1689,14 +1687,9 @@ mod tests {
     #[test]
     fn the_wait_for_the_gallery() {
         use super::pairing::{Wait, wait_page};
-        let Wait::Starting { slow, part } = wait_page("pair.gallery_starting", 0) else {
-            panic!("the gallery starts");
-        };
-        assert!(!slow && part == 0.0);
-        let Wait::Starting { slow, part } = wait_page("pair.gallery_starting", 3600) else {
-            panic!("the gallery still starts");
-        };
-        assert!(slow && part > 0.9 && part < 1.0, "never full: {part}");
+        let starting = |seconds| wait_page("pair.gallery_starting", seconds);
+        assert_eq!(starting(0), Wait::Starting { slow: false });
+        assert_eq!(starting(3600), Wait::Starting { slow: true });
         assert_eq!(wait_page("pair.gallery_stopped", 9), Wait::Stopped);
         assert_eq!(wait_page("pair.password_late", 9), Wait::Words);
     }

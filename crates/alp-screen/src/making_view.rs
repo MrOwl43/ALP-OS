@@ -18,8 +18,8 @@ pub enum State {
 pub struct Row {
     pub words: String,
     pub state: State,
-    /// How far a deletion is; these rows are red.
-    pub percent: Option<u8>,
+    /// A disk is deleted: the row is red.
+    pub delete: bool,
     /// Quiet words after it.
     pub note: Option<String>,
 }
@@ -102,7 +102,7 @@ impl Making {
                 Row {
                     words,
                     state,
-                    percent: (i < n).then_some(if state == State::Done { 100 } else { 0 }),
+                    delete: i < n,
                     note: gallery.then(|| t.t("build.gallery.note")),
                 }
             })
@@ -160,8 +160,8 @@ mod tests {
             ]
         );
         assert_eq!(two().installer_rows(&t()), rows[..4]);
-        assert_eq!(rows[0].percent, Some(0));
-        assert_eq!(rows[2].percent, None);
+        let red: Vec<bool> = rows.iter().map(|r| r.delete).collect();
+        assert_eq!(red, [true, true, false, false, false, false]);
         assert_eq!(
             rows[5].note.as_deref(),
             Some("keeps going in the background")
@@ -195,7 +195,7 @@ mod tests {
             assert_eq!(now(&m), at, "{what:?}");
         }
         let rows = m.rows(&t());
-        assert_eq!(rows[0].percent, Some(100));
+        assert_eq!(rows[0].state, State::Done);
         assert_eq!(rows[5].state, State::Wait);
     }
 

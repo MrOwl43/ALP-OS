@@ -479,7 +479,6 @@ scrolledwindow.centred > scrollbar.vertical { margin-left: -20px; }
 /* Progress */
 .alp progressbar trough { min-height: 8px; border-radius: 4px; background-color: @a_surf2; }
 .alp progressbar progress { min-height: 8px; border-radius: 4px; background-color: @a_acc; }
-.alp progressbar.wait-bar trough { background-color: alpha(@a_txt, 0.13); }
 .alp progressbar text { color: @a_sub; }
 .alp progressbar.warn progress { background-color: #f5c211; }
 .alp progressbar.bad progress { background-color: #d4202c; }
