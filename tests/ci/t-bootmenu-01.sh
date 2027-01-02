@@ -87,7 +87,7 @@ for n in os.listdir(os.path.join(root, "EFI/BOOT")):
 # The sizes and shapes of crates/alp-start; of each size the narrowest and
 # lowest screen.
 own = open("crates/alp-start/src/lib.rs").read()
-sizes, shapes = (re.findall(r'from: (\d+), end: "([^"]*)"', own.split(f"pub const {n}: ")[1].split("];")[0])
+sizes, shapes = (re.findall(r'from:\s*(\d+),\s*end:\s*"([^"]*)"', own.split(f"pub const {n}: ")[1].split("];")[0])
                  for n in ("SIZES", "SHAPES"))
 assert [s[1] for s in sizes] == ["-2", "-1.5", ""] and len(shapes) == 5, (sizes, shapes)
 for scale, end, narrow, low in [(1, "", 1280, 600), (1.5, sizes[1][1], int(sizes[1][0]), 1080),
