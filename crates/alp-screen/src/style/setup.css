@@ -2,6 +2,8 @@
 /* The setup after the disks (demo 0.70): password, lock, "Ready", the long
    job, recovery words, restore, and the pages for time and network. */
 .set-head label.set-lead { color: @a_sub; font-size: 12pt; margin-top: 4px; }
+/* A page whose title has no line under it: its last letters stay clear of the card. */
+.pg-zone .set-head { margin-bottom: 6px; }
 .pg-wide .panel { padding: 30px 44px 32px 44px; }
 .pg-wide label.title-1 { font-size: 22.8pt; }
 .pg-wide label.set-lead { color: @a_txt; font-size: 12.6pt; }
