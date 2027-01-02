@@ -99,7 +99,7 @@ for w in quiet loglevel=1 splash systemd.show_status=1 plymouth.ignore-serial-co
 done
 for f in safe-graphics errors-only; do
     line=$(grep '^Cmdline=' "$img/mkosi.uki-profiles/$f.conf")
-    [[ $line == *plymouth.enable=0* && $line == *loglevel=* ]] || gone+=" $f.conf"
+    [[ $line == *plymouth.enable=0* && $line == *loglevel=* && $line == *"vt.color=7 fbcon=margin:0"* ]] || gone+=" $f.conf"
 done
 if [[ -z $gone ]] && grep -q '^After=plymouth-quit.service$' "$img/mkosi.profiles/installed/extra/usr/lib/systemd/system/alp-screen.service"; then
     ok "the loading screen: on in the normal entries, off in the two for finding faults, gone before the screen"
