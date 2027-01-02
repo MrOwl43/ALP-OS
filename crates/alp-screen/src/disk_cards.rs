@@ -126,6 +126,9 @@ pub struct Card {
     /// The very disk behind that name: its number of this plug-in and size.
     pub which: (String, u64),
     pub title: String,
+    /// Its name in a sentence that says what is deleted, with the size:
+    /// "WD Elements (4 TB)", "the internal disk (512 GB)".
+    pub said: String,
     /// `SSD`, `HDD`, `USB` (any disk on USB), `Card` or empty: what the
     /// advice goes by.
     pub kind: String,
@@ -183,6 +186,12 @@ pub struct Cards {
 }
 
 impl Cards {
+    pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Card> {
+        [&mut self.old_archives, &mut self.disks, &mut self.locked]
+            .into_iter()
+            .flatten()
+    }
+
     /// Every disk here is greyed.
     pub fn only_locked(&self) -> bool {
         self.old_archives.is_empty() && self.disks.is_empty()
@@ -375,14 +384,16 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
 
 /// The card of one disk.
 pub fn card(d: &Disk, page: Page) -> Card {
+    let title = if d.model.is_empty() {
+        d.name.clone()
+    } else {
+        d.model.clone()
+    };
     Card {
         disk: d.name.clone(),
         which: (d.plugged.clone(), d.size_bytes),
-        title: if d.model.is_empty() {
-            d.name.clone()
-        } else {
-            d.model.clone()
-        },
+        said: format!("{title} ({})", d.size),
+        title,
         kind: kind_word(&d.kind),
         kind_shown: kind_shown(d),
         drive: Drive::of_disk(d),

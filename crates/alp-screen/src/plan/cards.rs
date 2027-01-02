@@ -6,8 +6,8 @@ use std::rc::{Rc, Weak};
 
 use alp_screen::disk_cards::Page as List;
 use alp_screen::i18n::Texts;
-use alp_screen::plan_view::Os;
 use alp_screen::plan_view::flow::At;
+use alp_screen::plan_view::{self, Os};
 use gtk4::prelude::*;
 
 use super::PlanUi;
@@ -114,6 +114,9 @@ impl Page {
         let f = me.flow.borrow();
         let looking = me.looking.get();
         let (mut cards, page) = f.cards();
+        for c in cards.all_mut() {
+            plan_view::name_card(t, f.disks(), c);
+        }
         let none = cards.nothing(f.at() == At::Restore);
         let chosen = f.plan().map(|p| match page {
             List::FullSystem => match &p.os {

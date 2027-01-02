@@ -230,8 +230,8 @@ pub struct Wizard {
     pub understood: bool,
     pub not_my_backup: bool,
     pub loss: Loss,
-    /// The disk's name as the list shows it ("WD Elements", "Internal
-    /// disk (512 GB)").
+    /// The disk as the page before named it, with its size: "the internal
+    /// disk (512 GB)", "WD Elements (4 TB)".
     pub disk: String,
     /// The disk is not deleted to install ALP-OS on it (Settings > Disks,
     /// owner 2026-12-21, demo 0.28; a disk for the archive): the popup says
@@ -562,7 +562,10 @@ impl Wizard {
             }
             Loss::OldArchive => (
                 "ALP-ARCHIVE found on this hard disk".into(),
-                "You are about to delete the old *ALP-Archive*. This cannot be undone.".into(),
+                format!(
+                    "You are about to delete the old *ALP-Archive* on {}. This cannot be undone.",
+                    self.disk_marked()
+                ),
             ),
             Loss::Files => (
                 "FILES found on this hard disk".into(),

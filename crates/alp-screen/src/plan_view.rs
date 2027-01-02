@@ -243,6 +243,14 @@ impl Loss {
         }
     }
 
+    /// What is on the disk now, at the start of a line; `None` for files.
+    pub fn holds(self, t: &Texts) -> Option<String> {
+        match self {
+            Loss::Archive => Some(t.t("plan.holds.archive")),
+            _ => self.system_first(t),
+        }
+    }
+
     /// The red button of "Your setup"; `system`: ALP-OS goes on that disk.
     pub fn button(self, t: &Texts, system: bool) -> String {
         let os = self.system(t).unwrap_or_default();
@@ -313,8 +321,9 @@ pub struct Named {
     pub long: String,
     /// In a sentence, after "the": "internal disk (512 GB)".
     pub said: String,
-    /// On the warning pages: "the internal disk (512 GB)", "WD Elements".
-    pub warned: String,
+    /// In a sentence, with its article: "the internal disk (512 GB)",
+    /// "WD Elements (4 TB)".
+    pub whole: String,
 }
 
 /// The only disk inside is "Internal disk"; any other has its own name.
@@ -328,7 +337,7 @@ pub fn named(t: &Texts, disks: &[Disk], d: &Disk) -> Named {
                 Some(os) => format!("{short} ({os})"),
                 None => short.clone(),
             },
-            warned: t.fill("plan.internal.the", &[("disk", &said)]),
+            whole: t.fill("plan.internal.the", &[("disk", &said)]),
             short,
             said,
         };
@@ -345,7 +354,16 @@ pub fn named(t: &Texts, disks: &[Disk], d: &Disk) -> Named {
             None => own.clone(),
         },
         said: format!("{own} ({})", d.size),
-        warned: own.clone(),
+        whole: format!("{own} ({})", d.size),
+    }
+}
+
+/// The card with the name its disk has on "Your setup", so that a warning
+/// names the disk a person just saw.
+pub fn name_card(t: &Texts, disks: &[Disk], c: &mut Card) {
+    if let Some(d) = disks.iter().find(|d| d.name == c.disk) {
+        let n = named(t, disks, d);
+        (c.title, c.said) = (n.short, n.whole);
     }
 }
 
@@ -624,7 +642,7 @@ pub fn yours(t: &Texts, disks: &[Disk], p: &Plan, agreed: &Agreed) -> Option<You
         };
         let more = [
             ("line", archive.line.as_str()),
-            ("disk", &two.card.title),
+            ("disk", &two.name),
             ("size", &two.card.size),
         ];
         archive.line = t.fill(key, &more);

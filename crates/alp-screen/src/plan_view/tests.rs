@@ -201,6 +201,37 @@ fn the_warning_pages_are_the_ones_alpd_sent() {
 }
 
 #[test]
+fn a_warning_names_the_disk_as_its_card_does_with_the_size() {
+    let (t, l) = (t(), home());
+    let mut warned = 0;
+    for plan in [full("nvme0n1", "sda"), full("nvme0n1", "sdb")] {
+        for (_, mut c) in places(&l, &plan) {
+            let d = l.iter().find(|d| d.name == c.disk).unwrap();
+            let page = named(&t, &l, d);
+            name_card(&t, &l, &mut c);
+            assert_eq!(c.title, page.short);
+            assert_eq!(c.said, page.whole);
+            assert!(c.said.contains(&d.size), "{}", c.said);
+            if let Some(w) = Wizard::from_offer(&c.buttons[0].action, &c.said) {
+                assert!(w.what().ends_with(&c.said), "{}", w.what());
+                warned += 1;
+            }
+        }
+    }
+    assert!(warned > 2, "{warned}");
+}
+
+#[test]
+fn what_is_on_a_second_disk_is_said_in_one_way() {
+    let t = t();
+    let says = |loss: Loss| loss.holds(&t);
+    assert_eq!(says(Loss::Os(System::Windows)).unwrap(), "Windows");
+    assert_eq!(says(Loss::Os(System::MacOs)).unwrap(), "macOS");
+    assert_eq!(says(Loss::Archive).unwrap(), "An old ALP-Archive");
+    assert_eq!(says(Loss::Files), None);
+}
+
+#[test]
 fn a_second_disk_stands_beside_the_first() {
     let (t, mut l) = (t(), home());
     for d in &mut l {

@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 use alp_screen::disk_cards::Card;
 use alp_screen::drive_icons::{Drive, with_system};
 use alp_screen::i18n::Texts;
-use alp_screen::plan_view::{self, Ask};
+use alp_screen::plan_view::{self, Ask, Loss};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
@@ -100,7 +100,10 @@ impl Page {
         let (cards, first, now) = {
             let f = me.flow.borrow();
             let Some(p) = f.plan() else { return };
-            let cards = plan_view::second_cards(f.disks(), p);
+            let mut cards = plan_view::second_cards(f.disks(), p);
+            for c in &mut cards {
+                plan_view::name_card(t, f.disks(), c);
+            }
             let d = f.disks().iter().find(|d| d.name == p.archive);
             let first = d.map(|d| (plan_view::named(t, f.disks(), d).short, Drive::of_disk(d)));
             (cards, first, p.second.clone())
@@ -218,10 +221,10 @@ fn disk_row(
     c: &Card,
     ask: impl Fn() + 'static,
 ) -> (libadwaita::ActionRow, gtk4::CheckButton) {
-    let deletes = c.buttons.first().is_some_and(|b| b.deletes());
+    let loss = c.buttons.first().and_then(|b| Loss::of(&b.action));
     let mut line = vec![plan_view::kind_and_size(c)];
-    if deletes {
-        line.extend(c.chips.iter().map(|ch| ch.text().to_string()));
+    if let Some(loss) = loss {
+        line.extend(loss.holds(t));
         line.push(t.t("install.two.deletes"));
     }
     line.retain(|w| !w.is_empty());
@@ -232,6 +235,7 @@ fn disk_row(
         .activatable(true)
         .css_classes(["pick-row"])
         .build();
+    let deletes = loss.is_some();
     let tone = if deletes { Tone::Warn } else { Tone::Blue };
     let icon = with_system(c.drive, c.system, style::motion::computer());
     row.add_prefix(&style::chip(icon, tone, 20));

@@ -1611,6 +1611,7 @@
  "inst.414.more": "Wait until it is done, then try again. Nothing was erased or changed. (ALP-INST-414)",
  "err.install.keep_folder": "This older kind of ALP-Archive cannot come along to this computer.",
  "build.save": "Saving your gallery",
+ "plan.holds.archive": "An old ALP-Archive",
  "plan.best": "Find the best option for me",
  "plan.manual": "Manual installation",
  "plan.restore": "Restore an existing ALP-Archive",

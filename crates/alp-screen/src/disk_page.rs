@@ -982,7 +982,7 @@ impl DiskPage {
         under: &gtk4::Widget,
         done: impl Fn(bool) + 'static,
     ) {
-        let Some(mut w) = Wizard::from_offer(action, &card.title) else {
+        let Some(mut w) = Wizard::from_offer(action, &card.said) else {
             return;
         };
         w.drive = card.drive;

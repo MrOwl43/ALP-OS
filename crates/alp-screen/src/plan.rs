@@ -435,7 +435,7 @@ impl PlanUi {
         }
         if let Some(card) = notice {
             let me = self.clone();
-            let w = Wizard::stick_notice(&card.title);
+            let w = Wizard::stick_notice(&card.said);
             self.cards
                 .disks
                 .ask(w, self.yours.root.upcast_ref(), move |ok| {
@@ -466,7 +466,9 @@ impl PlanUi {
     fn ask(self: &Rc<Self>, ask: Ask, yes: impl Fn(&Rc<Self>, &Ask) + 'static) {
         let page = self.root_now();
         let me = self.clone();
-        let (card, action) = (ask.card.clone(), ask.action.clone());
+        let mut card = ask.card.clone();
+        plan_view::name_card(&self.texts, self.flow.borrow().disks(), &mut card);
+        let action = ask.action.clone();
         let whole = ask.what != For::System;
         self.cards
             .disks

@@ -247,7 +247,10 @@ fn choice(
     let archive = disk(&plan.archive)?;
     let inside = archive.internal == Some(true);
     let kind = Drive::of_disk(archive).word();
-    let goes = named(t, disks, archive).warned;
+    let goes = {
+        let n = named(t, disks, archive);
+        if inside { n.whole } else { n.short }
+    };
     let say = |key: &str| about(t, on, key, &[("disk", &goes), ("kind", kind)]);
     let os = disks
         .iter()
