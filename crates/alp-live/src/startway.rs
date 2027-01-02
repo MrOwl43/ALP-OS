@@ -28,6 +28,9 @@ pub fn text(root: &Path) -> String {
     let chosen = match variable(root, ALP_START).as_deref() {
         Some(b"older-mac") => "the ALP-OS icon, which chose the older Macs' way by itself",
         Some(b"usual") => "the ALP-OS icon, which chose the usual way by itself",
+        Some(w) if w.starts_with(b"without-menu") => {
+            "by itself, because the menu did not start or ended with an error"
+        }
         Some(_) => "the ALP-OS icon, with an answer that is not known here",
         None => {
             "not known: the ALP-OS icon left no word (another entry was picked, its program is from \
@@ -105,6 +108,8 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("entry: (not told)"), "{t}");
+        let t = computer("quiet", &[(ALP_START, b"without-menu-usual".to_vec())]);
+        assert!(t.contains("because the menu did not start"), "{t}");
         let t = text(Path::new("/nowhere"));
         assert!(t.contains("way: usual\n") && t.contains("not known"), "{t}");
     }
@@ -112,11 +117,13 @@ mod tests {
     /// The other two places that these names come from.
     #[test]
     fn the_names_are_the_ones_that_are_written() {
-        let start = include_str!("../../alp-start/src/main.rs");
+        let start = include_str!("../../alp-start/src/firmware.rs");
         let (name, owner) = ALP_START.split_once('-').unwrap();
         assert!(start.contains(&format!("cstr16!(\"{name}\")")));
         assert!(start.contains(owner));
         let words = include_str!("../../alp-start/src/lib.rs");
-        assert!(words.contains("b\"older-mac\"") && words.contains("b\"usual\""));
+        for w in ["older-mac", "usual", "without-menu"] {
+            assert!(words.contains(&format!("b\"{w}\"")), "{w}");
+        }
     }
 }

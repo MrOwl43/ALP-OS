@@ -8,7 +8,7 @@
 #[cfg(target_os = "uefi")]
 mod start {
     use alp_start::firmware::{self, look_at};
-    use alp_start::settings;
+    use alp_start::{NO_MENU, settings};
     use uefi::boot;
     use uefi::data_types::{CStr16, CString16, Handle};
     use uefi::prelude::*;
@@ -32,7 +32,10 @@ mod start {
         // The ALP-OS icon's program first: it knows the older Macs.
         let start = |file| firmware::load(file).and_then(boot::start_image);
         let done = menu
-            .or_else(|_| start(firmware::ALP_START))
+            .or_else(|_| {
+                firmware::say_way(NO_MENU);
+                start(firmware::ALP_START)
+            })
             .or_else(|_| start(firmware::SYSTEMD_BOOT));
         match done {
             Ok(()) => Status::SUCCESS,

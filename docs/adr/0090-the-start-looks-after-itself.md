@@ -64,6 +64,10 @@ when it fails.
 way, whether the ALP-OS icon chose it, and the entry systemd-boot started. Before, a log of an older
 Mac did not tell the icon's choice from the entry picked by hand. Without the variable the log says "not known".
 
+**2027-01-02, a start without the menu says so.** When the menu does not start, the first start file
+goes on to `alp-start.efi` itself (ADR 0108). It leaves `without-menu` first, and `alp-start.efi` keeps that word
+before the way it chose, so a log and T-BOOTMENU-02 can tell the two apart.
+
 ## Changed on 2026-12-29: no code on the screen
 
 Field report on 0.3.6: "ALP GO" with three dots stood on the screen during

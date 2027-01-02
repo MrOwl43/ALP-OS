@@ -15,12 +15,32 @@ use uefi::proto::device_path::DevicePath;
 use uefi::proto::device_path::build::{DevicePathBuilder, media::FilePath};
 use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::{BootPolicy, ProtocolPointer};
+use uefi::runtime::{self, VariableAttributes, VariableVendor};
 
 extern crate alloc;
 
 /// What the ALP-OS icon of the menu starts.
 pub const ALP_START: &CStr16 = cstr16!(r"\EFI\BOOT\alp-start.efi");
 pub const SYSTEMD_BOOT: &CStr16 = cstr16!(r"\EFI\systemd\systemd-bootx64.efi");
+
+/// ALP-OS's own variables (image/early-start keeps its tries under the same
+/// name).
+const ALP_OS: VariableVendor = VariableVendor(uefi::guid!("1c78a88b-9a22-4e69-b3b3-6e2203fed994"));
+const WAY: &CStr16 = cstr16!("AlpStartWay");
+/// Gone at the next restart, whatever happens to this one.
+pub const THIS_START: VariableAttributes =
+    VariableAttributes::BOOTSERVICE_ACCESS.union(VariableAttributes::RUNTIME_ACCESS);
+
+/// What stands in `AlpStartWay` now.
+pub fn way() -> Option<Vec<u8>> {
+    let (way, _) = runtime::get_variable_boxed(WAY, &ALP_OS).ok()?;
+    Some(way.into_vec())
+}
+
+/// For the logs: how this start came here (alp-live, startway.rs).
+pub fn say_way(way: &[u8]) {
+    let _ = runtime::set_variable(WAY, &ALP_OS, THIS_START, way);
+}
 
 /// A fault in these programs ends them with an error, and the firmware goes on
 /// to its next start file. (The crate's own handler switches the computer off.)

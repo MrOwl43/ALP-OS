@@ -19,21 +19,11 @@ watcher=
 trap '[[ -z $watcher ]] || kill "$watcher" 2>/dev/null || true; rm -rf "$work"' EXIT
 way=/sys/firmware/efi/efivars/AlpStartWay-1c78a88b-9a22-4e69-b3b3-6e2203fed994
 
-# A picture every half second until one shows the menu: the page is white from
-# edge to edge, with the blue frame around the chosen tile.
+# A picture every half second until one shows the menu (menu-seen.py).
 watch_menu() { # socket, width, height, png
     while sleep 0.5; do
         printf 'screendump %s\n' "$work/now.ppm" | socat - "UNIX-CONNECT:$1" >/dev/null 2>&1 || continue
-        python3 -I - "$work/now.ppm" "$2" "$3" <<'PY' || continue
-import sys
-d = open(sys.argv[1], "rb").read()
-kind, w, h, _, pix = d.split(None, 4)
-w, h = int(w), int(h)
-dots = [pix[i:i + 3] for i in range(0, w * h * 3, 3 * 5)]
-white, blue = (sum(d == c for d in dots) for c in (b"\xff\xff\xff", b"\x00\x71\xe3"))
-sys.exit(not (kind == b"P6" and [w, h] == [int(a) for a in sys.argv[2:]]
-              and white > 0.8 * len(dots) and blue > 50))
-PY
+        python3 -I "$here/../lib/menu-seen.py" "$work/now.ppm" "$2" "$3" || continue
         python3 -I "$here/../lib/ppm2png.py" "$work/now.ppm" "$4" && return
     done
 }
@@ -51,7 +41,8 @@ for screen in "1280 800" "2560 1440"; do
     kill "$watcher" 2>/dev/null || true
     wait "$watcher" 2>/dev/null || true
     watcher=
-    if grep -q usual <<<"$out"; then
+    # "without-menu-usual": ALP-OS started because the menu did not.
+    if grep -Eq '(^|[^-])\busual\b' <<<"$out"; then
         echo "  ok: $width x $height: started by the menu's ALP-OS icon"
     else
         echo "  FAIL: $width x $height: the start did not go through the menu's ALP-OS icon" >&2

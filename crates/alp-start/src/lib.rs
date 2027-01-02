@@ -22,9 +22,24 @@ pub mod firmware;
 /// The entry of the older Macs' way, as systemd-boot names it.
 pub const DIRECT_ENTRY: &str = "alp-os-older-macs.conf";
 
-/// What `AlpStartWay` says for the logs: the way that was chosen here.
+/// What `AlpStartWay` says for the logs: the way that was chosen here, and
+/// whether the menu had failed before it.
 pub const OLDER_MAC: &[u8] = b"older-mac";
 pub const USUAL: &[u8] = b"usual";
+/// alp-menu's word when the menu did not start; the two others add the way.
+pub const NO_MENU: &[u8] = b"without-menu";
+pub const NO_MENU_OLDER_MAC: &[u8] = b"without-menu-older-mac";
+pub const NO_MENU_USUAL: &[u8] = b"without-menu-usual";
+
+/// The word for this start. `before`: what stands there already.
+pub fn way(older_mac: bool, before: Option<&[u8]>) -> &'static [u8] {
+    match (older_mac, before == Some(NO_MENU)) {
+        (false, false) => USUAL,
+        (true, false) => OLDER_MAC,
+        (false, true) => NO_MENU_USUAL,
+        (true, true) => NO_MENU_OLDER_MAC,
+    }
+}
 
 /// Whether this computer needs the older Macs' entry: Apple's firmware from
 /// before UEFI 2 (it calls itself EFI 1.10), the kind that damages the
@@ -158,6 +173,14 @@ mod tests {
         for gone in ["refind-2-16x10.conf", r"icons-2\background-16x10.png"] {
             assert_eq!(settings(Some((2560, 1600)), |f| f != gone), None);
         }
+    }
+
+    #[test]
+    fn a_start_without_the_menu_is_told_from_one_by_its_icon() {
+        assert_eq!(way(false, None), b"usual");
+        assert_eq!(way(true, Some(USUAL)), b"older-mac");
+        assert_eq!(way(false, Some(NO_MENU)), b"without-menu-usual");
+        assert_eq!(way(true, Some(NO_MENU)), b"without-menu-older-mac");
     }
 
     #[test]
