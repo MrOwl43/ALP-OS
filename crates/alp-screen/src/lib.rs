@@ -44,6 +44,7 @@ pub mod people_view;
 pub mod phones_tile;
 pub mod picker_view;
 pub mod pictures;
+pub mod plan_view;
 pub mod privacy;
 pub mod resetplan;
 pub mod restartplan;
