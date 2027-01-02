@@ -146,7 +146,7 @@ image.fi-c6 { background: none; color: #f5c211; }
 .fi-co { border-right: 1px solid @a_rule; }
 .fi-cr { min-height: 22px; padding: 5px 7px; border-radius: 6px; }
 .fi-cr.op { background-color: alpha(@a_txt, 0.14); }
-.fi-cr.kc { box-shadow: 0 0 0 2px @a_acc; }
+.fi-cr.kc { background-color: @a_acc; color: @a_acc_fg; }
 
 .fi-years { margin-right: 6px; }
 .fi-years button.tile-btn { font-size: 9pt; padding: 3px 5px; border-radius: 6px; color: @a_sub; background-color: @a_paper; }

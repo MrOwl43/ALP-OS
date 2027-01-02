@@ -1085,7 +1085,7 @@ the archive's disk; allowed file systems only).
   - `place`: `all`, `favourites`, `archive`, `bin`, `best` (photos that suit a background, while smart search is on: what it finds of
     landscapes, animals and things, without people), `kind:<kind>`, `device:<name>` or `tag:<name>`. What is in the Archive keeps its
     place in the others. `path`: folders as the page shows them: device, source program, year, month (`12 December`), day (`2026-12-10`); files without a day
-    stand in `No date`. With a `search` (or `everywhere: true`) the files come from all folders below. `smart: true`: also what smart search
+    stand in `No date`. The `bin` has no folders: one list, by the day a file went there. With a `search` (or `everywhere: true`) the files come from all folders below. `smart: true`: also what smart search
     finds for the words, when `smart` of the answer says it is on.
   - `view`: `folders` (the folders of this path, then its files) or `gallery` (all pictures below it, newest first). `sort`: `name`, `date`,
     `kind`, `size`; `back: true`: the other way round. `kind`: `photo`, `video`, `document`, `other`. `way`: `wide` or `tall` pictures. `day`: `2026-12-10` or `none`; `month`: `2026-12`.

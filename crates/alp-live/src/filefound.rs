@@ -171,7 +171,8 @@ struct Row {
 pub fn look(ask: &Ask, rows: &dyn Rows) -> io::Result<Found> {
     let filter = Filter::new(ask.clone());
     let gallery = ask.view == View::Gallery;
-    let flat = gallery || filter.searches();
+    // The bin is one list, the last that went there first.
+    let flat = gallery || filter.searches() || ask.place == Place::Bin;
     let mut found = Found {
         ask: ask.clone(),
         ..Found::default()
@@ -748,6 +749,29 @@ mod tests {
         (copy.shelf, copy.copy) = (Some(vec!["Mine".into()]), Some(1));
         v.insert(1, copy);
         Pasted(Some_(v))
+    }
+
+    #[test]
+    fn the_bin_is_one_list_by_the_day_a_file_went_there() {
+        let mut v = files().0;
+        for (n, f) in v.iter_mut().enumerate() {
+            f.days_left = Some(if n == 2 { 120 } else { 50 + n as u16 });
+        }
+        let third = v[2].name.clone();
+        let rows = Some_(v);
+        let bin = look(
+            &Ask {
+                sort: Sort::Date,
+                back: true,
+                ..ask("bin", &[])
+            },
+            &rows,
+        )
+        .unwrap();
+        assert!(bin.folders.is_empty());
+        assert_eq!(bin.shown() as u64, bin.total.files);
+        let first = bin.page(0, &rows).unwrap()[0].clone().unwrap();
+        assert_eq!(first.name, third);
     }
 
     #[test]
