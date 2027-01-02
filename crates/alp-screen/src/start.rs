@@ -376,15 +376,15 @@ pub fn networks(v: &Value) -> Vec<WifiNet> {
 }
 
 /// The Wi-Fi join job: (`running` | `done` | `failed`, message).
-pub fn wifi_job(w: &Value) -> Option<(String, String)> {
+pub fn wifi_job(w: &Value, t: &crate::i18n::Texts) -> Option<(String, String)> {
     let j = &w["network"]["job"];
     let state = j["state"].as_str()?;
-    let msg = j["error"]["message"]
-        .as_str()
-        .filter(|_| state == "failed")
-        .or(j["message"].as_str())
-        .unwrap_or_default();
-    Some((state.to_string(), msg.to_string()))
+    let e = &j["error"];
+    let words = match e["message"].as_str().filter(|_| state == "failed") {
+        Some(m) => t.err(e["key"].as_str().unwrap_or_default(), m),
+        None => j["message"].as_str().unwrap_or_default().to_string(),
+    };
+    Some((state.to_string(), words))
 }
 
 /// The Wi-Fi job as seen by a connect this screen asked for `secs`
@@ -392,12 +392,12 @@ pub fn wifi_job(w: &Value) -> Option<(String, String)> {
 /// run longer than our request is an older try and is not ours (it used to
 /// hide the password form or repeat an old error at every state read).
 /// Without `seconds_running` (an older alpd) the job counts as ours.
-pub fn our_wifi_job(w: &Value, secs: u64) -> Option<(String, String)> {
+pub fn our_wifi_job(w: &Value, secs: u64, t: &crate::i18n::Texts) -> Option<(String, String)> {
     let ran = w["network"]["job"]["seconds_running"].as_u64();
     if ran.is_some_and(|r| r > secs + 2) {
         return None;
     }
-    wifi_job(w)
+    wifi_job(w, t)
 }
 
 /// The clock: seconds now (UTC), set from the internet, the hardware clock
@@ -487,6 +487,10 @@ pub fn zone_matches(zone: &str, offset: &str, q: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn texts() -> crate::i18n::Texts {
+        crate::i18n::Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap()
+    }
 
     #[test]
     fn a_zone_is_named_by_country_and_city() {
@@ -635,10 +639,17 @@ mod tests {
         let w = json!({"network": {"job": {"state": "failed", "message": "Connecting…",
             "error": {"message": "Wrong password."}}}});
         assert_eq!(
-            wifi_job(&w),
+            wifi_job(&w, &texts()),
             Some(("failed".into(), "Wrong password.".into()))
         );
-        assert_eq!(wifi_job(&json!({"network": {"job": null}})), None);
+        let w = json!({"network": {"job": {"state": "failed",
+            "error": {"key": "wifi.password_refused", "message": "Long."}}}});
+        let short = "Signing in did not work. Check the password.";
+        assert_eq!(
+            wifi_job(&w, &texts()),
+            Some(("failed".into(), short.into()))
+        );
+        assert_eq!(wifi_job(&json!({"network": {"job": null}}), &texts()), None);
     }
 
     #[test]
@@ -648,16 +659,16 @@ mod tests {
             "seconds_running": ran}}})
         };
         // Left from a try 300 s ago: not ours, 5 s after our request.
-        assert_eq!(our_wifi_job(&w(300), 5), None);
+        assert_eq!(our_wifi_job(&w(300), 5, &texts()), None);
         // Started after our request: ours.
         assert_eq!(
-            our_wifi_job(&w(4), 5),
+            our_wifi_job(&w(4), 5, &texts()),
             Some(("done".into(), "Connected.".into()))
         );
         // No age (older alpd): taken as ours.
         let old = json!({"network": {"job": {"state": "running", "message": "Joining"}}});
         assert_eq!(
-            our_wifi_job(&old, 0).map(|j| j.0).as_deref(),
+            our_wifi_job(&old, 0, &texts()).map(|j| j.0).as_deref(),
             Some("running")
         );
     }

@@ -808,7 +808,7 @@ fn other_ways(now: Mode) -> [Mode; 2] {
 /// The network answered, but no way to sign in finished. This cannot say
 /// "wrong password": iwd sees the same thing when the computer and the
 /// router do not understand each other.
-pub const REFUSED: &str = "The network answered, but signing in did not work. Check the password first. \
+pub const REFUSED: &str = "Signing in did not work. Check the password. \
 If it is right, this computer's Wi-Fi and the router do not work together on this network: \
 try the router's other network (5 GHz or 2.4 GHz), or use a network cable.";
 
@@ -1380,8 +1380,17 @@ mod tests {
         assert_eq!(key(&[NotFound]), "wifi.not_found");
         // The screen's texts are the same words.
         let en = include_str!("../../../ui/live/i18n/en.json");
-        assert!(en.contains(&format!("\"err.wifi.password_refused\": \"{REFUSED}\"")));
-        assert!(en.contains(&format!("\"err.wifi.no_answer\": \"{NO_ANSWER}\"")));
+        for (id, all) in [("password_refused", REFUSED), ("no_answer", NO_ANSWER)] {
+            let of = |key: String| {
+                en.split(&format!("\"{key}\": \""))
+                    .nth(1)?
+                    .split('"')
+                    .next()
+            };
+            let first = of(format!("err.wifi.{id}")).unwrap();
+            let more = of(format!("err.wifi.{id}.more")).unwrap();
+            assert_eq!(format!("{first} {more}"), all);
+        }
     }
 
     #[test]

@@ -99,6 +99,7 @@ impl Page {
         form.append(&connect);
         let open_net = style::Note::new("warn", "");
         let note = style::Note::new("", "");
+        note.root.set_margin_top(style::px(10));
         let look = word_link(&t.t("net.wifi.look"));
         let wifi = column(0);
         for w in [
@@ -261,7 +262,7 @@ impl Page {
             return;
         };
         let t = &self.asks.texts;
-        let Some((state, said)) = start::our_wifi_job(w, secs) else {
+        let Some((state, said)) = start::our_wifi_job(w, secs, t) else {
             // alpd started anew, and the end of it was never seen.
             if secs > JOIN_UNKNOWN_SECS {
                 self.failed(&t.t("err.wifi.failed"));
