@@ -93,7 +93,8 @@ fi
 # off and show the kernel's messages again.
 inst=$(sed -n 's/^KernelCommandLine=//p' "$img/mkosi.profiles/installed/mkosi.conf" | tr -s '[:space:]' '\n')
 gone=
-for w in quiet loglevel=1 splash systemd.show_status=1 plymouth.ignore-serial-consoles; do
+for w in quiet loglevel=1 splash systemd.show_status=1 plymouth.ignore-serial-consoles \
+    vt.color=0xf0 fbcon=margin:15 vt.global_cursor_default=0; do
     grep -qx "$w" <<<"$inst" || gone+=" $w"
 done
 for f in safe-graphics errors-only; do
