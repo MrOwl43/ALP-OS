@@ -12,7 +12,9 @@ written by whoever made, or changed, the phone.
 
 ## Decision
 
-- **alpd never speaks with a phone.** It reads what the kernel and udev say about the plug, and no more.
+- **alpd never speaks with a phone.** It reads what the kernel says about the plug, and no more: Apple's
+  numbers for an iPhone, and a part that calls itself `MTP` for any other. So nothing has to try every
+  USB device that is plugged in, and a phone that only charges is not in the list.
 - **A unit of its own speaks with it**, `alp-phone@<bus>-<device>.service`, as a user without rights, and
   shows the phone's files at `/run/alp/phone/<bus>-<device>`. alpd starts it when a person opens this
   phone on the Import page, never by itself, and ends it when the phone is gone.

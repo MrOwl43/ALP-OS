@@ -3,7 +3,7 @@
 //! their photos to read.
 //!
 //! A phone is a stranger like a disk from anywhere. alpd itself never speaks
-//! with it: it only reads what the kernel and udev say about the plug. A unit
+//! with it: it only reads what the kernel says about the plug. A unit
 //! of its own, as a user of its own, speaks with the phone and shows its files
 //! at one place ([`ROOT`]), to read only; alpd looks at how that is mounted
 //! before it reads a byte. The unit begins when a person asks for this phone
@@ -53,33 +53,19 @@ pub struct Phone {
     same: String,
 }
 
-/// What udev and the kernel say. Apart for the tests.
-struct System<'a> {
-    usb: &'a Path,
-    udev: &'a Path,
-}
+/// What the kernel says about everything at the plugs.
+const USB: &str = "/sys/bus/usb/devices";
 
-fn system() -> System<'static> {
-    System {
-        usb: Path::new("/sys/bus/usb/devices"),
-        udev: Path::new("/run/udev/data"),
-    }
-}
-
-/// The phones at the plugs, by what stays the same of each.
-fn plugged(s: &System) -> BTreeMap<String, Phone> {
+/// The phones at the plugs of `usb`, by what stays the same of each.
+fn plugged(usb: &Path) -> BTreeMap<String, Phone> {
     let mut all = BTreeMap::new();
-    for e in fs::read_dir(s.usb).into_iter().flatten().flatten() {
+    for e in fs::read_dir(usb).into_iter().flatten().flatten() {
         let at = e.path();
         // Its parts have a colon in their names.
         if e.file_name().to_string_lossy().contains(':') {
             continue;
         }
-        let word = |n: &str| -> String {
-            let mut w = fs::read_to_string(at.join(n)).unwrap_or_default();
-            w.truncate(w.trim_end().len());
-            w
-        };
+        let word = |n: &str| word_of(&at.join(n));
         let (vendor, product) = (word("idVendor"), word("idProduct"));
         let (Ok(bus), Ok(dev)) = (word("busnum").parse::<u16>(), word("devnum").parse::<u16>())
         else {
@@ -87,7 +73,7 @@ fn plugged(s: &System) -> BTreeMap<String, Phone> {
         };
         let number = u16::from_str_radix(&product, 16).unwrap_or(0);
         let apple = vendor == APPLE && IPHONES.contains(&number);
-        if !apple && !is_mtp(s.udev, &word("dev")) {
+        if !apple && !shows_files(&at) {
             continue;
         }
         let same: String = format!("phone-{vendor}-{product}-{}", word("serial"))
@@ -107,14 +93,20 @@ fn plugged(s: &System) -> BTreeMap<String, Phone> {
     all
 }
 
-/// udev looked at it when it was plugged in, and it speaks MTP: how a phone
-/// that is no iPhone shows its files.
-fn is_mtp(udev: &Path, dev: &str) -> bool {
-    let plain = dev.bytes().all(|b| b.is_ascii_digit() || b == b':');
-    plain
-        && !dev.is_empty()
-        && fs::read_to_string(udev.join(format!("c{dev}")))
-            .is_ok_and(|t| t.lines().any(|l| l == "E:ID_MTP_DEVICE=1"))
+/// One word of the kernel's about a plug; "" when it has none to say.
+fn word_of(at: &Path) -> String {
+    let mut w = fs::read_to_string(at).unwrap_or_default();
+    w.truncate(w.trim_end().len());
+    w
+}
+
+/// It offers its files: one of its parts calls itself MTP, as Android's does
+/// while "File transfer" is chosen on the phone. A phone that only charges
+/// offers nothing.
+fn shows_files(at: &Path) -> bool {
+    (fs::read_dir(at).into_iter().flatten().flatten())
+        .filter(|e| e.file_name().to_string_lossy().contains(':'))
+        .any(|e| word_of(&e.path().join("interface")) == "MTP")
 }
 
 /// Numbers for the phones of this start of alpd: a phone that is plugged in
@@ -123,7 +115,7 @@ static IDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 /// The phones that are plugged in now.
 pub fn list() -> Vec<Phone> {
-    let all = plugged(&system());
+    let all = plugged(Path::new(USB));
     let mut ids = IDS.lock().unwrap_or_else(PoisonError::into_inner);
     let mut out: Vec<Phone> = Vec::new();
     for (same, p) in all {
@@ -352,7 +344,6 @@ mod tests {
             let d = std::env::temp_dir().join(format!("alp-cable-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&d);
             fs::create_dir_all(d.join("usb")).unwrap();
-            fs::create_dir_all(d.join("udev")).unwrap();
             Self(d)
         }
 
@@ -366,12 +357,7 @@ mod tests {
         }
 
         fn phones(&self) -> Vec<Phone> {
-            let (usb, udev) = (self.0.join("usb"), self.0.join("udev"));
-            let s = System {
-                usb: &usb,
-                udev: &udev,
-            };
-            plugged(&s).into_values().collect()
+            plugged(&self.0.join("usb")).into_values().collect()
         }
     }
     impl Drop for Dir {
@@ -388,12 +374,11 @@ mod tests {
             ("idProduct", "4ee1"),
             ("busnum", "1"),
             ("devnum", "7"),
-            ("dev", "189:6"),
             ("product", "Pixel 8/\u{202e}x"),
             ("serial", "3A.../../etc 01"),
         ];
         d.plug("1-2", &android);
-        d.plug("1-2:1.0", &android);
+        d.plug("1-2/1-2:1.0", &[("bInterfaceClass", "08")]);
         // A stick, a hub and an iPhone.
         let other = |v, p, dev| {
             [
@@ -407,9 +392,9 @@ mod tests {
         d.plug("usb1", &other("1d6b", "0002", "1"));
         d.plug("2-1", &other("05ac", "12a8", "9"));
         d.plug("2-2", &other("05ac", "024f", "10"));
-        // udev has not looked at the first yet.
+        // The first only charges until its owner chooses "File transfer".
         assert_eq!(d.phones().len(), 1);
-        fs::write(d.0.join("udev/c189:6"), "E:ID_MODEL=x\nE:ID_MTP_DEVICE=1\n").unwrap();
+        d.plug("1-2/1-2:1.1", &[("interface", "MTP")]);
         let all = d.phones();
         assert_eq!(all.len(), 2);
         let (iphone, pixel) = (&all[0], &all[1]);
