@@ -515,6 +515,55 @@ pub fn devices() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Why an installation cannot take the open archive along (G41).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotKept {
+    /// It is not open, or this ALP-OS has none on disks of its own.
+    NotOpen,
+    /// A disk of it is away, cannot be read, was lost, or is still joining.
+    NotWhole(String),
+}
+
+/// The disks of the archive that is open now, for an installation that
+/// keeps it: all of them, each read where it is open. Nothing is written.
+pub fn disks_to_keep() -> Result<Vec<String>, NotKept> {
+    let rec = record().filter(|_| top_is_there());
+    let Some(rec) = rec else {
+        return Err(NotKept::NotOpen);
+    };
+    may_be_kept(&rec, missing_members(&rec).len(), is_degraded())?;
+    let parts: Vec<String> = rec.members.iter().filter_map(|u| by_partuuid(u)).collect();
+    let open: Vec<String> = match rec.encrypted {
+        true => (0..rec.members.len())
+            .map(|i| format!("/dev/mapper/{}{i}", pool::MAPPER_PREFIX))
+            .collect(),
+        false => parts.clone(),
+    };
+    prove_whole(&open, None).map_err(NotKept::NotWhole)?;
+    let disks: Vec<String> = parts
+        .iter()
+        .filter_map(|p| disk_of_part(p.strip_prefix("/dev/")?))
+        .collect();
+    match disks.len() == rec.members.len() {
+        true => Ok(disks),
+        false => Err(NotKept::NotWhole(ONE_MISSING.into())),
+    }
+}
+
+/// By the record and the last look at the disks.
+fn may_be_kept(rec: &Record, missing: usize, degraded: bool) -> Result<(), NotKept> {
+    let why = if missing > 0 || rec.lost > 0 {
+        ONE_MISSING
+    } else if degraded {
+        "the archive runs with one disk less"
+    } else if rec.adding.is_some() {
+        "a second disk is still joining the archive"
+    } else {
+        return Ok(());
+    };
+    Err(NotKept::NotWhole(why.into()))
+}
+
 /// Open the pool again now? Only when the last open was refused because
 /// disks were not connected and every disk is connected now (a USB disk
 /// plugged in, or found, after [`open`] stopped waiting). Any other
@@ -2973,6 +3022,23 @@ mod tests {
             fs_type: "crypto_LUKS".into(),
             ..Default::default()
         }
+    }
+
+    /// G41: nothing is installed beside an archive that is not whole.
+    #[test]
+    fn only_a_whole_archive_comes_along_to_another_system() {
+        let why = |r: &Record, missing, degraded| may_be_kept(r, missing, degraded).is_err();
+        let whole = mirror();
+        assert_eq!(may_be_kept(&whole, 0, false), Ok(()));
+        assert!(why(&whole, 1, false));
+        assert!(why(&whole, 0, true));
+        let lost = Record {
+            lost: 1,
+            ..mirror()
+        };
+        assert!(why(&lost, 0, false));
+        // No pool is open on this machine.
+        assert_eq!(disks_to_keep(), Err(NotKept::NotOpen));
     }
 
     fn mirror() -> Record {

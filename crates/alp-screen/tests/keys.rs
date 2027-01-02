@@ -135,7 +135,7 @@ fn key_shaped_literals_exist() {
                     });
                 let fam = part.split('.').next().unwrap_or("");
                 // Names that alpd sends (errors, job ids) are not texts.
-                const ALPD_NAMES: [&str; 21] = [
+                const ALPD_NAMES: [&str; 22] = [
                     "clock.far",
                     "chain.recovery_code",
                     "disk.add",
@@ -151,6 +151,7 @@ fn key_shaped_literals_exist() {
                     "install.partition",
                     "install.copy",
                     "install.seed",
+                    "install.close",
                     // Event kinds and keys that msgkind sorts into colours.
                     "disk.erase",
                     "disk.wipe",

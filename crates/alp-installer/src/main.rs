@@ -276,7 +276,7 @@ fn main() -> ExitCode {
     let guard = (!matches!(args.first().map(String::as_str), Some("list")))
         .then(alp_installer::look::lock)
         .flatten();
-    let disks = match lsblk(&mut runner, LSBLK_LIST_ARGS).and_then(|j| {
+    let mut disks = match lsblk(&mut runner, LSBLK_LIST_ARGS).and_then(|j| {
         let mut probe = SystemRunner;
         let mut looker = SystemRunner;
         // `list` is the developer's view: no looks inside.
@@ -478,8 +478,26 @@ fn main() -> ExitCode {
         );
     }
     let choice = choice_for(path, data, reopen, all_space);
-    let whole = |d: &str| alp_live::pool::whole_old(d, None);
-    let p = match checked_plan(&disks, &choice, &whole) {
+    // To show what it would do, the archive of this system is taken as
+    // closed: alpd reads and closes it before the install starts, and the
+    // install itself reads it again and refuses a disk in use.
+    let shown = cmd == "plan";
+    if shown {
+        alp_installer::plan::as_if_closed(&mut disks, &choice.reopen_disks);
+    }
+    let own: Vec<String> = disks
+        .iter()
+        .filter(|a| a.disk.own_archive)
+        .map(|a| a.disk.name.clone())
+        .collect();
+    let whole = |d: &str| match shown && own.iter().any(|o| o == d) {
+        true => Ok(Some(alp_live::pool::WholeOld {
+            disks: own.clone(),
+            missing: 0,
+        })),
+        false => alp_live::pool::whole_old(d, None),
+    };
+    let p = match checked_plan(&disks, &choice, &archive_parts, &whole) {
         Ok(p) => p,
         Err(e) => return fail(e.code, &e.detail),
     };

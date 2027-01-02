@@ -1773,6 +1773,10 @@ the computer usually helps.").
   itself that it is a hard disk or an SSD, so it may be one of two disks. With two
   disks, `install/plan|start` and `archive/disk/add` (and its `check`) refuse a USB
   stick, a memory card and a USB disk that does not say what it is: `disk.stick`.
+- `install/plan|start` take `keep_archive: true` with `system` (2027-01-02, ADR 0109): this system's own archive is
+  open and only ALP-OS moves. alpd adds the archive's disks itself, so `data`, `reopen` and `destroy_archive` of
+  another disk are refused with it. `install.keep_closed`, `install.keep_not_whole` and `install.keep_busy` say why not.
+  While it runs `install.job.key` begins with `install.close`. `install/disks` gives each disk `own_archive`.
 - `system.temperature_c`: the hottest hwmon or thermal-zone sensor in whole
   degrees Celsius, `null` without sensors. Also in the locked view.
 - Locked view: `phone.phones` (the count) always shows; hiding `phones`

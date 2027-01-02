@@ -1191,7 +1191,7 @@ fn archive_set_up() -> bool {
 }
 
 /// The unit that opens Live's archive (and the installed system's pool).
-const ARCHIVE_UNIT: &str = "alp-live-archive.service";
+pub(crate) const ARCHIVE_UNIT: &str = "alp-live-archive.service";
 
 pub(crate) fn systemctl(args: &[&str]) {
     let _ = Command::new("systemctl").args(args).status();
@@ -1271,6 +1271,35 @@ fn unpack_now(archive_open: bool, busy: bool, since: Duration) -> bool {
 /// Seconds the photo service may take to stop at shutdown (its database
 /// gets a clean stop in a few seconds; a slow USB disk needs more).
 const IMMICH_STOP_SECS: u64 = 35;
+
+/// Stops the photo service; true once it is stopped.
+pub(crate) fn stop_gallery() -> bool {
+    bounded("systemctl", &["stop", immich::UNIT], IMMICH_STOP_SECS) || {
+        // The pod did not stop in time: end it, the database recovers from
+        // its own log at the next start.
+        bounded(
+            "systemctl",
+            &["kill", "--signal=SIGKILL", "user@50000.service"],
+            5,
+        );
+        bounded("systemctl", &["stop", immich::UNIT], 5)
+    }
+}
+
+/// Closes the archive; true once it is closed.
+pub(crate) fn close_archive() -> bool {
+    // The image store's bind of the pool's @immich/store holds the pool;
+    // only this unit's stop undoes it (also for an archive made in this
+    // session, which has no unit to stop it through).
+    bounded("systemctl", &["stop", immich::IMAGES_UNIT], 20);
+    let unit = bounded("systemctl", &["stop", ARCHIVE_UNIT], 20);
+    // An archive made in this session is open without its unit. Not while
+    // the unit's own close may still run (timed out).
+    if unit && archive::is_open() {
+        bounded("alpctl", &["live", "archive", "close"], 15);
+    }
+    unit && !archive::is_open()
+}
 
 /// Run a command, waiting at most `secs`; true when it ended well in time
 /// (a late one is killed; a `systemctl` job it started goes on).
@@ -4608,6 +4637,7 @@ impl Live {
                         self.require_index && index::lock_state() == "setup",
                     )?;
                     new_name(&b, "archive_name")?;
+                    self.free_to_keep(&b)?;
                     Ok(b)
                 })
                 .and_then(|b| {
@@ -5913,6 +5943,13 @@ impl Live {
                     index::plain,
                 ),
             }),
+            // Closed for an install that takes it along: it opens in the
+            // installed system, or here again when that fails (ADR 0109).
+            archive::Status::Missing(_) if live_install::holds_archive() => {
+                let mut v = none_json("opening", None);
+                v["name"] = json!(name::last_seen());
+                v
+            }
             // Owner report 0.2.93: after a restart and sign-in the
             // archive's unit is still opening it (a few seconds: each
             // encrypted disk's key, the mount); that is not a missing disk,
@@ -7883,6 +7920,24 @@ impl Live {
         }
     }
 
+    /// An install that takes the open archive along closes it: not while
+    /// files are copied or a job works on it.
+    fn free_to_keep(&self, b: &Value) -> Result<(), Fail> {
+        if b["keep_archive"].as_bool() != Some(true) {
+            return Ok(());
+        }
+        match reboot_schedule::skip_reason(&self.busy_for_restart()) {
+            None => Ok(()),
+            Some(why) => {
+                eprintln!("alpd: install: the archive is in use: {why}");
+                Err(Fail::new(
+                    "install.keep_busy",
+                    "ALP-OS is still working on your files. Wait until it is done, then try again.",
+                ))
+            }
+        }
+    }
+
     /// Start the power job (`power.restart` or `power.off`) unless one runs
     /// already; answers the running job. Also used after a reset.
     fn start_power(self: &Arc<Self>, restart: bool, open: OpenAfter) -> Value {
@@ -8017,35 +8072,14 @@ impl Live {
             if !immich_restore::backup_now(Duration::from_secs(30)) {
                 eprintln!("alpd: gallery: no new backup of its database before turning off");
             }
-            stop(immich::UNIT, IMMICH_STOP_SECS) || {
-                // The pod did not stop in time: end it, the database
-                // recovers from its own log at the next start.
-                bounded(
-                    "systemctl",
-                    &["kill", "--signal=SIGKILL", "user@50000.service"],
-                    5,
-                );
-                stop(immich::UNIT, 5)
-            }
+            stop_gallery()
         });
         step(
             self,
             "archive",
             "Closing the archive safely…",
             40,
-            &|| {
-                // The image store's bind of the pool's @immich/store holds the
-                // pool; only this unit's stop undoes it (also for an archive
-                // made in this session, which has no unit to stop it through).
-                stop(immich::IMAGES_UNIT, 20);
-                let unit = stop("alp-live-archive.service", 20);
-                // An archive made in this session is open without its unit.
-                // Not while the unit's own close may still run (timed out).
-                if unit && archive::is_open() {
-                    bounded("alpctl", &["live", "archive", "close"], 15);
-                }
-                unit && !archive::is_open()
-            },
+            &close_archive,
         );
         step(self, "index", "Locking the index…", 70, &|| {
             let unit = stop("alp-live-index.service", 10);

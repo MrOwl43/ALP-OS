@@ -349,11 +349,61 @@ fn protection(data: RaidProfile) -> Protection {
 pub fn checked_plan(
     discovery: &[Assessed],
     choice: &Choice,
+    own_parts: &[String],
     whole: &dyn Fn(&str) -> std::result::Result<Option<WholeOld>, String>,
 ) -> Result<InstallPlan> {
     let p = plan(discovery, choice)?;
+    own_archive_is_whole(discovery, choice, own_parts)?;
     restore_is_whole(discovery, choice, whole)?;
     Ok(p)
+}
+
+/// The disks of this system's own archive in `reopen`, as they are once
+/// alpd has closed the archive. Only to show a plan while it is still open:
+/// an install never calls this and refuses a disk in use.
+pub fn as_if_closed(discovery: &mut [Assessed], reopen: &[String]) {
+    for a in discovery {
+        if a.disk.own_archive && reopen.contains(&a.disk.name) {
+            a.disk.mounted = false;
+            for p in &mut a.disk.partitions {
+                p.mounted = false;
+            }
+            a.verdict = Verdict::NotUsable(alp_hw::inspect::blockdev::Reason::AlpArchive);
+        }
+    }
+}
+
+/// An installation that keeps the archive of the running system names every
+/// disk of it, and no disk of another one: `own_parts` are its partitions
+/// by this system's record. Nothing is erased before this.
+fn own_archive_is_whole(
+    discovery: &[Assessed],
+    choice: &Choice,
+    own_parts: &[String],
+) -> Result<()> {
+    let mut chosen = Vec::new();
+    for name in &choice.reopen_disks {
+        chosen.push(&find(discovery, name)?.disk);
+    }
+    if !chosen.iter().any(|d| d.own_archive) {
+        return Ok(());
+    }
+    if let Some(d) = chosen.iter().find(|d| !d.own_archive) {
+        return Err(refuse(format!(
+            "disk {} is no part of the archive of this system",
+            d.name
+        )));
+    }
+    let there = |uuid: &String| {
+        let mut parts = chosen.iter().flat_map(|d| &d.partitions);
+        parts.any(|p| p.partuuid.eq_ignore_ascii_case(uuid))
+    };
+    match own_parts.iter().filter(|u| !there(u)).count() {
+        0 => Ok(()),
+        n => Err(refuse(format!(
+            "{n} disk(s) of the archive of this system are not connected, or not in the plan"
+        ))),
+    }
 }
 
 /// Before anything is erased: does `choice` open every connected disk of the
@@ -379,7 +429,12 @@ fn restore_is_whole(
         )))
     };
     for name in &choice.reopen_disks {
-        if reopenable_encrypted(&find(discovery, name)?.disk) {
+        let d = &find(discovery, name)?.disk;
+        // Which disks are this system's own its record says.
+        if d.own_archive && reopenable_encrypted(d) {
+            continue;
+        }
+        if reopenable_encrypted(d) {
             let other = discovery.iter().map(|a| &a.disk).find(|d| {
                 reopenable(d) && reopenable_encrypted(d) && !d.own_archive && !chosen(&d.name)
             });
@@ -448,6 +503,11 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
             if seen.contains(system_disk.as_str()) {
                 return Err(refuse(format!(
                     "disk {system_disk} is the system disk and a data disk"
+                )));
+            }
+            if find(discovery, system_disk)?.disk.own_archive {
+                return Err(refuse(format!(
+                    "disk {system_disk} holds the archive of this system"
                 )));
             }
             let later = choice.archive_later;
@@ -883,7 +943,7 @@ pub(crate) mod tests {
         );
         // R06-7: the plan that the program makes asks it.
         assert!(plan(&l, &c).is_ok());
-        assert_eq!(code(checked_plan(&l, &c, &never)), CODE_REFUSED);
+        assert_eq!(code(checked_plan(&l, &c, &[], &never)), CODE_REFUSED);
         // From the stick its secret is asked right after the plan.
         let stick = Choice {
             path: StartPath::KeepRunning,
@@ -895,6 +955,96 @@ pub(crate) mod tests {
         restore_is_whole(&l, &c, &never).unwrap();
         of("btrfs", &mut l);
         restore_is_whole(&l, &c, &both).unwrap();
+    }
+
+    /// G41: an installation that keeps the archive this system has open. Its
+    /// two disks are in use while the plan is shown.
+    fn with_own_archive() -> (Vec<Assessed>, Vec<String>) {
+        let mut l = with_archive();
+        let mut twin = find(&l, "sde").unwrap().clone();
+        twin.disk.name = "sdf".into();
+        l.push(twin);
+        let mut own = Vec::new();
+        for a in &mut l {
+            if !["sde", "sdf"].contains(&&*a.disk.name) {
+                continue;
+            }
+            a.verdict = Verdict::NotUsable(alp_hw::inspect::blockdev::Reason::InUse);
+            (a.disk.own_archive, a.disk.mounted) = (true, true);
+            for p in &mut a.disk.partitions {
+                p.partuuid = format!("uuid-of-{}", a.disk.name);
+                (p.fstype, p.mounted) = ("crypto_LUKS".into(), true);
+                own.push(p.partuuid.to_uppercase());
+            }
+        }
+        (l, own)
+    }
+
+    fn keeps(system: &str, own: &[&str]) -> Choice {
+        let mut c = install(system, &[], ProfileChoice::Auto);
+        c.reopen_disks = own.iter().map(|d| d.to_string()).collect();
+        c
+    }
+
+    fn never(_: &str) -> std::result::Result<Option<WholeOld>, String> {
+        panic!("this system's own record says which disks they are")
+    }
+
+    #[test]
+    fn an_install_that_keeps_the_open_archive_waits_until_it_is_closed() {
+        let (open, own) = with_own_archive();
+        let c = keeps("sda", &["sde", "sdf"]);
+        // In use: the install never starts.
+        assert_eq!(code(checked_plan(&open, &c, &own, &never)), CODE_REFUSED);
+        // The plan that is shown takes them as closed, and only them.
+        let mut shown = open.clone();
+        find_mut(&mut shown, "sdb").disk.mounted = true;
+        as_if_closed(&mut shown, &c.reopen_disks);
+        assert!(find(&shown, "sdb").unwrap().disk.mounted);
+        let p = checked_plan(&shown, &c, &own, &never).unwrap();
+        let erased: Vec<_> = p.erases.iter().map(|e| e.disk.as_str()).collect();
+        assert_eq!(erased, ["sda"]);
+        assert!(p.steps.iter().any(|s| matches!(s, Step::WriteSeed {
+            members, reopen: true, choose: false, ..
+        } if *members == ["sde", "sdf"])));
+    }
+
+    #[test]
+    fn the_open_archive_is_kept_whole_or_nothing_is_installed() {
+        let (mut l, own) = with_own_archive();
+        as_if_closed(&mut l, &["sde".into(), "sdf".into()]);
+        for part in [&["sde"][..], &["sdf"]] {
+            let c = keeps("sda", part);
+            assert_eq!(code(checked_plan(&l, &c, &own, &never)), CODE_REFUSED);
+        }
+        // One that is not connected any more.
+        let left: Vec<_> = l.iter().filter(|a| a.disk.name != "sdf").cloned().collect();
+        let c = keeps("sda", &["sde"]);
+        assert_eq!(code(checked_plan(&left, &c, &own, &never)), CODE_REFUSED);
+        // A disk of another archive beside it.
+        find_mut(&mut l, "sdf").disk.own_archive = false;
+        let c = keeps("sda", &["sde", "sdf"]);
+        assert_eq!(code(checked_plan(&l, &c, &own[..1], &never)), CODE_REFUSED);
+    }
+
+    #[test]
+    fn alp_os_never_goes_on_a_disk_of_its_own_archive() {
+        let (mut l, _) = with_own_archive();
+        as_if_closed(&mut l, &["sde".into(), "sdf".into()]);
+        // Whatever else says that the disk can be used, and without the
+        // archive in the plan.
+        find_mut(&mut l, "sde").verdict = Verdict::Usable {
+            roles: vec![Role::System, Role::SystemAndData],
+            contents: Contents::Empty,
+        };
+        for c in [keeps("sde", &[]), keeps("sde", &["sdf"])] {
+            let e = plan(&l, &c).unwrap_err().to_string();
+            assert!(e.contains("holds the archive of this system"), "{e}");
+        }
+    }
+
+    fn find_mut<'a>(l: &'a mut [Assessed], name: &str) -> &'a mut Assessed {
+        l.iter_mut().find(|a| a.disk.name == name).unwrap()
     }
 
     fn pool(p: &InstallPlan) -> &PoolSketch {

@@ -7,7 +7,7 @@
 
 use alp_hw::RaidProfile;
 use alp_hw::inspect::blockdev::{
-    Assessed, Contents, Context, Role, Transport, Verdict, maybe_one_archive, size_text,
+    Assessed, Contents, Context, Disk, Role, Transport, Verdict, maybe_one_archive, size_text,
 };
 use alp_hw::inspect::{archive_share, disk_rules};
 use serde_json::{Value, json};
@@ -166,6 +166,23 @@ fn offers(a: &Assessed, ctx: &Context) -> Option<Value> {
     }))
 }
 
+/// Why a disk of the archive that is open cannot be used.
+const THIS_ARCHIVE: &str = "this_archive";
+
+/// A disk of the archive this ALP-OS has open is shown, and never offered.
+fn own_offers(d: &Disk) -> Option<Value> {
+    let locked = json!({"show": "locked", "why": THIS_ARCHIVE});
+    d.own_archive.then(|| {
+        json!({
+            "full_system": locked,
+            "full_archive": locked,
+            "live_archive": locked,
+            "portable": {"show": "hidden"},
+            "restore": {"show": "hidden"},
+        })
+    })
+}
+
 /// Every connected disk, usable or not. A disk that cannot be used carries
 /// the reason's translation key and English text; the screen greys it out.
 pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
@@ -189,9 +206,12 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
                 // Built into the computer (not removable, not USB or a
                 // memory card): the same test as the disk rules.
                 "internal": d.is_internal(),
+                // Of the archive this ALP-OS has open: an installation can
+                // keep it, and never erases it.
+                "own_archive": d.own_archive,
             });
             // The 0.3 rules (not used by the 0.2.9x screens yet).
-            if let Some(o) = offers(a, ctx) {
+            if let Some(o) = own_offers(d).or_else(|| offers(a, ctx)) {
                 v["offers"] = o;
             }
             // The warning before it is erased names the archive's other disks.
@@ -205,7 +225,10 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
                 }
                 Verdict::NotUsable(r) => {
                     v["usable"] = json!(false);
-                    v["reason"] = json!({"key": r.key(), "text": r.text()});
+                    v["reason"] = match d.own_archive {
+                        true => json!({"key": THIS_ARCHIVE, "text": "Your ALP-Archive is on it."}),
+                        false => json!({"key": r.key(), "text": r.text()}),
+                    };
                     // An old archive disk: the screen offers "open it
                     // again" (never erase) when this is true.
                     let reopen = alp_hw::inspect::blockdev::reopenable(d);
@@ -368,6 +391,24 @@ mod tests {
             .iter()
             .find(|d| d["name"] == name)
             .unwrap()
+    }
+
+    #[test]
+    fn a_disk_of_the_open_archive_is_shown_and_never_offered() {
+        let mut l = home();
+        for a in l.iter_mut().filter(|a| a.disk.name == "sda") {
+            a.disk.own_archive = true;
+            a.verdict = Verdict::NotUsable(alp_hw::inspect::blockdev::Reason::InUse);
+        }
+        let v = disks(&l, &ctx());
+        let d = by_name(&v, "sda");
+        assert_eq!(d["own_archive"], true);
+        assert_eq!(d["reason"]["key"], THIS_ARCHIVE);
+        for page in ["full_system", "full_archive", "live_archive"] {
+            let want = json!({"show": "locked", "why": THIS_ARCHIVE});
+            assert_eq!(d["offers"][page], want, "{page}");
+        }
+        assert_eq!(by_name(&v, "sdb")["own_archive"], false);
     }
 
     /// The 0.3 offers on the home fixture: Windows laptop disk (nvme0n1),

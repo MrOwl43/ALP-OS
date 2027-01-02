@@ -17,6 +17,8 @@
 //!   exact list of disks the user saw on the confirm screen. The installer
 //!   refuses unless it equals the plan's erase list, discovers the disks
 //!   again and stops if anything changed (`ALP-INST-401`).
+//! - Both take `"keep_archive": true` with `system` (signed in, this system
+//!   has its archive open): only ALP-OS moves, see [`keep`].
 //! - First start of an installed system whose seed leaves the photos disks
 //!   to be chosen (ADR 0032, `state.pool` `choose`): the same two calls
 //!   with `{"first_start": true, "data": [...], "reopen": [...]}` (no
@@ -30,11 +32,13 @@
 //! its own fresh discovery.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
 use alp_live::fail::{self, Fail};
 use serde_json::{Value, json};
+
+mod keep;
 
 /// Where the installer image ships the program.
 pub const BIN: &str = "/usr/bin/alp-installer";
@@ -59,6 +63,8 @@ struct Job {
     /// After a good install: the installed disk's `alp-state` partition
     /// UUID, which pins that disk for the helper (kernel names can move).
     target: Option<String>,
+    /// The archive of this system was closed for it ([`keep`]).
+    keeps: bool,
 }
 
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
@@ -70,6 +76,16 @@ fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
 /// An install is running now (a scheduled restart waits, ADR 0053).
 pub fn running() -> bool {
     job().as_ref().is_some_and(|j| j.running)
+}
+
+/// The archive of this system is closed for an install that takes it along:
+/// while that runs, and once it is done. It must not open here again.
+pub fn holds_archive() -> bool {
+    holds(job().as_ref())
+}
+
+fn holds(j: Option<&Job>) -> bool {
+    j.is_some_and(|j| j.keeps && (j.running || j.result.as_deref() == Some("ok")))
 }
 
 /// The disk this boot installed ALP-OS on, once the install finished well
@@ -378,6 +394,11 @@ pub(crate) const NO_STICK: &str = "One of these disks is a USB stick or a memory
 
 /// `POST install/plan`.
 pub fn plan(b: &Value) -> Result<Value, Fail> {
+    let with_archive = match keep::asked(b)? {
+        true => Some(keep::with_disks(b)?),
+        false => None,
+    };
+    let b = with_archive.as_ref().unwrap_or(b);
     let args = choice_args("plan", b)?;
     first_start_allowed(b)?;
     no_stick_of_two(b)?;
@@ -402,6 +423,12 @@ fn apply_line(j: &mut Job, line: &str) {
 /// `POST install/start`: starts the install and answers at once; progress
 /// in `state.install`.
 pub fn start(b: &Value) -> Result<Value, Fail> {
+    let keeps = keep::asked(b)?;
+    let with_archive = match keeps {
+        true => Some(keep::with_disks(b)?),
+        false => None,
+    };
+    let b = with_archive.as_ref().unwrap_or(b);
     let mut args = choice_args("install", b)?;
     first_start_allowed(b)?;
     no_stick_of_two(b)?;
@@ -449,16 +476,15 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
                 && b["first_start"].as_bool() != Some(true))
             .then(|| disk_name(&b["system"]).ok())
             .flatten(),
+            keeps,
             ..Job::default()
         })
     };
-    let mut child = match Command::new(BIN)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+    if keeps {
+        std::thread::spawn(move || install_closed(&args));
+        return Ok(state_json());
+    }
+    let child = match installer(&args) {
         Ok(c) => c,
         Err(e) => {
             // What an earlier install left stays known.
@@ -469,80 +495,129 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
             ));
         }
     };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
     std::thread::spawn(move || {
-        // The last stderr line explains a refusal; read it on its own
-        // thread so a full pipe never blocks the installer.
-        let err = std::thread::spawn(move || {
-            let mut last = String::new();
-            if let Some(e) = stderr {
-                for l in alp_live::fail::program_lines(e) {
-                    eprintln!("alpd: installer: {l}");
-                    if !l.trim().is_empty() {
-                        last = l;
-                    }
-                }
-            }
-            last
-        });
-        if let Some(o) = stdout {
-            for l in alp_live::fail::program_lines(o) {
-                if let Some(j) = job().as_mut() {
-                    apply_line(j, &l);
-                }
-            }
-        }
-        let status = child.wait();
-        let last = err.join().unwrap_or_default();
-        // Pin the installed disk now, while its kernel name is the one the
-        // installer just used (setup v3, review).
-        let good = status.as_ref().is_ok_and(|s| s.success())
-            && job().as_ref().and_then(|j| j.result.as_deref()) == Some("ok");
-        let system = job().as_ref().and_then(|j| j.system.clone());
-        let target = match system {
-            Some(name) if good => {
-                // The next step needs it: a slow disk is looked at again.
-                let mut t = None;
-                for _ in 0..3 {
-                    let s = Command::new("udevadm")
-                        .args(["settle", "--timeout=30"])
-                        .status();
-                    if !s.as_ref().is_ok_and(|s| s.success()) {
-                        eprintln!("alpd: install: udevadm settle: {s:?}");
-                    }
-                    let report = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
-                    t = alp_live::target::state_partuuid(&report.disks, &name);
-                    if t.is_some() {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                }
-                if t.is_none() {
-                    eprintln!("alpd: install: the installed disk's alp-state was not found");
-                }
-                t
-            }
-            _ => None,
-        };
-        let mut g = job();
-        if let Some(j) = g.as_mut() {
-            j.running = false;
-            let ok = status.map(|s| s.success()).unwrap_or(false);
-            j.target = target;
-            match (&j.result, ok) {
-                (Some(r), true) if r == "ok" => j.percent = 100,
-                _ => {
-                    let code = failure_code(j.result.as_deref());
-                    let detail = last.strip_prefix(&format!("{code}: ")).unwrap_or(&last);
-                    eprintln!("alpd: install: {code}: {detail}");
-                    j.detail = fail::says(&code);
-                    j.result = Some(code);
-                }
-            }
-        }
+        follow(child);
     });
     Ok(state_json())
+}
+
+fn installer(args: &[String]) -> std::io::Result<Child> {
+    Command::new(BIN)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+}
+
+/// The install that takes the archive along: it is closed first.
+fn install_closed(args: &[String]) {
+    if let Some(j) = job().as_mut() {
+        j.key = "install.close".into();
+        j.message = "Closing your ALP-Archive safely…".into();
+    }
+    let good = match keep::close() {
+        Err(e) => {
+            not_started(&e);
+            false
+        }
+        Ok(()) => match installer(args) {
+            Ok(child) => follow(child),
+            Err(e) => {
+                not_started(&e.to_string());
+                false
+            }
+        },
+    };
+    if !good {
+        keep::open_again();
+    }
+}
+
+/// It ended before the installer ran: nothing was written.
+fn not_started(why: &str) {
+    eprintln!("alpd: install: not started: {why}");
+    if let Some(j) = job().as_mut() {
+        j.running = false;
+        j.result = Some("ALP-INST-400".into());
+        j.detail = fail::says("ALP-INST-400");
+    }
+}
+
+/// Reads the installer's progress until it ends; whether it ended well.
+fn follow(mut child: Child) -> bool {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    // The last stderr line explains a refusal; read it on its own
+    // thread so a full pipe never blocks the installer.
+    let err = std::thread::spawn(move || {
+        let mut last = String::new();
+        if let Some(e) = stderr {
+            for l in alp_live::fail::program_lines(e) {
+                eprintln!("alpd: installer: {l}");
+                if !l.trim().is_empty() {
+                    last = l;
+                }
+            }
+        }
+        last
+    });
+    if let Some(o) = stdout {
+        for l in alp_live::fail::program_lines(o) {
+            if let Some(j) = job().as_mut() {
+                apply_line(j, &l);
+            }
+        }
+    }
+    let status = child.wait();
+    let last = err.join().unwrap_or_default();
+    // Pin the installed disk now, while its kernel name is the one the
+    // installer just used (setup v3, review).
+    let good = status.as_ref().is_ok_and(|s| s.success())
+        && job().as_ref().and_then(|j| j.result.as_deref()) == Some("ok");
+    let system = job().as_ref().and_then(|j| j.system.clone());
+    let target = match system {
+        Some(name) if good => {
+            // The next step needs it: a slow disk is looked at again.
+            let mut t = None;
+            for _ in 0..3 {
+                let s = Command::new("udevadm")
+                    .args(["settle", "--timeout=30"])
+                    .status();
+                if !s.as_ref().is_ok_and(|s| s.success()) {
+                    eprintln!("alpd: install: udevadm settle: {s:?}");
+                }
+                let report = alp_hw::inspect::inspect(&alp_hw::inspect::Roots::system());
+                t = alp_live::target::state_partuuid(&report.disks, &name);
+                if t.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            if t.is_none() {
+                eprintln!("alpd: install: the installed disk's alp-state was not found");
+            }
+            t
+        }
+        _ => None,
+    };
+    let mut g = job();
+    if let Some(j) = g.as_mut() {
+        j.running = false;
+        let ok = status.map(|s| s.success()).unwrap_or(false);
+        j.target = target;
+        match (&j.result, ok) {
+            (Some(r), true) if r == "ok" => j.percent = 100,
+            _ => {
+                let code = failure_code(j.result.as_deref());
+                let detail = last.strip_prefix(&format!("{code}: ")).unwrap_or(&last);
+                eprintln!("alpd: install: {code}: {detail}");
+                j.detail = fail::says(&code);
+                j.result = Some(code);
+            }
+        }
+    }
+    good
 }
 
 /// The error code for an installer that did not finish well. A printed
@@ -594,6 +669,28 @@ mod tests {
         j.target = None;
         assert_eq!(installed_of(Some(&j)), None, "never the kernel name");
         assert_eq!(installed_of(None), None);
+    }
+
+    #[test]
+    fn a_closed_archive_opens_here_again_only_after_a_failed_install() {
+        let mut j = Job {
+            running: true,
+            keeps: true,
+            ..Job::default()
+        };
+        assert!(holds(Some(&j)));
+        j.running = false;
+        j.result = Some("ok".into());
+        assert!(holds(Some(&j)));
+        j.result = Some("ALP-INST-401".into());
+        assert!(!holds(Some(&j)));
+        // Any other install leaves the archive alone.
+        j = Job {
+            running: true,
+            ..Job::default()
+        };
+        assert!(!holds(Some(&j)));
+        assert!(!holds(None));
     }
 
     #[test]

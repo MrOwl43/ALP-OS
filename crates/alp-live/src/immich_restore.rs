@@ -1139,6 +1139,18 @@ pub fn backup_tick() {
 /// it could not be found out. A backup
 /// that needs longer is cut off and asked for again after the next start.
 pub fn backup_now(wait: Duration) -> bool {
+    backup(wait, false)
+}
+
+/// Before the archive goes to another system, which brings the gallery back
+/// from its last backup: a new one in any case, because names and albums can
+/// have changed without a new photo. A gallery that does not answer cannot
+/// make one; its last backup goes along then.
+pub fn backup_to_move(wait: Duration) -> bool {
+    !immich::ping() || backup(wait, true)
+}
+
+fn backup(wait: Duration, always: bool) -> bool {
     if pending() || !crate::index::is_open() || !crate::archive::is_open() {
         return true;
     }
@@ -1149,7 +1161,7 @@ pub fn backup_now(wait: Duration) -> bool {
     let auth = immich::api_key_header(&key);
     let Some(n) = count(&auth) else { return false };
     // Turning off waits only for what is new, not for the daily one.
-    if !backup_due(n, kept_count(), Some(Duration::ZERO)) {
+    if !always && !backup_due(n, kept_count(), Some(Duration::ZERO)) {
         return true;
     }
     let t = Instant::now();
@@ -1171,7 +1183,7 @@ pub fn backup_now(wait: Duration) -> bool {
             return false;
         }
         asked().waiting = None;
-        if w.n == n {
+        if w.n == n && !always {
             return true;
         }
     }
