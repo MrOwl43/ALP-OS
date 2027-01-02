@@ -6657,7 +6657,9 @@ impl Live {
         let pr = archive::probe(&p).map_err(|e| {
             Fail::new(
                 "archive.refused",
-                format!("ALP-OS could not read this disk ({e}). Unplug it, plug it in again and retry."),
+                format!(
+                    "ALP-OS could not read this disk ({e}). Unplug it, plug it in again and retry."
+                ),
             )
             .with_code(archive::CODE_UNREADABLE)
         })?;

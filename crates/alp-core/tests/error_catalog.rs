@@ -126,6 +126,28 @@ fn every_entry_is_well_formed() {
     }
 }
 
+/// The screen shows a code of the installer as one sentence; what to do and
+/// the code stand behind its "?". Both are the catalog's own words.
+#[test]
+fn the_screen_says_every_code_of_the_installer() {
+    let file = repo_root().join("ui/live/i18n/en.json");
+    let text = std::fs::read_to_string(file).expect("the screen's texts");
+    let texts: BTreeMap<String, String> = serde_json::from_str(&text).expect("valid JSON");
+    for (code, e) in catalog() {
+        let Some(n) = code.strip_prefix("ALP-INST-") else {
+            continue;
+        };
+        // Those before 005 are not the installer's.
+        if n < "005" {
+            continue;
+        }
+        let key = format!("inst.{n}");
+        assert_eq!(texts.get(&key), Some(&alp_live::fail::says(&code)));
+        let more = format!("{} ({code})", e.action);
+        assert_eq!(texts.get(&format!("{key}.more")), Some(&more), "{code}");
+    }
+}
+
 #[test]
 fn codes_are_never_removed_and_every_code_is_locked() {
     let cat = catalog();

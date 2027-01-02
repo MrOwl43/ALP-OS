@@ -129,7 +129,7 @@ technician = "alp_installer::exec find_start_files, before the first erase: the 
 [ALP-INST-412]
 severity = "action"
 title = "Two disks with the same ALP-OS are connected"
-action = "Nothing was erased or changed. Turn the computer off, leave only the ALP-OS USB stick you start from connected, and try again."
+action = "Nothing was erased or changed. Shut down the computer, leave only the ALP-OS USB stick you start from connected, and try again."
 technician = "alp_hw::inspect start_unclear: LoaderDevicePartUUID or alp.esp= fits two disks, or neither is there and two disks hold a root partition with the same PARTUUID. The installer would guess which disk to copy from and which to protect. Logs: lsblk -o NAME,PARTUUID; cat /proc/cmdline."
 
 # ---------------------------------------------------------------- BOOT

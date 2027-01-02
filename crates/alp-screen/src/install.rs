@@ -197,11 +197,7 @@ impl InstallUi {
                 self.show_rows(Now::Archive);
                 ("ok", t.t("install.done"), "power.restart.yes")
             }
-            Some(code) => (
-                "bad",
-                format!("{} {} ({code})", t.t("install.failed"), j.detail),
-                "common.back",
-            ),
+            Some(_) => ("bad", j.detail.clone(), "common.back"),
         };
         self.end.say(kind, &words);
         style::set_button_text(&self.foot.go, &t.t(button));

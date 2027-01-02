@@ -23,7 +23,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-use alp_live::fail::Fail;
+use alp_live::fail::{self, Fail};
 use alp_live::hide::hide;
 use alp_live::recovery::Code;
 use serde_json::{Value, json};
@@ -72,6 +72,7 @@ struct Session {
     tries: u8,
     phase: Phase,
     message: String,
+    /// The code and what the screen says.
     error: Option<(String, String)>,
 }
 
@@ -262,7 +263,8 @@ fn group_kill_args(pgid: u32) -> [String; 3] {
 }
 
 fn fail_of((code, detail): (String, String)) -> Fail {
-    Fail::new("install.target", format!("{detail} ({code})"))
+    eprintln!("alpd: install: {code}: {detail}");
+    Fail::new("install.target", fail::says(&code))
 }
 
 /// Starts preparing (a job). `disk`: the installed disk (this boot's
@@ -330,10 +332,9 @@ pub fn begin(
                     };
                     s.message = String::new();
                 }
-                Err((code, detail)) => {
-                    eprintln!("alpd: install: {code}: {detail}");
+                Err(e) => {
                     s.phase = Phase::Failed;
-                    s.error = Some((code, detail));
+                    s.error = Some((e.0.clone(), fail_of(e).message));
                 }
             }
         }
@@ -459,8 +460,9 @@ pub fn check(
             // exists; new words are bound), see alp-live target::Resume.
             s.code = None;
             s.phase = Phase::Failed;
-            s.error = Some(e.clone());
-            Err(fail_of(e))
+            let why = fail_of(e.clone());
+            s.error = Some((e.0, why.message.clone()));
+            Err(why)
         }
     }
 }

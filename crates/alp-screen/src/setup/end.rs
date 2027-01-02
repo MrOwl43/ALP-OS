@@ -91,8 +91,7 @@ impl Phone {
                 self.note.say("ok", &phone_line(t, &name, photos));
             }
             (None, Some((key, message))) => {
-                let why = format!("{} {}", t.err(&key, &message), t.t("phone.step.wait"));
-                self.note.say("warn", &why);
+                self.note.say("warn", &t.err(&key, &message));
             }
             (None, None) => self.note.set(""),
         }

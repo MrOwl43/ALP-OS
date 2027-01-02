@@ -654,7 +654,7 @@ pub mod setup {
         Start,
         /// The archive is being prepared (alpd's progress line).
         Running(String),
-        /// Preparing stopped (alpd's words and code).
+        /// Preparing stopped (alpd's words).
         Failed(String),
         /// Encrypting: the recovery words wait to be written down.
         Words,
@@ -675,12 +675,8 @@ pub mod setup {
         match t["state"].as_str() {
             Some("running") => Prep::Running(t["message"].as_str().unwrap_or_default().to_string()),
             Some("failed") => {
-                let e = &t["error"];
-                Prep::Failed(format!(
-                    "{} ({})",
-                    e["message"].as_str().unwrap_or_default(),
-                    e["code"].as_str().unwrap_or_default()
-                ))
+                let why = t["error"]["message"].as_str();
+                Prep::Failed(why.unwrap_or_default().to_string())
             }
             Some("words") => Prep::Words,
             Some("ready" | "done") => Prep::Ready,
@@ -2596,9 +2592,7 @@ mod tests {
                 ok.clone(),
                 json!({"state": "failed", "error": {"code": "ALP-INST-409", "message": "the index"}})
             )),
-            Some(Step::Preparing(Prep::Failed(
-                "the index (ALP-INST-409)".into()
-            )))
+            Some(Step::Preparing(Prep::Failed("the index".into())))
         );
         assert_eq!(
             step(&at(ok.clone(), json!({"state": "words"}))),

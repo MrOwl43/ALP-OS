@@ -80,6 +80,14 @@ pub fn catalog_title(code: &str) -> Option<(&'static str, &'static str)> {
     Some((c, t))
 }
 
+/// What the screen says for a code of the installer: its title as one
+/// sentence. What to do and the code itself stand behind the "?" (the
+/// screen's `inst.*.more` texts); the detail is for the log only.
+pub fn says(code: &str) -> String {
+    let title = catalog_title(code).map_or("The installation stopped", |(_, t)| t);
+    format!("{title}.")
+}
+
 /// The level of a catalog code (None: not in the catalog).
 pub fn code_level(code: &str) -> Option<&'static str> {
     catalog_levels().get(code).copied()

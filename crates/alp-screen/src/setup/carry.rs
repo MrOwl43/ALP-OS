@@ -96,12 +96,15 @@ impl SetupUi {
         self.making_page.at_work();
         match self.answer() {
             Some(Answer::Install(p, _)) => {
-                let Some(pw) = self.held.take() else {
-                    // alpd has it, this screen has not: typed once more.
-                    self.open_password();
-                    return self.password.fail(&self.texts.t("restore.pw.missing"));
-                };
-                *self.setup_pw.borrow_mut() = Some(pw);
+                // A stick with a password installs only ALP-OS: its first
+                // start asks for the new archive's password.
+                if !self.saved.get() {
+                    let Some(pw) = self.held.take() else {
+                        self.open_password();
+                        return self.password.fail(&self.texts.t("restore.pw.missing"));
+                    };
+                    *self.setup_pw.borrow_mut() = Some(pw);
+                }
                 let mut body = with_yes(p.choice, &p.erase, &p.token);
                 body["archive_name"] = self.new_name();
                 self.start_installer(body);
@@ -128,7 +131,10 @@ impl SetupUi {
         let rows = {
             let mut m = self.making.borrow_mut();
             m.now(now);
-            m.rows(&self.texts)
+            match self.saved.get() && matches!(self.answer(), Some(Answer::Install(..))) {
+                true => m.installer_rows(&self.texts),
+                false => m.rows(&self.texts),
+            }
         };
         self.making_page.steps.show(&rows);
         self.stack.set_visible_child_name(MAKING);
@@ -310,11 +316,8 @@ impl SetupUi {
             return;
         }
         // The first read may still tell of a job before this one.
-        if let Some(code) = j.result.as_deref().filter(|c| *c != "ok")
-            && reads > 0
-        {
-            let t = &self.texts;
-            self.stopped(&format!("{} {} ({code})", t.t("install.failed"), j.detail));
+        if j.result.as_deref().is_some_and(|r| r != "ok") && reads > 0 {
+            self.stopped(&j.detail);
         }
     }
 

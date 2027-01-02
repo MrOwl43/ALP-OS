@@ -33,7 +33,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-use alp_live::fail::Fail;
+use alp_live::fail::{self, Fail};
 use serde_json::{Value, json};
 
 /// Where the installer image ships the program.
@@ -257,7 +257,7 @@ fn refusal(stdout: &str, stderr: &str) -> Fail {
         .unwrap_or(detail)
         .to_string();
     eprintln!("alpd: install: {code}: {detail}");
-    Fail::new("install.refused", format!("{detail} ({code})"))
+    Fail::new("install.refused", fail::says(&code))
 }
 
 /// How long the installer may look at the disks.
@@ -534,10 +534,9 @@ pub fn start(b: &Value) -> Result<Value, Fail> {
                 (Some(r), true) if r == "ok" => j.percent = 100,
                 _ => {
                     let code = failure_code(j.result.as_deref());
-                    j.detail = last
-                        .strip_prefix(&format!("{code}: "))
-                        .unwrap_or(&last)
-                        .to_string();
+                    let detail = last.strip_prefix(&format!("{code}: ")).unwrap_or(&last);
+                    eprintln!("alpd: install: {code}: {detail}");
+                    j.detail = fail::says(&code);
                     j.result = Some(code);
                 }
             }
@@ -796,6 +795,6 @@ mod tests {
         assert_eq!(j.result.as_deref(), Some("ALP-INST-401"));
         let f = refusal("RESULT ALP-INST-401\n", "ALP-INST-401: sdb changed\n");
         assert_eq!(f.key, "install.refused");
-        assert_eq!(f.message, "sdb changed (ALP-INST-401)");
+        assert_eq!(f.message, "The disks changed before installing.");
     }
 }
