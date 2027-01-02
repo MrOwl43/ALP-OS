@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Draws the boot menu's pictures (rEFInd, ADR 0065) as in demo 0.70.
 // rEFInd shows no name beside a picture, so each picture carries its own.
-// Three sizes (1, 1.5, 2), and the page with the title in five shapes:
+// Four sizes, and the page with the title in seven shapes:
 // crates/alp-start picks by the screen.
 // Run from the repository root (needs Playwright and the fonts Inter and
 // DejaVu Sans Mono); the drawings come from assets/icons:
@@ -40,8 +40,9 @@ const quiet = {
 };
 const b = await chromium.launch();
 // A letter is a whole number of pixels wide in each size.
-for (const [scale, cell, line] of [[1, 11, 22], [1.5, 17, 33], [2, 22, 44]]) {
-  fs.mkdirSync(path.join(out, String(scale)), { recursive: true });
+for (const [size, scale, cell, line] of [['0.83', 5 / 6, 9, 18], ['1', 1, 11, 22], ['1.5', 1.5, 17, 33], ['2', 2, 22, 44]]) {
+  fs.mkdirSync(path.join(out, size), { recursive: true });
+  const whole = (n) => (Math.floor(n * scale + 0.01) + 0.5) / scale; // whole pixels
   const p = await b.newPage({ deviceScaleFactor: scale });
   await p.setContent(`<html><head><style>*{box-sizing:border-box;margin:0}
 body{font-family:Inter,sans-serif;color:#33363c;background:transparent}
@@ -50,7 +51,7 @@ svg{display:block;width:100%;height:100%}
 .grey{color:#7a7f87;filter:grayscale(1)}
 .mono{font-family:'DejaVu Sans Mono',monospace}</style></head><body><div id="r"></div></body></html>`);
   async function shot(name, w, h, html, transparent = true) {
-    await p.setViewportSize({ width: w, height: h });
+    await p.setViewportSize({ width: Math.ceil(w), height: Math.ceil(h) });
     const fault = await p.evaluate(async (t) => {
       const r = document.getElementById('r');
       r.innerHTML = t;
@@ -60,7 +61,7 @@ svg{display:block;width:100%;height:100%}
         || [...r.querySelectorAll('.fit')].some((e) => e.scrollWidth > e.clientWidth);
     }, html);
     if (fault) throw new Error(`${name}: something does not fit (${fault})`);
-    await p.screenshot({ path: path.join(out, String(scale), name), omitBackground: transparent, clip: { x: 0, y: 0, width: w, height: h } });
+    await p.screenshot({ path: path.join(out, size, name), omitBackground: transparent, clip: { x: 0, y: 0, width: whole(w), height: whole(h) } });
   }
   for (const [name, [svg, title, sub]] of Object.entries(systems)) {
     await shot(name, BIG, BIG, `<div class="tile" style="padding-top:5px">
@@ -84,8 +85,9 @@ svg{display:block;width:100%;height:100%}
      <div class="fit" style="margin-top:8px;font-size:14px;font-weight:600;line-height:18px;text-align:center;white-space:nowrap">BIOS settings</div></div>`);
   // The page is stretched over the screen, so there is one for each shape.
   // The title stands 80 px above the row, which is in the middle.
-  for (const [shape, h] of [['', 768], ['-21x9', 576], ['-16x10', 854], ['-3x2', 911], ['-4x3', 1024]]) {
-    await shot(`background${shape}.png`, 1366, h, `<div style="width:1366px;height:${h}px;background:#fff;text-align:center;padding-top:${h / 2 - TILE / 2 - 80}px">
+  for (const [shape, w, h] of [['', 1366, 768], ['-32x9', 2732, 768], ['-21x9', 1824, 768], ['-16x10', 1366, 854],
+    ['-3x2', 1366, 911], ['-4x3', 1366, 1024], ['-10x16', 1366, 2260]]) {
+    await shot(`background${shape}.png`, w, h, `<div style="width:${w}px;height:${h}px;background:#fff;text-align:center;padding-top:${h / 2 - TILE / 2 - 80}px">
       <div style="font-size:28px;font-weight:700;line-height:34px">Choose how to start</div></div>`, false);
   }
   // The letters of the line that counts: the characters 32 to 126 and, at the

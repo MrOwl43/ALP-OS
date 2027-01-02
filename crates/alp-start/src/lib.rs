@@ -42,22 +42,35 @@ pub struct Step {
     pub end: &'static str,
 }
 
-/// By the width of the screen: twice the size, one and a half, the usual.
-pub const SIZES: [Step; 3] = [
+/// By the width of the screen, or of a 16:9 screen of its height where that is
+/// less: so a very wide screen has no larger tiles than a usual one.
+pub const SIZES: [Step; 4] = [
     Step {
         from: 2560,
         end: "-2",
     },
     Step {
-        from: 1921,
+        from: 1800,
         end: "-1.5",
     },
-    Step { from: 0, end: "" },
+    Step {
+        from: 1280,
+        end: "",
+    },
+    // Six tiles beside each other on 1024.
+    Step {
+        from: 0,
+        end: "-0.83",
+    },
 ];
 
 /// By 100 x width / height. rEFInd stretches the page with the title over the
 /// whole screen; drawn for another shape, its letters would be out of shape.
-pub const SHAPES: [Step; 5] = [
+pub const SHAPES: [Step; 7] = [
+    Step {
+        from: 295,
+        end: "-32x9",
+    },
     Step {
         from: 205,
         end: "-21x9",
@@ -72,8 +85,12 @@ pub const SHAPES: [Step; 5] = [
         end: "-3x2",
     },
     Step {
-        from: 0,
+        from: 110,
         end: "-4x3",
+    },
+    Step {
+        from: 0,
+        end: "-10x16",
     },
 ];
 
@@ -87,7 +104,7 @@ fn step(steps: &'static [Step], measure: usize) -> Option<&'static str> {
 /// beside the menu).
 pub fn settings(screen: Option<(usize, usize)>, there: impl Fn(&str) -> bool) -> Option<String> {
     let (width, height) = screen?;
-    let size = step(&SIZES, width)?;
+    let size = step(&SIZES, width.min(height.checked_mul(16)? / 9))?;
     let shape = step(&SHAPES, width.checked_mul(100)?.checked_div(height)?)?;
     let settings = format!("refind{size}{shape}.conf");
     let page = format!(r"icons{size}\background{shape}.png");
@@ -101,20 +118,31 @@ mod tests {
     #[test]
     fn the_menu_fits_the_screen() {
         for (width, height, want) in [
+            (1280, 720, None),
             (1366, 768, None),
-            (1920, 1080, None),
-            (1024, 768, Some("refind-4x3.conf")),
+            (1600, 900, None),
+            (800, 600, Some("refind-0.83-4x3.conf")),
+            (1024, 600, Some("refind-0.83.conf")),
+            (1024, 768, Some("refind-0.83-4x3.conf")),
+            (1080, 1920, Some("refind-0.83-10x16.conf")),
             (1280, 1024, Some("refind-4x3.conf")),
             (1280, 800, Some("refind-16x10.conf")),
-            (1920, 1200, Some("refind-16x10.conf")),
+            (1799, 1012, None),
+            (1800, 1013, Some("refind-1.5.conf")),
+            (1920, 1080, Some("refind-1.5.conf")),
+            (1920, 1200, Some("refind-1.5-16x10.conf")),
+            (1921, 1081, Some("refind-1.5.conf")),
             (2048, 1152, Some("refind-1.5.conf")),
             (2160, 1440, Some("refind-1.5-3x2.conf")),
-            (2560, 1080, Some("refind-2-21x9.conf")),
+            (2559, 1439, Some("refind-1.5.conf")),
+            (2560, 1080, Some("refind-1.5-21x9.conf")),
             (2560, 1440, Some("refind-2.conf")),
             (2560, 1600, Some("refind-2-16x10.conf")),
             (2736, 1824, Some("refind-2-3x2.conf")),
             (3840, 2160, Some("refind-2.conf")),
-            (5120, 1440, Some("refind-2-21x9.conf")),
+            (3440, 1440, Some("refind-2-21x9.conf")),
+            (3840, 1080, Some("refind-1.5-32x9.conf")),
+            (5120, 1440, Some("refind-2-32x9.conf")),
         ] {
             let got = settings(Some((width, height)), |_| true);
             assert_eq!(got.as_deref(), want, "{width} x {height}");
@@ -126,6 +154,7 @@ mod tests {
         assert_eq!(settings(None, |_| true), None);
         assert_eq!(settings(Some((3840, 0)), |_| true), None);
         assert_eq!(settings(Some((usize::MAX, 1080)), |_| true), None);
+        assert_eq!(settings(Some((1920, usize::MAX)), |_| true), None);
         for gone in ["refind-2-16x10.conf", r"icons-2\background-16x10.png"] {
             assert_eq!(settings(Some((2560, 1600)), |f| f != gone), None);
         }

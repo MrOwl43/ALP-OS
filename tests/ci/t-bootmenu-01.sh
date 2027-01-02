@@ -84,20 +84,24 @@ def whole(name):
     return conf
 for n in os.listdir(os.path.join(root, "EFI/BOOT")):
     assert not n.endswith(".conf") or os.path.getsize(os.path.join(root, "EFI/BOOT", n)) <= 1024, n
-# The sizes and shapes of crates/alp-start; of each size the narrowest and
-# lowest screen.
+# The sizes and shapes of crates/alp-start; of each size the smallest screen.
 own = open("crates/alp-start/src/lib.rs").read()
 sizes, shapes = (re.findall(r'from:\s*(\d+),\s*end:\s*"([^"]*)"', own.split(f"pub const {n}: ")[1].split("];")[0])
                  for n in ("SIZES", "SHAPES"))
-assert [s[1] for s in sizes] == ["-2", "-1.5", ""] and len(shapes) == 5, (sizes, shapes)
-for scale, end, narrow, low in [(1, "", 1280, 600), (1.5, sizes[1][1], int(sizes[1][0]), 1080),
-                                (2, sizes[0][1], int(sizes[0][0]), 1080)]:
+sizes, shapes = ([(int(at), end) for at, end in s] for s in (sizes, shapes))
+assert [s[1] for s in sizes] == ["-2", "-1.5", "", "-0.83"] and len(shapes) == 7, (sizes, shapes)
+for (_, end), narrow in zip(sizes, [s[0] for s in sizes[:3]] + [1024]):
+    low = narrow * 9 // 16
     folder = "icons" + end
     conf = whole(f"refind{end}.conf")
-    for _, shape in shapes:
+    upper = 400
+    for at, shape in shapes:
         page = f"{folder}\\background{shape}.png"
         assert whole(f"refind{end}{shape}.conf") == conf.replace(f"{folder}\\background.png", page), shape
-        assert size(there("\\EFI\\BOOT\\" + page))[0] == round(1366 * scale), page
+        # Made for the screens that get it, and as sharp as they are.
+        wide, high = size(there("\\EFI\\BOOT\\" + page))
+        assert at <= 100 * wide / high < upper and wide >= narrow, (page, wide, high)
+        upper = at
     entries = re.findall(r'menuentry "([^"]+)" \{\n    icon (\S+)\n    loader (\S+)\n(?:    options "([^"]*)"\n)?(?:    (graphics on)\n)?\}', conf)
     assert [e[0] for e in entries] == ["ALP-OS", "ALP-OS (older Macs)", "ALP-OS (safe graphics)",
                                        "ALP-OS (show start errors only)"], entries
@@ -149,12 +153,12 @@ for scale, end, narrow, low in [(1, "", 1280, 600), (1.5, sizes[1][1], int(sizes
 assert "timeout 0" in open(there(r"\loader\loader.conf")).read()
 assert "timeout 3" in open(there(r"\loader\loader-installed.conf")).read()
 PY
-echo "  ok: three sizes, each with four entries, their files and every picture"
+echo "  ok: four sizes, each with four entries, their files and every picture"
 
 image safe-graphics:nomodeset
 if build >/dev/null 2>&1; then bad "a start file without 'errors only' was accepted"; fi
 image safe-graphics:nomodeset errors-only:loglevel=3
-for size in 1 1.5 2; do
+for size in 0.83 1 1.5 2; do
     for picture in func_firmware background-4x3; do
         rm "$SRCDIR/refind/art/$size/$picture.png"
         if build >/dev/null 2>&1; then bad "$picture missing in size $size was accepted"; fi

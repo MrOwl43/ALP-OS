@@ -86,8 +86,10 @@ def check_art(art, text):
 
 # The sizes of the menu and the shapes of its page, as the ends of the names of
 # their files. crates/alp-start picks one of each by the screen (ADR 0108).
-SIZES = {"1": "", "1.5": "-1.5", "2": "-2"}
-SHAPES = ("", "-21x9", "-16x10", "-3x2", "-4x3")
+SIZES = {"0.83": "-0.83", "1": "", "1.5": "-1.5", "2": "-2"}
+SHAPES = ("", "-32x9", "-21x9", "-16x10", "-3x2", "-4x3", "-10x16")
+# The side of a large and of a small picture in each size.
+SIDES = {"0.83": (120, 65), "1": (144, 78), "1.5": (216, 117), "2": (288, 156)}
 
 
 def entry(title, icon, loader, options=None, quiet=False, end=""):
@@ -111,6 +113,7 @@ def conf(cmd_default, extra, size="1"):
     says nothing, and that is the picture of field report 0.3.4 (two of four
     entries; ADR 0065). rEFInd reads "include" in the settings only."""
     end, icons = SIZES[size], "icons" + SIZES[size]
+    big, small = SIDES[size]
     initrd = om.INITRD.replace("/", "\\")
     kernel = om.KERNEL.replace("/", "\\")
     text = [
@@ -131,8 +134,8 @@ def conf(cmd_default, extra, size="1"):
         f"selection_big {icons}\\selection_big.png",
         f"selection_small {icons}\\selection_small.png",
         f"icons_dir {icons}",
-        f"big_icon_size {int(144 * float(size))}",
-        f"small_icon_size {int(78 * float(size))}",
+        f"big_icon_size {big}",
+        f"small_icon_size {small}",
         "showtools firmware",
         "scanfor manual,internal,external",
         # Our own start files are the manual entries; Windows and macOS
