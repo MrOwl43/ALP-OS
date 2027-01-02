@@ -50,6 +50,8 @@ pub struct Copy {
     pub bytes: u64,
     pub all_bytes: u64,
     pub seconds_left: Option<u64>,
+    /// The file that is copied now: its name, and its key for its picture.
+    pub now: Option<(String, Value)>,
     /// There already, not readable, too large for the disk.
     pub same: u64,
     pub failed: u64,
@@ -137,6 +139,17 @@ pub fn about(t: &Texts, m: &Media) -> String {
     }
 }
 
+/// `612 GB free of 1 TB`, once that is known.
+pub fn room(t: &Texts, m: &Media, free: Option<u64>) -> String {
+    match (free, m.size_bytes) {
+        (Some(f), Some(all)) => t.fill(
+            "export3.free",
+            &[("free", &size(f)), ("size", &home::size(all))],
+        ),
+        _ => about(t, m),
+    }
+}
+
 /// The disks Import can read.
 pub fn to_read(state: &Value) -> Vec<Media> {
     (set::media(state).into_iter())
@@ -180,6 +193,8 @@ impl Copy {
             bytes: n(&v["bytes"]),
             all_bytes: n(&v["all_bytes"]),
             seconds_left: v["seconds_left"].as_u64(),
+            now: (v["now"]["name"].as_str())
+                .map(|name| (name.to_string(), v["now"]["key"].clone())),
             same: n(&v["same"]),
             failed,
             large,
@@ -242,12 +257,13 @@ impl Copy {
         }
     }
 
-    /// Under the title: the disk, or that the list is still read.
+    /// Under the title: the file that is copied now, or that the list is
+    /// still read. Of the Secret folder only the disk.
     pub fn sub(&self, t: &Texts) -> String {
-        if self.all == 0 {
-            t.t("export3.reading")
-        } else {
-            self.disk.clone()
+        match &self.now {
+            _ if self.all == 0 => t.t("export3.reading"),
+            Some((name, _)) => name.clone(),
+            None => self.disk.clone(),
         }
     }
 
@@ -470,6 +486,7 @@ pub const KEYS: &[&str] = &[
     "export3.done.one",
     "export3.failed",
     "export3.failed.one",
+    "export3.free",
     "export3.large",
     "export3.large.one",
     "export3.reading",
@@ -568,6 +585,10 @@ mod tests {
             ]
         );
         assert_eq!(c.checked(t), "12 of 48 checked");
+        assert_eq!(c.sub(t), "CARD");
+        let mut s = s;
+        s["import"]["now"] = json!({"name": "a.jpg", "key": {"path": ["DCIM", "a.jpg"]}});
+        assert_eq!(Copy::read(t, &s, true).unwrap().sub(t), "a.jpg");
         assert_eq!(phase(&s["export"]), Phase::None);
         assert_eq!(Copy::read(t, &s, false), None);
     }
@@ -643,5 +664,9 @@ mod tests {
             {"id": "c", "fs_type": "exfat", "refused": "no"},
         ]});
         assert_eq!((to_read(&s).len(), to_write(&s).len()), (2, 1));
+        let m = &set::media(&json!({"media": [{"id": "a", "kind": "card",
+            "size_bytes": 64_000_000_000u64}]}))[0];
+        assert_eq!(room(&t(), m, None), "Memory card · 64 GB");
+        assert_eq!(room(&t(), m, Some(900_000_000)), "900 MB free of 64 GB");
     }
 }

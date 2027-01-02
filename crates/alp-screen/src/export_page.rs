@@ -5,8 +5,10 @@
 //! copy.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
+use alp_screen::api::ApiError;
 use alp_screen::copy_view::{self, Copy, Phase};
 use alp_screen::finder_view::{Source, files};
 use alp_screen::set::Media;
@@ -15,8 +17,8 @@ use serde_json::{Value, json};
 
 use crate::copy_page::CopyPage;
 use crate::dialogs::Ctx;
-use crate::finder::Out;
 use crate::finder::progress::Press;
+use crate::finder::{Disk, Out};
 use crate::import_page::disk_of;
 
 /// The page's name in the stack.
@@ -26,6 +28,8 @@ pub struct ExportUi {
     ctx: Ctx,
     page: CopyPage,
     disks: RefCell<Vec<Media>>,
+    /// The free bytes of each disk, once alpd looked; `None`: not yet.
+    rooms: RefCell<HashMap<String, Option<u64>>>,
     phase: Cell<Phase>,
     now: RefCell<Option<Copy>>,
     /// Out of the open Secret folder.
@@ -66,6 +70,7 @@ impl ExportUi {
                 ctx: ctx.clone(),
                 page,
                 disks: RefCell::default(),
+                rooms: RefCell::default(),
                 phase: Cell::new(Phase::None),
                 now: RefCell::default(),
                 secret: Cell::new(false),
@@ -108,7 +113,49 @@ impl ExportUi {
             "export3.title"
         });
         f.open();
+        self.look_at_rooms();
         self.draw_buttons();
+    }
+
+    /// How much room the disks have: asked once for each while the page is
+    /// open, and again after something was copied.
+    fn look_at_rooms(self: &Rc<Self>) {
+        if !self.page.on_screen() || self.phase.get() == Phase::Running || self.asked.get() {
+            return;
+        }
+        let new: Vec<String> = (self.disks.borrow().iter())
+            .map(|m| m.id.clone())
+            .filter(|id| !self.rooms.borrow().contains_key(id))
+            .collect();
+        for id in new {
+            self.rooms.borrow_mut().insert(id.clone(), None);
+            let (w, body) = (Rc::downgrade(self), json!({ "media": id }));
+            self.ctx.run(
+                move |c| c.post("live/media/open", &body),
+                move |r: Result<Value, ApiError>| {
+                    // Not known: the export itself says when the disk is full.
+                    if let (Some(me), Ok(v)) = (w.upgrade(), r) {
+                        me.rooms.borrow_mut().insert(id, v["free_bytes"].as_u64());
+                        me.tell_disks();
+                    }
+                },
+            );
+        }
+    }
+
+    fn tell_disks(&self) {
+        let rooms = self.rooms.borrow();
+        let disk = |m: &Media| {
+            let free = rooms.get(&m.id).copied().flatten();
+            Disk {
+                sub: copy_view::room(&self.ctx.texts, m, free),
+                free,
+                ..disk_of(&self.ctx, m)
+            }
+        };
+        let all = self.disks.borrow().iter().map(disk).collect();
+        drop(rooms);
+        self.page.finder.set_disks(all);
     }
 
     fn leave(self: &Rc<Self>) {
@@ -135,10 +182,10 @@ impl ExportUi {
     pub fn update(self: &Rc<Self>, state: &Value) {
         let now = copy_view::to_write(state);
         if *self.disks.borrow() != now {
-            self.page
-                .finder
-                .set_disks(now.iter().map(|m| disk_of(&self.ctx, m)).collect());
+            let here = |id: &String| now.iter().any(|m| m.id == *id);
+            self.rooms.borrow_mut().retain(|id, _| here(id));
             self.disks.replace(now);
+            self.tell_disks();
         }
         let phase = copy_view::phase(&state["export"]);
         let old = self.phase.replace(phase);
@@ -155,6 +202,10 @@ impl ExportUi {
         {
             self.page.finder.drop_ticks("");
         }
+        if old == Phase::Running && phase != Phase::Running {
+            self.rooms.take();
+        }
+        self.look_at_rooms();
         let hidden = phase == Phase::Ended && self.seen.get();
         self.page.progress.show(c.as_ref().filter(|_| !hidden));
         self.now.replace(c);

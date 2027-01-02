@@ -2706,6 +2706,7 @@
  "export3.more": "Export more",
  "export3.title.secret": "Export from the Secret folder",
  "export3.help": "About the copies on the disk",
+ "export3.free": "{free} free of {size}",
  "setup.name.name": "Name",
  "name3.title": "Name your ALP-Archive",
  "name3.sub": "This name appears on your phone and on this computer.",

@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alp_screen::copy_view::{Copy, End, Speed};
+use gtk4::gdk;
 use gtk4::prelude::*;
 
 use super::cell::{column_box, line, row_box};
@@ -43,7 +44,13 @@ struct Live {
     checked: gtk4::Label,
     checked_bar: gtk4::ProgressBar,
     stop: gtk4::Button,
+    /// The file that is copied now: its name, and its picture over the sign.
+    name: gtk4::Label,
+    picture: gtk4::Picture,
 }
+
+/// The box of the picture is this wide.
+const PICTURE_W: i32 = 128;
 
 /// The line of the speed: the last readings, under each other filled.
 fn graph(speed: &Rc<RefCell<Speed>>) -> gtk4::DrawingArea {
@@ -161,12 +168,23 @@ impl Progress {
         let place = row_box(0, &["fi-copy-sign"]);
         place.append(&icon);
         place.set_hexpand(false);
-        head.append(&place);
+        place.set_overflow(gtk4::Overflow::Hidden);
+        let picture = gtk4::Picture::builder()
+            .content_fit(gtk4::ContentFit::Cover)
+            .can_shrink(true)
+            .overflow(gtk4::Overflow::Hidden)
+            .css_classes(["fi-copy-picture"])
+            .build();
+        let over = gtk4::Overlay::builder().child(&place).build();
+        over.set_valign(gtk4::Align::Center);
+        over.add_overlay(&picture);
+        head.append(&over);
         let words = column_box(0, &[]);
         words.set_hexpand(true);
         words.set_valign(gtk4::Align::Center);
         words.append(&line(&t.t(c.title()), &["fi-copy-title"]));
-        words.append(&line(&c.sub(t), &["fi-small"]));
+        let name = line("", &["fi-small"]);
+        words.append(&name);
         head.append(&words);
         let stop = self.button(&t.t("import3.stop"), false, Press::Stop);
         head.append(&stop);
@@ -205,6 +223,8 @@ impl Progress {
             checked,
             checked_bar,
             stop,
+            name,
+            picture,
         }));
     }
 
@@ -212,6 +232,12 @@ impl Progress {
         let live = self.live.borrow();
         let Some(l) = live.as_ref() else { return };
         let t = &self.ctx.texts;
+        let name = c.sub(t);
+        if l.name.text() != name {
+            l.name.set_label(&name);
+            l.name.set_tooltip_text(Some(&name));
+            self.show_picture(l, c);
+        }
         let part = c.part();
         l.bar.set_fraction(part);
         let words = c.numbers(t, &self.speed.borrow());
@@ -227,6 +253,31 @@ impl Progress {
         }
         l.stop.set_sensitive(!self.stopping.get());
         self.graph.queue_draw();
+    }
+
+    /// The small picture of the file that is copied now, when it has one.
+    fn show_picture(&self, l: &Live, c: &Copy) {
+        l.picture.set_paintable(gdk::Paintable::NONE);
+        let Some((name, key)) = &c.now else { return };
+        let disk = c.media.last().filter(|_| c.import);
+        let (p, label, name) = (l.picture.downgrade(), l.name.downgrade(), name.clone());
+        let px = style::px(PICTURE_W) * l.picture.scale_factor();
+        let then = move |t: &gdk::Texture| {
+            // It may have gone on to another one by now.
+            if let (Some(p), Some(l)) = (p.upgrade(), label.upgrade())
+                && l.text() == name
+            {
+                p.set_paintable(Some(t));
+            }
+        };
+        super::small::show(
+            &self.ctx,
+            disk.map(String::as_str),
+            key,
+            px,
+            &l.picture,
+            then,
+        );
     }
 
     /// Stop was pressed, or could not be.

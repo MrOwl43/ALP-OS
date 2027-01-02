@@ -237,6 +237,7 @@ popover.fi-menu > contents { padding: 6px; min-width: 224px; border-radius: 11px
 .fi-copy-over { background-color: alpha(@a_paper, 0.93); }
 .fi-copy { padding: 26px 28px; border-radius: 18px; background-color: @a_surf; color: @a_txt; font-size: 10.5pt; box-shadow: 0 14px 44px rgba(0,0,0,0.38); }
 .fi-copy-sign { min-width: 128px; min-height: 90px; border-radius: 9px; background-color: alpha(@a_txt, 0.08); color: @a_pine; }
+.fi-copy-picture { border-radius: 9px; }
 .fi-copy-title { font-size: 16.5pt; font-weight: 700; }
 .fi-copy progressbar.fi-copy-bar { margin: 20px 0 14px 0; }
 .fi-copy progressbar.fi-copy-bar trough { min-height: 10px; border-radius: 9px; background-color: alpha(@a_txt, 0.13); }
