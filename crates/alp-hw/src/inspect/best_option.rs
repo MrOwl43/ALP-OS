@@ -140,7 +140,7 @@ pub fn advise(disks: &[Seen], keep_os: Option<bool>) -> Advice {
     // An empty disk before one whose files would be deleted.
     let ext = disks
         .iter()
-        .filter(|d| d.place == Place::External && d.data)
+        .filter(|d| d.place == Place::External && d.data && !d.has_os)
         .min_by_key(|d| d.has_files);
     let int = inside.first().copied();
     // A disk inside for the archive, beside `not`: no system on it, and an
@@ -272,6 +272,42 @@ mod tests {
         l[3].place = Place::Internal;
         l[3].has_files = false;
         assert_eq!(advise(&l, Some(true)).main[0].archive, "sdb");
+    }
+
+    #[test]
+    fn an_external_disk_with_a_system_is_never_for_the_archive() {
+        let mut l = vec![
+            d("sdz", Place::StartStick, false, false),
+            d("nvme0n1", Place::Internal, true, true),
+            d("sda", Place::External, false, true),
+        ];
+        for keep in [None, Some(true)] {
+            let a = advise(&l, keep);
+            assert!(
+                a.main
+                    .iter()
+                    .chain(a.small.as_ref())
+                    .all(|c| c.archive != "sda"),
+                "{a:?}"
+            );
+        }
+        l.push(d("sdb", Place::External, false, false));
+        assert_eq!(advise(&l, Some(true)).main[0].archive, "sdb");
+    }
+
+    #[test]
+    fn of_two_equal_empty_disks_it_is_the_first_every_time() {
+        let l = [
+            d("sdz", Place::StartStick, false, false),
+            d("sda", Place::External, false, false),
+            d("sdb", Place::External, false, false),
+        ];
+        let a = advise(&l, None);
+        assert_eq!(
+            (ways(&a).0, a.main[0].archive.as_str()),
+            (vec![Way::Live], "sda")
+        );
+        assert_eq!(advise(&l, None), a);
     }
 
     #[test]

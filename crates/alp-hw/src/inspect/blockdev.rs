@@ -1865,6 +1865,30 @@ mod tests {
         discover_looked(&j.to_string(), &c, &mut |_| None, &mut |_| None).unwrap()
     }
 
+    /// "Find the best option" takes the empty disk and leaves an old archive
+    /// alone, also when the archive is listed first.
+    #[test]
+    fn the_best_option_leaves_an_old_archive_alone() {
+        use crate::inspect::best_option::{advise, seen};
+        let c = ctx(Some("sdz"));
+        let l = old_archive_usb("btrfs", None, "alp-pool");
+        let alone = advise(&seen(&l, &c), None);
+        assert_eq!(
+            alone,
+            Default::default(),
+            "nothing but the archive is there"
+        );
+        let j = serde_json::json!({"blockdevices": [
+            {"name": "sdb", "type": "disk", "size": 62 * GB, "model": "Old", "tran": "usb",
+            "pttype": "gpt", "children": [{"name": "sdb1", "type": "part", "size": 61 * GB,
+                "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4", "partlabel": "alp-data",
+                "fstype": "btrfs", "label": "alp-pool", "mountpoints": [null]}]},
+            {"name": "sdc", "type": "disk", "size": 62 * GB, "model": "New", "tran": "usb"},
+            {"name": "sdz", "type": "disk", "size": 32 * GB, "model": "Stick", "tran": "usb"}]});
+        let l = discover_looked(&j.to_string(), &c, &mut |_| None, &mut |_| None).unwrap();
+        assert_eq!(advise(&seen(&l, &c), None).main[0].archive, "sdc");
+    }
+
     /// Two disks of one archive that is open now, as lsblk shows it: the
     /// mount point stands on the first disk only.
     fn open_pair(ours: Ours<'_>, destroy: Option<&str>) -> Vec<Assessed> {
