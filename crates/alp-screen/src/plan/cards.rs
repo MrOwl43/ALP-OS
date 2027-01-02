@@ -81,7 +81,7 @@ impl Page {
             .build();
         let go = act(me, PlanUi::open_without);
         without.connect_clicked(move |_| go());
-        let refresh = refresh_button(t, me);
+        let refresh = refresh_button(t, "plan.best.refresh", me);
         let foot = Foot::new(t, &[]);
         foot.bar.append(&without);
         foot.bar.append(&refresh);

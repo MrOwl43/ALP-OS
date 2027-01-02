@@ -417,11 +417,16 @@ impl DiskPage {
             Page::Restore => cards.old_archives.first(),
             _ => cards.disks.first(),
         };
+        // With no disk to choose: the kind this page is for.
+        let none = match page {
+            Page::FullSystem => "alp:ssd",
+            _ => "alp:exthdd",
+        };
         let (map, about) = path_map(
             t,
             page,
             holds_os.map_or("alp:ssd", |c| c.drive.icon()),
-            first.map_or("alp:exthdd", |c| c.drive.icon()),
+            first.map_or(none, |c| c.drive.icon()),
         );
         self.about.replace(Some(about));
         let head = gtk4::Box::builder()

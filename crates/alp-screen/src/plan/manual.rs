@@ -28,9 +28,9 @@ pub struct Page {
     me: Weak<PlanUi>,
 }
 
-/// "Refresh hardware".
-pub(super) fn refresh_button(t: &Texts, me: &Weak<PlanUi>) -> gtk4::Button {
-    let b = style::button("alp:restart", &t.t("plan.refresh"), &["flat", "plan-soft"]);
+/// Reads the disks again, in the page's own words.
+pub(super) fn refresh_button(t: &Texts, words: &str, me: &Weak<PlanUi>) -> gtk4::Button {
+    let b = style::button("alp:restart", &t.t(words), &["flat", "plan-soft"]);
     b.set_width_request(style::px(210));
     let go = act(me, PlanUi::refresh);
     b.connect_clicked(move |_| go());
@@ -85,7 +85,7 @@ fn mark(m: &Mark) -> gtk4::Box {
 
 impl Page {
     pub fn new(t: &Texts, me: &Weak<PlanUi>) -> Self {
-        let refresh = refresh_button(t, me);
+        let refresh = refresh_button(t, "plan.refresh", me);
         refresh.set_halign(gtk4::Align::End);
         refresh.set_valign(gtk4::Align::Center);
         let title = style::text(&t.t("plan.manual"), &["title-1"], true);
