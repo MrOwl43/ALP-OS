@@ -8,9 +8,6 @@
 //! format call names exactly the partitions that were shown and carries the
 //! server's own `confirm` token (a changed disk gives `format.confirm_stale`).
 
-// Used by main.rs once docs/plans/0.3-demo-match-main.patch is in; then this
-// `allow` goes.
-#[allow(dead_code)]
 pub mod all;
 
 use std::cell::{Cell, RefCell};

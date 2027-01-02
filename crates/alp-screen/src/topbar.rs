@@ -439,8 +439,7 @@ impl TopBar {
         self.errors.set_sensitive(open);
         self.keyboard.set_visible(has(Item::Keyboard));
         self.theme.set_visible(has(Item::Theme));
-        let gear = signed_in && has(Item::Settings);
-        self.settings.set_visible(gear && page != "settings");
-        self.home.set_visible(gear && page != "home");
+        self.settings.set_visible(signed_in && has(Item::Settings));
+        self.home.set_visible(signed_in && has(Item::Home));
     }
 }

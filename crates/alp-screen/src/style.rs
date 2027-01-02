@@ -1901,9 +1901,7 @@ fn foot_brand() -> gtk4::Box {
         .valign(gtk4::Align::Center)
         .css_classes(["foot-brand"])
         .build();
-    let sign = draw("alp", 26);
-    sign.add_css_class("own-colours");
-    b.append(&sign);
+    b.append(&draw("alp", 26));
     let words = gtk4::Box::builder().spacing(px(6)).build();
     let name = text("ALP-OS", &["brand-name"], false);
     let no = text(&VERSION.with(|v| v.borrow().clone()), &["brand-no"], false);

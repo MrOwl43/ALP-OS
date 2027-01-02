@@ -69,13 +69,8 @@ impl Colours {
     /// The named colours of the style sheet.
     pub fn css(self, dark: bool) -> String {
         let accent = accent(self.accent, dark);
-        let mut css = format!(
-            "@define-color a_acc {accent}; @define-color a_acc_fg {};\n\
-             @define-color a_home {}; @define-color a_lock {};\n",
-            ON_ACCENT,
-            paper(self.home, dark),
-            paper(self.lock, dark)
-        );
+        let mut css =
+            format!("@define-color a_acc {accent}; @define-color a_acc_fg {ON_ACCENT};\n");
         // The colour stands behind Home and its windows, and behind the lock
         // screen, in place of the landscape.
         for (page, n) in [("on-home", self.home), ("on-lock", self.lock)] {
@@ -294,9 +289,14 @@ mod tests {
             &json!({"prefs": {"accent": "teal", "home_color": "mint", "lock_color": "x"}}),
         );
         assert_eq!((c.accent, c.home, c.lock), (5, 3, 0));
-        assert!(c.css(true).contains("a_home #173b35"));
-        assert!(c.css(false).contains("a_home #d7f0e6"));
-        assert!(c.css(false).contains("a_lock transparent"));
+        let home = |dark, colour: &str| {
+            let rule = "window.alp.on-home { background-image: none; background-color: ";
+            assert!(c.css(dark).contains(&format!("{rule}{colour}; }}")));
+        };
+        home(true, "#173b35");
+        home(false, "#d7f0e6");
+        // The landscape stays behind the lock screen.
+        assert!(!c.css(false).contains("window.alp.on-lock"));
     }
 
     #[test]

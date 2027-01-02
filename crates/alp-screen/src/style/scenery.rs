@@ -30,7 +30,7 @@ fn css(look: Look) -> String {
     let button = PAPERS.iter().position(|p| p.0 == LANDSCAPE).unwrap_or(0);
     let button = swatch(Kind::Home, button);
     format!(
-        "window.alp, .scenery, .alp button.swatch.{button} {{ \
+        "window.alp, .alp button.swatch.{button} {{ \
          background-image: url(\"{url}\"); background-size: cover; \
          background-position: center; background-repeat: no-repeat; }}\n"
     )
@@ -58,6 +58,46 @@ pub fn show(look: Look) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alp_screen::colours::contrast;
+    use gtk4::{gdk_pixbuf, gio};
+
+    /// The strong text colour of a look's named colours.
+    fn words(names: &str) -> &str {
+        let at = names.find("a_txt ").unwrap() + "a_txt ".len();
+        names.get(at..at + 7).unwrap()
+    }
+
+    /// Pages without a sheet write on the picture itself, in the middle of
+    /// the screen and in the strong colour (`.panel.bare`). The mist of the
+    /// night picture is a little lighter in a few places beside the cards.
+    #[test]
+    fn words_can_be_read_on_the_landscape() {
+        for (picture, names) in [(DAY, super::super::LIGHT), (NIGHT, super::super::DARK)] {
+            let file = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(picture));
+            // One pixel for about the width of two letters.
+            let small = gdk_pixbuf::Pixbuf::from_stream_at_scale(
+                &file,
+                68,
+                38,
+                false,
+                gio::Cancellable::NONE,
+            )
+            .unwrap();
+            let bytes = small.read_pixel_bytes();
+            let (row, one) = (small.rowstride() as usize, small.n_channels() as usize);
+            let mut faint = 0;
+            for y in 3..31 {
+                for x in 13..55 {
+                    let p = &bytes[y * row + x * one..][..3];
+                    let ground = format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2]);
+                    let c = contrast(words(names), &ground);
+                    assert!(c >= 3.9, "{x},{y}: {ground} {c:.1}");
+                    faint += usize::from(c < 4.5);
+                }
+            }
+            assert!(faint * 50 < 28 * 42, "{faint} places are too faint");
+        }
+    }
 
     #[test]
     fn each_look_has_its_own_picture() {

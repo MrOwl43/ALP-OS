@@ -34,6 +34,7 @@ pub enum Item {
     Network,
     Battery,
     Settings,
+    Home,
 }
 
 /// What a page's top bar shows.
@@ -66,7 +67,13 @@ pub fn layout(page: &str, setup: bool, layouts: usize, battery: bool) -> Layout 
     if battery {
         right.push(Item::Battery);
     }
-    right.push(Item::Settings);
+    // A page has no button that leads to itself.
+    if page != "settings" {
+        right.push(Item::Settings);
+    }
+    if page != "home" {
+        right.push(Item::Home);
+    }
     Layout { act: None, right }
 }
 
@@ -101,8 +108,13 @@ mod tests {
                 Item::Keyboard,
                 Item::Network,
                 Item::Battery,
-                Item::Settings
+                Item::Home
             ]
+        );
+        assert!(
+            layout("notes", false, 1, false)
+                .right
+                .ends_with(&[Item::Settings, Item::Home])
         );
     }
 

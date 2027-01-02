@@ -46,7 +46,8 @@ pub const PAPERS: [&str; 6] = ["landscape", "sky", "lavender", "mint", "rose", "
 
 /// The look of demo 0.70 is the second one. Settings kept by an earlier
 /// version say nothing of it: there the old defaults become the new ones,
-/// and what a person chose stays.
+/// and any other choice stays (who chose exactly an old default gets the new
+/// one too, once; ADR 0102).
 const LOOK: u64 = 2;
 const LOOK_1: [(&str, &str); 3] = [
     ("accent", "blue"),
