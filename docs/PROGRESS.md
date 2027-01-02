@@ -80,6 +80,9 @@ menu's ALP-OS icon picks the way by the firmware, and a start that fails early r
 message is in the bottom bar (owner's yes, also for the new pictures). Open: `alp-start.efi`, and `alp-menu.efi` before it (ADR 0108),
 have not run on any computer; T-BOOTMENU-02 is written for both and has not run either.
 
+**Install on this computer keeps the archive (2027-01-02, ADR 0109):** from a stick whose archive is open, only ALP-OS moves. T-INST-07 is
+written for the whole way (CI group `installed-h`) and has not run: it waits for the owner's word, as T-BOOTMENU-02.
+
 **From the test of 0.3.5 on a real computer (2026-12-26, ADR 0092):** an unplugged archive disk is told in the bottom bar of
 every screen and stops the photo service; waiting words and centred pages stay in the middle; no text says "server".
 Only a real disk proves the unplugging.

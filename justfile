@@ -264,6 +264,11 @@ test-vm-installed-f:
 test-vm-installed-g:
     tests/vm/t-mirror-02.sh {{image}}
 
+# installed-h: T-INST-07, ALP-OS is installed on the computer from a stick
+# that has its archive open, and the archive comes along (ADR 0109); three boots.
+test-vm-installed-h:
+    tests/vm/t-inst-07.sh {{image}}
+
 # T-LIVE-04 (reset, cancel, real wipe), T-LIVE-05 (T49 quick and secure
 # format) and T-LIVE-06 (read-only Files): external disks, CI group `storage`.
 test-vm-storage:
