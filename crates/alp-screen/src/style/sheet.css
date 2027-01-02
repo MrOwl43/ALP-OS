@@ -414,7 +414,7 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .home-scroll button.tile-btn:hover .glass, .home-scroll button.tile-btn:active .glass { background-color: alpha(@a_surf2, 0.8); }
 
 /* The bar of a centred page stands in its margin (`scroll`). */
-scrolledwindow.centred > scrollbar.vertical { margin-left: -14px; }
+scrolledwindow.centred > scrollbar.vertical { min-width: 20px; margin-left: -20px; }
 /* Notes: a soft colour with a stripe in front */
 .note { border-radius: 10px; padding: 9px 12px; background-color: @a_hb; color: @a_txt;
   border-left: 4px solid @a_acc; }

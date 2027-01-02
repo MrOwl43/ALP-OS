@@ -2568,12 +2568,19 @@ fn waits_stay_in_the_middle(both: &gtk4::Stack, wait: &dyn Fn()) {
     note.wait("Looking for networks...");
     wait();
     let middle = |w: &gtk4::Widget| at(w).map_or(0.0, |(x, _, wide)| x + wide / 2.0);
-    let icon = note.root.first_child();
-    let (icon, words) = (icon.expect("an icon"), &note.label);
-    let (from, (x, _, wide)) = (
-        at(&icon).expect("there").0,
-        at(words.upcast_ref()).expect("there"),
-    );
+    // The loading icon, or the note's own.
+    let icon = || {
+        let first = note.root.first_child().expect("an icon");
+        match first.is_visible() {
+            true => at(&first).expect("there").0,
+            false => {
+                at(&first.next_sibling().expect("a loading icon"))
+                    .expect("there")
+                    .0
+            }
+        }
+    };
+    let (from, (x, _, wide)) = (icon(), at(note.label.upcast_ref()).expect("there"));
     let half = middle(both.upcast_ref());
     assert!(((from + x + wide) / 2.0 - half).abs() < 4.0, "a wait aside");
     let list_of = steps.root.first_child().expect("the steps");
@@ -2586,7 +2593,7 @@ fn waits_stay_in_the_middle(both: &gtk4::Stack, wait: &dyn Fn()) {
     assert_eq!(before, all.map(middle), "the scroll bar pushed the middle");
     note.set("said");
     wait();
-    let left = at(&icon).expect("there").0;
+    let left = icon();
     assert!(left < half / 2.0, "a message is no wait: {left}");
 }
 
