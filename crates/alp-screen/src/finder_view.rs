@@ -7,6 +7,8 @@
 //! Names of files, folders and devices are the archive's own and may come
 //! from any disk or phone: the page shows them as plain text only.
 
+use std::ops::Range;
+
 use serde_json::{Map, Value, json};
 
 use crate::files_view::{FileType, kind_key, long_day};
@@ -330,6 +332,38 @@ impl State {
         if place == BEST {
             self.view = View::Gallery;
         }
+        if self.source == Source::Photo {
+            // Folders stand under all photos and under a device; what a star
+            // or a tag brings together stands side by side.
+            self.view = if place == ALL || self.device().is_some() {
+                View::Folders
+            } else {
+                View::Gallery
+            };
+        }
+    }
+
+    /// Is the page at this entry of the side menu? In the chooser a device is
+    /// a folder like any other, and what was found is nowhere.
+    pub fn stands_at(&self, place: &str) -> bool {
+        if self.source != Source::Photo {
+            return self.place == place;
+        }
+        let here = match (self.place.as_str(), self.path.first()) {
+            (ALL, Some(d)) => format!("device:{d}"),
+            (p, _) => p.to_string(),
+        };
+        here == place && !self.searching()
+    }
+
+    /// The chooser: what is above the open folder. Nothing is above all
+    /// photos, a tag or what was found.
+    pub fn above(&self) -> Option<Step> {
+        match self.path.len() {
+            _ if self.searching() => None,
+            0 => self.device().map(|_| Step::Everything),
+            n => Some(Step::Up(n - 1)),
+        }
     }
 
     pub fn open(&mut self, path: Vec<String>) {
@@ -496,13 +530,21 @@ impl State {
                 _ => "files3.all",
             }),
             Some(("kind", k)) => t.t(FileType::from_word(k).label_key()),
+            Some(("tag", x)) if self.source == Source::Photo => x.into(),
             Some(("tag", x)) => t.fill("files3.tag.place", &[("tag", x)]),
+            Some(_) if self.source == Source::Photo => t.t("files3.choose.all"),
             Some(_) => t.t("files3.from_devices"),
         }
     }
 
     /// The way to the open folder; the last one is where the person is.
     pub fn crumbs(&self, t: &Texts, disk: Option<&str>) -> Vec<Crumb> {
+        if self.source == Source::Photo && self.searching() {
+            return vec![Crumb {
+                words: t.t("files3.choose.found"),
+                to: Step::Up(0),
+            }];
+        }
         let device = self.device();
         let mut v = vec![Crumb {
             words: self.place_words(t, disk),
@@ -723,6 +765,38 @@ pub struct List {
     pub reading: Option<u64>,
 }
 
+impl List {
+    /// The days of the group that begins with the day at `start`, the places
+    /// of their pictures, and its word for alpd: one day, or its whole month.
+    /// Pictures without a day are a group of their own.
+    pub fn days_of(
+        &self,
+        start: usize,
+        month: bool,
+    ) -> Option<(Range<usize>, Range<usize>, String)> {
+        let (day, _) = self.days.get(start)?;
+        let whole = month && !day.is_empty();
+        let word = match whole {
+            true => day.get(..7)?,
+            false => day,
+        };
+        let more = |d: &(String, usize)| whole && d.0.starts_with(word);
+        let end = start
+            + 1
+            + self.days[start + 1..]
+                .iter()
+                .take_while(|d| more(d))
+                .count();
+        let pictures = |r: Range<usize>| -> usize { self.days[r].iter().map(|d| d.1).sum() };
+        let from = pictures(0..start);
+        Some((
+            start..end,
+            from..from + pictures(start..end),
+            word.to_string(),
+        ))
+    }
+}
+
 /// The width to the height a letter of `shapes` stands for
 /// (`alp_live::filelist::shape`: 94 even steps from 0.35 to 3.5).
 fn ratio(letter: u8) -> f32 {
@@ -881,6 +955,9 @@ pub fn deleted(t: &Texts, days_left: u64) -> (String, bool) {
 
 /// What an empty page says: a picture's name, the words, and a second line.
 pub fn nothing(s: &State, smart: bool, disks: bool) -> (&'static str, &'static str, &'static str) {
+    if s.source == Source::Photo {
+        return ("", "files3.choose.none", "");
+    }
     if s.searching() || s.filtered() {
         let more = if s.searching() && smart && s.smart && s.source != Source::Import {
             "files3.nothing.word"
@@ -891,13 +968,26 @@ pub fn nothing(s: &State, smart: bool, disks: bool) -> (&'static str, &'static s
     }
     match (s.source, s.place.as_str()) {
         (Source::Import, _) if disks => ("all", "import3.empty", ""),
-        (Source::Photo, _) => ("all", "files3.choose.none", ""),
         (Source::Import, _) => ("usb", "import3.connect", ""),
         (_, FAVOURITES) => ("star", "files3.fav.none", "files3.fav.none.sub"),
         (_, BEST) => ("wallpaper", "files3.best.none", ""),
         (_, BIN) => ("bin", "files3.bin.none", ""),
         (_, ARCHIVE) => ("archive", "files3.archive.none", "files3.archive.none.sub"),
         _ => ("all", "files3.none", ""),
+    }
+}
+
+/// What the page says while alpd is at the change `path`.
+pub fn working(path: &str) -> &'static str {
+    match path.trim_start_matches("live/files/") {
+        "trash" => "files3.working.trash",
+        "restore" => "files3.working.restore",
+        "delete" => "files3.working.delete",
+        "tag" => "files3.working.tag",
+        "place" => "files3.working.move",
+        "paste" => "files3.working.paste",
+        "chosen" => "files3.working.count",
+        _ => "files3.working",
     }
 }
 
@@ -921,9 +1011,12 @@ pub const KEYS: &[&str] = &[
     "files3.choose.all",
     "files3.choose.chosen",
     "files3.choose.clear",
+    "files3.choose.found",
     "files3.choose.how",
+    "files3.choose.loading",
     "files3.choose.none",
     "files3.choose.title",
+    "files3.choose.up",
     "files3.choose.use",
     "files3.choose.use.none",
     "files3.f.device",
@@ -956,6 +1049,14 @@ pub const KEYS: &[&str] = &[
     "files3.sort.za",
     "files3.tag.place",
     "files3.today",
+    "files3.working",
+    "files3.working.count",
+    "files3.working.delete",
+    "files3.working.move",
+    "files3.working.paste",
+    "files3.working.restore",
+    "files3.working.tag",
+    "files3.working.trash",
     "files3.yesterday",
     "import3.connect",
     "import3.empty",
@@ -1166,5 +1267,56 @@ mod tests {
         assert_eq!(nothing(&s, true, true).1, "files3.best.none");
         let i = State::new(Source::Import);
         assert_eq!(nothing(&i, true, false).1, "import3.connect");
+    }
+
+    #[test]
+    fn a_day_or_its_month_is_chosen_as_one() {
+        let day = |d: &str, n| (d.to_string(), n);
+        let l = List {
+            days: vec![
+                day("2026-12-12", 3),
+                day("2026-12-10", 2),
+                day("2026-11-30", 4),
+                day("", 5),
+            ],
+            ..List::default()
+        };
+        let of = |n, month| l.days_of(n, month).unwrap();
+        assert_eq!(of(0, true), (0..2, 0..5, "2026-12".into()));
+        assert_eq!(of(1, false), (1..2, 3..5, "2026-12-10".into()));
+        assert_eq!(of(2, true), (2..3, 5..9, "2026-11".into()));
+        assert_eq!(of(3, true), (3..4, 9..14, String::new()));
+        assert_eq!(l.days_of(4, false), None);
+    }
+
+    #[test]
+    fn the_chooser_goes_up_as_far_as_all_photos() {
+        let t = &texts();
+        let mut s = State::new(Source::Photo);
+        let way =
+            |s: &State| -> Vec<String> { s.crumbs(t, None).into_iter().map(|c| c.words).collect() };
+        assert_eq!(s.above(), None);
+        assert_eq!(way(&s), ["All photos"]);
+        s.visit("device:Pixel 8");
+        s.open(vec!["2026".into(), "12".into()]);
+        assert_eq!(way(&s), ["All photos", "Pixel 8", "2026", "12"]);
+        assert_eq!(s.above(), Some(Step::Up(1)));
+        s.path.clear();
+        assert_eq!(s.above(), Some(Step::Everything));
+        // Favourites and tags have no folders.
+        s.visit("tag:Family");
+        assert_eq!((s.view, s.above()), (View::Gallery, None));
+        assert_eq!(way(&s), ["Family"]);
+        assert!(s.stands_at("tag:Family"));
+        s.visit(ALL);
+        assert_eq!(s.view, View::Folders);
+        assert!(s.stands_at(ALL));
+        s.path = vec!["Pixel 8".into()];
+        assert!(s.stands_at("device:Pixel 8") && !s.stands_at(ALL));
+        s.search = "beach".into();
+        assert_eq!(way(&s), ["Search results"]);
+        assert!(!s.stands_at("device:Pixel 8"));
+        assert_eq!(s.above(), None);
+        assert_eq!(nothing(&s, true, false).1, "files3.choose.none");
     }
 }

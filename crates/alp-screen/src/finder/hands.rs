@@ -211,10 +211,9 @@ impl Finder {
                 self.pick_items(at, &[hit.item], true);
             } else {
                 self.mark_one(at, hit.item);
-                self.count_soon();
             }
         }
-        self.menu_of_files(to);
+        self.sure(move |me| me.menu_of_files(to));
     }
 
     /// Photos are chosen for something else: a click ticks, and there is no
@@ -368,7 +367,7 @@ impl Finder {
 
     /// Something is chosen that can be copied (Ctrl+C).
     fn copies(&self) -> bool {
-        self.source() == Source::Files && !self.state.borrow().in_bin() && self.chosen_files() > 0
+        self.source() == Source::Files && !self.state.borrow().in_bin() && !self.none_chosen()
     }
 
     /// Files were copied, and the open folder takes them (Ctrl+V).
@@ -425,7 +424,7 @@ impl Finder {
     }
 
     fn delete_key(self: &Rc<Self>) -> bool {
-        if self.chosen_files() == 0 && !self.chosen().own {
+        if self.none_chosen() {
             return false;
         }
         match self.source() {
@@ -437,7 +436,7 @@ impl Finder {
         true
     }
 
-    fn arrow(self: &Rc<Self>, go: Go, shift: bool) {
+    pub(super) fn arrow(self: &Rc<Self>, go: Go, shift: bool) {
         let s = self.state.borrow().clone();
         if !shift && s.columns() {
             return self.column_arrow(go);
@@ -446,11 +445,13 @@ impl Finder {
         if !shift && s.view == View::Folders && s.look == Look::List {
             match go {
                 Go::Right => {
-                    if let Some(What::Folder(..)) =
-                        self.marked.borrow().as_ref().map(|m| m.what.clone())
-                    {
+                    let folder = matches!(
+                        self.marked.borrow().as_ref().map(|m| &m.what),
+                        Some(What::Folder(..))
+                    );
+                    if folder {
                         self.seek.replace(Some(String::new()));
-                        return self.open_marked();
+                        self.open_marked();
                     }
                     return;
                 }

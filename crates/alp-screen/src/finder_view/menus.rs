@@ -2,7 +2,8 @@
 //! The finder's menus (demo 0.70): what can be done with what is chosen, and
 //! with the page itself. Only what this archive can do is in them.
 
-use super::{Order, Source, State, View, files};
+use super::pick::Count;
+use super::{File, Folder, Order, Source, State, Total, View, files};
 use crate::files_view::FileType;
 use crate::i18n::Texts;
 
@@ -77,6 +78,61 @@ pub struct Chosen {
     pub ticked: bool,
 }
 
+/// The one file or folder that is marked, while nothing is ticked.
+#[derive(Debug, Clone, Copy)]
+pub enum One<'a> {
+    File(&'a File),
+    Folder(&'a Folder),
+}
+
+/// How much is chosen: the marked one, else what alpd counted.
+pub fn total(one: Option<One>, count: &Count) -> Total {
+    match one {
+        Some(One::File(f)) => {
+            let mut kinds = [0; 4];
+            kinds[f.kind as usize] = 1;
+            Total {
+                files: 1,
+                bytes: f.bytes,
+                kinds,
+            }
+        }
+        Some(One::Folder(f)) => Total {
+            files: f.files,
+            bytes: f.bytes,
+            kinds: count.total.kinds,
+        },
+        None => count.total,
+    }
+}
+
+impl Chosen {
+    /// `ticked`: the marked one is on the list of Import or Export.
+    pub fn of(one: Option<One>, count: &Count, ticked: bool) -> Self {
+        let total = total(one, count);
+        let mut c = Chosen {
+            files: total.files,
+            pictures: total.kinds[0] + total.kinds[1],
+            favourites: count.favourites,
+            archived: count.archived,
+            copies: count.copies,
+            ticked,
+            ..Chosen::default()
+        };
+        match one {
+            Some(One::File(f)) => {
+                c.file = Some(f.kind);
+                c.favourites = f.favourite.into();
+                c.archived = f.archived.into();
+                c.copies = f.copy.into();
+            }
+            Some(One::Folder(f)) => (c.folder, c.own) = (true, f.own),
+            None => {}
+        }
+        c
+    }
+}
+
 fn item(act: Act, icon: &'static str, words: String) -> Item {
     Item {
         act,
@@ -118,11 +174,13 @@ pub fn of_files(t: &Texts, s: &State, c: &Chosen, picking: bool, look_only: bool
         ));
     } else {
         let one = c.file.is_some();
-        v.push(Entry::Item(
-            item(Act::Open, "expand", t2("files3.do.open"))
-                .keys("Enter")
-                .when(one),
-        ));
+        if !s.in_bin() {
+            v.push(Entry::Item(
+                item(Act::Open, "expand", t2("files3.do.open"))
+                    .keys("Enter")
+                    .when(one),
+            ));
+        }
         v.push(Entry::Item(
             item(Act::Preview, "eye", t2("files3.preview"))
                 .keys("Space")
@@ -464,6 +522,61 @@ mod tests {
         let a = acts(&of_files(&t, &s, &many, false, false));
         assert!(a.contains(&(Act::Restore, true)) && a.contains(&(Act::Delete, true)));
         assert!(!a.iter().any(|x| x.0 == Act::Trash));
+        // Nothing goes from there, or from a disk, into the Secret folder.
+        for source in [Source::Import, Source::Export, Source::SecretOut] {
+            let s = State::new(source);
+            let a = acts(&of_files(&t, &s, &many, false, false));
+            assert!(!a.iter().any(|x| x.0 == Act::Hide), "{source:?}");
+        }
+        assert!(!a.iter().any(|x| x.0 == Act::Hide));
+        // A file of the bin is only looked at, as in the demo.
+        let a = acts(&of_files(&t, &s, &photo, false, false));
+        assert!(a.contains(&(Act::Preview, true)));
+        assert!(!a.iter().any(|x| x.0 == Act::Open));
+    }
+
+    #[test]
+    fn what_is_marked_says_for_itself_what_it_is() {
+        let f = File::read(
+            &serde_json::json!({"id": "1", "name": "a.mp4", "kind": "video",
+            "size_bytes": 7, "day": "2026-12-12", "key": {"gallery": "1"}, "favourite": true}),
+        )
+        .unwrap();
+        // What was counted before is of another choice.
+        let old = Count {
+            total: Total {
+                files: 9,
+                bytes: 90,
+                kinds: [4, 0, 5, 0],
+            },
+            archived: 9,
+            ..Count::default()
+        };
+        let c = Chosen::of(Some(One::File(&f)), &old, false);
+        assert_eq!(
+            (c.files, c.pictures, c.favourites, c.archived),
+            (1, 1, 1, 0)
+        );
+        assert_eq!(c.file, Some(FileType::Video));
+        let d = Folder {
+            name: "Mine".into(),
+            files: 4,
+            bytes: 40,
+            day: String::new(),
+            own: true,
+        };
+        let count = Count {
+            total: Total {
+                files: 4,
+                bytes: 40,
+                kinds: [4, 0, 0, 0],
+            },
+            ..Count::default()
+        };
+        let c = Chosen::of(Some(One::Folder(&d)), &count, false);
+        assert!(c.folder && c.own && c.pictures == 4 && c.file.is_none());
+        assert_eq!(Chosen::of(None, &old, false).files, 9);
+        assert_eq!(total(Some(One::Folder(&d)), &Count::default()).files, 4);
     }
 
     #[test]

@@ -24,12 +24,12 @@ pub struct Tools {
     pub first: gtk4::Box,
     pub way: gtk4::Box,
     pub filters: gtk4::Box,
-    left: gtk4::Box,
-    right: gtk4::Box,
+    pub left: gtk4::Box,
+    pub right: gtk4::Box,
     pub search: gtk4::Text,
     clear: gtk4::Button,
     smart: gtk4::Button,
-    field: gtk4::Box,
+    pub field: gtk4::Box,
     /// The field is being set, not typed in.
     setting: Cell<bool>,
     waits: RefCell<Option<glib::SourceId>>,
@@ -53,7 +53,7 @@ pub fn tool(icon: &str, words: Option<&str>, tip: &str) -> gtk4::Button {
 }
 
 /// One of a few: buttons in one frame.
-fn segment(big: bool) -> gtk4::Box {
+pub fn segment(big: bool) -> gtk4::Box {
     let b = row_box(0, &["fi-sgm"]);
     if big {
         b.add_css_class("big");
@@ -62,7 +62,7 @@ fn segment(big: bool) -> gtk4::Box {
     b
 }
 
-fn part(icon: &str, words: &str, said: bool, on: bool) -> gtk4::Button {
+pub fn part(icon: &str, words: &str, said: bool, on: bool) -> gtk4::Button {
     let b = tool(icon, said.then_some(words), words);
     b.remove_css_class("fi-tb");
     press(&b, on);
@@ -92,7 +92,7 @@ fn press(b: &gtk4::Button, on: bool) {
     })]);
 }
 
-fn gap() -> gtk4::Box {
+pub fn gap() -> gtk4::Box {
     gtk4::Box::builder().hexpand(true).build()
 }
 
@@ -224,6 +224,9 @@ impl Finder {
 
     /// Everything over the files, as the page is now.
     pub(super) fn draw_tools(self: &Rc<Self>) {
+        if self.chooser() {
+            return self.draw_choose();
+        }
         self.draw_first();
         self.draw_way();
         self.draw_filters();
@@ -234,7 +237,11 @@ impl Finder {
         self.words.get()
     }
 
-    fn on_click(self: &Rc<Self>, b: &gtk4::Button, f: impl Fn(&Rc<Self>, &gtk4::Button) + 'static) {
+    pub(super) fn on_click(
+        self: &Rc<Self>,
+        b: &gtk4::Button,
+        f: impl Fn(&Rc<Self>, &gtk4::Button) + 'static,
+    ) {
         let w = Rc::downgrade(self);
         b.connect_clicked(move |b| {
             if let Some(me) = w.upgrade() {
@@ -298,13 +305,16 @@ impl Finder {
         left.append(&b);
         self.draw_search(&s);
         if matches!(s.source, Source::Files | Source::Secret) {
-            for (icon, key, out) in [
-                ("import", "files3.import", Out::Import),
-                ("export", "files3.export", Out::Export),
+            for (icon, key, export) in [
+                ("import", "files3.import", false),
+                ("export", "files3.export", true),
             ] {
                 let w = t.t(key);
                 let b = tool(icon, said.then_some(w.as_str()), &w);
-                self.on_click(&b, move |me, _| me.tell(out.clone()));
+                self.on_click(&b, move |me, _| match export {
+                    true => me.export(),
+                    false => me.tell(Out::Import),
+                });
                 right.append(&b);
             }
         }
@@ -312,10 +322,14 @@ impl Finder {
     }
 
     /// The field, and the switch of smart search where there is one.
-    fn draw_search(&self, s: &alp_screen::finder_view::State) {
+    pub(super) fn draw_search(&self, s: &alp_screen::finder_view::State) {
         let t = &self.ctx.texts;
-        self.tools.set(&s.search);
-        self.tools.clear.set_visible(!s.search.is_empty());
+        // Letters that are not looked for yet stay: a list that came
+        // meanwhile knows nothing of them.
+        if self.tools.waits.borrow().is_none() {
+            self.tools.set(&s.search);
+            self.tools.clear.set_visible(!s.search.is_empty());
+        }
         let can = self.can_smart.get() && s.source.archive();
         let finds = can && s.smart;
         self.tools.search.set_placeholder_text(Some(&t.t(if finds {
@@ -331,7 +345,7 @@ impl Finder {
         let b = &self.tools.smart;
         b.set_visible(can);
         let inner = row_box(5, &[]);
-        if s.view == View::Gallery || !self.words_on() || s.source.cart() {
+        if (s.view == View::Gallery || !self.words_on() || s.source.cart()) && !self.chooser() {
             inner.append(&sign("spark", 15));
         }
         inner.append(&gtk4::Label::new(Some(&t.t("files3.smart"))));
@@ -378,41 +392,8 @@ impl Finder {
         let way = &self.tools.way;
         sheet::empty(way);
         let s = self.state.borrow().clone();
-        let crumbs = s.crumbs(&t, self.disk_name().as_deref());
-        let path = row_box(0, &["fi-cb"]);
-        let last = crumbs.len() - 1;
-        for (n, c) in crumbs.into_iter().enumerate() {
-            if n > 0 {
-                path.append(&gtk4::Label::new(Some("›")));
-            }
-            let l = gtk4::Label::builder()
-                .label(&c.words)
-                .ellipsize(gtk4::pango::EllipsizeMode::End)
-                .build();
-            let b = gtk4::Button::builder()
-                .child(&l)
-                .tooltip_text(&c.words)
-                .css_classes(if n == last {
-                    vec!["tile-btn", "last"]
-                } else {
-                    vec!["tile-btn"]
-                })
-                .build();
-            let to = c.to;
-            self.on_click(&b, move |me, _| match to {
-                Step::Everything => me.visit(alp_screen::finder_view::ALL),
-                Step::Up(n) => {
-                    let path = me.state.borrow().path[..n].to_vec();
-                    me.open_path(path);
-                }
-            });
-            path.append(&b);
-        }
-        way.append(&path);
+        way.append(&self.crumbs(&s));
         way.append(&gap());
-        if self.chooser() {
-            return;
-        }
         let said = self.words_on();
         if self.picking.get() {
             let b = tool("all", Some(&t.t("files3.do.all")), &t.t("files3.do.all"));
@@ -454,8 +435,47 @@ impl Finder {
         way.append(&b);
     }
 
+    /// The way to the open folder; each part of it leads there.
+    pub(super) fn crumbs(self: &Rc<Self>, s: &alp_screen::finder_view::State) -> gtk4::Box {
+        let t = &self.ctx.texts;
+        let crumbs = s.crumbs(t, self.disk_name().as_deref());
+        let path = row_box(0, &["fi-cb"]);
+        let last = crumbs.len() - 1;
+        for (n, c) in crumbs.into_iter().enumerate() {
+            if n > 0 {
+                path.append(&gtk4::Label::new(Some("›")));
+            }
+            let l = gtk4::Label::builder()
+                .label(&c.words)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .build();
+            let b = gtk4::Button::builder()
+                .child(&l)
+                .tooltip_text(&c.words)
+                .css_classes(if n == last {
+                    vec!["tile-btn", "last"]
+                } else {
+                    vec!["tile-btn"]
+                })
+                .build();
+            let to = c.to;
+            self.on_click(&b, move |me, _| match to {
+                Step::Everything => me.visit(alp_screen::finder_view::ALL),
+                Step::Up(n) => {
+                    let path = me.state.borrow().path[..n].to_vec();
+                    me.open_path(path);
+                }
+            });
+            path.append(&b);
+        }
+        path
+    }
+
     /// What narrows the list; in the recycle bin what can be done with it.
     pub(super) fn draw_filters(self: &Rc<Self>) {
+        if self.chooser() {
+            return;
+        }
         let to = &self.tools.filters;
         sheet::empty(to);
         let s = self.state.borrow().clone();
@@ -467,9 +487,6 @@ impl Finder {
             self.draw_owner(&s);
             self.draw_scope(&s);
             for f in Filter::ALL {
-                if f == Filter::Kind && s.source == Source::Photo {
-                    continue;
-                }
                 self.draw_filter(&s, f);
             }
             if s.filtered() {

@@ -59,7 +59,6 @@ pub fn open(ctx: &Ctx, parent: &impl IsA<gtk4::Widget>) {
     };
     let words = gtk4::Label::builder()
         .ellipsize(gtk4::pango::EllipsizeMode::End)
-        .css_classes(["fi-small"])
         .build();
     let (clear, cancel) = (small("files3.choose.clear"), small("common.cancel"));
     let go = gtk4::Button::builder()
@@ -76,19 +75,13 @@ pub fn open(ctx: &Ctx, parent: &impl IsA<gtk4::Widget>) {
     foot.append(&cancel);
     foot.append(&go);
     let note = Rc::new(style::Note::new("bad", ""));
-    let page = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .build();
-    let view = adw::ToolbarView::new();
-    view.add_top_bar(&adw::HeaderBar::new());
-    view.set_content(Some(&page));
     let dialog = adw::Dialog::builder()
         .title(ctx.t("files3.choose.title"))
         .content_width(style::px(WIDTH))
         .content_height(style::px(HEIGHT))
-        .child(&view)
         .build();
     dialog.add_css_class("alp");
+    dialog.add_css_class("fi-window");
     let me = Rc::new(Window {
         ctx: ctx.clone(),
         dialog,
@@ -99,13 +92,18 @@ pub fn open(ctx: &Ctx, parent: &impl IsA<gtk4::Widget>) {
     });
     let w = Rc::downgrade(&me);
     let finder = Finder::new(ctx, Source::Photo, move |o| {
-        if let (Out::Cart, Some(me)) = (o, w.upgrade()) {
-            me.draw();
+        let Some(me) = w.upgrade() else { return };
+        match o {
+            Out::Cart => me.draw(),
+            Out::Close => {
+                me.dialog.close();
+            }
+            _ => {}
         }
     });
-    page.append(&note.root);
-    page.append(&finder.root);
-    page.append(&foot);
+    finder.add_foot(&note.root);
+    finder.add_foot(&foot);
+    me.dialog.set_child(Some(&finder.root));
     {
         let f = finder.clone();
         clear.connect_clicked(move |_| f.pick_none());
@@ -151,6 +149,7 @@ pub fn open(ctx: &Ctx, parent: &impl IsA<gtk4::Widget>) {
     });
     me.dialog.present(Some(parent));
     finder.open();
+    finder.grab_search();
     // What is behind Home now is ticked already.
     ctx.run(
         |c| c.get("live/home/background"),

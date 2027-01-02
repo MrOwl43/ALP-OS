@@ -37,7 +37,7 @@ pub struct End {
 }
 
 /// One copy, or a few that ran one after the other.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Copy {
     pub import: bool,
     /// Into, or out of, the Secret folder.
@@ -367,8 +367,9 @@ impl Copy {
         if self.phone_gone() {
             let n = [("n", number(self.files)), ("all", number(self.all))];
             let n = [(n[0].0, n[0].1.as_str()), (n[1].0, n[1].1.as_str())];
-            let safe = t.fill("import3.phone.safe", &n);
-            return vec![(true, safe), (true, t.t("import3.phone.again"))];
+            let safe = (self.all > 0).then(|| (true, t.fill("import3.phone.safe", &n)));
+            let again = (true, t.t("import3.phone.again"));
+            return safe.into_iter().chain([again]).collect();
         }
         let mut v = Vec::new();
         let copied = self.copied();

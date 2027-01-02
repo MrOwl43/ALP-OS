@@ -14,7 +14,7 @@ use alp_screen::api::ApiError;
 use alp_screen::cable_view::Phone;
 use alp_screen::drive_icons::Drive;
 use alp_screen::files_view::FileType;
-use alp_screen::finder_view::pick::{Line, Steps};
+use alp_screen::finder_view::pick::{Count, Steps};
 use alp_screen::finder_view::rows::{self, Item, Rows};
 use alp_screen::finder_view::side::{Menu, Offer};
 use alp_screen::finder_view::{
@@ -33,6 +33,7 @@ mod cell;
 #[cfg(test)]
 pub(crate) mod checks;
 mod choice;
+mod chooser;
 mod hands;
 mod listing;
 mod menu;
@@ -93,6 +94,8 @@ pub enum Out {
     Whose(String),
     /// What is ticked, or what fits where, is another by now.
     Cart,
+    /// The chooser: without a choice.
+    Close,
 }
 
 /// A disk Import can read or Export can write.
@@ -141,35 +144,15 @@ struct Marked {
     what: What,
 }
 
-/// What alpd said about the choice.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Count {
-    pub total: Total,
-    favourites: u64,
-    archived: u64,
-    copies: u64,
-    lines: Vec<Line>,
-    /// Lines that are not listed.
-    more: u64,
-}
-
-impl Count {
-    fn read(v: &Value) -> Self {
-        Count {
-            total: Total::read(v),
-            favourites: v["favourites"].as_u64().unwrap_or(0),
-            archived: v["archived"].as_u64().unwrap_or(0),
-            copies: v["copies"].as_u64().unwrap_or(0),
-            lines: Line::read(&v["lines"]),
-            more: v["more_lines"].as_u64().unwrap_or(0),
-        }
-    }
-}
+/// What is done once the choice was counted.
+type Then = Box<dyn FnOnce(&Rc<Finder>)>;
 
 pub struct Finder {
     ctx: Ctx,
     pub root: gtk4::Overlay,
     frame: gtk4::Box,
+    /// The files, and what is over and under them.
+    mid: gtk4::Box,
     state: RefCell<State>,
     menu: RefCell<Menu>,
     offer: RefCell<Offer>,
@@ -191,10 +174,16 @@ pub struct Finder {
     leaves: RefCell<Vec<Rc<Leaf>>>,
     columns: gtk4::ScrolledWindow,
     note: style::Note,
+    /// A change that alpd is at, and the words while it lasts.
+    working: Cell<bool>,
+    work_no: Cell<u32>,
+    work: style::Note,
     /// The line under the files and the slider, for the page's foot.
     pub status: gtk4::Box,
     status_words: gtk4::Label,
     status_clear: gtk4::Button,
+    /// The list beside the files is hidden: its button stands here.
+    status_hold: gtk4::Box,
     slider: gtk4::Box,
     scale: gtk4::Scale,
     said: gtk4::Box,
@@ -210,6 +199,9 @@ pub struct Finder {
     steps: RefCell<BTreeMap<String, Steps>>,
     counts: RefCell<BTreeMap<String, Count>>,
     counting: Cell<u32>,
+    /// The count is of what is chosen now.
+    counted: Cell<bool>,
+    then: RefCell<Option<Then>>,
     marked: RefCell<Option<Marked>>,
     /// Copied with Ctrl+C: steps for alpd, and how many files.
     copied: RefCell<Option<(Value, u64)>>,
@@ -240,6 +232,135 @@ pub struct Finder {
     /// Bumped with every question.
     seq: Cell<u32>,
     out: Box<dyn Fn(Out)>,
+}
+
+/// What stands in the middle: the files, the waiting sign, or words.
+struct Pages {
+    main: gtk4::Stack,
+    head: gtk4::Box,
+    years: gtk4::Box,
+    holder: gtk4::Box,
+    columns: gtk4::ScrolledWindow,
+    wait_words: gtk4::Label,
+    allow: gtk4::Box,
+    empty: gtk4::Box,
+}
+
+impl Pages {
+    fn new(ctx: &Ctx) -> Self {
+        let holder = row_box(0, &["fi-columns"]);
+        let columns = gtk4::ScrolledWindow::builder()
+            .vscrollbar_policy(gtk4::PolicyType::Never)
+            .child(&holder)
+            .vexpand(true)
+            .build();
+        let head = row_box(10, &["fi-lh"]);
+        let years = column_box(2, &["fi-years"]);
+        years.set_halign(gtk4::Align::End);
+        years.set_valign(gtk4::Align::Center);
+        let files = column_box(0, &[]);
+        files.append(&head);
+        files.append(&columns);
+        let over = gtk4::Overlay::builder().child(&files).build();
+        over.add_overlay(&years);
+
+        let (wait, wait_words) = waiting();
+        let allow = column_box(0, &["fi-allow"]);
+        allow.set_valign(gtk4::Align::Center);
+        allow.set_halign(gtk4::Align::Center);
+        let empty = column_box(8, &["fi-empty"]);
+        empty.set_valign(gtk4::Align::Center);
+        let main = gtk4::Stack::builder()
+            .vhomogeneous(false)
+            .vexpand(true)
+            .css_classes(["fi-main"])
+            .focusable(true)
+            .build();
+        main.add_named(&over, Some("files"));
+        main.add_named(&wait, Some("wait"));
+        main.add_named(&style::scroll(&empty), Some("empty"));
+        main.add_named(&style::scroll(&allow), Some("allow"));
+        style::say(&main, &ctx.t("files3.title"));
+        Pages {
+            main,
+            head,
+            years,
+            holder,
+            columns,
+            wait_words,
+            allow,
+            empty,
+        }
+    }
+}
+
+/// The line under the files, and the slider for their size.
+struct Foot {
+    status: gtk4::Box,
+    words: gtk4::Label,
+    clear: gtk4::Button,
+    hold: gtk4::Box,
+    slider: gtk4::Box,
+    scale: gtk4::Scale,
+}
+
+impl Foot {
+    fn new(ctx: &Ctx, size: i32) -> Self {
+        let status = row_box(10, &["fi-status"]);
+        let words = line("", &[]);
+        let clear = gtk4::Button::builder()
+            .label(ctx.t("files3.sort.clear"))
+            .css_classes(["fi-link", "tile-btn"])
+            .valign(gtk4::Align::Center)
+            .build();
+        let hold = row_box(0, &["fi-status-hold"]);
+        status.append(&words);
+        status.append(&clear);
+        status.append(&hold);
+        let scale = gtk4::Scale::with_range(
+            gtk4::Orientation::Horizontal,
+            f64::from(SMALLEST),
+            f64::from(LARGEST),
+            10.0,
+        );
+        scale.set_width_request(style::px(110));
+        scale.set_draw_value(false);
+        scale.set_focus_on_click(false);
+        scale.set_value(f64::from(size));
+        style::name(&scale, &ctx.t("files3.size"));
+        let slider = row_box(6, &["fi-size"]);
+        slider.append(&signs::sign("picture", 13));
+        slider.append(&scale);
+        slider.append(&signs::sign("picture", 20));
+        Foot {
+            status,
+            words,
+            clear,
+            hold,
+            slider,
+            scale,
+        }
+    }
+}
+
+/// Over everything: what was done, and the frame drawn with the mouse.
+fn layers(frame: &gtk4::Box) -> (gtk4::Overlay, gtk4::Box, gtk4::Box) {
+    let root = gtk4::Overlay::builder().child(frame).vexpand(true).build();
+    let said = row_box(12, &["fi-said"]);
+    said.set_halign(gtk4::Align::Center);
+    said.set_valign(gtk4::Align::End);
+    said.set_visible(false);
+    said.set_accessible_role(gtk4::AccessibleRole::Status);
+    root.add_overlay(&said);
+    let band = gtk4::Box::builder()
+        .css_classes(["fi-band"])
+        .halign(gtk4::Align::Start)
+        .valign(gtk4::Align::Start)
+        .can_target(false)
+        .visible(false)
+        .build();
+    root.add_overlay(&band);
+    (root, said, band)
 }
 
 fn waiting() -> (gtk4::Box, gtk4::Label) {
@@ -281,79 +402,27 @@ impl Finder {
         let tools = tools::Tools::new(me, &ctx.texts);
         let pane = pane::Pane::new(if source.cart() { CART_W } else { PANE_W });
         pane.root.set_visible(source != Source::Photo);
+        let p = Pages::new(ctx);
+        let foot = Foot::new(ctx, state.size);
+        let (note, work) = (style::Note::new("bad", ""), style::Note::new("", ""));
 
-        let holder = row_box(0, &["fi-columns"]);
-        let columns = gtk4::ScrolledWindow::builder()
-            .vscrollbar_policy(gtk4::PolicyType::Never)
-            .child(&holder)
-            .vexpand(true)
-            .build();
-        let head = row_box(10, &["fi-lh"]);
-        let years = column_box(2, &["fi-years"]);
-        years.set_halign(gtk4::Align::End);
-        years.set_valign(gtk4::Align::Center);
-        let files = column_box(0, &[]);
-        files.append(&head);
-        files.append(&columns);
-        let over = gtk4::Overlay::builder().child(&files).build();
-        over.add_overlay(&years);
-
-        let (wait, wait_words) = waiting();
-        let allow = column_box(0, &["fi-allow"]);
-        allow.set_valign(gtk4::Align::Center);
-        allow.set_halign(gtk4::Align::Center);
-        let empty = column_box(8, &["fi-empty"]);
-        empty.set_valign(gtk4::Align::Center);
-        let main = gtk4::Stack::builder()
-            .vhomogeneous(false)
-            .vexpand(true)
-            .css_classes(["fi-main"])
-            .focusable(true)
-            .build();
-        main.add_named(&over, Some("files"));
-        main.add_named(&wait, Some("wait"));
-        main.add_named(&style::scroll(&empty), Some("empty"));
-        main.add_named(&style::scroll(&allow), Some("allow"));
-        style::say(&main, &ctx.t("files3.title"));
-
-        let status = row_box(10, &["fi-status"]);
-        let status_words = line("", &[]);
-        let status_clear = gtk4::Button::builder()
-            .label(ctx.t("files3.sort.clear"))
-            .css_classes(["fi-link", "tile-btn"])
-            .valign(gtk4::Align::Center)
-            .build();
-        let scale = gtk4::Scale::with_range(
-            gtk4::Orientation::Horizontal,
-            f64::from(SMALLEST),
-            f64::from(LARGEST),
-            10.0,
-        );
-        scale.set_width_request(style::px(110));
-        scale.set_draw_value(false);
-        scale.set_focus_on_click(false);
-        scale.set_value(f64::from(state.size));
-        style::name(&scale, &ctx.t("files3.size"));
-        let slider = row_box(6, &["fi-size"]);
-        slider.append(&signs::sign("picture", 13));
-        slider.append(&scale);
-        slider.append(&signs::sign("picture", 20));
-        status.append(&status_words);
-        status.append(&status_clear);
-
-        let note = style::Note::new("bad", "");
         let mid = column_box(0, &["fi-mid"]);
         mid.set_hexpand(true);
         for w in [&tools.first, &tools.way, &tools.filters] {
             mid.append(w);
         }
-        let with = style::with_messages(&main, &[note.root.upcast_ref()]);
-        mid.append(&with);
-        if source != Source::Files {
+        let with = [work.root.upcast_ref(), note.root.upcast_ref()];
+        mid.append(&style::with_messages(&p.main, &with));
+        if source == Source::Photo {
+            // One line over the photos; the window has a foot of its own.
+            tools.way.set_visible(false);
+            tools.filters.set_visible(false);
+        } else if source != Source::Files {
             // Files has them in the page's foot.
-            mid.append(&status);
-            status.append(&gtk4::Box::builder().hexpand(true).build());
-            status.append(&slider);
+            mid.append(&foot.status);
+            foot.status
+                .append(&gtk4::Box::builder().hexpand(true).build());
+            foot.status.append(&foot.slider);
         }
 
         let frame = row_box(0, &["fi"]);
@@ -365,49 +434,41 @@ impl Finder {
         } else if source == Source::Photo {
             // Everything has its tick from the start.
             frame.add_css_class("picking");
+            frame.add_css_class("choose");
         }
-        let root = gtk4::Overlay::builder().child(&frame).vexpand(true).build();
-        let said = row_box(12, &["fi-said"]);
-        said.set_halign(gtk4::Align::Center);
-        said.set_valign(gtk4::Align::End);
-        said.set_visible(false);
-        said.set_accessible_role(gtk4::AccessibleRole::Status);
-        root.add_overlay(&said);
-        let band = gtk4::Box::builder()
-            .css_classes(["fi-band"])
-            .halign(gtk4::Align::Start)
-            .valign(gtk4::Align::Start)
-            .can_target(false)
-            .visible(false)
-            .build();
-        root.add_overlay(&band);
+        let (root, said, band) = layers(&frame);
 
         Finder {
             ctx: ctx.clone(),
             root,
             frame,
+            mid,
             state: RefCell::new(state),
             menu: RefCell::new(menu),
             offer: RefCell::default(),
             side,
             tools,
             pane,
-            main,
-            empty,
-            wait_words,
-            allow,
+            main: p.main,
+            empty: p.empty,
+            wait_words: p.wait_words,
+            allow: p.allow,
             owner: RefCell::default(),
-            head,
-            years,
-            holder,
+            head: p.head,
+            years: p.years,
+            holder: p.holder,
             leaves: RefCell::default(),
-            columns,
+            columns: p.columns,
             note,
-            status,
-            status_words,
-            status_clear,
-            slider,
-            scale,
+            working: Cell::new(false),
+            work_no: Cell::new(0),
+            work,
+            status: foot.status,
+            status_words: foot.words,
+            status_clear: foot.clear,
+            status_hold: foot.hold,
+            slider: foot.slider,
+            scale: foot.scale,
             said,
             band,
             said_no: Cell::new(0),
@@ -416,12 +477,13 @@ impl Finder {
             steps: RefCell::default(),
             counts: RefCell::default(),
             counting: Cell::new(0),
+            counted: Cell::new(false),
+            then: RefCell::default(),
             marked: RefCell::default(),
             copied: RefCell::default(),
             cursor: Cell::new(None),
             anchor: Cell::new(None),
-            // The chooser is a narrow window: its tools are signs.
-            words: Cell::new(source != Source::Photo),
+            words: Cell::new(true),
             pane_on: Cell::new(true),
             can_smart: Cell::new(false),
             look_only: Cell::new(false),
@@ -456,6 +518,9 @@ impl Finder {
                 me.resize(s.value() as i32);
             }
         });
+        if self.source().cart() {
+            self.status_hold.append(&self.hold_to_clear());
+        }
         self.wire_hands();
         self.draw_side();
         self.draw_tools();
@@ -572,15 +637,8 @@ impl Finder {
     /// no disk to read.
     pub fn show_reading(self: &Rc<Self>, id: Option<&str>, words: &str) {
         self.seq.set(self.seq.get() + 1);
-        if let Some(l) = self.leaf_at(0) {
-            l.now.take();
-            l.next.take();
-            l.sheet.show(Rows::default());
-        }
-        self.close_columns(1);
-        self.drawn.take();
+        self.drop_lists();
         self.hints.take();
-        self.unmark();
         let place = id.unwrap_or_default();
         if self.state.borrow().place != place {
             self.fresh_state(place);
@@ -744,7 +802,8 @@ impl Finder {
             let twice = self
                 .tapped
                 .take()
-                .filter(|(p, at, _)| p == place && at.elapsed() < Duration::from_millis(450));
+                .filter(|(p, at, _)| p == place && at.elapsed() < Duration::from_millis(450))
+                .filter(|_| s.source != Source::Photo);
             if let Some((_, _, was)) = twice {
                 s.view = match was {
                     View::Gallery => View::Folders,
@@ -944,6 +1003,8 @@ impl Finder {
             if waits {
                 let key = if me.source() == Source::Import {
                     "import3.reading"
+                } else if me.chooser() {
+                    "files3.choose.loading"
                 } else if me.state.borrow().place == BEST {
                     "files3.best.wait"
                 } else {
@@ -1004,7 +1065,8 @@ impl Finder {
                     self.load();
                 }
             }
-            News::Failed(e) => self.failed(&e),
+            News::Failed(e) => self.list_failed(at, &e),
+            News::Missing(e) => self.failed(&e),
         }
     }
 
@@ -1072,16 +1134,75 @@ impl Finder {
         }
     }
 
-    pub fn failed(self: &Rc<Self>, e: &ApiError) {
-        if let Some(l) = self.leaf_at(0) {
-            l.next.take();
-            if l.now.borrow().is_none() {
-                self.draw_empty(None);
-            } else {
-                self.draw_frame();
-            }
-        }
+    /// Something that was asked for did not work; the files stay as they are.
+    pub fn failed(&self, e: &ApiError) {
         self.note.say("bad", &self.ctx.err_text(e));
+    }
+
+    /// A list did not come. What shows stays while it is of this place; the
+    /// files of another place never stand under the name of this one, and no
+    /// error looks like an empty archive.
+    fn list_failed(self: &Rc<Self>, at: usize, e: &ApiError) {
+        let Some(leaf) = self.leaf_at(at) else { return };
+        leaf.next.take();
+        let here = self.state.borrow().whereabouts() == *self.drawn.borrow();
+        let front = self.front().filter(|_| here || at > 0);
+        if let Some(l) = front {
+            // It may still grow: asked for again in a while.
+            self.grows(&l);
+            return self.failed(e);
+        }
+        self.drop_lists();
+        let w = Rc::downgrade(self);
+        self.draw_trouble(&self.ctx.err_text(e), move || {
+            if let Some(me) = w.upgrade() {
+                me.load();
+            }
+        });
+    }
+
+    /// No list is left on the page.
+    fn drop_lists(self: &Rc<Self>) {
+        if let Some(l) = self.leaf_at(0) {
+            l.now.take();
+            l.next.take();
+            l.sheet.show(Rows::default());
+        }
+        self.close_columns(1);
+        self.drawn.take();
+        self.unmark();
+        self.note.set("");
+        self.draw_status();
+        self.draw_pane();
+    }
+
+    /// Import: the disk `id` could not be read, as `words` say.
+    pub fn show_unread(self: &Rc<Self>, id: &str, words: &str) {
+        self.show_reading(Some(id), "");
+        let (w, id) = (Rc::downgrade(self), id.to_string());
+        self.draw_trouble(words, move || {
+            if let Some(me) = w.upgrade() {
+                me.tell(Out::Disk(id.clone()));
+            }
+        });
+    }
+
+    /// A page that could not be shown: why, and "Try again".
+    fn draw_trouble(&self, words: &str, again: impl Fn() + 'static) {
+        let (b, t) = (&self.empty, &self.ctx.texts);
+        sheet::empty(b);
+        let i = signs::sign("info", 46);
+        i.set_halign(gtk4::Align::Center);
+        b.append(&i);
+        b.append(&style::text(words, &["fi-empty-title"], true));
+        let go = gtk4::Button::builder()
+            .label(t.t("common.tryagain"))
+            .halign(gtk4::Align::Center)
+            .css_classes(["suggested-action"])
+            .build();
+        go.connect_clicked(move |_| again());
+        b.append(&go);
+        self.main.set_visible_child_name("empty");
     }
 
     /// Room for the rows of the first list.
@@ -1095,6 +1216,9 @@ impl Finder {
     }
 
     fn icon_width(&self) -> i32 {
+        if self.chooser() {
+            return style::px(chooser::CARD_W);
+        }
         style::px(self.state.borrow().size * 86 / 100)
     }
 
@@ -1121,6 +1245,8 @@ impl Finder {
         }
         let n = list.items();
         let made = match (s.view, s.look) {
+            (_, Look::List) if self.chooser() => rows::lines_of(n),
+            _ if self.chooser() => rows::icons(n, self.icon_width(), room),
             (View::Gallery, _) => rows::gallery(&l, style::px(s.size), room, !l.days.is_empty()),
             (View::Folders, Look::Icons) => rows::icons(n, self.icon_width(), room),
             (View::Folders, _) if s.columns() || s.look == Look::List => rows::lines_of(n),
@@ -1213,12 +1339,13 @@ impl Finder {
         let s = self.state.borrow().clone();
         let Some(l) = self.front() else { return };
         let list = l.list.borrow();
-        let hidden = s.view == View::Gallery && list.total.files > 0;
+        let chooser = self.chooser();
+        let hidden = s.view == View::Gallery && list.total.files > 0 && !chooser;
         if l.items() == 0 && (!s.columns() || s.searching() || s.filtered()) {
             return self.draw_empty(hidden.then_some(list.total.files));
         }
         self.main.set_visible_child_name("files");
-        let listed = s.view == View::Folders && s.look == Look::List;
+        let listed = s.view == View::Folders && s.look == Look::List && !chooser;
         self.head.set_visible(listed);
         if listed {
             self.draw_head(&s);
@@ -1285,8 +1412,8 @@ impl Finder {
     fn draw_years(self: &Rc<Self>, s: &State, l: &List) {
         sheet::empty(&self.years);
         let years = match s.view {
-            View::Gallery => rows::years(l),
-            View::Folders => Vec::new(),
+            View::Gallery if !self.chooser() => rows::years(l),
+            _ => Vec::new(),
         };
         self.years.set_visible(!years.is_empty());
         for y in years {
@@ -1317,14 +1444,14 @@ impl Finder {
         let t = &self.ctx.texts;
         let (icon, words, more) =
             nothing(&s, self.can_smart.get(), !self.disks.borrow().is_empty());
-        let i = signs::sign(icon, 46);
-        i.set_halign(gtk4::Align::Center);
-        b.append(&i);
+        if let Some(i) = chooser::empty_sign(icon) {
+            b.append(&i);
+        }
         b.append(&style::text(&t.t(words), &["fi-empty-title"], true));
         if !more.is_empty() {
             b.append(&style::text(&t.t(more), &[], true));
         }
-        if s.searching() || s.filtered() {
+        if (s.searching() || s.filtered()) && !self.chooser() {
             let c = gtk4::Button::builder()
                 .label(t.t("files3.f.clear"))
                 .halign(gtk4::Align::Center)

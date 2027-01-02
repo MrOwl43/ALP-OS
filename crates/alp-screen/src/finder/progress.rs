@@ -286,9 +286,10 @@ impl Progress {
     /// Stop was pressed, or could not be.
     pub fn stopping(&self, on: bool) {
         self.stopping.set(on);
-        if let Some(l) = self.live.borrow().as_ref() {
-            l.stop.set_sensitive(!on);
-            l.stop.set_label(&self.ctx.t(if on {
+        let stop = self.live.borrow().as_ref().map(|l| l.stop.clone());
+        if let Some(b) = stop {
+            b.set_sensitive(!on);
+            b.set_label(&self.ctx.t(if on {
                 "import3.stopping"
             } else {
                 "import3.stop"
@@ -322,8 +323,7 @@ impl Progress {
         let row = row_box(12, &["fi-copy-buttons"]);
         row.set_halign(gtk4::Align::Center);
         if c.can_eject {
-            let words = t.fill("import3.eject", &[("name", &c.disk)]);
-            row.append(&self.button(&words, false, Press::Eject));
+            row.append(&self.button(&c.eject(t), false, Press::Eject));
         }
         if c.phone_gone() {
             row.append(&self.button(&t.t("import3.stop"), false, Press::Enough));

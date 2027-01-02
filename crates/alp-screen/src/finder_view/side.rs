@@ -39,6 +39,7 @@ pub struct Device {
     /// `phone`, `camera`, `action`, `computer`, `other`.
     pub kind: String,
     pub files: u64,
+    pub photos: u64,
 }
 
 /// What alpd offers for the side menu (`files/places`).
@@ -61,6 +62,7 @@ impl Offer {
                     name: text(d, "name"),
                     kind: text(d, "kind"),
                     files: d["files"].as_u64().unwrap_or(0),
+                    photos: d["photos"].as_u64().unwrap_or(0),
                 })
                 .filter(|d| !d.name.is_empty())
                 .collect(),
@@ -143,7 +145,16 @@ impl Menu {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        std::fs::write(path, self.to_text())
+        // Beside it first: a power cut must not leave half a file, which
+        // reads as a menu without colours and tags.
+        let new = path.with_extension("new");
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&new)?;
+            f.write_all(self.to_text().as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&new, path)
     }
 
     /// Hidden now shown, shown now hidden.
@@ -296,12 +307,20 @@ pub fn side(t: &Texts, o: &Offer, m: &Menu, source: Source) -> [Group; 4] {
                 && (source != Source::Photo || !(e.place.starts_with("kind:") || e.place == BEST))
         });
     }
-    if source == Source::Photo
-        && let Some(e) = g[0].entries.iter_mut().find(|e| e.place == ALL)
-    {
-        e.words = t.t("files3.choose.all");
-    }
-    if source != Source::Files {
+    if source == Source::Photo {
+        // The chooser of the demo: folders, and nothing of the Archive.
+        if let Some(e) = g[0].entries.iter_mut().find(|e| e.place == ALL) {
+            (e.words, e.icon) = (t.t("files3.choose.all"), "alp:pics");
+        }
+        g[1].title = "files3.folders";
+        let none = |e: &Entry| {
+            let of = |d: &Device| e.place.strip_prefix("device:") == Some(&d.name);
+            o.devices.iter().any(|d| of(d) && d.photos == 0)
+        };
+        g[1].entries.retain(|e| !none(e));
+        g[1].entries.iter_mut().for_each(|e| e.icon = "alp:folder");
+        g[3].entries.clear();
+    } else if source != Source::Files {
         // What was hidden there can still be chosen here.
         let all = everything(t, o, m);
         g[3].entries = (all.into_iter().flat_map(|g| g.entries))
@@ -334,8 +353,8 @@ mod tests {
 
     fn offer() -> Offer {
         Offer::read(
-            &json!({"devices": [{"name": "Pixel", "kind": "phone", "files": 16},
-            {"name": "Canon EOS", "kind": "camera", "files": 3}, {"name": "", "kind": "phone"}],
+            &json!({"devices": [{"name": "Pixel", "kind": "phone", "files": 16, "photos": 9},
+            {"name": "Canon EOS", "kind": "camera", "files": 3, "photos": 3}, {"name": "", "kind": "phone"}],
             "tags": ["Family"], "phones": ["Pixel"]}),
         )
     }
@@ -389,6 +408,15 @@ mod tests {
             side(&t, &o, &m, Source::Files)[0].entries[0].words,
             "All files"
         );
+        // Folders, tags, and nothing of the Archive, as in the demo.
+        let g = side(&t, &o, &m, Source::Photo);
+        assert_eq!(g[1].title, "files3.folders");
+        assert!(g[1].entries.iter().all(|e| e.icon == "alp:folder"));
+        // A device without photos is no place to choose from.
+        o.devices[0].photos = 0;
+        let n = |s| side(&t, &o, &m, s)[1].entries.len();
+        assert_eq!((n(Source::Photo), n(Source::Files)), (1, 2));
+        assert!(g[3].entries.is_empty());
     }
 
     #[test]

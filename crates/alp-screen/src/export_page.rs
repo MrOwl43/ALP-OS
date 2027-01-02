@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use alp_screen::api::ApiError;
-use alp_screen::copy_view::{self, Copy, Phase};
+use alp_screen::copy_course::{Card, Course, Next};
+use alp_screen::copy_view::{self, Copy};
 use alp_screen::finder_view::{Source, files};
 use alp_screen::set::Media;
 use gtk4::prelude::*;
@@ -30,14 +31,9 @@ pub struct ExportUi {
     disks: RefCell<Vec<Media>>,
     /// The free bytes of each disk, once alpd looked; `None`: not yet.
     rooms: RefCell<HashMap<String, Option<u64>>>,
-    phase: Cell<Phase>,
-    now: RefCell<Option<Copy>>,
+    course: RefCell<Course>,
     /// Out of the open Secret folder.
     secret: Cell<bool>,
-    /// A copy was asked for; alpd does not say yet that it runs.
-    asked: Cell<bool>,
-    /// The end of the last copy was seen.
-    seen: Cell<bool>,
     on_back: Box<dyn Fn()>,
 }
 
@@ -71,11 +67,8 @@ impl ExportUi {
                 page,
                 disks: RefCell::default(),
                 rooms: RefCell::default(),
-                phase: Cell::new(Phase::None),
-                now: RefCell::default(),
+                course: RefCell::default(),
                 secret: Cell::new(false),
-                asked: Cell::new(false),
-                seen: Cell::new(false),
                 on_back: Box::new(on_back),
             }
         });
@@ -105,7 +98,7 @@ impl ExportUi {
             "export3.open"
         }));
         if let Some(p) = picked {
-            f.take_ticks(p);
+            f.add_ticks(p);
         }
         self.page.open(if secret {
             "export3.title.secret"
@@ -120,7 +113,7 @@ impl ExportUi {
     /// How much room the disks have: asked once for each while the page is
     /// open, and again after something was copied.
     fn look_at_rooms(self: &Rc<Self>) {
-        if !self.page.on_screen() || self.phase.get() == Phase::Running || self.asked.get() {
+        if !self.page.on_screen() || self.course.borrow().busy() {
             return;
         }
         let new: Vec<String> = (self.disks.borrow().iter())
@@ -172,10 +165,8 @@ impl ExportUi {
     }
 
     fn forget_end(&self) {
-        if self.phase.get() == Phase::Ended {
-            self.seen.set(true);
-            self.page.progress.show(None);
-        }
+        self.course.borrow_mut().forget_end();
+        self.draw_card();
     }
 
     /// alpd's state changed (every few seconds).
@@ -187,41 +178,40 @@ impl ExportUi {
             self.disks.replace(now);
             self.tell_disks();
         }
-        let phase = copy_view::phase(&state["export"]);
-        let old = self.phase.replace(phase);
-        let c = Copy::read(&self.ctx.texts, state, false);
-        if phase == Phase::Running {
-            self.asked.set(false);
-            self.seen.set(false);
-        }
-        if phase == Phase::Ended
-            && old == Phase::Running
-            && c.as_ref()
-                .and_then(|c| c.end.as_ref())
-                .is_some_and(|e| e.why.is_none())
-        {
-            self.page.finder.drop_ticks("");
-        }
-        if old == Phase::Running && phase != Phase::Running {
+        let v = &state["export"];
+        let number = v["number"].as_u64().unwrap_or(0);
+        let copy = Copy::read(&self.ctx.texts, state, false);
+        let next = (self.course.borrow_mut()).update(copy_view::phase(v), number, "", copy);
+        if let Next::Over { copied, .. } = next {
+            // The disk has less room by now.
             self.rooms.take();
+            if copied.is_some() {
+                self.page.finder.drop_ticks("");
+            }
         }
         self.look_at_rooms();
-        let hidden = phase == Phase::Ended && self.seen.get();
-        self.page.progress.show(c.as_ref().filter(|_| !hidden));
-        self.now.replace(c);
+        self.draw_card();
         self.draw_buttons();
     }
 
-    fn at_end(&self) -> bool {
-        self.phase.get() == Phase::Ended && !self.seen.get()
+    fn draw_card(&self) {
+        let card = self.course.borrow().card();
+        match card {
+            Card::Keep => {}
+            Card::None => self.page.progress.show(None),
+            Card::Show(c) => self.page.progress.show(Some(&c)),
+        }
     }
 
     fn draw_buttons(&self) {
         let t = &self.ctx.texts;
         let p = &self.page;
-        let running = self.phase.get() == Phase::Running || self.asked.get();
-        p.go.set_visible(!running);
-        if self.at_end() {
+        let (busy, end) = {
+            let c = self.course.borrow();
+            (c.busy(), c.at_end())
+        };
+        p.go.set_visible(!busy);
+        if end {
             return CopyPage::say(&p.go, &t.t("export3.more"), true, true);
         }
         let n = p.finder.picked_total().files;
@@ -238,7 +228,8 @@ impl ExportUi {
     }
 
     fn start(self: &Rc<Self>) {
-        if self.at_end() {
+        let end = self.course.borrow().at_end();
+        if end {
             // "Export more".
             self.forget_end();
             return self.draw_buttons();
@@ -246,7 +237,7 @@ impl ExportUi {
         let Some(d) = self.page.finder.target() else {
             return;
         };
-        self.asked.set(true);
+        self.course.borrow_mut().ask();
         self.draw_buttons();
         let path = if self.secret.get() {
             "live/secret/out"
@@ -255,18 +246,20 @@ impl ExportUi {
         };
         let body = json!({"media": d.id, "picked": self.page.finder.picked_of("")});
         let me = self.clone();
-        self.page.ask(path, body, move |ok| {
-            if !ok {
-                me.asked.set(false);
+        self.ctx.post(path, body, move |r| {
+            if let Err(e) = &r {
+                me.course.borrow_mut().refused(&e.key, "");
+                me.page.finder.failed(e);
                 me.draw_buttons();
             }
+            me.ctx.refresh();
         });
     }
 
     /// A button of the card.
     fn press(self: &Rc<Self>, p: Press) {
-        let now = self.now.borrow().clone();
-        let Some(c) = now else { return };
+        let shown = self.course.borrow().shown();
+        let Some(c) = shown else { return };
         match p {
             Press::Stop => self.page.stop("live/files/export/stop"),
             Press::Eject => {

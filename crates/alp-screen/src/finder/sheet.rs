@@ -49,7 +49,7 @@ glib::wrapper! {
 /// Makes the widget of an item in a row: its item, width and height.
 type Cell1 = Box<dyn Fn(&Rc<Sheet>, &Row) -> gtk4::Widget>;
 /// Another width, or another row at the top.
-type Told = RefCell<Option<Box<dyn Fn()>>>;
+type Told = RefCell<Option<Rc<dyn Fn()>>>;
 
 pub struct Sheet {
     pub scroll: gtk4::ScrolledWindow,
@@ -161,7 +161,7 @@ impl Sheet {
     }
 
     pub fn on_width(&self, f: impl Fn() + 'static) {
-        self.on_width.replace(Some(Box::new(f)));
+        self.on_width.replace(Some(Rc::new(f)));
     }
 
     /// The room for a row, without the margins at its sides.
@@ -276,9 +276,8 @@ impl Sheet {
 }
 
 fn tell(me: &Weak<Sheet>, which: impl Fn(&Sheet) -> &Told) {
-    if let Some(me) = me.upgrade()
-        && let Some(f) = which(&me).borrow().as_ref()
-    {
+    let f = me.upgrade().and_then(|me| which(&me).borrow().clone());
+    if let Some(f) = f {
         f();
     }
 }

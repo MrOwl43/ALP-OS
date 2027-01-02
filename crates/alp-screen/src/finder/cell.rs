@@ -56,7 +56,7 @@ pub fn line(words: &str, classes: &[&str]) -> gtk4::Label {
 
 /// The round mark on a file or folder: a tick, or a line when only some of it
 /// is chosen.
-fn tick(classes: &[&str]) -> gtk4::Widget {
+pub fn tick(classes: &[&str]) -> gtk4::Widget {
     let o = gtk4::Overlay::builder()
         .css_classes(["fi-tk"])
         .halign(gtk4::Align::Start)
@@ -193,6 +193,7 @@ impl Finder {
             Row::Days(heads) => self.day_heads(heads),
             Row::Tiles { tiles, last } => self.tiles(tiles, *last),
             Row::Icons(r) => self.icons(r.clone()),
+            Row::Line(n) if self.chooser() => self.choose_line(*n),
             Row::Line(n) if self.state.borrow().columns() => self.column_line(at, *n),
             Row::Line(n) => self.list_line(*n),
             Row::Rest(n) => self.rest(*n),
@@ -233,10 +234,13 @@ impl Finder {
             .focus_on_click(false)
             .build();
         b.set_widget_name(&format!("{}{}", if month { 'm' } else { 'd' }, days.start));
-        let key = match (month, self.days_here().get(days.start)) {
-            (_, Some((d, _))) if d.is_empty() => "files3.select.group",
-            (true, _) => "files3.select.month",
-            (false, _) => "files3.select.day",
+        let none = (self.front()).is_some_and(|l| {
+            (l.list.borrow().days.get(days.start)).is_some_and(|d| d.0.is_empty())
+        });
+        let key = match month {
+            _ if none => "files3.select.group",
+            true => "files3.select.month",
+            false => "files3.select.day",
         };
         b.set_tooltip_text(Some(&self.ctx.t(key)));
         let w = Rc::downgrade(self);
@@ -247,10 +251,6 @@ impl Finder {
         });
         self.dress_days(b.upcast_ref(), month);
         b
-    }
-
-    fn days_here(&self) -> Vec<(String, usize)> {
-        (self.front()).map_or_else(Vec::new, |l| l.list.borrow().days.clone())
     }
 
     pub(super) fn month_head(self: &Rc<Self>, days: Range<usize>) -> gtk4::Button {
@@ -337,7 +337,7 @@ impl Finder {
 
     /// What every item's widget needs: its number, its name for a screen
     /// reader and its marks.
-    fn name_it(&self, w: &gtk4::Widget, at: usize, item: usize, name: Option<&str>) {
+    pub(super) fn name_it(&self, w: &gtk4::Widget, at: usize, item: usize, name: Option<&str>) {
         w.set_widget_name(&sheet::name_of(item));
         if let Some(n) = name {
             w.set_tooltip_text(Some(n));
@@ -353,7 +353,11 @@ impl Finder {
             .build();
         let columns = self.columns_of_icons();
         for n in r.clone() {
-            b.append(&self.icon(n));
+            b.append(&if self.chooser() {
+                self.choose_icon(n)
+            } else {
+                self.icon(n)
+            });
         }
         for _ in r.len()..columns {
             b.append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));

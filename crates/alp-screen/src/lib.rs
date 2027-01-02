@@ -13,6 +13,7 @@ pub mod bootpage;
 pub mod cable_view;
 pub mod card_view;
 pub mod colours;
+pub mod copy_course;
 pub mod copy_view;
 pub mod delete_wizard;
 pub mod disk_cards;

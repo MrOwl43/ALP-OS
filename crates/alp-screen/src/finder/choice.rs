@@ -6,15 +6,15 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use alp_screen::finder_view::menus::Chosen;
-use alp_screen::finder_view::pick::{Part, Steps};
+use alp_screen::finder_view::menus::{self, Chosen, One};
+use alp_screen::finder_view::pick::{Count, Part, Steps, between};
 use alp_screen::finder_view::rows::Item;
 use alp_screen::finder_view::{self, Look, Source, Total, View, files, size};
 use gtk4::glib;
 use gtk4::prelude::*;
 use serde_json::{Value, json};
 
-use super::{Count, Finder, Marked, Out, What};
+use super::{Finder, Marked, Out, What};
 use crate::style;
 
 /// Ticks that follow each other are counted once.
@@ -62,10 +62,20 @@ impl Finder {
         t
     }
 
-    /// Ticks for Export that were chosen in Files.
+    /// What the page begins with is ticked.
     pub fn take_ticks(self: &Rc<Self>, picked: &Value) {
         let s = Steps::read(picked);
         self.steps.borrow_mut().insert(String::new(), s);
+        self.picked_changed();
+    }
+
+    /// Ticks for Export that were chosen in Files: what stands on the list
+    /// already stays.
+    pub fn add_ticks(self: &Rc<Self>, picked: &Value) {
+        let taken = self.with_steps(|s| s.add(&Steps::read(picked)));
+        if !taken {
+            self.too_many();
+        }
         self.picked_changed();
     }
 
@@ -86,6 +96,7 @@ impl Finder {
     }
 
     pub fn unmark(self: &Rc<Self>) {
+        self.then.take();
         self.cursor.set(None);
         self.anchor.set(None);
         if self.marked.take().is_some() {
@@ -111,6 +122,8 @@ impl Finder {
         self.cursor.set(Some((at, item)));
         self.anchor.set(Some((at, item)));
         let what = self.what_is(at, item);
+        self.then.take();
+        self.counted.set(false);
         self.marked
             .replace(what.map(|what| Marked { at, item, what }));
         self.dress_all();
@@ -162,24 +175,7 @@ impl Finder {
     /// The days of the group that begins with day `start`, and the places of
     /// their pictures.
     fn group_of(&self, start: usize, month: bool) -> Option<(Range<usize>, Range<usize>, String)> {
-        let l = self.front()?;
-        let l = l.list.borrow();
-        let (day, _) = l.days.get(start)?;
-        let word = if month && !day.is_empty() {
-            day.get(..7)?.to_string()
-        } else {
-            day.clone()
-        };
-        let end = if month && !day.is_empty() {
-            (start..l.days.len())
-                .find(|n| !l.days[*n].0.starts_with(&word))
-                .unwrap_or(l.days.len())
-        } else {
-            start + 1
-        };
-        let sum = |r: Range<usize>| -> usize { l.days[r].iter().map(|d| d.1).sum() };
-        let from = sum(0..start);
-        Some((start..end, from..from + sum(start..end), word))
+        self.front()?.list.borrow().days_of(start, month)
     }
 
     pub(super) fn part_of_days(&self, start: usize, month: bool) -> Part {
@@ -241,9 +237,10 @@ impl Finder {
 
     fn each_marks(&self, f: impl Fn(&mut alp_screen::finder_view::pick::Marks)) {
         for l in self.leaves.borrow().iter() {
-            if let Some(l) = l.now.borrow().as_ref() {
-                f(&mut l.marks.borrow_mut());
-            }
+            l.now
+                .borrow()
+                .iter()
+                .for_each(|l| f(&mut l.marks.borrow_mut()));
         }
     }
 
@@ -362,13 +359,12 @@ impl Finder {
         }
         self.cursor.set(Some((at, item)));
         self.anchor.set(Some((at, from)));
-        let (a, b) = (from.min(item), from.max(item) + 1);
-        let first = match l.view() {
+        let folders = match l.view() {
             View::Gallery => 0,
             View::Folders => l.list.borrow().all_folders,
         };
-        let taken = (a..b.min(first)).all(|i| self.step(at, i, true));
-        let r = a.max(first) - first..b.max(first) - first;
+        let (dirs, r) = between(from, item, folders);
+        let taken = dirs.into_iter().all(|i| self.step(at, i, true));
         if !taken || r.len() > finder_view::pick::SINGLES {
             self.too_many();
             return self.picked_changed();
@@ -426,6 +422,7 @@ impl Finder {
     // ---- what a change of the choice shows ----
 
     fn picked_changed(self: &Rc<Self>) {
+        self.then.take();
         self.frame.remove_css_class("picking");
         if self.picking.get() {
             self.frame.add_css_class("picking");
@@ -444,8 +441,7 @@ impl Finder {
     /// alpd counts what is ticked, for every list on the page. `again`: the
     /// files themselves are marked anew, too.
     fn recount(self: &Rc<Self>, again: bool) {
-        let my = self.counting.get().wrapping_add(1);
-        self.counting.set(my);
+        let my = self.another_count();
         let w = Rc::downgrade(self);
         glib::timeout_add_local_once(SETTLED, move || {
             if let Some(me) = w.upgrade().filter(|me| me.counting.get() == my) {
@@ -454,13 +450,37 @@ impl Finder {
         });
     }
 
+    fn another_count(&self) -> u32 {
+        let my = self.counting.get().wrapping_add(1);
+        self.counting.set(my);
+        self.counted.set(false);
+        my
+    }
+
+    /// Does `f` once what is chosen was counted, so it is never about the
+    /// choice before; one file needs no count. Another choice meanwhile
+    /// calls it off.
+    pub(super) fn sure(self: &Rc<Self>, f: impl FnOnce(&Rc<Self>) + 'static) {
+        let folder = matches!(
+            self.marked.borrow().as_ref().map(|m| &m.what),
+            Some(What::Folder(..))
+        );
+        let needs = !self.source().cart() && (self.picking.get() || folder);
+        if !needs || self.counted.get() {
+            return f(self);
+        }
+        self.then.replace(Some(Box::new(f)));
+        let my = self.another_count();
+        self.count(my, false);
+    }
+
     fn count(self: &Rc<Self>, my: u32, again: bool) {
         let key = self.cart_key();
         let picked = self.picked_of(&key);
         let cart = self.source().cart();
-        let folder = match self.marked.borrow().as_ref().map(|m| &m.what) {
+        let folder = match self.marked_now() {
             Some(What::Folder(p, _)) if !cart => {
-                Some(json!([["+", self.state.borrow().folder(p)]]))
+                Some(json!([["+", self.state.borrow().folder(&p)]]))
             }
             _ => None,
         };
@@ -471,6 +491,7 @@ impl Finder {
             f
         } else {
             self.counts.borrow_mut().remove(&key);
+            self.counted.set(true);
             return;
         };
         for at in 0..self.leaves.borrow().len() {
@@ -487,6 +508,7 @@ impl Finder {
                         }
                         if at == 0 {
                             me.counts.borrow_mut().insert(key, Count::read(&v));
+                            me.counted.set(true);
                             me.draw_pane();
                             me.draw_status();
                             me.after_count(again);
@@ -494,7 +516,10 @@ impl Finder {
                         me.dress_all();
                     }
                     Err(e) if e.key == "files.changed" => me.load(),
-                    Err(e) => me.failed(&e),
+                    Err(e) => {
+                        me.then.take();
+                        me.failed(&e);
+                    }
                 }
             });
         }
@@ -512,6 +537,10 @@ impl Finder {
         }
         if again {
             self.load();
+        }
+        let then = self.then.take();
+        if let Some(f) = then {
+            f(self);
         }
     }
 
@@ -532,11 +561,16 @@ impl Finder {
         if self.picking.get() && !self.source().cart() {
             return self.picked_of(&self.cart_key());
         }
-        match self.marked.borrow().as_ref().map(|m| &m.what) {
+        match self.marked_now() {
             Some(What::File(f)) => json!([["+", f.id]]),
-            Some(What::Folder(p, _)) => json!([["+", self.state.borrow().folder(p)]]),
+            Some(What::Folder(p, _)) => json!([["+", self.state.borrow().folder(&p)]]),
             None => json!([]),
         }
+    }
+
+    /// Nothing is marked and nothing ticked.
+    pub(super) fn none_chosen(&self) -> bool {
+        self.chosen_steps().as_array().is_none_or(Vec::is_empty)
     }
 
     pub(super) fn chosen_count(&self) -> Count {
@@ -546,26 +580,35 @@ impl Finder {
             .unwrap_or_default()
     }
 
+    /// The one file or folder that is marked.
+    pub(super) fn marked_now(&self) -> Option<What> {
+        self.marked.borrow().as_ref().map(|m| m.what.clone())
+    }
+
+    /// Looks at the one file or folder that is marked, while nothing is
+    /// ticked.
+    fn with_one<T>(&self, f: impl FnOnce(Option<One>) -> T) -> T {
+        let marked = self.marked.borrow();
+        let ticks = self.picking.get() && !self.source().cart();
+        f(match marked.as_ref().filter(|_| !ticks).map(|m| &m.what) {
+            Some(What::File(x)) => Some(One::File(x)),
+            Some(What::Folder(_, x)) => Some(One::Folder(x)),
+            None => None,
+        })
+    }
+
     pub(super) fn chosen_total(&self) -> Total {
-        if self.picking.get() && !self.source().cart() {
-            return self.chosen_count().total;
-        }
-        match self.marked.borrow().as_ref().map(|m| &m.what) {
-            Some(What::File(f)) => {
-                let mut kinds = [0; 4];
-                kinds[f.kind as usize] = 1;
-                Total {
-                    files: 1,
-                    bytes: f.bytes,
-                    kinds,
-                }
-            }
-            Some(What::Folder(_, f)) => Total {
-                files: f.files,
-                bytes: f.bytes,
-                kinds: self.chosen_count().total.kinds,
-            },
-            None => Total::default(),
+        let count = self.now_counted();
+        self.with_one(|one| menus::total(one, &count))
+    }
+
+    /// Nothing is marked and nothing ticked: no count of it either.
+    fn now_counted(&self) -> Count {
+        let any = self.picking.get() && !self.source().cart() || self.marked.borrow().is_some();
+        if any {
+            self.chosen_count()
+        } else {
+            Count::default()
         }
     }
 
@@ -575,30 +618,10 @@ impl Finder {
 
     /// For the menu of what is chosen.
     pub(super) fn chosen(&self) -> Chosen {
-        let total = self.chosen_total();
-        let count = self.chosen_count();
-        let marked = self.marked.borrow();
-        let one = marked.as_ref().filter(|_| !self.picking.get());
-        let mut c = Chosen {
-            files: total.files,
-            pictures: total.kinds[0] + total.kinds[1],
-            favourites: count.favourites,
-            archived: count.archived,
-            copies: count.copies,
-            ticked: one.is_some_and(|m| self.part_of(m.at, m.item) == Part::All),
-            ..Chosen::default()
-        };
-        match one.map(|m| &m.what) {
-            Some(What::File(f)) => {
-                c.file = Some(f.kind);
-                c.favourites = f.favourite.into();
-                c.archived = f.archived.into();
-                c.copies = f.copy.into();
-            }
-            Some(What::Folder(_, f)) => (c.folder, c.own) = (true, f.own),
-            None => {}
-        }
-        c
+        let count = self.now_counted();
+        let ticked = (self.marked.borrow().as_ref())
+            .is_some_and(|m| self.source().cart() && self.part_of(m.at, m.item) == Part::All);
+        self.with_one(|one| Chosen::of(one, &count, ticked))
     }
 
     // ---- the line under the files ----
@@ -622,7 +645,7 @@ impl Finder {
         } else {
             self.chosen_count().total
         };
-        let words = match (all, self.marked.borrow().as_ref().map(|m| &m.what)) {
+        let words = match (all, self.marked_now()) {
             (None, _) => String::new(),
             (Some(_), Some(What::File(f))) if cart => [
                 f.name.clone(),
@@ -643,6 +666,7 @@ impl Finder {
         };
         // Without the list beside them, how much is ticked stands here.
         let hidden = cart && !self.pane_on.get() && picked.files > 0;
+        self.status_hold.set_visible(hidden);
         self.status_words.set_label(&if hidden {
             let n = files(t, picked.files);
             format!(

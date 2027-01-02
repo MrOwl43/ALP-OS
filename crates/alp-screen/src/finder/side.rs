@@ -134,7 +134,10 @@ impl Finder {
 
     fn place_button(self: &Rc<Self>, e: &Entry, menu: bool) -> gtk4::Button {
         let inner = row_box(10, &[]);
-        let i = sign(e.icon, 18);
+        let i = match e.icon.starts_with("alp:") {
+            true => style::glyph(e.icon, style::Tone::Grey, 18),
+            false => sign(e.icon, 18),
+        };
         if let Some(c) = &e.colour {
             i.add_css_class(&colour_class(c));
         }
@@ -145,7 +148,7 @@ impl Finder {
             .css_classes(["fi-sd", "tile-btn"])
             .tooltip_text(&e.words)
             .build();
-        if self.state.borrow().place == e.place {
+        if self.state.borrow().stands_at(&e.place) {
             b.add_css_class("on");
         }
         let (w, place) = (Rc::downgrade(self), e.place.clone());
@@ -275,9 +278,9 @@ impl Finder {
         let (me, was, name) = (self.clone(), old.to_string(), new.to_string());
         let done = move || {
             me.keep_menu(|m| m.tag_renamed(&was, &name));
-            if let Some(t) = (me.offer.borrow_mut().tags.iter_mut()).find(|t| **t == was) {
-                t.clone_from(&name);
-            }
+            (me.offer.borrow_mut().tags.iter_mut())
+                .filter(|t| **t == was)
+                .for_each(|t| t.clone_from(&name));
             {
                 let mut s = me.state.borrow_mut();
                 if s.place == format!("tag:{was}") {
@@ -543,12 +546,14 @@ impl Tune {
             .menu
             .borrow()
             .good_tag(&f.offer.borrow(), x.old.as_deref(), words);
-        match (good, x.old) {
+        match (good, x.old.clone()) {
             (Err(BadTag::Empty), _) => self.close(),
             (Err(BadTag::Taken), _) => {
-                if let Some(x) = self.editing.borrow_mut().as_mut() {
-                    (x.words, x.error) = (words.into(), Some("files3.side.tag_taken"));
-                }
+                self.editing.replace(Some(Editing {
+                    words: words.into(),
+                    error: Some("files3.side.tag_taken"),
+                    ..x
+                }));
                 self.draw();
             }
             (Ok(new), None) => {

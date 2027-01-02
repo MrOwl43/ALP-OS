@@ -5,11 +5,13 @@
 //! copied disk after disk. Leaving the page does not stop it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use alp_screen::api::ApiError;
 use alp_screen::cable_view::{self, Phone};
+use alp_screen::copy_course::{Card, Course, Job, Next};
 use alp_screen::copy_view::{self, Copy, Look, Phase, name_of};
 use alp_screen::finder_view::{Source, files, many};
 use alp_screen::set::Media;
@@ -44,28 +46,19 @@ pub struct ImportUi {
     ctx: Ctx,
     page: CopyPage,
     disks: RefCell<Vec<Media>>,
-    phase: Cell<Phase>,
+    course: RefCell<Course>,
     look: RefCell<Look>,
     /// The look the finder shows.
     shown: Cell<u64>,
     /// Into the Secret folder.
     secret: Cell<bool>,
-    /// Still to be copied: the disk, and what is ticked on it.
-    queue: RefCell<VecDeque<(String, Value)>>,
     /// The phones among the disks, and the names their photos go under.
     phones: RefCell<Vec<Phone>>,
     owners: RefCell<BTreeMap<String, String>>,
     /// This phone shows nothing yet: it is asked again and again.
     waiting: RefCell<Option<String>>,
-    /// What a phone that was pulled out still owes.
-    rest: RefCell<Vec<(String, Value)>>,
-    /// The disk a copy was asked for, until alpd says that it runs.
-    asked: RefCell<Option<String>>,
-    /// The copies of this import that ended.
-    before: RefCell<Option<Copy>>,
-    now: RefCell<Option<Copy>>,
-    /// The end of the last copy was seen.
-    seen: Cell<bool>,
+    /// This disk could not be read.
+    unread: RefCell<Option<String>>,
     on_back: Box<dyn Fn()>,
     on_folder: Box<dyn Fn(Vec<String>, bool)>,
 }
@@ -102,19 +95,14 @@ impl ImportUi {
                 ctx: ctx.clone(),
                 page,
                 disks: RefCell::default(),
-                phase: Cell::new(Phase::None),
+                course: RefCell::default(),
                 look: RefCell::default(),
                 shown: Cell::new(0),
                 secret: Cell::new(false),
-                queue: RefCell::default(),
                 phones: RefCell::default(),
                 owners: RefCell::default(),
                 waiting: RefCell::default(),
-                rest: RefCell::default(),
-                asked: RefCell::default(),
-                before: RefCell::default(),
-                now: RefCell::default(),
-                seen: Cell::new(false),
+                unread: RefCell::default(),
                 on_back: Box::new(on_back),
                 on_folder: Box::new(on_folder),
             }
@@ -162,17 +150,14 @@ impl ImportUi {
         if self.secret.replace(false) {
             self.page.finder.wipe();
             self.shown.set(0);
-            self.queue.take();
+            self.course.borrow_mut().drop_queue();
         }
     }
 
     /// The card of a copy that ended goes once it was seen.
     fn forget_end(&self) {
-        if self.phase.get() == Phase::Ended && self.queue.borrow().is_empty() {
-            self.seen.set(true);
-            self.before.take();
-            self.page.progress.show(None);
-        }
+        self.course.borrow_mut().forget_end();
+        self.draw_card();
     }
 
     fn connected(&self, id: &str) -> bool {
@@ -181,24 +166,22 @@ impl ImportUi {
 
     /// Reads a disk when none was read for this page yet.
     fn read_if_needed(self: &Rc<Self>) {
-        let busy = match self.phase.get() {
-            Phase::Running | Phase::Looking(_) => true,
-            Phase::Ended => !self.seen.get(),
-            _ => false,
+        let (idle, phase) = {
+            let c = self.course.borrow();
+            (c.idle(), c.phase())
         };
-        if busy || !self.page.on_screen() || self.waiting.borrow().is_some() {
+        if !idle || !self.page.on_screen() || self.waiting.borrow().is_some() {
             return;
         }
         let l = self.look.borrow().clone();
-        if self.phase.get() == Phase::Found
-            && l.secret == self.secret.get()
-            && self.connected(&l.media)
-        {
+        if phase == Phase::Found && l.secret == self.secret.get() && self.connected(&l.media) {
             return self.show_found();
         }
         let was = self.page.finder.place();
         let first = self.disks.borrow().first().map(|m| m.id.clone());
         match Some(was).filter(|w| self.connected(w)).or(first) {
+            // It could not be read: the page says why, until it is asked again.
+            Some(id) if self.unread.borrow().as_ref() == Some(&id) => {}
             Some(id) => self.read(&id),
             None => self.page.finder.show_reading(None, ""),
         }
@@ -206,6 +189,7 @@ impl ImportUi {
 
     fn read(self: &Rc<Self>, media: &str) {
         self.waiting.take();
+        self.unread.take();
         self.page
             .finder
             .show_reading(Some(media), &self.reading(media));
@@ -234,26 +218,33 @@ impl ImportUi {
                     me.waiting.take();
                     me.ctx.refresh();
                 }
-                Err(e) if e.key == cable_view::WAITS => me.wait_for(&id),
-                Err(e) => {
-                    me.waiting.take();
-                    me.queue.take();
-                    me.page.finder.show_reading(None, "");
-                    me.page.finder.failed(&e);
-                    me.draw_buttons();
-                }
+                Err(e) if e.key == cable_view::WAITS => me.wait_for(&id, e),
+                Err(e) => me.cannot_read(&id, &e),
             });
+    }
+
+    /// The disk cannot be read: an import that was on its way to it ends, and
+    /// the page says why.
+    fn cannot_read(self: &Rc<Self>, id: &str, e: &ApiError) {
+        self.waiting.take();
+        self.unread.replace(Some(id.into()));
+        let words = self.ctx.err_text(e);
+        self.course.borrow_mut().refused(&e.key, &words);
+        self.page.finder.show_unread(id, &words);
+        self.draw_card();
+        self.draw_buttons();
     }
 
     /// The phone shows nothing yet: the page says what to do on it, and asks
     /// again until it does, or another disk is chosen, or the page is left.
-    fn wait_for(self: &Rc<Self>, id: &str) {
+    fn wait_for(self: &Rc<Self>, id: &str, e: ApiError) {
         let Some(p) = self.phone(id) else {
-            self.waiting.take();
-            return;
+            return self.cannot_read(id, &e);
         };
         if self.waiting.replace(Some(p.id.clone())).as_ref() != Some(&p.id) {
             self.page.finder.show_allow(&p);
+            // What to do on the phone stands under the card.
+            self.page.progress.show(None);
         }
         let (w, id) = (Rc::downgrade(self), p.id);
         glib::timeout_add_local_once(ASK_AGAIN, move || {
@@ -265,8 +256,9 @@ impl ImportUi {
             if me.page.on_screen() && me.phone(&id).is_some() {
                 me.look_at(&id);
             } else {
-                me.waiting.take();
-                me.queue.take();
+                me.cannot_read(&id, &e);
+                // Asked again as soon as the page shows.
+                me.unread.take();
             }
         });
     }
@@ -292,9 +284,14 @@ impl ImportUi {
     fn told(self: &Rc<Self>, o: Out) {
         match o {
             Out::Disk(id) if !self.busy() || self.waiting.borrow().is_some() => {
-                // What was to go on from a phone that is waited for.
-                self.queue.take();
+                {
+                    // What was to go on from a phone that is waited for.
+                    let mut c = self.course.borrow_mut();
+                    c.drop_queue();
+                    c.forget_end();
+                }
                 self.read(&id);
+                self.draw_card();
             }
             Out::Whose(name) => {
                 let media = self.look.borrow().media.clone();
@@ -318,51 +315,46 @@ impl ImportUi {
                 .set_disks(now.iter().map(|m| disk_of(&self.ctx, m)).collect());
             self.disks.replace(now);
         }
-        let v = &state["import"];
-        let phase = copy_view::phase(v);
-        let old = self.phase.replace(phase);
-        self.look.replace(copy_view::look(v));
-        let copy = Copy::read(&self.ctx.texts, state, true);
-        self.now.replace(copy);
-        match phase {
-            Phase::Looking(n) => self.looking(n),
-            Phase::Found => self.found(),
-            Phase::Running => {
-                self.asked.take();
-                self.seen.set(false);
-                self.draw_copy();
-            }
-            Phase::Ended => self.ended(old),
-            Phase::None => self.page.progress.show(None),
+        let (v, t) = (&state["import"], &self.ctx.texts);
+        let (phase, look) = (copy_view::phase(v), copy_view::look(v));
+        let copy = Copy::read(t, state, true);
+        let next = (self.course.borrow_mut()).update(phase, look.number, &look.media, copy);
+        self.look.replace(look);
+        match next {
+            Next::Reading => self.looking(phase),
+            Next::Show => self.show_found(),
+            next => self.go_on(next),
         }
+        self.draw_card();
         self.read_if_needed();
         self.draw_buttons();
     }
 
-    fn looking(self: &Rc<Self>, n: u64) {
-        if self.queue.borrow().is_empty() {
-            self.page.progress.show(None);
+    fn go_on(self: &Rc<Self>, next: Next) {
+        match next {
+            Next::Start((id, picked)) => self.start(&id, picked),
+            Next::Over { copied, read } => {
+                self.shown.set(0);
+                if let Some(id) = copied {
+                    self.page.finder.drop_ticks(&id);
+                }
+                if let Some(id) = read {
+                    self.read(&id);
+                }
+            }
+            Next::Nothing | Next::Reading | Next::Show => {}
         }
+    }
+
+    fn looking(self: &Rc<Self>, phase: Phase) {
         let media = self.look.borrow().media.clone();
         let mut words = self.reading(&media);
-        if n > 0 {
+        if let Phase::Looking(n) = phase
+            && n > 0
+        {
             words = format!("{words} {}", files(&self.ctx.texts, n));
         }
         self.page.finder.show_reading(Some(&media), &words);
-    }
-
-    fn found(self: &Rc<Self>) {
-        let media = self.look.borrow().media.clone();
-        // The next disk of an import that goes on by itself.
-        let next = self.queue.borrow().front().cloned();
-        if let Some((id, picked)) = next {
-            if id == media && self.asked.borrow().is_none() {
-                self.start(&id, Some(picked));
-            }
-            return;
-        }
-        self.page.progress.show(None);
-        self.show_found();
     }
 
     fn show_found(self: &Rc<Self>) {
@@ -387,81 +379,26 @@ impl ImportUi {
         self.tell_owner();
     }
 
-    /// A copy ended: on to the next disk, or the card that says how.
-    fn ended(self: &Rc<Self>, old: Phase) {
-        let Some(c) = self.now.borrow().clone() else {
-            return;
-        };
-        let good = c.end.as_ref().is_some_and(|e| e.why.is_none());
-        if old == Phase::Running {
-            self.shown.set(0);
-            let id = c.media.first().cloned().unwrap_or_default();
-            if good {
-                self.page.finder.drop_ticks(&id);
-            }
-            let more = {
-                let mut q = self.queue.borrow_mut();
-                if c.phone_gone() {
-                    self.rest.replace(q.iter().cloned().collect());
-                }
-                q.pop_front();
-                if !good {
-                    // Stop means all of it; what was not copied stays
-                    // ticked.
-                    q.clear();
-                }
-                q.front().map(|n| n.0.clone())
-            };
-            if let Some(next) = more {
-                let sum = match self.before.take() {
-                    Some(b) => c.after(&b),
-                    None => c,
-                };
-                self.before.replace(Some(sum));
-                return self.read(&next);
-            }
+    fn draw_card(&self) {
+        let card = self.course.borrow().card();
+        match card {
+            Card::Keep => {}
+            Card::None => self.page.progress.show(None),
+            Card::Show(c) => self.page.progress.show(Some(&c)),
         }
-        // Another disk is on its way.
-        if self.queue.borrow().is_empty() && !self.seen.get() {
-            self.draw_copy();
-        }
-    }
-
-    /// The disks that were copied before it count, too.
-    fn with_before(&self, c: Copy) -> Copy {
-        let before = self.before.borrow().clone();
-        match before {
-            Some(b) => c.after(&b),
-            None => c,
-        }
-    }
-
-    fn draw_copy(&self) {
-        let Some(c) = self.now.borrow().clone() else {
-            return;
-        };
-        let c = self.with_before(c);
-        self.page.progress.show(Some(&c));
     }
 
     // ---- the buttons ----
 
     fn busy(&self) -> bool {
-        self.phase.get() == Phase::Running
-            || self.asked.borrow().is_some()
-            || !self.queue.borrow().is_empty()
-    }
-
-    /// The card of the end is on the page.
-    fn at_end(&self) -> bool {
-        self.phase.get() == Phase::Ended && !self.seen.get() && !self.busy()
+        self.course.borrow().busy()
     }
 
     fn draw_buttons(&self) {
         let t = &self.ctx.texts;
-        let (p, end) = (&self.page, self.at_end());
+        let (p, end) = (&self.page, self.course.borrow().at_end());
         let whole = self.look.borrow().files;
-        let found = self.phase.get() == Phase::Found && !self.busy();
+        let found = self.course.borrow().phase() == Phase::Found && !self.busy();
         let n = p.finder.picked_total().files;
         p.whole.set_visible(!end && !self.busy());
         CopyPage::say(
@@ -496,7 +433,8 @@ impl ImportUi {
     }
 
     fn start_ticked(self: &Rc<Self>) {
-        if self.at_end() {
+        let end = self.course.borrow().at_end();
+        if end {
             // "Import more".
             self.forget_end();
             self.read_if_needed();
@@ -510,74 +448,74 @@ impl ImportUi {
         self.begin(disks.iter().map(|d| (d.clone(), f.picked_of(d))).collect());
     }
 
-    fn begin(self: &Rc<Self>, queue: Vec<(String, Value)>) {
-        self.before.take();
-        self.queue.replace(queue.into());
-        let first = self.queue.borrow().front().cloned();
-        let Some((id, picked)) = first else { return };
-        // What a copy that ended had found is no list to copy from any more.
-        let found = self.phase.get() == Phase::Found;
-        if found && self.look.borrow().media == id {
-            self.start(&id, Some(picked));
-        } else {
-            self.read(&id);
+    fn begin(self: &Rc<Self>, jobs: Vec<Job>) {
+        let found = self.look.borrow().media.clone();
+        let next = self.course.borrow_mut().begin(jobs, &found);
+        if let Some(next) = next {
+            self.go_on(next);
         }
         self.draw_buttons();
     }
 
-    fn start(self: &Rc<Self>, id: &str, picked: Option<Value>) {
-        self.asked.replace(Some(id.to_string()));
+    fn start(self: &Rc<Self>, id: &str, picked: Value) {
         let mut body = json!({"look": self.look.borrow().number});
-        if let Some(p) = picked.filter(|p| !p.is_null()) {
-            body["picked"] = p;
+        if !picked.is_null() {
+            body["picked"] = picked;
         }
         if let Some(p) = self.phone(id).filter(|_| !self.secret.get()) {
             body["whose"] = self.owner(&p).into();
         }
         let me = self.clone();
-        self.page.ask("live/media/import/start", body, move |ok| {
-            if !ok {
-                me.asked.take();
-                me.queue.take();
-                me.shown.set(0);
-                me.draw_buttons();
-            }
-        });
+        self.ctx
+            .post("live/media/import/start", body, move |r| match r {
+                Ok(_) => me.ctx.refresh(),
+                Err(e) => {
+                    let words = me.ctx.err_text(&e);
+                    me.course.borrow_mut().refused(&e.key, &words);
+                    me.shown.set(0);
+                    me.page.finder.failed(&e);
+                    me.ctx.refresh();
+                    me.draw_buttons();
+                }
+            });
     }
 
     /// A button of the card.
     fn press(self: &Rc<Self>, p: Press) {
-        let now = self.now.borrow().clone();
-        let Some(c) = now else { return };
+        let shown = self.course.borrow().shown();
+        let Some(c) = shown else { return };
         match p {
             Press::Stop => {
-                self.queue.borrow_mut().truncate(1);
-                self.page.stop("live/media/import/stop");
+                let runs = self.course.borrow_mut().stop();
+                if runs {
+                    self.page.stop("live/media/import/stop");
+                } else {
+                    self.draw_card();
+                    self.draw_buttons();
+                }
             }
             Press::Eject => {
                 let me = self.clone();
-                let all = self.with_before(c);
-                self.page.eject(&all, move || {
+                self.page.eject(&c, move || {
                     me.forget_end();
                     me.page.finder.say(&me.ctx.t("import3.unplug"), None);
                     me.draw_buttons();
                 });
             }
             Press::Enough => {
-                self.rest.take();
+                self.course.borrow_mut().take_rest();
                 self.forget_end();
                 self.read_if_needed();
                 self.draw_buttons();
             }
             Press::GoOn => {
-                let rest = self.rest.take();
+                let rest = self.course.borrow_mut().take_rest();
                 self.forget_end();
                 self.begin(rest);
             }
             Press::Done => {
-                let (folder, secret) = (c.folder.clone(), c.secret);
                 self.forget_end();
-                (self.on_folder)(folder, secret);
+                (self.on_folder)(c.folder, c.secret);
             }
         }
     }

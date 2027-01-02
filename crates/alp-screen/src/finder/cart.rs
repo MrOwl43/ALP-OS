@@ -123,20 +123,25 @@ impl Finder {
             b.append(&self.no_ticks());
         } else {
             self.draw_lines(&b);
-            let w = Rc::downgrade(self);
-            low.append(&hold_button(
-                &t.t("files3.cart.hold"),
-                &t.t("files3.cart.hold.tip"),
-                move || {
-                    if let Some(me) = w.upgrade() {
-                        me.pick_nothing();
-                    }
-                },
-            ));
+            low.append(&self.hold_to_clear());
         }
         if self.source() != Source::Import {
             self.draw_targets(&low);
         }
+    }
+
+    /// "Hold to deselect everything".
+    pub(super) fn hold_to_clear(self: &Rc<Self>) -> gtk4::Button {
+        let (w, t) = (Rc::downgrade(self), &self.ctx.texts);
+        hold_button(
+            &t.t("files3.cart.hold"),
+            &t.t("files3.cart.hold.tip"),
+            move || {
+                if let Some(me) = w.upgrade() {
+                    me.pick_nothing();
+                }
+            },
+        )
     }
 
     fn no_ticks(&self) -> gtk4::Box {

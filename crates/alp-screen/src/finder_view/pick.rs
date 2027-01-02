@@ -4,9 +4,11 @@
 //! file". So the screen never holds the names of a large choice; alpd counts
 //! it. What is on the page is marked at once, before alpd answers.
 
+use std::ops::Range;
+
 use serde_json::{Value, json};
 
-use super::File;
+use super::{File, Total};
 use crate::i18n::Texts;
 
 /// alpd takes this many single files and this many groups.
@@ -100,13 +102,65 @@ impl Steps {
     }
 }
 
+impl Steps {
+    /// What was chosen elsewhere comes on top. `false`: that would be more
+    /// than alpd takes; then nothing of it is taken.
+    pub fn add(&mut self, other: &Steps) -> bool {
+        let mut new = self.clone();
+        let all = other.0.iter().all(|(on, w)| match w {
+            What::File(id) => new.file(id, *on),
+            What::Group(g) => new.group(g.clone(), *on),
+        });
+        if all {
+            *self = new;
+        }
+        all
+    }
+}
+
+/// Everything from the item `a` up to the item `b`, both with it, where
+/// `folders` come first: the folders, and the places of the files.
+pub fn between(a: usize, b: usize, folders: usize) -> (Range<usize>, Range<usize>) {
+    let (from, to) = (a.min(b), a.max(b) + 1);
+    (
+        from.min(folders)..to.min(folders),
+        from.max(folders) - folders..to.max(folders) - folders,
+    )
+}
+
+/// What alpd said about a choice (`files/chosen`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Count {
+    pub total: Total,
+    pub favourites: u64,
+    pub archived: u64,
+    /// Files chosen only in a folder they were pasted into.
+    pub copies: u64,
+    pub lines: Vec<Line>,
+    /// Lines that are not listed.
+    pub more: u64,
+}
+
+impl Count {
+    pub fn read(v: &Value) -> Self {
+        Count {
+            total: Total::read(v),
+            favourites: v["favourites"].as_u64().unwrap_or(0),
+            archived: v["archived"].as_u64().unwrap_or(0),
+            copies: v["copies"].as_u64().unwrap_or(0),
+            lines: Line::read(&v["lines"]),
+            more: v["more_lines"].as_u64().unwrap_or(0),
+        }
+    }
+}
+
 /// What a step since the page was asked for means for what is on it.
 #[derive(Debug, Clone, PartialEq)]
 enum Touch {
     /// Everything of the list.
     All,
     /// The files from one place of the list up to another.
-    Files(std::ops::Range<usize>),
+    Files(Range<usize>),
     One(String),
     Folder(String),
     /// Everything that is chosen is of this list and nothing else is on it.
@@ -163,7 +217,7 @@ impl Marks {
         self.touched.push((on, Touch::One(id.into())));
     }
 
-    pub fn files(&mut self, r: std::ops::Range<usize>, on: bool) {
+    pub fn files(&mut self, r: Range<usize>, on: bool) {
         self.touched.push((on, Touch::Files(r)));
     }
 
@@ -217,7 +271,7 @@ impl Marks {
 
     /// How much of the days `days` of the gallery is chosen; `all`: their
     /// pictures, which stand from place `from` on.
-    pub fn of_days(&self, days: std::ops::Range<usize>, from: usize, all: usize) -> Part {
+    pub fn of_days(&self, days: Range<usize>, from: usize, all: usize) -> Part {
         let said = (self.touched.iter().rev()).find_map(|(on, t)| match t {
             Touch::All | Touch::Nothing => Some(*on),
             Touch::Files(r) if r.start <= from && from + all <= r.end => Some(*on),
@@ -379,5 +433,38 @@ mod tests {
         assert_eq!(l[1].sub(&t), "5.1 MB");
         assert_eq!(l[1].way(&t), "DCIM › To sort.jpg");
         assert_eq!(l[2].name(&t), "Whole device");
+    }
+
+    #[test]
+    fn what_was_chosen_elsewhere_comes_on_top() {
+        let mut s = Steps::default();
+        s.file("a", true);
+        let mut more = Steps::default();
+        more.group(json!({"path": ["P"]}), true);
+        more.file("b", false);
+        assert!(s.add(&more));
+        assert_eq!(
+            s.json(),
+            json!([["+", "a"], ["+", {"path": ["P"]}], ["-", "b"]])
+        );
+        // The same once more changes nothing.
+        let was = s.clone();
+        assert!(s.add(&more));
+        assert_eq!(s, was);
+        // More than alpd takes: what was there stays.
+        let ids: Vec<String> = (0..SINGLES).map(|n| n.to_string()).collect();
+        let mut full = Steps::default();
+        assert!(full.files(&ids, true));
+        assert!(!s.add(&full));
+        assert_eq!(s, was);
+    }
+
+    #[test]
+    fn a_range_has_its_folders_and_its_files() {
+        assert_eq!(between(1, 4, 3), (1..3, 0..2));
+        assert_eq!(between(4, 1, 3), (1..3, 0..2), "either way round");
+        assert_eq!(between(0, 1, 3), (0..2, 0..0));
+        assert_eq!(between(5, 5, 3), (3..3, 2..3));
+        assert_eq!(between(2, 6, 0), (0..0, 2..7));
     }
 }

@@ -5,9 +5,10 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use alp_screen::api::ApiError;
 use alp_screen::files_view::FileType;
 use alp_screen::finder_view::menus::{self, Act};
-use alp_screen::finder_view::{File, Source, View, files, many};
+use alp_screen::finder_view::{self, File, Source, View, files, many};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -143,10 +144,10 @@ impl Finder {
 
     /// The three dots: of the choice, or of the page.
     pub(super) fn menu_here(self: &Rc<Self>, at: (f64, f64)) {
-        if !self.source().cart() && (self.chosen_files() > 0 || self.chosen().own) {
-            self.menu_of_files(at);
-        } else {
+        if self.source().cart() || self.none_chosen() {
             self.menu_of_page(at);
+        } else {
+            self.sure(move |me| me.menu_of_files(at));
         }
     }
 
@@ -176,7 +177,7 @@ impl Finder {
             Act::Rename => self.ask_name(),
             Act::Export => self.tell(Out::ExportThese(self.chosen_steps())),
             Act::Hide => self.tell(Out::Hide(self.chosen_steps(), self.chosen_total())),
-            Act::Copy => self.copy(),
+            Act::Copy => self.sure(Self::copy),
             Act::Paste => self.paste(),
             Act::NewFolder => self.new_folder(),
             Act::Trash => self.trash(),
@@ -202,19 +203,28 @@ impl Finder {
         }
     }
 
+    /// Export in the tools: what is marked or ticked comes along. Nothing of
+    /// the recycle bin is exported.
+    pub(super) fn export(self: &Rc<Self>) {
+        let bin = self.state.borrow().in_bin();
+        self.tell(if bin || self.none_chosen() {
+            Out::Export
+        } else {
+            Out::ExportThese(self.chosen_steps())
+        });
+    }
+
     fn marked_file(&self) -> Option<File> {
-        match self.marked.borrow().as_ref().map(|m| &m.what) {
-            Some(What::File(f)) => Some((**f).clone()),
+        match self.marked_now() {
+            Some(What::File(f)) => Some(*f),
             _ => None,
         }
     }
 
     pub(super) fn open_marked(self: &Rc<Self>) {
-        let path = match self.marked.borrow().as_ref().map(|m| &m.what) {
-            Some(What::Folder(p, _)) => p.clone(),
-            _ => return,
-        };
-        self.open_path(path);
+        if let Some(What::Folder(path, _)) = self.marked_now() {
+            self.open_path(path);
+        }
     }
 
     fn select_marked(self: &Rc<Self>) {
@@ -315,11 +325,41 @@ impl Finder {
         body: Value,
         done: impl FnOnce(&Rc<Self>, &Value) + 'static,
     ) {
+        if !self.begin_work(path) {
+            return;
+        }
         let me = self.clone();
-        self.ctx.post_slow(path, body, move |r| match r {
-            Ok(v) => done(&me, &v),
-            Err(e) => me.failed(&e),
+        self.ctx.post_slow(path, body, move |r| {
+            me.end_work();
+            match r {
+                Ok(v) => done(&me, &v),
+                Err(e) => me.failed(&e),
+            }
         });
+    }
+
+    /// alpd is asked to change something: one thing at a time, and when it
+    /// lasts the page says what. `false`: it is at one already.
+    fn begin_work(self: &Rc<Self>, path: &str) -> bool {
+        if self.working.replace(true) {
+            return false;
+        }
+        let words = self.ctx.t(finder_view::working(path));
+        let my = self.work_no.get().wrapping_add(1);
+        self.work_no.set(my);
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(super::PATIENCE, move || {
+            let still = |me: &Rc<Self>| me.working.get() && me.work_no.get() == my;
+            if let Some(me) = w.upgrade().filter(still) {
+                me.work.wait(&words);
+            }
+        });
+        true
+    }
+
+    fn end_work(&self) {
+        self.working.set(false);
+        self.work.set("");
     }
 
     /// Afterwards: nothing is chosen, and the list is another.
@@ -332,11 +372,11 @@ impl Finder {
 
     /// A favourite, or in the Archive, or neither.
     fn say_of(self: &Rc<Self>, path: &'static str, on: bool) {
-        let n = self.chosen_files();
         let archive = path.ends_with("archive");
         let body = json!({"picked": self.chosen_steps(), "on": on});
-        self.change(path, body, move |me, _| {
+        self.change(path, body, move |me, v| {
             let t = &me.ctx.texts;
+            let n = v["files"].as_u64().unwrap_or(0);
             let words = match (archive, on) {
                 (false, true) => t.t("files3.fav.added"),
                 (false, false) => t.t("files3.fav.removed"),
@@ -437,7 +477,7 @@ impl Finder {
             }
             return;
         }
-        if self.chosen_files() == 0 {
+        if self.none_chosen() {
             return;
         }
         // As the bin is now: the question is about exactly these files.
@@ -490,34 +530,42 @@ impl Finder {
         let (w, these) = (Rc::downgrade(self), these.clone());
         crate::dialogs::ask_password(&self.ctx, &self.root, "files3.delete.pw", move |pw| {
             let Some(me) = w.upgrade() else { return };
+            if !me.begin_work("live/files/delete") {
+                return;
+            }
             let (me2, mut body) = (me.clone(), these.clone());
             me.ctx.run(
                 move |c| {
                     body["password"] = pw.as_str().into();
                     c.post_slow("live/files/delete", &body)
                 },
-                move |r| match r {
-                    Ok(v) => {
-                        let n = |k: &str| v[k].as_u64().unwrap_or(0);
-                        let t = &me2.ctx.texts;
-                        let mut words = many(t, "files3.deleted.n", n("files"));
-                        if n("failed") > 0 {
-                            words += " ";
-                            words += &many(t, "files3.undeleted", n("failed"));
-                        }
-                        me2.done(&words, None);
-                    }
-                    Err(e) => {
-                        if e.key == "files.bin_changed" {
-                            // What was chosen is not what is there.
-                            me2.pick_end();
-                            me2.load();
-                        }
-                        me2.failed(&e);
-                    }
-                },
+                move |r| me2.deleted(r),
             );
         });
+    }
+
+    fn deleted(self: &Rc<Self>, r: Result<Value, ApiError>) {
+        self.end_work();
+        match r {
+            Ok(v) => {
+                let n = |k: &str| v[k].as_u64().unwrap_or(0);
+                let t = &self.ctx.texts;
+                let mut words = many(t, "files3.deleted.n", n("files"));
+                if n("failed") > 0 {
+                    words += " ";
+                    words += &many(t, "files3.undeleted", n("failed"));
+                }
+                self.done(&words, None);
+            }
+            Err(e) => {
+                if e.key == "files.bin_changed" {
+                    // What was chosen is not what is there.
+                    self.pick_end();
+                    self.load();
+                }
+                self.failed(&e);
+            }
+        }
     }
 
     // ---- questions ----
@@ -537,13 +585,12 @@ impl Finder {
         let n = files(t, self.chosen_files());
         let own = entry(&t.t("files3.tag.own"), TAG_MOST);
         let d = Rc::new(std::cell::OnceCell::<glib::WeakRef<adw::AlertDialog>>::new());
-        let choice: Rc<std::cell::RefCell<Option<Choice>>> = Rc::default();
+        let choice: Rc<std::cell::OnceCell<Choice>> = Rc::default();
         let changed: Rc<dyn Fn()> = {
             let (d, choice) = (d.clone(), choice.clone());
             Rc::new(move || {
-                if let (Some(d), Some(c)) =
-                    (d.get().and_then(glib::WeakRef::upgrade), &*choice.borrow())
-                {
+                let d = d.get().and_then(glib::WeakRef::upgrade);
+                if let (Some(d), Some(c)) = (d, choice.get()) {
                     d.set_response_enabled("go", c().is_some());
                 }
             })
@@ -556,7 +603,7 @@ impl Finder {
             }
         }
         let (row, tag) = chips(&names, None, Some(&own), &changed);
-        choice.replace(Some(tag.clone()));
+        let _ = choice.set(tag.clone());
         let inside = column_box(10, &[]);
         inside.append(&row);
         inside.append(&own);

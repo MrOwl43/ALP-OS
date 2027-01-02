@@ -30,7 +30,10 @@ pub enum News {
     Items(Range<usize>),
     /// The list is another by now: ask anew.
     Changed,
+    /// The list did not come.
     Failed(ApiError),
+    /// A page of it did not come.
+    Missing(ApiError),
 }
 
 /// What a list is asked for.
@@ -219,7 +222,7 @@ impl Listing {
                         (me.news)(News::Items(items));
                     }
                     Err(e) if e.key == "files.changed" => (me.news)(News::Changed),
-                    Err(e) => (me.news)(News::Failed(e)),
+                    Err(e) => (me.news)(News::Missing(e)),
                 }
             },
         );

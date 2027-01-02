@@ -164,7 +164,7 @@ impl FilesUi {
             Out::Hide(picked, total) => self.want_move(picked, total),
             Out::Remove(key, name) => self.ask_remove(&key, &name),
             Out::EmptyBin => self.empty_bin(),
-            Out::Disk(_) | Out::Whose(_) | Out::Cart => {}
+            Out::Disk(_) | Out::Whose(_) | Out::Cart | Out::Close => {}
         }
     }
 
