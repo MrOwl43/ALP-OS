@@ -1325,6 +1325,7 @@ fn build(app: &adw::Application) {
         .default_height(800)
         .css_classes(["alp"])
         .build();
+    style::fill_screen(over.upcast_ref());
     win.fullscreen();
     // Ctrl+Alt+Shift+T: the maintenance terminal (ADR 0043, ADR 0047), a
     // window over the screen, only on a signed-in screen after setup; it

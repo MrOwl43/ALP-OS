@@ -174,6 +174,35 @@ pub fn screen_size() -> (i32, i32) {
     LAST_SIZE.get()
 }
 
+/// What the window holds asks for the screen's width. GTK takes the height that a
+/// page needs at its smallest width for the least it can have: words in the
+/// bottom bar that wrap there made the page higher than the screen, and the
+/// bar stood under its edge.
+pub fn fill_screen(all: &gtk4::Widget) {
+    let all = all.downgrade();
+    let fit = move || {
+        if let Some(w) = all.upgrade() {
+            w.set_width_request(screen_size().0);
+        }
+    };
+    fit();
+    let Some(d) = gtk4::gdk::Display::default() else {
+        return;
+    };
+    // Another screen, or another resolution.
+    let each = move |all: &gtk4::gio::ListModel, from: u32, added: u32| {
+        let new = (from..from + added).filter_map(|i| all.item(i));
+        for m in new.filter_map(|m| m.downcast::<gtk4::gdk::Monitor>().ok()) {
+            let fit = fit.clone();
+            m.connect_geometry_notify(move |_| fit());
+        }
+        fit();
+    };
+    let all = d.monitors();
+    each(&all, 0, all.n_items());
+    all.connect_items_changed(move |all, from, _, added| each(all, from, added));
+}
+
 /// Whether a page has room for its picture: at least 740 px of height at
 /// scale 1.0 (a 1366 x 768 screen at 100%).
 pub fn roomy() -> bool {
