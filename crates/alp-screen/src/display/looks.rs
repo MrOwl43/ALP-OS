@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Settings > Display (demo 0.28): the colour of buttons and switches, the
-//! colours of Home and the lock screen, and the person's own photo or
-//! folder of photos behind Home.
+//! colours of Home and the lock screen, and the person's own photos behind
+//! Home.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use alp_screen::colours::{Behind, Colours, Kind, swatch};
@@ -20,6 +20,9 @@ pub struct Looks {
     rows: Vec<gtk4::Widget>,
     swatches: Vec<(Kind, Vec<gtk4::ToggleButton>)>,
     behind_row: adw::ActionRow,
+    best_row: adw::ActionRow,
+    /// Opens Files at the photos that suit a background.
+    on_best: RefCell<Option<Box<dyn Fn()>>>,
     colour_btn: gtk4::Button,
     behind: Cell<Behind>,
     /// Buttons are being set from the state, not by the person.
@@ -82,12 +85,23 @@ impl Looks {
         }
         behind_row.add_suffix(&all);
         rows.push(behind_row.clone().upcast());
+        // Demo 0.70: smart search looks for photos that suit.
+        let best_row = crate::icon_row(&ctx.t("look.best"), "alp:sparkle", Tone::Violet);
+        let find = button("look.best.find");
+        best_row.add_suffix(&find);
+        style::help_suffix(
+            &best_row,
+            &style::Help::new(&ctx.t("look.best.help"), &ctx.t("look.best")),
+        );
+        rows.push(best_row.clone().upcast());
 
         let me = Rc::new(Looks {
             ctx: ctx.clone(),
             rows,
             swatches,
             behind_row,
+            best_row,
+            on_best: RefCell::default(),
             colour_btn: colour_btn.clone(),
             behind: Cell::default(),
             quiet: Cell::new(false),
@@ -111,6 +125,11 @@ impl Looks {
                 (|me| crate::photo_chooser::open(&me.ctx, &me.behind_row)) as fn(&Rc<Self>),
             ),
             (&colour_btn, |me| me.set_behind(json!({}))),
+            (&find, |me| {
+                if let Some(f) = me.on_best.borrow().as_ref() {
+                    f();
+                }
+            }),
         ] {
             let w = Rc::downgrade(&me);
             b.connect_clicked(move |_| {
@@ -121,6 +140,10 @@ impl Looks {
         }
         me.draw(Colours::DEFAULT, Behind::Colour);
         me
+    }
+
+    pub fn set_on_best(&self, f: impl Fn() + 'static) {
+        self.on_best.replace(Some(Box::new(f)));
     }
 
     pub fn rows(&self) -> &[gtk4::Widget] {
@@ -136,8 +159,11 @@ impl Looks {
         for r in &self.rows[..Kind::ALL.len()] {
             r.set_visible(has("colors"));
         }
-        self.behind_row
-            .set_visible(has("home_photos") && w["archive"]["state"] == "open");
+        let photos = has("home_photos") && w["archive"]["state"] == "open";
+        self.behind_row.set_visible(photos);
+        // Without smart search nobody can look for them.
+        let smart = alp_screen::search_view::home(w).is_some_and(|(s, _)| s.on);
+        self.best_row.set_visible(photos && smart);
         self.draw(Colours::from_state(w), Behind::from_state(w));
     }
 
@@ -153,7 +179,7 @@ impl Looks {
         self.colour_btn.set_visible(b != Behind::Colour);
         self.behind_row.set_subtitle(&match b {
             Behind::Colour => self.ctx.t("look.behind.colour"),
-            Behind::Folder { photos, .. } if photos > 1 => self
+            Behind::Photos { photos, .. } if photos > 1 => self
                 .ctx
                 .fill("look.behind.many", &[("n", &photos.to_string())]),
             _ => self.ctx.t("look.behind.one"),

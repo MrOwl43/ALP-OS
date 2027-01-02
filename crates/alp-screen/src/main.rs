@@ -1238,6 +1238,8 @@ fn build(app: &adw::Application) {
         let u = ui.clone();
         ui.files3
             .set_on_gallery(move || u.home.photos_btn.emit_clicked());
+        let u = ui.clone();
+        ui.set.display.set_on_best(move || u.files3.open_best());
     }
     {
         // "Restart gallery" (UX strategy 0.2.89): alpd restarts the photo

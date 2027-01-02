@@ -177,6 +177,13 @@ impl FilesUi {
         self.finder.open();
     }
 
+    /// From Settings: photos that suit a background.
+    pub fn open_best(self: &Rc<Self>) {
+        self.leave_secret();
+        self.ctx.go(PAGE);
+        self.finder.open_best();
+    }
+
     fn back(self: &Rc<Self>) {
         if self.inside.get() {
             self.back_from_secret();

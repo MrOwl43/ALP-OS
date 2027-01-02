@@ -219,7 +219,7 @@ pub enum Behind {
         change: u64,
     },
     /// One after the other.
-    Folder {
+    Photos {
         change: u64,
         photos: u64,
     },
@@ -231,7 +231,7 @@ impl Behind {
         let change = h["change"].as_u64().unwrap_or(0);
         match (h["kind"].as_str(), h["photos"].as_u64()) {
             (Some("photo"), _) => Behind::Photo { change },
-            (Some("folder"), Some(photos)) if photos > 0 => Behind::Folder { change, photos },
+            (Some("photos"), Some(photos)) if photos > 0 => Behind::Photos { change, photos },
             _ => Behind::Colour,
         }
     }
@@ -240,7 +240,7 @@ impl Behind {
         match self {
             Behind::Colour => 0,
             Behind::Photo { .. } => 1,
-            Behind::Folder { photos, .. } => photos,
+            Behind::Photos { photos, .. } => photos,
         }
     }
 }
@@ -255,13 +255,10 @@ pub const KEYS: &[&str] = &[
     "look.behind.colour",
     "look.behind.one",
     "look.behind.many",
-    "look.behind.photo",
-    "look.behind.folder",
     "look.behind.use",
-    "look.folder.title",
-    "look.folder.d",
-    "look.folder.search",
-    "look.folder.none",
+    "look.best",
+    "look.best.find",
+    "look.best.help",
     "look.accent.pine",
     "look.accent.blue",
     "look.accent.green",
@@ -333,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_counts_its_photos() {
+    fn a_larger_choice_counts_its_photos() {
         let b = |v| Behind::from_state(&json!({ "home_photos": v }));
         assert_eq!(b(json!(null)), Behind::Colour);
         assert_eq!(
@@ -341,9 +338,9 @@ mod tests {
             1
         );
         assert_eq!(
-            b(json!({"kind": "folder", "photos": 40, "change": 3})).photos(),
+            b(json!({"kind": "photos", "photos": 40, "change": 3})).photos(),
             40
         );
-        assert_eq!(b(json!({"kind": "folder", "photos": 0})), Behind::Colour);
+        assert_eq!(b(json!({"kind": "photos", "photos": 0})), Behind::Colour);
     }
 }

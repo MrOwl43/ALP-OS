@@ -70,6 +70,11 @@ pub fn apply_scale(w: &Value) {
 }
 
 impl DisplayUi {
+    /// "Find my best backgrounds": to Files.
+    pub fn set_on_best(&self, f: impl Fn() + 'static) {
+        self.own.set_on_best(f);
+    }
+
     pub fn new(ctx: &Ctx) -> Rc<Self> {
         let page = adw::PreferencesPage::new();
         page.set_vexpand(true);
