@@ -693,7 +693,7 @@ pub fn same_kind(
 #[derive(Debug, Clone, PartialEq)]
 pub struct StickPick {
     /// The disk as the card showed it: the fresh plan must name the same
-    /// disk with the same contents ([`crate::model::install::plan_starts_unasked`]).
+    /// disk with the same contents ([`crate::model::install::plan_erases`]).
     pub disk: crate::model::place::Erasable,
     /// The card's title, for "Ready to set up".
     pub title: String,
@@ -724,6 +724,10 @@ pub struct StickPick {
     /// The person said that a disk of this old archive is lost: it opens
     /// only to look and to copy out (ADR 0041).
     pub without_lost: bool,
+    /// The token of the plan this pick was checked with
+    /// ([`stick_plan_check`]): only a plan with the same one may erase its
+    /// disks without asking again.
+    pub token: String,
 }
 
 impl StickPick {
@@ -851,6 +855,7 @@ pub fn stick_pick(disks: &[Disk], way: StickWay, disk: &str, action: &Value) -> 
         other_old,
         rest: Vec::new(),
         without_lost: false,
+        token: String::new(),
     })
 }
 
@@ -914,6 +919,7 @@ pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Op
         // Both exactly as the cards showed them. What a confirmed delete
         // takes is named only by the plan.
         let mut out = p.clone();
+        out.token.clone_from(&plan.confirm_token);
         let second = out.second.iter_mut().map(|(d, _)| d);
         for d in std::iter::once(&mut out.disk).chain(second) {
             if confirmed(&d.disk)
@@ -922,8 +928,7 @@ pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Op
                 d.contents = c.clone();
             }
         }
-        return crate::model::install::plan_starts_unasked(plan, &out.disks(), p.all_space)
-            .then_some(out);
+        return crate::model::install::plan_erases(plan, &out.disks(), p.all_space).then_some(out);
     }
     let d = &p.disk;
     let [(name, _, _, contents)] = plan.erases.as_slice() else {
@@ -944,6 +949,7 @@ pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Op
         return None;
     }
     let mut out = p.clone();
+    out.token.clone_from(&plan.confirm_token);
     out.disk.contents = contents.clone();
     Some(out)
 }
@@ -1736,6 +1742,8 @@ mod tests {
         let (m, b) = (p.disk.model.clone(), p.disk.size_bytes);
         let ok = stick_plan_check(&p, &erase("nvme0n1", &m, b)).unwrap();
         assert_eq!(ok.disk.contents, ["an operating system (Windows)"]);
+        // Kept for the plan after the password.
+        assert_eq!(ok.token, "ab");
         assert!(stick_plan_check(&p, &erase("sda", &m, b)).is_none());
         assert!(stick_plan_check(&p, &erase("nvme0n1", "Other", b)).is_none());
         // An empty disk: contents must already match (here they do not).

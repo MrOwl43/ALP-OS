@@ -374,6 +374,29 @@ impl Exec<'_> {
         }
     }
 
+    /// No other connected disk answers to the same identity. Some USB boxes
+    /// all carry one serial number: pulling one of them would hand its name
+    /// to the other in the moment before a disk is written by that name.
+    fn no_twin(&self, name: &str, now: &[Identity]) -> Result<(), ExecError> {
+        let Some(own) = now.iter().find(|i| i.name == name) else {
+            return Ok(());
+        };
+        let twin = now.iter().filter(|i| i.name != name).find(|i| {
+            i.by_id == own.by_id
+                || (i.serial.is_some() && i.serial == own.serial && i.size_bytes == own.size_bytes)
+        });
+        match twin {
+            Some(t) => Err(self.fail(
+                CODE_NO_IDENTITY,
+                format!(
+                    "disks {name} and {} cannot be told apart: unplug one of them",
+                    t.name
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// The seed is written below [`ExecConfig::running_state_root`], and
     /// that must be the file system of the partition the plan names: the
     /// stick of a second ALP-OS has an `alp-state` too (K021-03).
@@ -474,6 +497,7 @@ pub fn execute(
     used.extend(plan.choice.reopen_disks.iter().map(String::as_str));
     for name in &used {
         x.same_disk(name, confirmed, &ids)?;
+        x.no_twin(name, &ids)?;
     }
 
     // ---- the steps.
@@ -2039,6 +2063,41 @@ mod tests {
         assert!(r.is_err());
         assert!(!erased(&m), "refused before anything is written");
         std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    #[test]
+    fn two_disks_with_one_identity_are_refused_before_anything_is_written() {
+        let p = install("sda", &["sde", "sdd"]);
+        let twin = |change: &dyn Fn(&mut Identity, &Identity)| {
+            let mut now = ids();
+            let sdd = now.iter().find(|i| i.name == "sdd").unwrap().clone();
+            let mut other = Identity {
+                name: "sdz".into(),
+                by_id: "usb-BOX_2".into(),
+                serial: Some("0123456789".into()),
+                size_bytes: sdd.size_bytes,
+            };
+            change(&mut other, &sdd);
+            now.push(other);
+            let mut m = Mock {
+                ids: ids_json(&now),
+                ..mock()
+            };
+            let (r, _) = run_it(&p, &mut m, &TestDigest(true));
+            (r, m.calls.iter().any(|(p, ..)| p == "systemd-repart"))
+        };
+        let by_id = twin(&|o, d| o.by_id.clone_from(&d.by_id));
+        let serial = twin(&|o, d| o.serial.clone_from(&d.serial));
+        for (r, erased) in [by_id, serial] {
+            assert_eq!(r.unwrap_err().code, CODE_NO_IDENTITY);
+            assert!(!erased);
+        }
+        // One box with two slots says one serial for both, and another size.
+        let slots = twin(&|o, d| {
+            o.serial.clone_from(&d.serial);
+            o.size_bytes = d.size_bytes + 1;
+        });
+        assert_ne!(slots.0.err().map(|e| e.code), Some(CODE_NO_IDENTITY));
     }
 
     #[test]

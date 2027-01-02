@@ -307,7 +307,7 @@ pub struct InstallUi {
     /// second copy), confirmed on the "Ready to set up" page: planned again
     /// right after the password is sent and started at once when the plan
     /// is what was confirmed ([`InstallUi::erase_picked`]).
-    pending_erase: RefCell<Option<Vec<Erasable>>>,
+    pending_erase: RefCell<Option<(Vec<Erasable>, String)>>,
     /// An erase started that way is running its start request.
     auto_start: std::cell::Cell<bool>,
     /// That erase could not start (alpd's words): wired in main.rs to the
@@ -1252,6 +1252,12 @@ impl InstallUi {
             ch.delete_os.extend(p.delete_os);
             ch.destroy.extend(p.destroy);
         }
+        if let Some(body) = self.old_to_look_at() {
+            let my = self.new_plan();
+            self.choose_note.set_label("");
+            self.call(move |c| InstallMsg::Old(my, c.post("live/archive/test-old", &body)));
+            return;
+        }
         // Always asked for a new archive, also with no other disk there: two
         // disks are the way that survives a broken one, and it is chosen
         // here (owner 2026-12-22, ADR 0055).
@@ -1306,6 +1312,43 @@ impl InstallUi {
             false => p,
         };
         self.plan_card(p);
+    }
+
+    /// An old archive without encryption picked for a system on its own disk:
+    /// it says itself which disks it is on.
+    fn old_to_look_at(&self) -> Option<Value> {
+        let ch = self.choice.borrow();
+        let disk = ch.reopen.first()?;
+        let plain = |d: &&Disk| d.name == *disk && !d.old_encrypted;
+        self.disks.borrow().iter().find(plain)?;
+        Some(json!({"disk": disk}))
+    }
+
+    /// Which disks it is on: all of them are opened again, or the person
+    /// connects the missing one.
+    fn full_old_found(self: &Rc<Self>, r: Result<Value, ApiError>) {
+        let old = match r {
+            Ok(v) => alp_screen::restore_view::old_disks(&v),
+            Err(e) => {
+                self.sync_next();
+                self.choose_note
+                    .set_label(&crate::setup::error_text(&self.texts, &e));
+                return;
+            }
+        };
+        let asked = self.choice.borrow().reopen.first().cloned();
+        if !asked.is_some_and(|d| old.disks.contains(&d)) {
+            self.changed_since();
+            return;
+        }
+        if old.missing > 0 {
+            self.sync_next();
+            self.choose_note
+                .set_label(&self.texts.t("restore.missing.plain"));
+            return;
+        }
+        self.choice.borrow_mut().reopen = old.disks;
+        self.advance();
     }
 
     /// The disks of an old archive without encryption were found: all of
@@ -1969,29 +2012,25 @@ impl InstallUi {
     /// meanwhile) shows the install confirm page instead, with the slide.
     pub fn erase_picked(self: &Rc<Self>, disks: &[Erasable], internal: Option<bool>) {
         self.card_erase.set(false);
-        self.erase_disks(
-            disks,
-            Choice {
-                internal,
-                ..Choice::default()
-            },
-        );
+        let choice = Choice {
+            internal,
+            ..Choice::default()
+        };
+        self.erase_disks(disks, choice, "");
     }
 
     /// [`Self::erase_picked`] for a stick card's disks, with the deletes
     /// confirmed in the delete wizard.
     pub fn erase_card(self: &Rc<Self>, p: &StickPick) {
         self.card_erase.set(true);
-        self.erase_disks(
-            &p.disks(),
-            Choice {
-                delete_os: p.delete_os.clone(),
-                destroy: p.destroy.clone(),
-                internal: Some(p.internal),
-                all_space: p.all_space,
-                ..Choice::default()
-            },
-        );
+        let choice = Choice {
+            delete_os: p.delete_os.clone(),
+            destroy: p.destroy.clone(),
+            internal: Some(p.internal),
+            all_space: p.all_space,
+            ..Choice::default()
+        };
+        self.erase_disks(&p.disks(), choice, &p.token);
     }
 
     /// Whether the erase that failed came from a stick card.
@@ -1999,7 +2038,8 @@ impl InstallUi {
         self.card_erase.get()
     }
 
-    fn erase_disks(self: &Rc<Self>, disks: &[Erasable], choice: Choice) {
+    /// `agreed`: the token of the plan the person said yes to.
+    fn erase_disks(self: &Rc<Self>, disks: &[Erasable], choice: Choice, agreed: &str) {
         self.mode.set(Mode::Pool);
         self.pre.set(false);
         self.keep_running.set(true);
@@ -2009,7 +2049,7 @@ impl InstallUi {
             ..choice
         };
         let my = self.new_plan();
-        *self.pending_erase.borrow_mut() = Some(disks.to_vec());
+        *self.pending_erase.borrow_mut() = Some((disks.to_vec(), agreed.to_string()));
         let body = self.body();
         self.call(move |c| InstallMsg::Plan(my, c.post("live/install/plan", &body)));
     }
@@ -2182,8 +2222,8 @@ impl InstallUi {
     }
 
     /// The pending erase's plan came: start, or show it for confirming.
-    fn start_confirmed(&self, disks: &[Erasable], p: &Plan) -> bool {
-        if !install::plan_starts_unasked(p, disks, self.choice.borrow().all_space) {
+    fn start_confirmed(&self, disks: &[Erasable], agreed: &str, p: &Plan) -> bool {
+        if !install::plan_starts_unasked(p, disks, self.choice.borrow().all_space, agreed) {
             return false;
         }
         *self.token.borrow_mut() = p.confirm_token.clone();
@@ -2571,8 +2611,9 @@ impl InstallUi {
             InstallMsg::Plan(my, _) | InstallMsg::Old(my, _) if my != self.plan_seq.get() => {}
             InstallMsg::Old(_, r) => {
                 let waiting = self.pending_old.borrow_mut().take();
-                if let Some(p) = waiting {
-                    self.old_found(p, r);
+                match waiting {
+                    Some(p) => self.old_found(p, r),
+                    None => self.full_old_found(r),
                 }
             }
             InstallMsg::Plan(_, Ok(w)) if self.pending_card.borrow().is_some() => {
@@ -2615,7 +2656,7 @@ impl InstallUi {
                 let p = install::plan(&w);
                 let pending = self.pending_erase.borrow_mut().take();
                 match pending {
-                    Some(e) if self.start_confirmed(&e, &p) => {}
+                    Some((e, agreed)) if self.start_confirmed(&e, &agreed, &p) => {}
                     Some(_) => {
                         // Not what was confirmed (a disk changed, or two
                         // disks would not be a mirror): the person decides

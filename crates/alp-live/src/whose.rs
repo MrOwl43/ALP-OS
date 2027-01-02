@@ -737,6 +737,32 @@ fn ended_if_free(log: &Path, name: fn(&Who) -> Option<String>, notes: &Notes) {
 /// One look at a time.
 static ONE: Mutex<()> = Mutex::new(());
 
+/// The whole lines after `at`, at most [`LOG_MOST`] at a time; `at` moves
+/// behind them. A line still being written waits. `None`: no more.
+fn next_lines(f: &mut fs::File, at: &mut u64) -> Option<String> {
+    let mut read = Vec::new();
+    f.seek(SeekFrom::Start(*at)).ok()?;
+    f.take(LOG_MOST).read_to_end(&mut read).ok()?;
+    let whole = match read.iter().rposition(|b| *b == b'\n') {
+        Some(n) => n + 1,
+        // No line is that long: what stands there is skipped.
+        None if read.len() as u64 == LOG_MOST => read.len(),
+        None => return None,
+    };
+    *at += whole as u64;
+    read.truncate(whole);
+    Some(String::from_utf8_lossy(&read).into_owned())
+}
+
+/// Empties the log, if all of it was read: a line may have come since.
+fn empty(log: &Path, read: u64) -> bool {
+    let all_read = |f: &fs::File| f.metadata().is_ok_and(|m| m.len() == read);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(log)
+        .is_ok_and(|f| all_read(&f) && f.set_len(0).is_ok())
+}
+
 fn ended(log: &Path, name: fn(&Who) -> Option<String>, notes: &Notes) {
     let mut over: Vec<(String, u64, Arc<Who>)> = Vec::new();
     {
@@ -748,38 +774,26 @@ fn ended(log: &Path, name: fn(&Who) -> Option<String>, notes: &Notes) {
         if size < u.at {
             u.at = 0; // a new one
         }
-        let mut text = String::new();
-        if f.seek(SeekFrom::Start(u.at)).is_err() || f.read_to_string(&mut text).is_err() {
-            return;
-        }
-        // A line still being written waits.
-        let whole = text.rfind('\n').map_or(0, |n| n + 1);
-        u.at += whole as u64;
-        for l in text[..whole].lines() {
-            let v: Vec<&str> = l.split(' ').collect();
-            let [id, len, time, status] = v[..] else {
-                continue;
-            };
-            let Some(p) = u.pending.remove(id) else {
-                continue;
-            };
-            // Refused or broken off: only forgotten.
-            if !(status.len() == 3 && status.starts_with("20")) {
-                continue;
-            }
-            let secs = time.split('.').next().unwrap_or_default();
-            if let (Ok(len), true) = (len.parse::<u64>(), secs.parse::<u64>().is_ok()) {
-                over.push((secs.to_string(), len, p.who));
+        while let Some(text) = next_lines(&mut f, &mut u.at) {
+            for l in text.lines() {
+                let v: Vec<&str> = l.split(' ').collect();
+                let [id, len, time, status] = v[..] else {
+                    continue;
+                };
+                let Some(p) = u.pending.remove(id) else {
+                    continue;
+                };
+                // Refused or broken off: only forgotten.
+                if !(status.len() == 3 && status.starts_with("20")) {
+                    continue;
+                }
+                let secs = time.split('.').next().unwrap_or_default();
+                if let (Ok(len), true) = (len.parse::<u64>(), secs.parse::<u64>().is_ok()) {
+                    over.push((secs.to_string(), len, p.who));
+                }
             }
         }
-        if u.at > LOG_MOST
-            && u.at == size
-            && fs::OpenOptions::new()
-                .write(true)
-                .open(log)
-                .and_then(|f| f.set_len(0))
-                .is_ok()
-        {
+        if u.at > LOG_MOST && empty(log, u.at) {
             u.at = 0;
         }
     }
@@ -845,6 +859,34 @@ mod tests {
     fn at(n: &Notes, a: &Asset) -> String {
         let p = n.load().place(a);
         format!("{}/{}", p.device, p.from)
+    }
+
+    #[test]
+    fn a_large_log_is_read_in_parts_and_emptied_only_when_all_was_read() {
+        let d = folder("large-log");
+        let log = d.join("uploads.log");
+        let line = "aaaa 100 1798148402.0 201\n";
+        let text = line.repeat(2 * LOG_MOST as usize / line.len() + 2) + "half a li";
+        fs::write(&log, &text).unwrap();
+        let (mut f, mut at, mut lines) = (fs::File::open(&log).unwrap(), 0, 0);
+        while let Some(t) = next_lines(&mut f, &mut at) {
+            assert!(t.len() as u64 <= LOG_MOST);
+            assert!(t.lines().all(|l| l == line.trim_end()), "no line is cut");
+            lines += t.lines().count();
+        }
+        assert_eq!(lines, text.lines().count() - 1);
+        assert_eq!(at as usize, text.len() - "half a li".len());
+        // A line that came since stays.
+        assert!(!empty(&log, at));
+        assert_eq!(fs::metadata(&log).unwrap().len() as usize, text.len());
+        assert!(empty(&log, text.len() as u64));
+        assert_eq!(fs::metadata(&log).unwrap().len(), 0);
+        // What is no line at all does not stop the reading for ever.
+        fs::write(&log, "x".repeat(LOG_MOST as usize) + line).unwrap();
+        let (mut f, mut at) = (fs::File::open(&log).unwrap(), 0);
+        while next_lines(&mut f, &mut at).is_some() {}
+        assert_eq!(at, LOG_MOST + line.len() as u64);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

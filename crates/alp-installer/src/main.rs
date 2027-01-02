@@ -492,6 +492,13 @@ fn main() -> ExitCode {
         Ok(p) => p,
         Err(e) => return fail(e.code, &e.detail),
     };
+    let whole = |d: &str| {
+        let old = alp_live::pool::whole_old(d, None)?;
+        Ok(old.map(|o| o.disks).unwrap_or_default())
+    };
+    if let Err(e) = alp_installer::plan::restore_is_whole(&disks, &choice, &whole) {
+        return fail(e.code, &e.detail);
+    }
     let confirmed = match lsblk(&mut runner, LSBLK_ID_ARGS).and_then(|j| parse_identities(&j)) {
         Ok(i) => i,
         Err(e) => return fail("ALP-INST-400", &e),
