@@ -51,10 +51,13 @@
 /* "Manual installation". */
 .manual-head label.manual-name { font-family: "Fraunces", "Noto Serif", serif; font-weight: 560; font-size: 15pt; letter-spacing: -0.2px; }
 .plan-no { min-width: 26px; min-height: 26px; border-radius: 99px; background-color: @a_sage; color: @a_pine; font-size: 10.5pt; font-weight: 700; }
-.alp button.flat.manual-row { background-color: @a_surf; color: @a_txt; border: 2px solid @a_rule; border-radius: 16px; padding: 3px 12px; min-height: 44px; font-weight: 400; }
+.alp button.flat.manual-row { background-color: @a_surf; color: @a_txt; border: 2px solid @a_rule; border-radius: 16px; padding: 2px 12px; min-height: 42px; font-weight: 400; }
 .alp button.flat.manual-row:hover { border-color: alpha(@a_acc, 0.45); }
 .alp button.flat.manual-row.sel { border-color: @a_acc; background-color: @a_sel; }
-.alp button.flat.manual-row:disabled { opacity: 0.5; filter: none; }
+/* The disk is faded, never why it cannot be used. */
+.alp button.flat.manual-row:disabled { opacity: 1; filter: none; }
+.manual-row:disabled .pick-ring, .manual-row:disabled image, .manual-row:disabled label.manual-disk { opacity: 0.5; }
+.manual-row:disabled label { filter: none; }
 .manual-row label.manual-disk { font-weight: 700; }
 .manual-row label.manual-line { color: @a_sub; font-size: 10.8pt; }
 

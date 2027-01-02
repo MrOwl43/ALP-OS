@@ -179,6 +179,9 @@ fn volume(c: &Card, big: bool) -> gtk4::Box {
         .valign(gtk4::Align::Center)
         .css_classes(["disk-volume"])
         .build();
+    if c.size.is_empty() {
+        return b;
+    }
     if !c.chips.contains(&Chip::Empty) {
         let size = style::text(&c.size, &["heading"], false);
         size.set_wrap(false);
@@ -206,7 +209,7 @@ fn volume(c: &Card, big: bool) -> gtk4::Box {
     l.set_wrap(false);
     words.append(&l);
     let bar = part("disk-bar");
-    bar.set_width_request(style::px(145));
+    bar.set_width_request(style::px(if big { 145 } else { 125 }));
     words.append(&bar);
     b.append(&words);
     b
@@ -405,6 +408,12 @@ impl DiskPage {
         name.append(&title);
         words.append(&name);
         let about = gtk4::Box::builder().spacing(style::px(7)).build();
+        // Nothing is asked where there is nothing to choose.
+        let lead = match () {
+            () if only && cards.only_locked() && cards.keeps_archive_inside() => "disk.lead.kept",
+            () if only && cards.only_locked() => "disk.lead.kept_out",
+            () => lead,
+        };
         let lead = style::text(&t.t(lead), &["dim-label"], false);
         lead.set_max_width_chars(-1);
         about.append(&lead);
@@ -829,26 +838,35 @@ impl DiskPage {
         art.add_css_class("disk-art-row");
         row.append(&art);
         // With large text on a small screen the size and the marks go under
-        // the name, so that the buttons stay in the window.
+        // the name, so that the buttons stay in the window. Otherwise every
+        // row keeps its columns.
+        let stacks = style::narrow() || !style::roomy();
         let words = gtk4::Box::builder().hexpand(true).build();
-        style::wrap(&words, 14);
+        match stacks {
+            true => style::wrap(&words, 14),
+            false => words.set_spacing(style::px(14)),
+        }
         let names = Self::names(c, "disk-name");
-        names.set_width_request(style::px(202));
+        names.set_width_request(style::px(226));
         words.append(&names);
         // The size and the marks stay together, so that on a narrow line
         // they go under the name as one, at its left edge, instead of
         // falling apart (QA 0.3 layout #2, 150% text and more).
         let facts = gtk4::Box::builder().valign(gtk4::Align::Center).build();
-        style::wrap(&facts, 14);
+        match stacks {
+            true => style::wrap(&facts, 14),
+            false => facts.set_spacing(style::px(14)),
+        }
+        facts.set_hexpand(true);
         let size = volume(c, false);
         // One width on every card, so the marks line up.
-        size.set_width_request(style::px(208));
+        size.set_width_request(style::px(172));
         facts.append(&size);
         let chips = self.chips_of(c, true);
         if let Some(why) = &c.locked {
             chips.append(&style::text(
                 &self.texts.t(&format!("install.reason.{why}")),
-                &["dim-label"],
+                &["disk-why"],
                 false,
             ));
         }

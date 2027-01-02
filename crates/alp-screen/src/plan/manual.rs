@@ -40,7 +40,7 @@ pub(super) fn refresh_button(t: &Texts, words: &str, me: &Weak<PlanUi>) -> gtk4:
 fn head(n: &str, picture: &gtk4::Widget, words: &str) -> gtk4::Box {
     let b = gtk4::Box::builder()
         .spacing(style::px(10))
-        .margin_bottom(style::px(8))
+        .margin_bottom(style::px(4))
         .css_classes(["manual-head"])
         .build();
     let n = parts::number(n);
@@ -54,7 +54,7 @@ fn head(n: &str, picture: &gtk4::Widget, words: &str) -> gtk4::Box {
 /// A mark of a row, or of a line of "Your setup".
 pub(super) fn chip(words: &str, class: &str) -> gtk4::Box {
     let b = gtk4::Box::builder()
-        .spacing(style::px(5))
+        .spacing(style::px(4))
         .valign(gtk4::Align::Center)
         .css_classes(["plan-chip", class])
         .build();
@@ -93,7 +93,7 @@ impl Page {
         let top = gtk4::CenterBox::builder()
             .center_widget(&title)
             .end_widget(&refresh)
-            .margin_bottom(style::px(10))
+            .margin_bottom(style::px(5))
             .build();
         let lists = [parts::column(6), parts::column(6)];
         let two = gtk4::Box::builder()

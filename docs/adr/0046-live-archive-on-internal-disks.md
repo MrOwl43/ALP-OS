@@ -96,3 +96,12 @@ disk with an old ALP-Archive can now be destroyed for a new one, also beside a d
 whole disk is erased and holds nothing Windows opens, and restoring that archive there was already
 allowed. The rule for every other built-in disk beside Windows stays. An old ALP-OS that is not the
 running one can be erased too, with its archive (ADR 0064, same date).
+
+## Update 2027-01-02: a disk with nothing on it beside Windows or macOS
+
+The rule keeps a built-in disk away from the archive because Windows or macOS may still hold a volume of
+that disk in its saved state, and can write over what ALP-OS puts there. A disk without a partition table,
+a file system and partitions has no volume to hold. Setup therefore offers such a disk (`bare` in the disk
+list, `alp-installer` `view.rs`). A disk that is formatted but has no files stays refused, with its reason:
+the other system knows that volume. An archive in a folder needs a volume, so its rule
+(`own_disks_risk`) does not change.

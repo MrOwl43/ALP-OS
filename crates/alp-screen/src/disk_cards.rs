@@ -9,7 +9,7 @@
 
 use serde_json::Value;
 
-use crate::drive_icons::{Drive, System};
+use crate::drive_icons::{Drive, Kind, System};
 use crate::model::install::Disk;
 
 /// Which setup page the cards are for (alpd's `offers` keys).
@@ -203,6 +203,12 @@ impl Cards {
         self.locked.iter().any(own)
     }
 
+    /// That archive is on a disk inside this computer.
+    pub fn keeps_archive_inside(&self) -> bool {
+        let own = |c: &Card| c.locked.as_deref() == Some("this_archive") && !c.drive.outside;
+        self.locked.iter().any(own)
+    }
+
     /// No disk to choose from, and none to say why not: only ALP-OS's own
     /// is there. `restore`: the page that offers old archives alone.
     pub fn nothing(&self, restore: bool) -> bool {
@@ -389,6 +395,9 @@ pub fn card(d: &Disk, page: Page) -> Card {
     } else {
         d.model.clone()
     };
+    let locked = d.locked_why(page.key()).map(str::to_string);
+    // A reader with nothing in it: no disk, so no size either.
+    let slot = locked.as_deref() == Some("no_medium");
     Card {
         disk: d.name.clone(),
         which: (d.plugged.clone(), d.size_bytes),
@@ -396,17 +405,20 @@ pub fn card(d: &Disk, page: Page) -> Card {
         title,
         kind: kind_word(&d.kind),
         kind_shown: kind_shown(d),
-        drive: Drive::of_disk(d),
+        drive: match slot {
+            true => Drive::new(Kind::Card, true),
+            false => Drive::of_disk(d),
+        },
         system: System::on_disk(d),
         for_copy: d.for_copy(),
-        size: d.size.clone(),
+        size: if slot { String::new() } else { d.size.clone() },
         chips: chips(d, page),
         buttons: d
             .actions(page.key())
             .into_iter()
             .filter_map(|a| button(page, a))
             .collect(),
-        locked: d.locked_why(page.key()).map(str::to_string),
+        locked,
         encrypted: chips(d, page)
             .contains(&Chip::OldArchive)
             .then_some(d.old_encrypted),
@@ -680,7 +692,9 @@ pub fn stick_cards(disks: &[Disk], way: StickWay) -> Cards {
             match way {
                 StickWay::Live if d.internal != Some(false) => Some(LIVE_INTERNAL),
                 StickWay::Internal if !inside(d) => Some(C_EXTERNAL),
-                StickWay::Internal if os_inside.iter().any(|n| *n != d.name) => {
+                // Windows keeps no volume of a disk that has none: an empty
+                // disk is as good as the one the system is deleted from.
+                StickWay::Internal if !d.bare && os_inside.iter().any(|n| *n != d.name) => {
                     Some(OWN_DISKS_RISK)
                 }
                 _ => None,
@@ -1491,12 +1505,42 @@ mod tests {
         d.push(second);
         let c = stick_cards(&d, StickWay::Internal);
         assert_eq!(locked_why(&c, "sde").as_deref(), Some(OWN_DISKS_RISK));
+        // With no volume on it Windows keeps nothing of it.
+        let mut bare = d.clone();
+        bare.iter_mut()
+            .filter(|x| x.name == "sde")
+            .for_each(|x| x.bare = true);
+        let c = stick_cards(&bare, StickWay::Internal);
+        assert!(c.disks.iter().any(|c| c.disk == "sde"));
         // The Windows disk itself may still be deleted and used.
         assert!(c.disks.iter().any(|c| c.disk == "nvme0n1"));
         // Without Windows inside, the empty disk is offered.
         let clean: Vec<Disk> = d.into_iter().filter(|x| x.name != "nvme0n1").collect();
         let c = stick_cards(&clean, StickWay::Internal);
         assert!(c.disks.iter().any(|c| c.disk == "sde"));
+    }
+
+    #[test]
+    fn a_reader_without_a_card_has_no_size() {
+        let mut d = home();
+        for page in ["full_system", "full_archive"] {
+            d[1].offers[page] = json!({"show": "locked", "why": "no_medium"});
+        }
+        let c = card(&d[1], Page::FullSystem);
+        assert_eq!((c.size.as_str(), c.drive.icon()), ("", "alp:sd"));
+        assert!(!card(&d[2], Page::FullSystem).size.is_empty());
+    }
+
+    #[test]
+    fn the_open_archive_is_named_where_it_is() {
+        let mut d = home();
+        d[1].offers["full_system"] = json!({"show": "locked", "why": "this_archive"});
+        for (internal, inside) in [(false, false), (true, true)] {
+            d[1].internal = Some(internal);
+            let c = cards_for(&d, Page::FullSystem, None);
+            assert!(c.keeps_archive());
+            assert_eq!(c.keeps_archive_inside(), inside);
+        }
     }
 
     #[test]

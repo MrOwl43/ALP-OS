@@ -322,7 +322,10 @@ box.disk-details { border-top: 1px solid rgba(17, 17, 17, 0.11); margin-top: 11p
 .path-no { min-width: 24px; min-height: 24px; border-radius: 99px; background-color: @a_cb; font-size: 9.8pt; font-weight: 700; }
 .disk-page label.path-no { color: @a_cbt; }
 .disk-page label.path-word { color: @a_step; font-size: 9.75pt; font-weight: 700; }
-.disk-card-locked { opacity: 0.55; }
+/* The disk is faded, never why it cannot be used. */
+.disk-card-locked .disk-art-row, .disk-card-locked .disk-name, .disk-card-locked .disk-kind, .disk-card-locked .disk-volume { opacity: 0.55; filter: none; }
+.disk-card-locked .disk-why { opacity: 1; filter: none; color: @a_txt; }
+.disk-card-locked .disk-chip, .disk-card-locked .disk-chip label { opacity: 1; filter: none; }
 .disk-page button label, .disk-page .disk-card-archive button label { color: inherit; }
 .glass button.suggested-action label, .disk-page button.suggested-action label { color: @a_acc_fg; }
 .disk-page button.destructive-action label { color: #ffffff; }

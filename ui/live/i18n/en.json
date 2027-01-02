@@ -1616,6 +1616,8 @@
  "stopped.deleted": "Already deleted: {what}.",
  "stopped.kept": "Your ALP-Archive was not changed.",
  "stopped.choose": "Choose again",
+ "disk.lead.kept": "ALP-OS needs another hard disk inside this computer, because this one holds your ALP-Archive.",
+ "disk.lead.kept_out": "ALP-OS needs a hard disk inside this computer.",
  "plan.best": "Find the best option for me",
  "plan.manual": "Manual installation",
  "plan.restore": "Restore an existing ALP-Archive",

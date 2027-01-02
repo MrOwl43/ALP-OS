@@ -250,6 +250,8 @@ pub mod install {
         /// Built into the computer (`internal`, the disk rules' test);
         /// `None` from an older alpd that does not say.
         pub internal: Option<bool>,
+        /// Nothing at all is on it, not even an empty volume (`bare`).
+        pub bare: bool,
         /// `ssd`, `hdd`, `usb` (any disk on USB) or `card`, empty when
         /// unknown.
         /// The archive is best kept on a hard disk (owner, 2026-11-25).
@@ -363,6 +365,7 @@ pub mod install {
                             usb_ssd: d["ssd"] == true,
                             usb_drive: d["usb_drive"] == true,
                             usb_turns: d["usb_turns"] == true,
+                            bare: d["bare"] == true,
                             medium_out: d["medium_out"] == true,
                             small: d["size_bytes"]
                                 .as_u64()

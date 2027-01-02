@@ -206,6 +206,12 @@ pub fn disks(list: &[Assessed], ctx: &Context) -> Value {
                 // Built into the computer (not removable, not USB or a
                 // memory card): the same test as the disk rules.
                 "internal": d.is_internal(),
+                // Nothing at all is on it: no system that runs on this
+                // computer knows a volume there.
+                "bare": d.table.is_empty()
+                    && d.fstype.is_empty()
+                    && d.partitions.is_empty()
+                    && matches!(&a.verdict, Verdict::Usable { contents: Contents::Empty, .. }),
                 // Of the archive this ALP-OS has open: an installation can
                 // keep it, and never erases it.
                 "own_archive": d.own_archive,
@@ -409,6 +415,22 @@ mod tests {
             assert_eq!(d["offers"][page], want, "{page}");
         }
         assert_eq!(by_name(&v, "sdb")["own_archive"], false);
+    }
+
+    /// Only a disk with no volume at all: Windows may still hold one that is
+    /// empty (ADR 0046).
+    #[test]
+    fn a_bare_disk_has_no_volume() {
+        let v = disks(&home(), &ctx());
+        let bare = |n: &str| by_name(&v, n)["bare"].clone();
+        assert_eq!(bare("sda"), true);
+        assert_eq!(bare("nvme0n1"), false);
+        assert_eq!(bare("sdb"), false);
+        let mut l = home();
+        for a in l.iter_mut().filter(|a| a.disk.name == "sda") {
+            a.disk.table = "gpt".into();
+        }
+        assert_eq!(by_name(&disks(&l, &ctx()), "sda")["bare"], false);
     }
 
     /// The 0.3 offers on the home fixture: Windows laptop disk (nvme0n1),
