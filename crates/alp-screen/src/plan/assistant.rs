@@ -147,7 +147,7 @@ fn found_row(t: &Texts, f: &Found) -> gtk4::Box {
     b.append(&i);
     let said = parts::column(2);
     said.set_hexpand(true);
-    said.append(&words(&f.name, "best-name"));
+    said.append(&words(&style::disk_name(&f.name), "best-name"));
     said.append(&words(&f.line, "best-line"));
     b.append(&said);
     let chip = match (f.start, f.system) {

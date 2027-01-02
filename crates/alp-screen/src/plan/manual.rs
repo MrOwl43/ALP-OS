@@ -162,7 +162,11 @@ impl Page {
         let words = parts::column(0);
         words.set_hexpand(true);
         words.set_valign(gtk4::Align::Center);
-        words.append(&style::text(&r.name, &["manual-disk"], false));
+        words.append(&style::text(
+            &style::disk_name(&r.name),
+            &["manual-disk"],
+            false,
+        ));
         words.append(&style::text(&r.line, &["manual-line"], false));
         let mark = mark(&r.mark);
         b.append(&words);

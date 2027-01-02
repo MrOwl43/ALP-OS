@@ -643,7 +643,7 @@ impl DiskPage {
             .valign(gtk4::Align::Center)
             .build();
         let (name, kind) = c.names();
-        let name = style::text(&name, &[class], false);
+        let name = style::text(&style::disk_name(&name), &[class], false);
         name.set_max_width_chars(18);
         names.append(&name);
         if !kind.is_empty() {

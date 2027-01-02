@@ -85,7 +85,7 @@ fn line(l: Line) -> gtk4::Box {
     if let Some(s) = l.system {
         name.append(&parts::in_words(s.icon(style::motion::computer()), 24));
     }
-    let called = style::text(l.name, &["plan-disk"], false);
+    let called = style::text(&style::disk_name(l.name), &["plan-disk"], false);
     called.set_hexpand(true);
     called.set_max_width_chars(if style::narrow() { 20 } else { 30 });
     name.append(&called);

@@ -204,7 +204,9 @@ pub fn attention(t: &Texts, me: &Weak<SetupUi>) -> gtk4::Box {
         .margin_bottom(style::px(16))
         .build();
     ways.append(&way("alp:pwd", "lockp.att.pw"));
-    ways.append(&style::text(&t.t("lockp.att.or"), &[], true));
+    let or = style::text(&t.t("lockp.att.or"), &[], true);
+    or.set_wrap(false);
+    ways.append(&or);
     ways.append(&way("alp:rcode", "lockp.att.words"));
     let unlocked = gtk4::Button::builder()
         .label(t.t("lockp.att.back"))

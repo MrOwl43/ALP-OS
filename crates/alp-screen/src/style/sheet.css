@@ -414,7 +414,7 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 .home-scroll button.tile-btn:hover .glass, .home-scroll button.tile-btn:active .glass { background-color: alpha(@a_surf2, 0.8); }
 
 /* The bar of a centred page stands in its margin (`scroll`). */
-scrolledwindow.centred > scrollbar.vertical { margin-left: -20px; }
+scrolledwindow.centred > scrollbar.vertical { margin-left: -14px; }
 /* Notes: a soft colour with a stripe in front */
 .note { border-radius: 10px; padding: 9px 12px; background-color: @a_hb; color: @a_txt;
   border-left: 4px solid @a_acc; }
@@ -988,7 +988,7 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
 .refresh-veil { background-color: rgba(0,0,0,0.8); }
 .refresh-box { min-width: 480px; background-color: @a_surf; border-radius: 16px; padding: 26px; }
 .refresh-box .dim-label { color: @a_sub; }
-.refresh-toast { background-color: #10201d; color: #ffffff; border-radius: 99px; padding: 10px 18px; font-size: 11pt;
+.refresh-toast { background-color: #10201d; color: #ffffff; border: 1px solid rgba(255,255,255,0.2); border-radius: 99px; padding: 10px 18px; font-size: 11pt;
   margin-bottom: 96px; box-shadow: 0 6px 22px rgba(0,0,0,0.33); }
 /* A window over a page: the page behind it goes dark, as in every warning. */
 floating-sheet > dimming { background-color: rgba(0, 0, 0, 0.73); }

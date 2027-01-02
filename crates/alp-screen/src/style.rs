@@ -1192,6 +1192,22 @@ pub fn whole(s: &str) -> String {
     s.replace("ALP-", "ALP-\u{2060}")
 }
 
+/// A disk's own name: a long model number is parted after its hyphen
+/// ("MZVLB512HBJQ-" "000L7") and not before its last letter. Only for names
+/// that nobody copies, as the mark for the parting goes with the words.
+pub fn disk_name(s: &str) -> String {
+    s.split(' ')
+        .map(|word| {
+            if word.contains("ALP-") || word.chars().count() < 14 {
+                word.to_owned()
+            } else {
+                word.replace('-', "-\u{200b}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A text label; `center` for headings, left for reading text.
 pub fn text(s: &str, classes: &[&str], center: bool) -> gtk4::Label {
     gtk4::Label::builder()
@@ -1206,7 +1222,16 @@ pub fn text(s: &str, classes: &[&str], center: bool) -> gtk4::Label {
         })
         .xalign(if center { 0.5 } else { 0.0 })
         .max_width_chars(58)
+        .attributes(&no_hyphens())
         .build()
+}
+
+/// A name that is too long for its line goes on below without a hyphen that
+/// is not in it ("MZVLB512HBJQ-000L7" on a disk's own sticker).
+fn no_hyphens() -> gtk4::pango::AttrList {
+    let list = gtk4::pango::AttrList::new();
+    list.insert(gtk4::pango::AttrInt::new_insert_hyphens(false));
+    list
 }
 
 /// Shows `s` in `l` with the words between two `*` heavier.
@@ -2130,6 +2155,19 @@ mod tests {
         assert!(used.len() > 30);
         let missing: Vec<_> = used.difference(&dark).collect();
         assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    /// A long model number has a place to part; our own names, short names
+    /// and words without a hyphen stay as they are.
+    #[test]
+    fn a_long_model_number_parts_at_its_hyphen() {
+        assert_eq!(
+            super::disk_name("SAMSUNG MZVLB512HBJQ-000L7"),
+            "SAMSUNG MZVLB512HBJQ-\u{200b}000L7"
+        );
+        for same in ["ALP-Archive", "WD My-Book", "Samsung SSD 990", ""] {
+            assert_eq!(super::disk_name(same), same);
+        }
     }
 
     /// Text on its own background: at least 4.5:1 in both looks.
