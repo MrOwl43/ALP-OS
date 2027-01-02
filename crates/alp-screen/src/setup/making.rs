@@ -116,6 +116,16 @@ impl Steps {
         }
     }
 
+    /// It stopped: no ring turns on the step it was at.
+    pub fn stop(&self) {
+        for (r, d) in self.rows.borrow_mut().iter_mut() {
+            if r.state == State::Now {
+                r.state = State::Wait;
+                d.show(r);
+            }
+        }
+    }
+
     /// The steps with these words: those before `now` done, `now` at work
     /// (`None`: stopped, no ring turns).
     pub fn at(&self, words: &[String], now: Option<usize>) {
@@ -186,6 +196,9 @@ impl Page {
     /// It stopped: `why`, with "Try again", or Back.
     pub fn stopped(&self, why: &str, way: Option<Way>) {
         self.why.say("bad", why);
+        if way.is_some() {
+            self.steps.stop();
+        }
         self.foot.back.set_visible(way == Some(Way::Back));
         self.foot
             .go

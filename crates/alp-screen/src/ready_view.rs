@@ -169,8 +169,12 @@ fn disk_lines(t: &Texts, s: &Spots, computer: Computer) -> Vec<Line> {
             line(t, Change::Way, "alp:usb", "summary.osdisk", value)
         }
     };
+    let untouched = || match s.kept {
+        Some(_) => (Tag::Green, t.t("plan.kept")),
+        None => empty(t),
+    };
     let archive = Line {
-        tag: Some(s.archive_loss().map_or_else(|| empty(t), red)),
+        tag: Some(s.archive_loss().map_or_else(untouched, red)),
         ..line(
             t,
             Change::Archive,
@@ -240,6 +244,7 @@ mod tests {
             )),
             archive: spot("WD Elements", "4 TB", Some(Loss::Files)),
             second: None,
+            kept: None,
             gone: vec![
                 gone(Loss::Os(System::Windows), "internal disk (512 GB)"),
                 gone(Loss::Files, "WD <Elements> (4 TB)"),
@@ -348,5 +353,12 @@ mod tests {
         let names: Vec<&str> = rows.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["ALP-OS goes on", "ALP-OS disk", "ALP-Archive disk"]);
         assert!(rows.iter().all(|l| !l.open));
+        // The archive that is open comes along.
+        let mut s = full();
+        s.archive.loss = None;
+        s.kept = Some(vec!["WD Red (4 TB)".into()]);
+        let last = disks(&t(), &s, Computer::Laptop).pop().unwrap();
+        assert_eq!(last.value, "WD Elements, 4 TB \u{b7} WD Red (4 TB)");
+        assert_eq!(last.tag, Some((Tag::Green, "Stays as it is".into())));
     }
 }

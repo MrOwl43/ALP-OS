@@ -183,6 +183,17 @@ pub struct Cards {
 }
 
 impl Cards {
+    /// Every disk here is greyed.
+    pub fn only_locked(&self) -> bool {
+        self.old_archives.is_empty() && self.disks.is_empty()
+    }
+
+    /// The archive this ALP-OS has open is on one of these disks.
+    pub fn keeps_archive(&self) -> bool {
+        let own = |c: &Card| c.locked.as_deref() == Some("this_archive");
+        self.locked.iter().any(own)
+    }
+
     /// No disk to choose from, and none to say why not: only ALP-OS's own
     /// is there. `restore`: the page that offers old archives alone.
     pub fn nothing(&self, restore: bool) -> bool {
@@ -192,9 +203,7 @@ impl Cards {
                 Some("start_stick" | "chosen_for_system")
             )
         };
-        self.old_archives.is_empty()
-            && self.disks.is_empty()
-            && (restore || self.locked.iter().all(own))
+        self.only_locked() && (restore || self.locked.iter().all(own))
     }
 }
 
@@ -364,6 +373,37 @@ pub fn cards(disks: &[Disk], page: Page) -> Cards {
     out
 }
 
+/// The card of one disk.
+pub fn card(d: &Disk, page: Page) -> Card {
+    Card {
+        disk: d.name.clone(),
+        which: (d.plugged.clone(), d.size_bytes),
+        title: if d.model.is_empty() {
+            d.name.clone()
+        } else {
+            d.model.clone()
+        },
+        kind: kind_word(&d.kind),
+        kind_shown: kind_shown(d),
+        drive: Drive::of_disk(d),
+        system: System::on_disk(d),
+        for_copy: d.for_copy(),
+        size: d.size.clone(),
+        chips: chips(d, page),
+        buttons: d
+            .actions(page.key())
+            .into_iter()
+            .filter_map(|a| button(page, a))
+            .collect(),
+        locked: d.locked_why(page.key()).map(str::to_string),
+        encrypted: chips(d, page)
+            .contains(&Chip::OldArchive)
+            .then_some(d.old_encrypted),
+        half: false,
+        archive_line: d.archive_line.clone(),
+    }
+}
+
 /// The cards in the order of the scan, none recommended yet.
 fn plain_cards(disks: &[Disk], page: Page) -> Cards {
     let mut out = Cards::default();
@@ -371,33 +411,7 @@ fn plain_cards(disks: &[Disk], page: Page) -> Cards {
         if d.offers.is_null() || d.hidden(page.key()) {
             continue;
         }
-        let card = Card {
-            disk: d.name.clone(),
-            which: (d.plugged.clone(), d.size_bytes),
-            title: if d.model.is_empty() {
-                d.name.clone()
-            } else {
-                d.model.clone()
-            },
-            kind: kind_word(&d.kind),
-            kind_shown: kind_shown(d),
-            drive: Drive::of_disk(d),
-            system: System::on_disk(d),
-            for_copy: d.for_copy(),
-            size: d.size.clone(),
-            chips: chips(d, page),
-            buttons: d
-                .actions(page.key())
-                .into_iter()
-                .filter_map(|a| button(page, a))
-                .collect(),
-            locked: d.locked_why(page.key()).map(str::to_string),
-            encrypted: chips(d, page)
-                .contains(&Chip::OldArchive)
-                .then_some(d.old_encrypted),
-            half: false,
-            archive_line: d.archive_line.clone(),
-        };
+        let card = card(d, page);
         if card.locked.is_some() || card.buttons.is_empty() {
             out.locked.push(card);
         } else if d.offers[page.key()]["group"] == "old_archives" {

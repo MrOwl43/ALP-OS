@@ -216,7 +216,8 @@ fn tick(shown: bool) -> gtk4::Image {
 const LAST: i32 = 62;
 
 /// One answer; a press opens its question again.
-pub(crate) fn line(t: &Texts, l: &Line) -> gtk4::Button {
+/// `change`: some line of its table opens a question again.
+pub(crate) fn line(t: &Texts, l: &Line, change: bool) -> gtk4::Button {
     let (b, _) = cells(l.icon, &l.name, l.change == Change::Password);
     let value = style::text(&l.value, &["sum-value"], false);
     value.set_hexpand(true);
@@ -226,18 +227,16 @@ pub(crate) fn line(t: &Texts, l: &Line) -> gtk4::Button {
         b.append(&tag(*kind, words));
     }
     b.append(&tick(l.tick));
-    let change = style::text(
-        &if l.open {
-            t.t("plan.change")
-        } else {
-            String::new()
-        },
-        &["sum-change"],
-        true,
-    );
-    change.set_width_request(style::px(LAST));
-    change.set_valign(gtk4::Align::Center);
-    b.append(&change);
+    if change {
+        let words = match l.open {
+            true => t.t("plan.change"),
+            false => String::new(),
+        };
+        let change = style::text(&words, &["sum-change"], true);
+        change.set_width_request(style::px(LAST));
+        change.set_valign(gtk4::Align::Center);
+        b.append(&change);
+    }
     let row = gtk4::Button::builder()
         .child(&b)
         .css_classes(["flat", "sum-row"])
@@ -358,7 +357,7 @@ impl Page {
         let had = self.rows.focus_child().is_some();
         parts::clear(&self.rows);
         for l in &now.1 {
-            let row = line(t, l);
+            let row = line(t, l, true);
             let change = l.change;
             let open = act(&self.me, move |u| u.change(change));
             row.connect_clicked(move |_| open());

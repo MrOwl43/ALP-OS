@@ -7,7 +7,7 @@ use crate::drive_icons::Drive;
 use crate::i18n::Texts;
 use crate::model::install::Disk;
 
-use super::{For, Gone, Loss, Plan, gone, named, places, start_stick};
+use super::{For, Gone, Loss, Plan, gone, loss_on, named, own, places, start_stick};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spot {
@@ -39,6 +39,9 @@ pub struct Spots {
     pub archive: Spot,
     /// The second disk, and whether it adds space (or is a second copy).
     pub second: Option<(Spot, bool)>,
+    /// The archive's disks stay as they are: the open archive comes along.
+    /// Its other disks, each as on a line.
+    pub kept: Option<Vec<String>>,
     pub gone: Vec<Gone>,
 }
 
@@ -70,6 +73,11 @@ impl Spots {
 
     /// The archive's disks on "Ready to set up".
     pub fn archive_line(&self, t: &Texts) -> String {
+        if let Some(more) = &self.kept {
+            let mut all = vec![self.archive.line()];
+            all.extend(more.iter().cloned());
+            return all.join(" \u{b7} ");
+        }
         match &self.second {
             None => self.archive.line(),
             Some((s, all_space)) => {
@@ -100,7 +108,7 @@ pub fn spots(t: &Texts, disks: &[Disk], p: &Plan) -> Option<Spots> {
             drive: Drive::of_disk(d),
             name: named(t, disks, d).short,
             size: d.size.clone(),
-            loss: Loss::of(&card.buttons.first()?.action),
+            loss: loss_on(&card),
         };
         match what {
             For::System => system = Some(spot),
@@ -117,6 +125,10 @@ pub fn spots(t: &Texts, disks: &[Disk], p: &Plan) -> Option<Spots> {
         system,
         archive: archive?,
         second,
+        kept: p.keep.then(|| {
+            let more = own(disks).filter(|d| d.name != p.archive);
+            more.map(|d| named(t, disks, d).said).collect()
+        }),
         gone: gone(t, disks, p),
     })
 }

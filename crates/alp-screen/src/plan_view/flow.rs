@@ -145,6 +145,13 @@ impl Flow {
         self.settings
     }
 
+    /// From Settings, with an archive whose disks are not here: an
+    /// installation now would leave it behind. `w`: alpd's state.
+    pub fn misses_archive(&self, w: &Value) -> bool {
+        let set_up = !matches!(w["archive"]["state"].as_str(), None | Some("none"));
+        self.settings && set_up && super::own(&self.disks).next().is_none()
+    }
+
     /// The disks as they are now. An answer that is no longer possible is
     /// asked again; one that is, stays.
     pub fn now(&mut self, disks: Vec<Disk>, best: &Value) {
@@ -403,6 +410,14 @@ impl Flow {
             if let Some(a) = ask(For::System) {
                 self.agreed.add(&a);
             }
+            // The archive that is open here comes along: nothing is left to
+            // choose.
+            if self.settings
+                && let Some(p) = Plan::keeping(&self.disks, d)
+            {
+                self.show(p);
+                return Picked::Go(At::Yours);
+            }
             self.system = Some(Os::Disk(d.into()));
             self.plan = None;
             self.open(At::Archive);
@@ -498,7 +513,7 @@ impl Flow {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{full, home, laptop};
+    use super::super::tests::{full, home, laptop, with_own};
     use super::*;
     use serde_json::json;
 
@@ -752,6 +767,47 @@ mod tests {
         assert!(!all.is_empty());
         let mut buttons = all.iter().flat_map(|c| &c.buttons);
         assert!(buttons.all(|b| b.action["do"] != "restore"));
+    }
+
+    /// G41: the archive that is open comes along, so only the disk for
+    /// ALP-OS is asked for.
+    #[test]
+    fn from_settings_an_open_archive_comes_along() {
+        let mut f = Flow::default();
+        f.now(with_own(), &laptop());
+        f.install();
+        let (cards, _) = f.cards();
+        assert!(cards.disks.iter().all(|c| c.disk != "sda"));
+        let greyed = cards.locked.iter().find(|c| c.disk == "sda").unwrap();
+        assert_eq!(greyed.locked.as_deref(), Some("this_archive"));
+        let c = card(&f, "nvme0n1");
+        let a = c.buttons[0].action.clone();
+        assert!(f.pick_card(&c, &a) == Picked::Go(At::Yours));
+        assert_eq!(f.plan(), Plan::keeping(f.disks(), "nvme0n1").as_ref());
+        f.change_system();
+        assert_eq!(f.at(), At::System);
+        // Its disk was pulled out: asked again, never a new archive.
+        let w = json!({"archive": {"state": "missing"}});
+        assert!(!f.misses_archive(&w));
+        let mut gone = with_own();
+        gone.retain(|d| d.name != "sda");
+        f.now(gone, &Value::Null);
+        assert_eq!((f.at(), f.plan()), (At::System, None));
+        assert!(f.misses_archive(&w));
+        assert!(!f.misses_archive(&json!({"archive": {"state": "none"}})));
+    }
+
+    /// The only disk inside is the archive's: nothing to put ALP-OS on.
+    #[test]
+    fn a_computer_whose_disk_is_the_archive_offers_nothing() {
+        let mut disks = with_own();
+        disks.retain(|d| d.name == "sda");
+        let mut f = Flow::default();
+        f.now(disks, &Value::Null);
+        f.install();
+        let (cards, _) = f.cards();
+        assert!(cards.disks.is_empty() && cards.old_archives.is_empty());
+        assert_eq!(cards.locked.len(), 1);
     }
 
     #[test]

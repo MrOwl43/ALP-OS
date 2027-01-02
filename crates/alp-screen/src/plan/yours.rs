@@ -46,6 +46,8 @@ struct Line<'a> {
     system: Option<System>,
     about: &'a str,
     loss: Option<String>,
+    /// The archive that is open now: it stays as it is.
+    stays: Option<String>,
     end: End,
 }
 
@@ -96,6 +98,11 @@ fn line(l: Line) -> gtk4::Box {
     if let Some(loss) = &l.loss {
         b.add_css_class("del");
         let c = chip(loss, "bad");
+        c.set_halign(gtk4::Align::Start);
+        words.append(&c);
+    }
+    if let Some(stays) = &l.stays {
+        let c = ticked(stays);
         c.set_halign(gtk4::Align::Start);
         words.append(&c);
     }
@@ -218,6 +225,7 @@ impl Page {
                 system: r.system,
                 about: &r.line,
                 loss: r.loss.map(|l| l.chip(t)),
+                stays: None,
             },
             None => Line {
                 no: "1",
@@ -228,6 +236,7 @@ impl Page {
                 system: None,
                 about: &y.stick.line,
                 loss: None,
+                stays: None,
                 end: End::Help(style::Help::new(&t.t("plan.stick.help"), &y.stick.name)),
             },
         };
@@ -242,7 +251,13 @@ impl Page {
             system: r.system,
             about: &r.line,
             loss: r.loss.map(|l| l.chip(t)),
-            end: End::Change(self.change(t, &archive, |me| me.change(|f| f.change_archive()))),
+            stays: r.stays.then(|| t.t("plan.kept")),
+            end: match r.stays {
+                true => End::Help(style::Help::new(&t.t("plan.kept.help"), &r.name)),
+                false => {
+                    End::Change(self.change(t, &archive, |me| me.change(|f| f.change_archive())))
+                }
+            },
             word: archive,
         }));
         if let Some(words) = &y.second {

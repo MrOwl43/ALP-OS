@@ -40,6 +40,8 @@ pub enum Now<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct Making {
     gone: Vec<Gone>,
+    /// The archive that is open is closed before anything else.
+    closes: bool,
     at: usize,
 }
 
@@ -48,7 +50,23 @@ const ROWS: [&str; 4] = ["build.disk", "build.os", "build.archive", "build.galle
 
 impl Making {
     pub fn new(gone: Vec<Gone>) -> Self {
-        Making { gone, at: 0 }
+        Making {
+            gone,
+            ..Making::default()
+        }
+    }
+
+    /// The archive that is open comes along to the installed system.
+    pub fn keeping(gone: Vec<Gone>) -> Self {
+        Making {
+            closes: true,
+            ..Making::new(gone)
+        }
+    }
+
+    /// The rows before the disk is prepared.
+    fn before(&self) -> usize {
+        usize::from(self.closes) + self.gone.len()
     }
 
     /// Nothing was said yet.
@@ -57,7 +75,7 @@ impl Making {
     }
 
     pub fn now(&mut self, now: Now) {
-        let n = self.gone.len();
+        let n = self.before();
         let at = match now {
             Now::Start => 0,
             Now::Job { key, message } => match key {
@@ -65,9 +83,10 @@ impl Making {
                     .gone
                     .iter()
                     .position(|g| !g.model.is_empty() && message.contains(&g.model))
-                    .unwrap_or(n),
+                    .map_or(n, |i| i + usize::from(self.closes)),
                 "install.copy" | "install.seed" | "install.done" => n + 1,
-                _ => 0,
+                "install.close" => 0,
+                _ => usize::from(self.closes),
             },
             Now::Archive => n + 2,
             Now::Done => n + 3,
@@ -79,17 +98,21 @@ impl Making {
     /// the computer starts from its own disk.
     pub fn installer_rows(&self, t: &Texts) -> Vec<Row> {
         let mut rows = self.rows(t);
-        rows.truncate(self.gone.len() + 2);
+        rows.truncate(self.before() + 2);
         rows
     }
 
     pub fn rows(&self, t: &Texts) -> Vec<Row> {
+        let closes = self.closes.then(|| t.t("build.close"));
         let gone = self
             .gone
             .iter()
             .map(|g| t.fill("build.delete", &[("what", &g.what(t))]));
-        let n = self.gone.len();
-        gone.chain(ROWS.iter().map(|k| t.t(k)))
+        let n = self.before();
+        closes
+            .into_iter()
+            .chain(gone)
+            .chain(ROWS.iter().map(|k| t.t(k)))
             .enumerate()
             .map(|(i, words)| {
                 let gallery = i == n + 3;
@@ -102,7 +125,7 @@ impl Making {
                 Row {
                     words,
                     state,
-                    delete: i < n,
+                    delete: i < n && !(self.closes && i == 0),
                     note: gallery.then(|| t.t("build.gallery.note")),
                 }
             })
@@ -197,6 +220,34 @@ mod tests {
         let rows = m.rows(&t());
         assert_eq!(rows[0].state, State::Done);
         assert_eq!(rows[5].state, State::Wait);
+    }
+
+    #[test]
+    fn an_archive_that_comes_along_is_closed_first() {
+        let t = t();
+        let mut m = Making::keeping(two().gone[..1].to_vec());
+        let words: Vec<String> = m.installer_rows(&t).into_iter().map(|r| r.words).collect();
+        assert_eq!(
+            words,
+            [
+                "Closing your ALP-Archive",
+                "Deleting Windows and all files on the internal disk (512 GB)",
+                "Preparing your disk",
+                "Installing ALP-OS",
+            ]
+        );
+        let red: Vec<bool> = m.installer_rows(&t).iter().map(|r| r.delete).collect();
+        assert_eq!(red, [false, true, false, false]);
+        for (key, message, at) in [
+            ("install.close", "x", 0),
+            ("install.check", "x", 1),
+            ("install.partition", "Preparing the disk Samsung 980…", 1),
+            ("install.partition", "x", 2),
+            ("install.copy", "x", 3),
+        ] {
+            m.now(Now::Job { key, message });
+            assert_eq!(now(&m), Some(at), "{key}");
+        }
     }
 
     #[test]

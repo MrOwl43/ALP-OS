@@ -4,7 +4,7 @@
 //! it says once more what is deleted, starts alpd's installer and shows how
 //! far it is. The new system's own first start asks for the rest.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, mpsc};
 
@@ -47,11 +47,9 @@ pub struct InstallUi {
     rows: gtk4::Box,
     confirm: Foot,
     steps: Steps,
-    /// How it ended, and the button for it.
+    /// How it ended; the button restarts, or Back after a failure.
     end: style::Note,
     foot: Foot,
-    /// It is installed: the button restarts.
-    installed: Cell<bool>,
 }
 
 impl InstallUi {
@@ -74,10 +72,9 @@ impl InstallUi {
             confirm: Foot::new(&t, &[]),
             steps: Steps::new(),
             end: style::Note::new("bad", ""),
-            foot: Foot::ahead(&t, ""),
+            foot: Foot::ahead(&t, &t.t("power.restart.yes")),
             pick: RefCell::default(),
             making: RefCell::default(),
-            installed: Cell::default(),
             stack: stack.clone(),
             back,
             texts,
@@ -112,19 +109,27 @@ impl InstallUi {
         inside.append(&self.steps.root);
         self.end.root.set_margin_top(style::px(14));
         inside.append(&self.end.root);
-        let go = act(&Rc::downgrade(self), |me| me.ended());
+        let me = Rc::downgrade(self);
+        let go = act(&me, |me| {
+            let _ = me.tx.send(Msg::PowerStart(true));
+        });
         self.foot.go.connect_clicked(move |_| go());
+        let back = act(&me, |me| (me.back)());
+        self.foot.back.connect_clicked(move |_| back());
         parts::page(&inside, &self.foot, style::SETUP_W, false)
     }
 
     /// The disks are picked and every warning was gone through.
     pub fn confirm(&self, pick: DisksPick, spots: &Spots) {
         *self.pick.borrow_mut() = Some(pick);
-        *self.making.borrow_mut() = Making::new(spots.gone.clone());
+        *self.making.borrow_mut() = match spots.kept {
+            Some(_) => Making::keeping(spots.gone.clone()),
+            None => Making::new(spots.gone.clone()),
+        };
         self.deletes.show(ready_view::warning(&self.texts, spots));
         parts::clear(&self.rows);
         for l in ready_view::disks(&self.texts, spots, motion::computer()) {
-            self.rows.append(&ready::line(&self.texts, &l));
+            self.rows.append(&ready::line(&self.texts, &l, false));
         }
         self.confirm.say("", false);
         self.confirm.go.set_sensitive(true);
@@ -158,9 +163,9 @@ impl InstallUi {
     }
 
     fn at_work(&self) {
-        self.installed.set(false);
         self.end.set("");
         self.foot.go.set_visible(false);
+        self.foot.back.set_visible(false);
         self.show_rows(Now::Start);
     }
 
@@ -185,31 +190,21 @@ impl InstallUi {
             self.stack.set_visible_child_name(PROGRESS);
         }
         let t = &self.texts;
-        let (kind, words, button) = match j.result.as_deref() {
-            None => {
-                return self.show_rows(Now::Job {
-                    key: &j.key,
-                    message: &j.message,
-                });
-            }
+        match j.result.as_deref() {
+            None => self.show_rows(Now::Job {
+                key: &j.key,
+                message: &j.message,
+            }),
             Some("ok") => {
-                self.installed.set(true);
                 self.show_rows(Now::Archive);
-                ("ok", t.t("install.done"), "power.restart.yes")
+                self.end.say("ok", &t.t("install.done"));
+                self.foot.go.set_visible(true);
             }
-            Some(_) => ("bad", j.detail.clone(), "common.back"),
-        };
-        self.end.say(kind, &words);
-        style::set_button_text(&self.foot.go, &t.t(button));
-        self.foot.go.set_visible(true);
-    }
-
-    fn ended(&self) {
-        match self.installed.get() {
-            true => {
-                let _ = self.tx.send(Msg::PowerStart(true));
+            Some(_) => {
+                self.steps.stop();
+                self.end.say("bad", &j.detail);
+                self.foot.back.set_visible(true);
             }
-            false => (self.back)(),
         }
     }
 }

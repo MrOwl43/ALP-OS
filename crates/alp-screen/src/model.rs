@@ -274,6 +274,8 @@ pub mod install {
         /// `live_archive`, `portable`, `restore`), as alp-installer gives
         /// them; `Null` from an older alpd.
         pub offers: Value,
+        /// A disk of the archive this ALP-OS has open.
+        pub own: bool,
     }
 
     impl Disk {
@@ -366,6 +368,7 @@ pub mod install {
                                 .as_u64()
                                 .is_some_and(|b| b > 0 && b < super::SMALL_DISK_BYTES),
                             offers: d["offers"].clone(),
+                            own: d["own_archive"] == true,
                         }
                     })
                     .collect()

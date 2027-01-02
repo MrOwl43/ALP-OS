@@ -33,6 +33,9 @@ pub struct Plan {
     /// A second disk for the archive; `true`: the space of both, instead of
     /// a second copy.
     pub second: Option<(String, bool)>,
+    /// The archive this ALP-OS has open comes along: `archive` is a disk of
+    /// it, and nothing is deleted on any of its disks.
+    pub keep: bool,
 }
 
 impl Plan {
@@ -41,8 +44,24 @@ impl Plan {
             os,
             archive: archive.into(),
             second: None,
+            keep: false,
         }
     }
+
+    /// Only ALP-OS moves, to `system`; `None`: no disk of an archive that
+    /// is open here.
+    fn keeping(disks: &[Disk], system: &str) -> Option<Plan> {
+        let archive = own(disks).next()?;
+        Some(Plan {
+            keep: true,
+            ..Plan::of(Os::Disk(system.into()), &archive.name)
+        })
+    }
+}
+
+/// The disks of the archive this ALP-OS has open.
+fn own(disks: &[Disk]) -> impl Iterator<Item = &Disk> {
+    disks.iter().filter(|d| d.own)
 }
 
 /// The two cards of Welcome.
@@ -373,6 +392,7 @@ fn archive_card(disks: &[Disk], os: &Os, name: &str) -> Option<Card> {
 /// The disks that can stand beside the archive's first one.
 pub fn second_cards(disks: &[Disk], p: &Plan) -> Vec<Card> {
     match &p.os {
+        _ if p.keep => Vec::new(),
         Os::Disk(s) => disk_cards::second_disks(disks, &p.archive, Some(s)),
         Os::Stick => Vec::new(),
     }
@@ -380,6 +400,14 @@ pub fn second_cards(disks: &[Disk], p: &Plan) -> Vec<Card> {
 
 /// Can the installer make this plan with the disks as they are now?
 pub fn possible(disks: &[Disk], p: &Plan) -> bool {
+    if p.keep {
+        let Os::Disk(system) = &p.os else {
+            return false;
+        };
+        let first = own(disks).next().is_some_and(|d| d.name == p.archive);
+        let apart = own(disks).all(|d| d.name != *system);
+        return first && apart && system_card(disks, system).is_some();
+    }
     let os = match &p.os {
         Os::Stick => true,
         Os::Disk(s) => system_card(disks, s).is_some(),
@@ -434,10 +462,20 @@ pub enum For {
 }
 
 /// The plan's disks with their cards, in the order they are asked about.
+/// The card of a disk that is kept has no button.
 fn places(disks: &[Disk], p: &Plan) -> Vec<(For, Card)> {
     let mut v = Vec::new();
     if let Os::Disk(s) = &p.os {
         v.extend(system_card(disks, s).map(|c| (For::System, c)));
+    }
+    if p.keep {
+        let d = disks.iter().find(|d| d.name == p.archive);
+        v.extend(d.map(|d| {
+            let mut c = disk_cards::card(d, Page::FullArchive);
+            c.buttons.clear();
+            (For::Archive, c)
+        }));
+        return v;
     }
     v.extend(archive_card(disks, &p.os, &p.archive).map(|c| (For::Archive, c)));
     if let Some((n, _)) = &p.second {
@@ -469,6 +507,11 @@ pub fn ask_for(disks: &[Disk], p: &Plan, agreed: &Agreed) -> Option<Ask> {
     })
 }
 
+/// What is deleted on a disk of the plan; `None`: nothing.
+fn loss_on(c: &Card) -> Option<Loss> {
+    Loss::of(&c.buttons.first()?.action)
+}
+
 /// What the plan deletes, in words.
 pub fn gone(t: &Texts, disks: &[Disk], p: &Plan) -> Vec<Gone> {
     places(disks, p)
@@ -476,7 +519,7 @@ pub fn gone(t: &Texts, disks: &[Disk], p: &Plan) -> Vec<Gone> {
         .filter_map(|(_, c)| {
             let d = disks.iter().find(|d| d.name == c.disk)?;
             Some(Gone {
-                loss: Loss::of(&c.buttons.first()?.action)?,
+                loss: loss_on(&c)?,
                 name: named(t, disks, d).said,
                 model: d.model.clone(),
                 disk: c.disk,
@@ -495,6 +538,8 @@ pub struct Row {
     /// "SSD · 512 GB", with a second disk after it.
     pub line: String,
     pub loss: Option<Loss>,
+    /// The archive that is open now, and stays as it is.
+    pub stays: bool,
 }
 
 /// The USB stick ALP-OS runs from.
@@ -559,12 +604,19 @@ pub fn yours(t: &Texts, disks: &[Disk], p: &Plan, agreed: &Agreed) -> Option<You
         Some(Row {
             name: named(t, disks, d).long,
             line: kind_and_size(card),
-            loss: Loss::of(&card.buttons.first()?.action),
+            loss: loss_on(card),
+            stays: p.keep && what == For::Archive,
             system: System::on_disk(d),
             card: card.clone(),
         })
     };
     let mut archive = row(For::Archive)?;
+    if p.keep {
+        let mut all = vec![archive.line];
+        all.extend(own(disks).skip(1).map(|d| named(t, disks, d).said));
+        all.push(t.t("plan.kept.nothing"));
+        archive.line = all.join(" \u{b7} ");
+    }
     if let (Some((_, all_space)), Some(two)) = (&p.second, row(For::Second)) {
         let key = match all_space {
             true => "plan.two.space",
@@ -587,11 +639,7 @@ pub fn yours(t: &Texts, disks: &[Disk], p: &Plan, agreed: &Agreed) -> Option<You
         .iter()
         .filter(|d| d.internal == Some(true) && !used(d))
         .find_map(desktop_os);
-    let any = all.iter().any(|(_, c)| {
-        c.buttons
-            .first()
-            .is_some_and(|b| Loss::of(&b.action).is_some())
-    });
+    let any = all.iter().any(|(_, c)| loss_on(c).is_some());
     let ask = ask_for(disks, p, agreed);
     Some(Yours {
         system: row(For::System),
@@ -866,9 +914,13 @@ pub fn full_body(disks: &[Disk], p: &Plan) -> Option<Value> {
     }
     let mut data = vec![p.archive.clone()];
     data.extend(p.second.iter().map(|(n, _)| n.clone()));
-    let mut body = json!({"system": system, "data": data});
+    // alpd knows the disks of the archive that is open.
+    let mut body = match p.keep {
+        true => json!({"system": system, "keep_archive": true}),
+        false => json!({"system": system, "data": data}),
+    };
     let (mut os, mut old) = (Vec::new(), Vec::new());
-    for (what, c) in places(disks, p) {
+    for (what, c) in erased(disks, p) {
         let page = match what {
             For::System => Page::FullSystem,
             For::Archive | For::Second => Page::FullArchive,
@@ -888,15 +940,23 @@ pub fn full_body(disks: &[Disk], p: &Plan) -> Option<Value> {
     Some(body)
 }
 
+/// The plan's disks without those that are kept.
+fn erased(disks: &[Disk], p: &Plan) -> Vec<(For, Card)> {
+    let mut all = places(disks, p);
+    all.retain(|(what, _)| !p.keep || *what == For::System);
+    all
+}
+
 /// Does alpd's plan erase exactly the disks of this one, as the pages showed
-/// them, each either empty or agreed to?
+/// them, each either empty or agreed to, and keep the whole archive that is
+/// open?
 pub fn full_checked(
     disks: &[Disk],
     p: &Plan,
     agreed: &Agreed,
     answer: &install::Plan,
 ) -> Option<Vec<String>> {
-    let all = places(disks, p);
+    let all = erased(disks, p);
     let names: Vec<String> = all.iter().map(|(_, c)| c.disk.clone()).collect();
     let yes: Vec<String> = all
         .iter()
@@ -909,7 +969,14 @@ pub fn full_checked(
         let want = if *all_space { "single" } else { "raid1" };
         answer.data_profile == want
     });
+    let kept: Vec<&String> = match p.keep {
+        true => own(disks).map(|d| &d.name).collect(),
+        false => Vec::new(),
+    };
+    let keeps =
+        answer.reopen.len() == kept.len() && answer.reopen.iter().all(|n| kept.contains(&n));
     (same
+        && keeps
         && kept_as_said
         && ask_for(disks, p, agreed).is_none()
         && install::plan_was_agreed(answer, disks, &yes))

@@ -518,6 +518,9 @@ impl PlanUi {
     fn card_picked(self: &Rc<Self>, disk: &str, action: &Value) {
         self.failed.take();
         self.lost.take();
+        if self.flow.borrow().misses_archive(&self.state.borrow()) {
+            return self.fail(self.texts.t("err.install.keep_closed"));
+        }
         let picked = {
             let mut f = self.flow.borrow_mut();
             let (cards, _) = f.cards();

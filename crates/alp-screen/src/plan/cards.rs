@@ -126,6 +126,7 @@ impl Page {
         if let Some(disk) = chosen {
             cards.choose(&disk);
         }
+        let only_locked = cards.only_locked();
         self.disks.show_cards(cards, page);
         self.disks.root.set_sensitive(!me.busy());
         self.empty.set_visible(none);
@@ -156,6 +157,7 @@ impl Page {
             None if looking => self.foot.say(&t.t("plan.looking"), true),
             None if me.busy() => self.foot.say(&t.t("plan.checking"), true),
             None if none || page == List::Restore => self.foot.say("", false),
+            None if only_locked => self.foot.say(&t.t("plan.none"), false),
             None => self.foot.say(&t.t("plan.click"), false),
         }
     }

@@ -16,6 +16,18 @@ pub(super) fn home() -> Vec<Disk> {
     l
 }
 
+/// The home with the archive that is open on sda.
+pub(super) fn with_own() -> Vec<Disk> {
+    let mut l = home();
+    for d in l.iter_mut().filter(|d| d.name == "sda") {
+        d.own = true;
+        d.usable = false;
+        let locked = json!({"show": "locked", "why": "this_archive"});
+        d.offers = json!({"full_system": locked, "full_archive": locked, "live_archive": locked});
+    }
+    l
+}
+
 fn advice(list: &[(&str, &str, &str)]) -> Value {
     let all: Vec<Value> = list
         .iter()
@@ -396,6 +408,57 @@ fn an_installation_is_checked_with_alpds_plan() {
     let agreed = agree_all(&l, &copy);
     assert!(full_checked(&l, &copy, &agreed, &three("raid1")).is_some());
     assert!(full_checked(&l, &copy, &agreed, &three("single")).is_none());
+}
+
+/// G41: the warnings and the plan are about the disk for ALP-OS only.
+#[test]
+fn an_open_archive_comes_along_untouched() {
+    use super::spots::spots;
+    let (t, mut l) = (t(), with_own());
+    let p = Plan::keeping(&l, "nvme0n1").unwrap();
+    let y = yours(&t, &l, &p, &Agreed::default()).unwrap();
+    assert!(y.archive.stays && y.archive.loss.is_none() && y.second.is_none());
+    assert!(y.archive.line.ends_with("\u{b7} Nothing is deleted"));
+    let g: Vec<String> = gone(&t, &l, &p).into_iter().map(|g| g.disk).collect();
+    assert_eq!(g, ["nvme0n1"]);
+    assert_eq!(
+        full_body(&l, &p).unwrap(),
+        json!({"system": "nvme0n1", "keep_archive": true, "delete_os": ["nvme0n1"]})
+    );
+    let s = spots(&t, &l, &p).unwrap();
+    assert_eq!((s.archive.disk.as_str(), s.archive_loss()), ("sda", None));
+    assert_eq!(s.kept, Some(Vec::new()));
+
+    let d = l.iter().find(|d| d.name == "nvme0n1").unwrap().clone();
+    let answer = |reopen: &[&str]| {
+        install::plan(&json!({"confirm_token": "t", "reopen": reopen, "erases": [
+            {"name": d.name, "model": d.model, "size": d.size, "size_bytes": d.size_bytes,
+             "plugged": d.plugged, "contents": ["ntfs \"Windows\" (511 GB)"]}]}))
+    };
+    let agreed = agree_all(&l, &p);
+    let yes = Some(vec!["nvme0n1".to_string()]);
+    assert_eq!(full_checked(&l, &p, &agreed, &answer(&["sda"])), yes);
+    assert_eq!(
+        full_checked(&l, &p, &Agreed::default(), &answer(&["sda"])),
+        None
+    );
+    // Without the archive, or with a disk the page did not show.
+    assert_eq!(full_checked(&l, &p, &agreed, &answer(&[])), None);
+    assert_eq!(
+        full_checked(&l, &p, &agreed, &answer(&["sda", "sdb"])),
+        None
+    );
+
+    // ALP-OS never goes on a disk of the archive, and an archive of two
+    // disks names both.
+    assert!(!possible(&l, &Plan::keeping(&l, "sda").unwrap()));
+    l.iter_mut().find(|d| d.name == "sdb").unwrap().own = true;
+    let y = yours(&t, &l, &p, &agreed).unwrap();
+    let other = l.iter().find(|d| d.name == "sdb").unwrap();
+    assert!(y.archive.line.contains(&named(&t, &l, other).said));
+    assert!(full_checked(&l, &p, &agreed, &answer(&["sdb", "sda"])).is_some());
+    assert_eq!(full_checked(&l, &p, &agreed, &answer(&["sda"])), None);
+    assert!(Plan::keeping(&home(), "nvme0n1").is_none());
 }
 
 #[test]

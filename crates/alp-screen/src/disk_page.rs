@@ -214,7 +214,7 @@ fn volume(c: &Card, big: bool) -> gtk4::Box {
 
 /// A line that opens and closes `inside`, with its arrow at the far end
 /// (demo 0.28).
-fn folded(name: &str, head: &gtk4::Box, inside: &gtk4::Box) -> gtk4::Box {
+fn folded(name: &str, head: &gtk4::Box, inside: &gtk4::Box, open: bool) -> gtk4::Box {
     let arrow = style::icon("pan-down-symbolic", 16);
     arrow.set_hexpand(true);
     arrow.set_halign(gtk4::Align::End);
@@ -237,6 +237,7 @@ fn folded(name: &str, head: &gtk4::Box, inside: &gtk4::Box) -> gtk4::Box {
         }));
         b.update_state(&[gtk4::accessible::State::Expanded(Some(open))]);
     });
+    b.set_active(open);
     let fold = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .css_classes(["disk-fold"])
@@ -366,7 +367,7 @@ impl DiskPage {
         }
         self.show_old(&cards.old_archives, page);
         self.show_usable(&cards.disks, page);
-        self.show_locked(&cards.locked);
+        self.show_locked(&cards.locked, cards.only_locked());
         if page == Page::FullSystem && cards.disks.iter().any(Card::holds_system) {
             let n = style::Note::new("warn", "");
             style::set_strong(&n.label, &self.texts.t("disk.os.deletes"));
@@ -389,7 +390,12 @@ impl DiskPage {
             .hexpand(true)
             .valign(gtk4::Align::Center)
             .build();
-        words.append(&step_line(&t.t(step), page != Page::FullSystem));
+        // The archive that is open comes along: one disk is asked for, not
+        // the first of two.
+        let only = page == Page::FullSystem && cards.keeps_archive();
+        if !only {
+            words.append(&step_line(&t.t(step), page != Page::FullSystem));
+        }
         let name = gtk4::Box::builder().spacing(style::px(10)).build();
         if page != Page::FullSystem {
             name.append(&style::glyph("alp:pics", style::Tone::Blue, 30));
@@ -423,7 +429,9 @@ impl DiskPage {
             .margin_bottom(style::px(5))
             .build();
         head.append(&words);
-        head.append(&map);
+        if !only {
+            head.append(&map);
+        }
         head
     }
 
@@ -498,7 +506,8 @@ impl DiskPage {
     }
 
     /// Folded away, with their number (demo 0.28).
-    fn show_locked(self: &Rc<Self>, locked: &[Card]) {
+    /// `open`: nothing else is there, so the reasons show at once.
+    fn show_locked(self: &Rc<Self>, locked: &[Card], open: bool) {
         if locked.is_empty() {
             return;
         }
@@ -526,7 +535,7 @@ impl DiskPage {
                 rows.append(&self.half_note());
             }
         }
-        self.list.append(&folded(&title, &head, &rows));
+        self.list.append(&folded(&title, &head, &rows, open));
     }
 
     /// Why an old archive is not offered to restore beside ALP-OS's disk.

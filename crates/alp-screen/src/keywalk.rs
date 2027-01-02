@@ -360,6 +360,7 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
             os: Os::Disk("nvme0n1".into()),
             archive: "sda".into(),
             second: None,
+            keep: false,
         });
     });
     page("your setup, this computer", &mut bad);
@@ -370,6 +371,7 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
             os: Os::Stick,
             archive: "sda".into(),
             second: None,
+            keep: false,
         });
     });
     page("your setup, USB stick", &mut bad);
