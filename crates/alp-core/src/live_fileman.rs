@@ -235,7 +235,7 @@ fn say(result: &'static str) {
 /// Waits for `done` and says meanwhile whether the disks still work.
 fn until<T>(
     still: &mut Still,
-    disks: &[String],
+    worked: impl Fn() -> u64,
     helps: &'static str,
     done: impl Fn() -> Option<T>,
 ) -> T {
@@ -244,7 +244,7 @@ fn until<T>(
             return t;
         }
         // It may start to answer again: then it is only slow.
-        let stands = still.stands(fileman::worked(disks), Instant::now());
+        let stands = still.stands(worked(), Instant::now());
         let told = std::mem::replace(&mut *lock(&STUCK), stands.then_some(helps)).is_some();
         if stands && !told {
             eprintln!("alpd: file manager: a disk does not answer, it cannot be closed");
@@ -297,9 +297,10 @@ fn watch(mut open: Opened, c: &Console) {
     CLOSING.store(true, Ordering::SeqCst);
     let (external, changes) = (open.changes_external(), open.changes());
     let disks = open.changed_disks();
+    let worked = || fileman::worked(&disks);
     let helps = if external { "unplug" } else { "restart" };
     let mut still = Still::new(Instant::now());
-    until(&mut still, &disks, helps, || {
+    until(&mut still, worked, helps, || {
         if !active() {
             return Some(());
         }
@@ -315,7 +316,7 @@ fn watch(mut open: Opened, c: &Console) {
         let pulled = open.pulled_at_the_end();
         let _ = tx.send((pulled, open.close()));
     });
-    let (gone, clean) = until(&mut still, &disks, helps, || match rx.recv_timeout(LOOK) {
+    let (gone, clean) = until(&mut still, worked, helps, || match rx.recv_timeout(LOOK) {
         Ok(r) => Some(r),
         Err(mpsc::RecvTimeoutError::Timeout) => None,
         Err(mpsc::RecvTimeoutError::Disconnected) => Some((false, false)),
@@ -434,6 +435,46 @@ mod tests {
         assert!(s.stands(199, at(last + 180)));
         // It answers again.
         assert!(!s.stands(200, at(last + 181)));
+    }
+
+    #[test]
+    fn a_disk_that_does_not_answer_is_told_until_it_does() {
+        let (looks, count) = (std::cell::Cell::new(0), std::cell::Cell::new(7u64));
+        RUNNING.store(true, Ordering::SeqCst);
+        CLOSING.store(true, Ordering::SeqCst);
+        // Nothing has moved for the whole time already.
+        let mut still = Still {
+            seen: 7,
+            since: Instant::now().checked_sub(NO_ANSWER).unwrap(),
+        };
+        let mut said = Vec::new();
+        let seen = std::cell::RefCell::new(&mut said);
+        let got = until(
+            &mut still,
+            || count.get(),
+            "unplug",
+            || {
+                let s = state_json();
+                seen.borrow_mut()
+                    .push((s["state"].clone(), s["stuck"].clone()));
+                looks.set(looks.get() + 1);
+                if looks.get() == 2 {
+                    count.set(8); // It answers again: only slow.
+                }
+                (looks.get() == 3).then_some("written")
+            },
+        );
+        RUNNING.store(false, Ordering::SeqCst);
+        assert_eq!(got, "written");
+        let closing = json!("closing");
+        assert_eq!(
+            said,
+            [
+                (closing.clone(), Value::Null),
+                (closing.clone(), json!("unplug")),
+                (closing, Value::Null)
+            ]
+        );
     }
 
     #[test]

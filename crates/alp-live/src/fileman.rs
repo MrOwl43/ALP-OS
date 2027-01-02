@@ -131,7 +131,7 @@ fn archive_disks(parts: &[Part]) -> Vec<String> {
     archive::disks_holding(parts, &archive::archive_partuuids())
 }
 
-fn sys_is(disk: &str, file: &str, value: &str) -> bool {
+pub(crate) fn sys_is(disk: &str, file: &str, value: &str) -> bool {
     fs::read_to_string(format!("/sys/block/{disk}/{file}")).is_ok_and(|s| s.trim() == value)
 }
 
@@ -769,6 +769,8 @@ impl Opened {
         let mut v: Vec<String> = (self.disks.iter().filter(|d| d.change))
             .filter_map(|d| Some(d.disk.rsplit_once('-')?.0.to_string()))
             .collect();
+        // Two partitions of one disk need not stand beside each other.
+        v.sort_unstable();
         v.dedup();
         v
     }
