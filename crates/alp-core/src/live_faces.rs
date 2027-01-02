@@ -226,7 +226,7 @@ impl Faces {
         if !dest_ok(req) {
             return Err(Fail::new(
                 "request.forbidden",
-                "This request is only allowed from the ALPArchive screen.",
+                "This request is only allowed from the ALP-OS screen.",
             ));
         }
         if !lock(&self.review).contains(id) {

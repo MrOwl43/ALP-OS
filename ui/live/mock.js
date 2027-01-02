@@ -359,8 +359,8 @@
         case "POST live/disks/eject": await sl(300); ejected.add(body.disk_id); return {};
         case "POST live/disks/check": await sl(200); W.archive.job = { id: "disk.check", state: "done", percent: 100, message: "Disk health: good.\nPhotos (EXFAT): no problems found." }; return { job: W.archive.job };
         case "GET live/log/system": await sl(300); return { start: 0, text: [
-          "ALPArchive boot log, 2026-12-25 02:16 UTC (updated every minute)", "", "== Version ==", "0.3.6", "", "== Up for ==", "131.52 402.10", "",
-          "== Failed units ==", "alp-ml.service loaded failed failed", "", "== Messages of ALPArchive units ==",
+          "ALP-OS boot log, 2026-12-25 02:16 UTC (updated every minute)", "", "== Version ==", "0.3.6", "", "== Up for ==", "131.52 402.10", "",
+          "== Failed units ==", "alp-ml.service loaded failed failed", "", "== Messages of ALP-OS units ==",
           "2026-12-25T02:14:07+0000 alp-os alpd[812]: alpd: the archive is open", "2026-12-25T02:14:31+0000 alp-os alpd[812]: alpd: smart search: Done",
           "2026-12-25T02:14:33+0000 alp-os nginx[1204]: 127.0.0.1 \"GET (other)\" 502 157 0.000 upstream=502",
           "2026-12-25T02:14:33+0000 alp-os nginx[1204]: connect() failed (111: Connection refused) while connecting to upstream",

@@ -1499,7 +1499,7 @@ fn reopen_with(
     // Every member first: a wrong code or password never changes any disk.
     match by {
         ReopenBy::Words => {
-            say("Checking your recovery code…");
+            say("Checking your recovery words…");
             for d in &devs {
                 if !pool::recovery_slot_opens(&mut System, d, secret).map_err(|e| e.to_string())? {
                     return Err(crate::archive::RECOVERY_WRONG.into());
@@ -2589,7 +2589,7 @@ pub fn reset_plan(
         };
         if !crate::archive::pool_member(p) {
             return Err(format!(
-                "{name} is not as ALPArchive prepared it, so it is not erased"
+                "{name} is not as ALP-OS prepared it, so it is not erased"
             ));
         }
         if system(&p.disk) {
@@ -2604,7 +2604,7 @@ pub fn reset_plan(
             .collect();
         if !shown.iter().all(|u| ours(u)) {
             return Err(format!(
-                "{name} holds more than ALPArchive's photos, so it is not erased"
+                "{name} holds more than your archive's photos, so it is not erased"
             ));
         }
         let already = plan
@@ -3204,7 +3204,7 @@ mod tests {
         foreign.part_label = "Basic data".into();
         foreign.label = String::new();
         let e = reset_plan(&rec, &[foreign], &key, &none).unwrap_err();
-        assert!(e.contains("not as ALPArchive prepared it"), "{e}");
+        assert!(e.contains("not as ALP-OS prepared it"), "{e}");
         let mut extra = windows;
         extra.disk = "sdb".into();
         let e = reset_plan(&rec, &[parts[1].clone(), extra], &key, &none).unwrap_err();

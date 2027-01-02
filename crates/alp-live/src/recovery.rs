@@ -118,14 +118,14 @@ pub fn parse(words: &[String]) -> Result<Code, Fail> {
         crate::chain::WORDS => {
             return Err(Fail::new(
                 "recovery.chain_code",
-                "This is a chain code (8 words). The recovery code has 12 words (15 on papers from versions before 0.3); it is on the paper from the recovery page.",
+                "This is a chain code (8 words). Your recovery words are 12 (15 on papers from versions before 0.3); they are on the paper from the recovery page.",
             ));
         }
         n => {
             return Err(Fail::new(
                 "recovery.word_count",
                 format!(
-                    "A recovery code has {WORDS} words (or {LEGACY_WORDS} on papers from versions before 0.3); this has {n}."
+                    "There are {WORDS} recovery words ({LEGACY_WORDS} on papers from versions before 0.3); these are {n}."
                 ),
             ));
         }
@@ -182,7 +182,7 @@ pub const OLD_ARCHIVE: &str = "This archive was made with an earlier test versio
 /// [`bind`] or a check on an unencrypted archive (ADR 0016 levels 1 and 2):
 /// nothing is locked, so no code could reopen it (API `recovery.not_encrypted`).
 pub const NOT_ENCRYPTED: &str =
-    "This backup disk is not encrypted, so a recovery code has nothing to reopen.";
+    "This backup disk is not encrypted, so recovery words have nothing to reopen.";
 /// [`commit`] without a pending code.
 pub const NO_PENDING: &str = "no new recovery code is waiting";
 /// [`bind`] or [`commit`] with a disk of the archive not connected (its
@@ -190,7 +190,7 @@ pub const NO_PENDING: &str = "no new recovery code is waiting";
 pub const DISK_MISSING: &str = "a disk of the archive is not connected: ";
 /// [`commit`] made the new code the valid one, but the old code's key slot
 /// is still there (removed by the next [`commit`] or full open).
-pub const OLD_LEFT: &str = "Your new recovery words are confirmed: keep the new ones. The old words could not be removed yet; ALPArchive removes them the next time the archive opens with every disk connected.";
+pub const OLD_LEFT: &str = "Your new recovery words are confirmed: keep the new ones. The old words could not be removed yet; ALP-OS removes them the next time the archive opens with every disk connected.";
 
 /// First step of a new code (T42): make `secret` (from
 /// [`Code::unlock_secret`]) open the open archive through a pending config

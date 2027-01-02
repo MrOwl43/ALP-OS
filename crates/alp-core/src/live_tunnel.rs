@@ -152,7 +152,7 @@ pub fn check_relay(url: &str) -> Result<(), Fail> {
     if !ok {
         return Err(Fail::new(
             "tunnel.relay_unreachable",
-            "That address is not an ALPArchive relay that answers.",
+            "That address is not an ALP-OS relay that answers.",
         ));
     }
     *CHECKED

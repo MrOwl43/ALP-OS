@@ -351,7 +351,7 @@ impl Server {
                 return Response::error(
                     403,
                     "request.forbidden",
-                    "This request is only allowed from the ALPArchive screen.",
+                    "This request is only allowed from the ALP-OS screen.",
                 );
             }
             return (self.api)(req);

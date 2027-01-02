@@ -638,7 +638,7 @@ fn prepare_inside(
         detail: format!("the archive: {}", e.detail),
     })?;
     if let Some(s) = secret {
-        say("Adding your recovery code…");
+        say("Adding your recovery words…");
         crate::pool::recovery_bind(s).map_err(|e| failed(format!("the recovery code: {e}")))?;
     }
     if protection != Protection::None {

@@ -91,7 +91,7 @@ for (const p of ["home", "settings", "recovery"]) { const page = await open("&fe
   await page.waitForSelector("#cw2");
   await page.fill("#cw2", "jungle"); await page.fill("#cw7", "orchard"); await page.fill("#cw11", "saddle");
   await page.click("button:has-text('Check')");
-  await page.waitForSelector("text=Your recovery code is ready");
+  await page.waitForSelector("text=Your recovery words are ready");
   if (await page.locator(".words").count()) page.errors.push("words still on screen after commit");
   await done(page, "flow-recovery-make");
 }
@@ -101,7 +101,7 @@ for (const p of ["home", "settings", "recovery"]) { const page = await open("&fe
   await page.click(".setcat:has-text('Password & Recovery')");
   await page.click("button:has-text('Replace')");
   await password(page);
-  await page.waitForSelector("text=Replace your recovery code?");
+  await page.waitForSelector("text=Replace your recovery words?");
   if (!(await page.locator(".dbox.lose").count())) page.errors.push("no 'what is lost' list");
   await page.screenshot({ path: path.join(out, "flow-recovery-replace-warning.png") });
   await slide(page);
@@ -313,7 +313,7 @@ for (const q of ["", "&features=recovery_commit,events"]) {
   if (await page.locator(".fprev script, .fprev b").count()) page.errors.push("text preview made elements");
   await page.click("button:has-text('Back to the folder')"); await page.click(".frow:has-text('setup.exe')");
   await page.waitForSelector("text=This kind of file cannot be opened here");
-  await page.click(".imp-d:has-text('Old disk')"); await page.waitForSelector("text=ALPArchive cannot read this kind of disk (btrfs).");
+  await page.click(".imp-d:has-text('Old disk')"); await page.waitForSelector("text=ALP-OS cannot read this kind of disk (btrfs).");
   await page.click(".imp-d:has-text('Camera card')"); await page.waitForSelector(".flist");
   await page.click("button:has-text('Eject')"); await page.waitForSelector("text=You can unplug Camera card now.");
   await done(page, "stagef-files-flow");

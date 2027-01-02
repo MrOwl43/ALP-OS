@@ -278,7 +278,7 @@ impl Pairing {
         let id = identity().ok_or_else(|| {
             Fail::new(
                 "pair.not_ready",
-                "ALPArchive is still preparing its certificate. Please try again in a moment.",
+                "ALP-OS is still preparing its certificate. Please try again in a moment.",
             )
         })?;
         let token = base32(&random::<16>()?);
@@ -316,7 +316,7 @@ impl Pairing {
         let unknown = || {
             Fail::new(
                 "pair.token",
-                "This pairing code is not valid any more. Open \"Connect a phone\" on the ALPArchive screen again.",
+                "This pairing code is not valid any more. Open \"Connect a phone\" on the ALP-OS screen again.",
             )
         };
         let token = body["token"].as_str().unwrap_or("");
@@ -791,7 +791,7 @@ fn phone_tunnel_id(body: &Value) -> Result<Option<String>, Fail> {
         }
         _ => Err(Fail::new(
             "pair.tunnel_id",
-            "This phone sent a remote-access key ALPArchive cannot use. Update the app and scan again.",
+            "This phone sent a remote-access key ALP-OS cannot use. Update the app and scan again.",
         )),
     }
 }
@@ -807,7 +807,7 @@ fn phone_ref(body: &Value) -> Result<Option<String>, Fail> {
         }
         _ => Err(Fail::new(
             "pair.phone_ref",
-            "This phone sent something ALPArchive cannot use. Update the app and scan again.",
+            "This phone sent something ALP-OS cannot use. Update the app and scan again.",
         )),
     }
 }

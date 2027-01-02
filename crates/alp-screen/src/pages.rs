@@ -558,13 +558,12 @@ impl AboutUi {
     pub fn update(&self, w: &Value) {
         let t = &self.ctx.texts;
         let v = alp_screen::about_view::about_view(w);
-        // One product name on screen (UX review P1 daily 6).
         let version = match &v.version {
             Some(ver) => t.fill("about3.version", &[("v", ver)]),
             None => w["system"]["release"]
                 .as_str()
-                .unwrap_or("ALPArchive")
-                .replacen("ALP-OS", "ALPArchive", 1),
+                .unwrap_or("ALP-OS")
+                .to_string(),
         };
         self.version
             .set_subtitle(&format!("{version} · {}", t.t(v.mode.key())));

@@ -299,14 +299,14 @@ impl AdvancedUi {
             .title(text(&ctx.texts, "set.immichapp", "Allow the Immich app"))
             .subtitle(esc(&text(&ctx.texts,
                 "set.immichapp.d",
-                "Back up with the Immich phone app directly, while the ALPArchive app is not out yet.",
+                "Back up with the Immich phone app directly, while the ALP-Archive app is not out yet.",
             )))
             .build();
         immich_app.add_prefix(&style::chip("phone-symbolic", Tone::Violet, 20));
         let risk = text(
             &ctx.texts,
             "set.immichapp.help",
-            "With this on, a phone that knows the address and a password from this screen can back up without being approved on this screen, and the connection is less protected on your home network. Turn it off once every phone uses the ALPArchive app.",
+            "With this on, a phone that knows the address and a password from this screen can back up without being approved on this screen, and the connection is less protected on your home network. Turn it off once every phone uses the ALP-Archive app.",
         );
         let risk = match ctx.texts.get("set.immichapp.d.more") {
             Some(more) => format!("{more}\n\n{risk}"),

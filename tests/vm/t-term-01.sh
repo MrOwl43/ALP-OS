@@ -126,7 +126,7 @@ else
   bad "no perl to test SocketBind"
 fi
 { touch /run/alp-terminal/x || echo x >>/run/alp-terminal/logs.txt; } 2>/dev/null && bad "can write the log page" || ok "cannot write the log page"
-head -1 /run/alp-terminal/logs.txt 2>/dev/null | grep -q 'ALPArchive boot log' && ok "log page readable (T6)" || bad "no log page"
+head -1 /run/alp-terminal/logs.txt 2>/dev/null | grep -q 'ALP-OS boot log' && ok "log page readable (T6)" || bad "no log page"
 out=$(printf 'echo "t=$TMOUT"\nTMOUT=0\necho cmd-TP-PROBE-typed\nexit\n' | /usr/lib/alp/alp-term-shell 2>&1)
 echo "$out" | grep -qx 't=600' && ok "TMOUT is 600" || bad "TMOUT: $out"
 echo "$out" | grep -q 'TMOUT: readonly' && ok "TMOUT is read-only" || bad "TMOUT can be changed"

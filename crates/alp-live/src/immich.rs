@@ -853,7 +853,7 @@ pub(crate) fn key_as_admin(password: &str) -> Result<Zeroizing<String>, Fail> {
         .json()
         .and_then(|v| v["secret"].as_str().map(str::to_string))
         .map(Zeroizing::new)
-        .ok_or_else(|| failed("The photo service did not give ALPArchive a key."))
+        .ok_or_else(|| failed("The photo service did not give ALP-OS a key."))
     })?;
     write_secret(&key_path(), &key)?;
     Ok(key)
@@ -972,7 +972,7 @@ fn signed_in<T>(email: &str, pw: &str, f: impl FnOnce(&str) -> Result<T, Fail>) 
         .json()
         .and_then(|v| v["accessToken"].as_str().map(str::to_string))
         .map(Zeroizing::new)
-        .ok_or_else(|| failed("The photo service did not let ALPArchive sign in."))?;
+        .ok_or_else(|| failed("The photo service did not let ALP-OS sign in."))?;
     let bearer = Zeroizing::new(format!("Authorization: Bearer {}", token.as_str()));
     let res = f(&bearer);
     let _ = call("POST", "/auth/logout", &bearer, Some(&json!({})));
@@ -1090,7 +1090,7 @@ fn key_refused(status: u16, body: Option<&Value>) -> String {
         .filter(|c| !c.is_control())
         .take(200)
         .collect::<String>();
-    format!("The photo service did not give ALPArchive a key (answer {status}: {said}).")
+    format!("The photo service did not give ALP-OS a key (answer {status}: {said}).")
 }
 
 /// What the family key may do (audit 0.2.89, review H2). The gallery pages
@@ -3397,7 +3397,7 @@ mod tests {
         let v = serde_json::json!({"message": "Bad\nrequest", "statusCode": 400});
         assert_eq!(
             super::key_refused(400, Some(&v)),
-            "The photo service did not give ALPArchive a key (answer 400: Badrequest)."
+            "The photo service did not give ALP-OS a key (answer 400: Badrequest)."
         );
         assert!(super::key_refused(500, None).contains("answer 500: )"));
     }

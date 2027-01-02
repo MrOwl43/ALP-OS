@@ -676,7 +676,7 @@ pub fn assess(r: &HwReport, min: Minimums) -> Vec<Check> {
             "Processor",
             Status::Fail,
             r.cpu.model.clone(),
-            "ALPArchive needs a 64-bit processor.",
+            "ALP-OS needs a 64-bit processor.",
         )
     });
 
@@ -687,7 +687,7 @@ pub fn assess(r: &HwReport, min: Minimums) -> Vec<Check> {
             "Memory",
             Status::Fail,
             ram_gb(r.ram_bytes),
-            &format!("ALPArchive needs at least {} of memory.", gb(min.ram_bytes)),
+            &format!("ALP-OS needs at least {} of memory.", gb(min.ram_bytes)),
         )
     });
 
@@ -717,12 +717,12 @@ pub fn assess(r: &HwReport, min: Minimums) -> Vec<Check> {
 
     v.push(match r.tpm_version {
         Some(2) => check("Security chip (TPM)", Status::Ok, "TPM 2.0".into(), ""),
-        Some(n) => check("Security chip (TPM)", Status::Note, format!("TPM {n}.x"), "Not used. ALPArchive will keep its key in a key file instead."),
+        Some(n) => check("Security chip (TPM)", Status::Note, format!("TPM {n}.x"), "Not used. ALP-OS will keep its key in a key file instead."),
         None => check(
             "Security chip (TPM)",
             Status::Note,
             "Not found".into(),
-            "ALPArchive will keep its key in a key file instead. The BIOS may call the chip TPM, PTT or fTPM.",
+            "ALP-OS will keep its key in a key file instead. The BIOS may call the chip TPM, PTT or fTPM.",
         ),
     });
 
@@ -752,7 +752,7 @@ pub fn assess(r: &HwReport, min: Minimums) -> Vec<Check> {
                 Some(b) => format!("Largest internal disk {}", gb(b)),
                 None => "No internal disk found".into(),
             },
-            "Your photos can be kept on a USB disk. Installing ALPArchive on this computer needs an internal disk.",
+            "Your photos can be kept on a USB disk. Installing ALP-OS on this computer needs an internal disk.",
         ),
         Some(b) if b >= min.single_disk_bytes => check(
             "Storage",
@@ -770,7 +770,7 @@ pub fn assess(r: &HwReport, min: Minimums) -> Vec<Check> {
             Status::Fail,
             format!("Largest internal disk {}", gb(b)),
             &format!(
-                "ALPArchive needs a disk of at least {}.",
+                "ALP-OS needs a disk of at least {}.",
                 gb(min.single_disk_bytes)
             ),
         ),
@@ -778,7 +778,7 @@ pub fn assess(r: &HwReport, min: Minimums) -> Vec<Check> {
             "Storage",
             Status::Fail,
             "No internal disk found".into(),
-            "ALPArchive needs an internal disk for the archive.",
+            "ALP-OS needs an internal disk for the archive.",
         ),
     });
 
@@ -1367,7 +1367,7 @@ mod tests {
                 .all(|c| !c.advice.is_empty())
         );
         let memory = checks.iter().find(|c| c.item == "Memory").unwrap();
-        assert_eq!(memory.advice, "ALPArchive needs at least 4 GB of memory.");
+        assert_eq!(memory.advice, "ALP-OS needs at least 4 GB of memory.");
     }
 
     #[test]

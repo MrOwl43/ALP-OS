@@ -147,8 +147,8 @@ pub const STARTS: [&str; 5] = [
 mod tests {
     use super::*;
 
-    const LOG: &str = "ALPArchive boot log, now\n\n== Version ==\n0.3.6\n\n== Failed units ==\n\n\
-        == Messages of ALPArchive units ==\n\
+    const LOG: &str = "ALP-OS boot log, now\n\n== Version ==\n0.3.6\n\n== Failed units ==\n\n\
+        == Messages of ALP-OS units ==\n\
         2026-12-25T02:14:07+0000 alp-os alpd[812]: ready\n\
         2026-12-25T02:14:09+0000 alp-os nginx[9]: connect() failed (111)\n\
         == Warnings and errors (whole system) ==\n\

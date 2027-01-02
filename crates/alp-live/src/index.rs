@@ -689,7 +689,7 @@ pub fn set_serious(password: &str) -> Result<(), Fail> {
     let failed = |e: String| {
         Fail::new(
             "index.failed",
-            format!("ALPArchive could not turn off automatic unlocking: {e}."),
+            format!("ALP-OS could not turn off automatic unlocking: {e}."),
         )
     };
     if !is_open() {
@@ -791,7 +791,7 @@ pub fn check(password: &str) -> Result<(), Fail> {
             let wrong = || {
                 Fail::new(
                     "password.wrong",
-                    "That is not the password of this ALPArchive. Please try again.",
+                    "That is not the password of this ALP-OS. Please try again.",
                 )
             };
             let want = fs::read_to_string(console_hash_path()).map_err(|e| {
@@ -839,7 +839,7 @@ fn wrong_or(e: String, key: &'static str) -> Fail {
         // cryptsetup: exit code 2 = no key available with this passphrase.
         Fail::new(
             "password.wrong",
-            "That is not the password of this ALPArchive. Please try again.",
+            "That is not the password of this ALP-OS. Please try again.",
         )
     } else {
         Fail::new(key, format!("The index could not be opened: {e}."))
@@ -1158,7 +1158,7 @@ pub fn unlock(password: &str) -> Result<(), Fail> {
     if encrypting() {
         return Err(Fail::new(
             "encrypt.running",
-            "ALPArchive is being encrypted. Please wait until it is done.",
+            "ALP-OS is being encrypted. Please wait until it is done.",
         ));
     }
     if plain() {
@@ -2077,7 +2077,7 @@ pub fn change_mode(has_recovery: bool) -> Result<ChangeMode, Fail> {
     if encrypting() || encrypt_step().is_some() {
         return Err(Fail::new(
             "encrypt.running",
-            "ALPArchive is being encrypted. Please wait until it is done.",
+            "ALP-OS is being encrypted. Please wait until it is done.",
         ));
     }
     let (name, _) = index_partition()
@@ -2115,7 +2115,7 @@ pub fn change_password(new: &str, current: Option<&str>) -> Result<(), Fail> {
         "none" => {
             return Err(Fail::new(
                 "password.change_none",
-                "This ALPArchive has no password to change.",
+                "This ALP-OS has no password to change.",
             ));
         }
         "console" => {

@@ -225,7 +225,7 @@ pub fn photo(req: &Request) -> Result<Response, Fail> {
     if !dest_ok(req) {
         return Err(Fail::new(
             "request.forbidden",
-            "This request is only allowed from the ALPArchive screen.",
+            "This request is only allowed from the ALP-OS screen.",
         ));
     }
     let n = query_param(&req.query, "n")

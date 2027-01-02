@@ -301,7 +301,7 @@ pub fn words_from_qr(text: &str) -> Result<Vec<String>, Fail> {
         .ok_or_else(|| {
             Fail::new(
                 "chain.word_count",
-                "This picture is not an ALPArchive chain code.",
+                "This picture is not an ALP-OS chain code.",
             )
         })
 }
@@ -320,7 +320,7 @@ pub fn parse(words: &[String]) -> Result<Phrase, Fail> {
         crate::recovery::WORDS | crate::recovery::LEGACY_WORDS => {
             return Err(Fail::new(
                 "chain.recovery_code",
-                "This is a recovery code (12 or 15 words). It is only for reopening your archive; a chain code has 8 words.",
+                "These are recovery words (12 or 15). They are only for reopening your archive; a chain code has 8 words.",
             ));
         }
         n => {

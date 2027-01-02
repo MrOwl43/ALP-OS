@@ -165,7 +165,7 @@ pub fn refusal(p: &Part, archive_disks: &[String], probe: Option<ProbeVerdict>) 
             "No files were found on this part of the disk.".into()
         } else {
             format!(
-                "ALPArchive cannot read this kind of disk ({}).",
+                "ALP-OS cannot read this kind of disk ({}).",
                 crate::fail::display_safe(&p.fs_type, 20)
             )
         });
@@ -254,7 +254,7 @@ fn load_ids() -> Result<BTreeMap<String, String>, Fail> {
         eprintln!("ALP-OS Live: media: {IDS}: {e}");
         Fail::new(
             "media.failed",
-            "ALPArchive could not open this disk. Unplug it, plug it in again and try once more.",
+            "ALP-OS could not open this disk. Unplug it, plug it in again and try once more.",
         )
     })
 }
@@ -519,7 +519,7 @@ pub fn mount_ro(id: &str) -> Result<MountedMedia, Fail> {
         eprintln!("ALP-OS Live: media: {id}: {e}");
         Fail::new(
             "media.failed",
-            "ALPArchive could not open this disk. Unplug it, plug it in again and try once more.",
+            "ALP-OS could not open this disk. Unplug it, plug it in again and try once more.",
         )
     };
     if is_mounted(&at) {

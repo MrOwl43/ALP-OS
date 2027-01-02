@@ -1521,7 +1521,7 @@ fn qr_addresses(all: &[String]) -> Result<Vec<String>, Fail> {
     Err(Fail::new(
         "pair.no_network",
         if all.is_empty() {
-            "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first."
+            "ALP-OS is not on your home network yet. Connect a cable or Wi-Fi first."
         } else {
             UNUSABLE_ADDRESS
         },
@@ -2155,7 +2155,7 @@ impl Live {
         if self.require_index && (index::lock_state() == "setup" || index::protection() == "none") {
             return Err(Fail::new(
                 "tunnel.no_password",
-                "Choose an ALPArchive password first to reach your archive away from home.",
+                "Choose an ALP-OS Password first to reach your archive away from home.",
             ));
         }
         let pw = password_field(req)?;
@@ -2195,7 +2195,7 @@ impl Live {
         if self.require_index && !index::is_open() {
             return Err(Fail::new(
                 "tunnel.not_ready",
-                "Unlock ALPArchive first; remote access keeps its key there.",
+                "Unlock ALP-OS first; remote access keeps its key there.",
             ));
         }
         let on = field(&b, "on")?
@@ -2468,7 +2468,7 @@ impl Live {
         if mode == index::ChangeMode::NoPassword {
             return Err(Fail::new(
                 "password.change_none",
-                "This ALPArchive has no password to change.",
+                "This ALP-OS has no password to change.",
             ));
         }
         Ok(mode)
@@ -2668,7 +2668,7 @@ impl Live {
         if !replace && (self.rec.has)() {
             return Err(Fail::new(
                 "recovery.exists",
-                "This archive has a recovery code already. Replacing it makes the old words stop working.",
+                "This archive has recovery words already. Replacing them makes the old words stop working.",
             ));
         }
         self.recovery_expired.store(false, Ordering::SeqCst);
@@ -2801,7 +2801,7 @@ impl Live {
             live_target::Checked::Right => Ok(Response::json(200, &json!({}))),
             live_target::Checked::Wrong => Err(Fail::new(
                 "recovery.commit_wrong",
-                "These words do not match. Please check them against what you wrote down.",
+                "One of the words does not match. Please check them against what you wrote down.",
             )),
             live_target::Checked::Replaced => Err(Fail::new(
                 "recovery.commit_gone",
@@ -2829,7 +2829,7 @@ impl Live {
             }
             return Err(Fail::new(
                 "recovery.no_pending",
-                "No new recovery code is waiting. Your current code still works.",
+                "No new recovery words are waiting. Your current words still work.",
             ));
         };
         if p.made.elapsed() > RECOVERY_PENDING_FOR && !p.confirmed {
@@ -2849,17 +2849,22 @@ impl Live {
         if !right && !p.confirmed {
             p.tries += 1;
             if p.tries >= RECOVERY_COMMIT_TRIES {
+                let replaces = p.replaces;
                 *pending = None;
                 drop(pending);
                 (self.rec.cancel)();
                 return Err(Fail::new(
                     "recovery.commit_gone",
-                    "Too many wrong words, so the new code was thrown away. Your current code still works; you can make a new one.",
+                    if replaces {
+                        "Too many wrong words, so the new words were thrown away. Your current words still work; you can make new ones."
+                    } else {
+                        "Too many wrong words. Please make new recovery words."
+                    },
                 ));
             }
             return Err(Fail::new(
                 "recovery.commit_wrong",
-                "These words do not match the new code. Please check them against what you wrote down.",
+                "One of the words does not match. Please check them against what you wrote down.",
             ));
         }
         let (words, replaces, again) = (p.words.clone(), p.replaces, p.confirmed);
@@ -4843,7 +4848,7 @@ impl Live {
                 archive::forget(&live::now_rfc3339()).map_err(|e| {
                     Fail::new(
                         "archive.forget",
-                        format!("ALPArchive cannot choose again now: {e}."),
+                        format!("ALP-OS cannot choose again now: {e}."),
                     )
                 })?;
                 *lock(&self.archive_job) = None;
@@ -6195,7 +6200,7 @@ impl Live {
             if Job::running(&j) {
                 return Err(Fail::new(
                     "wifi.busy",
-                    "ALPArchive is already joining a network.",
+                    "ALP-OS is already joining a network.",
                 ));
             }
             let job = Job::start(
@@ -6219,7 +6224,7 @@ impl Live {
             let note = match r.unwrap_or_else(|| {
                 Err(Fail::new(
                     "wifi.failed",
-                    "ALPArchive could not join this network. Please try again.",
+                    "ALP-OS could not join this network. Please try again.",
                 ))
             }) {
                 Ok(n) => n,
@@ -6253,8 +6258,8 @@ impl Live {
                         j.state = "done";
                         j.step = "done".into();
                         j.message = match &note {
-                            Some(n) => format!("{n} ALPArchive is on your home network."),
-                            None => "Connected. ALPArchive is on your home network.".into(),
+                            Some(n) => format!("{n} ALP-OS is on your home network."),
+                            None => "Connected. ALP-OS is on your home network.".into(),
                         };
                     });
                     return;
@@ -6486,7 +6491,7 @@ impl Live {
         let _one = TESTING.try_lock().map_err(|_| {
             Fail::new(
                 "archive.busy",
-                "ALPArchive is still checking the last answer. Please wait a moment.",
+                "ALP-OS is still checking the last answer. Please wait a moment.",
             )
         })?;
         let b = body(req)?;
@@ -6652,7 +6657,7 @@ impl Live {
         let pr = archive::probe(&p).map_err(|e| {
             Fail::new(
                 "archive.refused",
-                format!("ALPArchive could not read this disk ({e}). Unplug it, plug it in again and retry."),
+                format!("ALP-OS could not read this disk ({e}). Unplug it, plug it in again and retry."),
             )
             .with_code(archive::CODE_UNREADABLE)
         })?;
@@ -6665,13 +6670,13 @@ impl Live {
         if !index::plain() && !archive::looks_erased(&p, &archive::partitions()) {
             return Err(Fail::new(
                 "archive.needs_whole",
-                "To encrypt, the disk must be erased and prepared for ALPArchive first. Choose \"Erase and prepare this disk\", or set up without encryption.",
+                "To encrypt, the disk must be erased and prepared for ALP-OS first. Choose \"Erase and prepare this disk\", or set up without encryption.",
             ));
         }
         if pw.is_some() && index::plain() {
             return Err(Fail::new(
                 "archive.serious_plain",
-                "This ALPArchive was set up without encryption, so strong protection cannot be turned on. Start over to encrypt it.",
+                "This ALP-OS was set up without encryption, so strong protection cannot be turned on. Start over to encrypt it.",
             ));
         }
         if let Some(pw) = &pw {
@@ -7213,13 +7218,13 @@ impl Live {
                         Fail::new(
                             "archive.failed",
                             format!(
-                                "ALPArchive could not open the old archive ({message}). Nothing was erased on it."
+                                "ALP-OS could not open the old archive ({message}). Nothing was erased on it."
                             ),
                         )
                     } else if j.id == "disk.prepare" {
                         Fail::new(
                             "disk.failed",
-                            format!("ALPArchive could not prepare this disk ({message})."),
+                            format!("ALP-OS could not prepare this disk ({message})."),
                         )
                     } else if disk_add::keeps_open(j.id) {
                         disk_add::failed(j.id, message)
@@ -7232,7 +7237,7 @@ impl Live {
                         Fail::new(
                             "archive.failed",
                             format!(
-                                "ALPArchive could not create the locked archive ({message}). Nothing was deleted; an ALPArchive folder may be left on that disk."
+                                "ALP-OS could not create the locked archive ({message}). Nothing was deleted; an ALPArchive folder may be left on that disk."
                             ),
                         )
                     }
@@ -7555,7 +7560,7 @@ impl Live {
                         Fail::new(
                             "archive.failed",
                             format!(
-                                "ALPArchive could not open this archive ({e}). Nothing was changed on it."
+                                "ALP-OS could not open this archive ({e}). Nothing was changed on it."
                             ),
                         )
                     };
@@ -7654,7 +7659,7 @@ impl Live {
             Some(UNUSABLE_ADDRESS.to_string())
         } else if address.is_none() {
             Some(
-                "ALPArchive is not on your home network yet. Connect a cable or Wi-Fi first."
+                "ALP-OS is not on your home network yet. Connect a cable or Wi-Fi first."
                     .to_string(),
             )
         } else {
@@ -7729,7 +7734,7 @@ impl Live {
             return say(
                 503,
                 "Service Unavailable",
-                "ALPArchive is starting its photo service. Please try again in a few minutes.",
+                "ALP-OS is starting its photo service. Please try again in a few minutes.",
             );
         }
         let text = |k: &str| b[k].as_str().unwrap_or("").trim();
@@ -7913,7 +7918,7 @@ impl Live {
         if index::encrypting() {
             return Some(Fail::new(
                 "encrypt.running",
-                "ALPArchive is being encrypted. Shut down the system when it is done, or the next start goes on with it.",
+                "ALP-OS is being encrypted. Shut down the system when it is done, or the next start goes on with it.",
             ));
         }
         // Half a system on the new disk starts nothing.
@@ -8186,7 +8191,7 @@ fn recovery_input(typed: &str, passphrase: &str) -> Result<RecoveryInput, Fail> 
     if words.len() < 2 {
         return Err(Fail::new(
             "recovery.format",
-            "A recovery code has 12 words (15 on papers from versions before 0.3). Please check it.",
+            "There are 12 recovery words (15 on papers from versions before 0.3). Please check them.",
         ));
     }
     let code = recovery::parse(&words)?;
@@ -8199,7 +8204,7 @@ fn recovery_input(typed: &str, passphrase: &str) -> Result<RecoveryInput, Fail> 
 fn recovery_expired() -> Fail {
     Fail::new(
         "recovery.expired",
-        "The new code was not confirmed in time, so it was thrown away. Your current code still works; you can make a new one.",
+        "The new words were not checked in time, so they were thrown away. Please make new ones; older words still work.",
     )
 }
 
@@ -8219,7 +8224,7 @@ fn recovery_fail(e: &str) -> Fail {
     } else if e == recovery::NO_PENDING {
         Fail::new(
             "recovery.no_pending",
-            "No new recovery code is waiting. Your current code still works.",
+            "No new recovery words are waiting. Your current words still work.",
         )
     } else if e == recovery::OLD_LEFT {
         Fail::new("recovery.old_left", e)
@@ -8233,13 +8238,13 @@ fn recovery_fail(e: &str) -> Fail {
     } else if e == recovery::NOT_READY {
         Fail::new(
             "recovery.not_ready",
-            "Recovery codes start working with the next ALPArchive storage update.",
+            "Recovery words start working with the next ALP-OS storage update.",
         )
     } else {
         eprintln!("alpd: recovery code: {e}");
         Fail::new(
             "recovery.failed",
-            "ALPArchive could not make a recovery code. Please try again.",
+            "ALP-OS could not make recovery words. Please try again.",
         )
     }
 }
@@ -8378,7 +8383,7 @@ fn disk_facts(disk_id: &str) -> (String, u64) {
 fn disk_locked() -> Fail {
     Fail::new(
         "disk.locked",
-        "This is the computer's own disk (or the ALPArchive stick). ALPArchive Live never changes it, to keep what is on it safe.",
+        "This is the computer's own disk (or the ALP-OS USB stick). ALP-OS never changes it, to keep what is on it safe.",
     )
     .with_code(disks::CODE_LOCKED)
 }
@@ -8473,7 +8478,7 @@ fn reset_everything(
         Fail::new(
             "reset.failed",
             format!(
-                "ALPArchive could not delete everything: {e}. Nothing more was deleted; please try again."
+                "ALP-OS could not delete everything: {e}. Nothing more was deleted; please try again."
             ),
         )
     };
@@ -8532,7 +8537,7 @@ fn reset_everything(
         Some(d) if erase => Fail::new(
             "reset.failed",
             format!(
-                "ALPArchive could not delete everything: {e}. Already done: {d}. Please try again."
+                "ALP-OS could not delete everything: {e}. Already done: {d}. Please try again."
             ),
         ),
         _ => failed(e),
@@ -8599,7 +8604,7 @@ fn reset_outcome(
     let failed = |m: String| Fail::new("reset.failed", m);
     match (index, forgotten, forget) {
         (_, true, Some(Err(f))) => Err(failed(format!(
-            "ALPArchive could not delete everything: {f}. Restart the computer to set it up again; if this message comes back, write ALP-OS to the stick again."
+            "ALP-OS could not delete everything: {f}. Restart the computer to set it up again; if this message comes back, write ALP-OS to the stick again."
         ))),
         (Ok(how), _, _) => Ok(format!("{what}; the stick: {how}")),
         (Err(e), true, _) => Ok(format!(
@@ -8608,10 +8613,10 @@ fn reset_outcome(
         // Review N3: the photo disks of a pool are erased before the
         // stick; a stick that fails after them must say so.
         (Err(e), false, _) if disks_erased => Err(failed(format!(
-            "ALPArchive could not delete everything: {e}. Already done: {what}. Nothing more was deleted; please try again."
+            "ALP-OS could not delete everything: {e}. Already done: {what}. Nothing more was deleted; please try again."
         ))),
         (Err(e), false, _) => Err(failed(format!(
-            "ALPArchive could not delete everything: {e}. Nothing more was deleted; please try again."
+            "ALP-OS could not delete everything: {e}. Nothing more was deleted; please try again."
         ))),
     }
 }
@@ -8619,7 +8624,7 @@ fn reset_outcome(
 fn reset_running() -> Fail {
     Fail::new(
         "reset.running",
-        "ALPArchive is being deleted and then restarts. Please wait for the restart.",
+        "ALP-OS is being deleted and then restarts. Please wait for the restart.",
     )
 }
 
@@ -8688,7 +8693,7 @@ fn keep_refusal(pool: archive::KeepCheck, folder: archive::KeepCheck) -> Result<
     if pool == Unknown || folder == Unknown {
         return Err(Fail::new(
             "reset.keep_unknown",
-            "ALPArchive cannot check that your encrypted archive will open again after Start over. Connect your photo disks first, or choose to erase the archive. Nothing was deleted.",
+            "ALP-OS cannot check that your encrypted archive will open again after Start over. Connect your photo disks first, or choose to erase the archive. Nothing was deleted.",
         ));
     }
     Ok(())
@@ -9102,7 +9107,7 @@ enum Opening {
 /// `alp-live-archive.service`).
 const OPENING_LIMIT_SECS: u64 = 180;
 
-const OPEN_TOO_LONG: &str = "The archive did not open within 3 minutes, so ALPArchive stopped trying. A disk may be failing or very slow. Restart the computer; if this happens again, check the disks.";
+const OPEN_TOO_LONG: &str = "The archive did not open within 3 minutes, so ALP-OS stopped trying. A disk may be failing or very slow. Restart the computer; if this happens again, check the disks.";
 
 /// Tries after an opening that took too long.
 #[derive(Default)]
@@ -9351,7 +9356,7 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
             &format!("{what}.space_low"),
             "action",
             if what == "index" {
-                "The ALPArchive stick is almost full."
+                "The ALP-OS USB stick is almost full."
             } else {
                 "The backup disk is almost full."
             },
@@ -9361,7 +9366,7 @@ fn alerts(st: &Value, archive_health: Option<&str>) -> Vec<Value> {
             &format!("{what}.space_full"),
             "now",
             if what == "index" {
-                "The ALPArchive stick is full. New photos are not saved."
+                "The ALP-OS USB stick is full. New photos are not saved."
             } else {
                 "The backup disk is full. New photos are not saved."
             },
@@ -9526,7 +9531,7 @@ fn create_pool_refusal(
     }
     Some(Fail::new(
         "archive.not_ready",
-        "ALPArchive is still checking this computer. Try again in a moment.",
+        "ALP-OS is still checking this computer. Try again in a moment.",
     ))
 }
 

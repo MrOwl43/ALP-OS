@@ -172,8 +172,8 @@ fn note_hw_read_only(disk: &str) {
 /// dark until the kiosk (or the text screen) appears (ported from PR #7).
 pub fn splash() -> i32 {
     print!(
-        "\x1b[H\x1b[2J\x1b[?25l\n\n {}\n\n ALPArchive is starting. This can take up to a minute.\n Nothing on this computer's disks is deleted or formatted.\n",
-        paint("\x1b[1m", "ALPArchive", true)
+        "\x1b[H\x1b[2J\x1b[?25l\n\n {}\n\n ALP-OS is starting. This can take up to a minute.\n Nothing on this computer's disks is deleted or formatted.\n",
+        paint("\x1b[1m", "ALP-OS", true)
     );
     let _ = std::io::stdout().flush();
     0
@@ -237,7 +237,7 @@ const SCREEN_UNIT_FILE: &str = "/usr/lib/systemd/system/alp-screen.service";
 pub fn screen_back_hint(installed: bool) -> &'static str {
     if installed {
         concat!(
-            "\n ALPArchive is running. Your files are safe.\n",
+            "\n ALP-OS is running. Your files are safe.\n",
             " Only the picture screen is hidden: to save power, or because of a fault.\n",
             " Phones keep backing up as usual.\n\n",
             " To bring the normal screen back, type s and press Enter.\n\n",
@@ -539,7 +539,7 @@ fn release_name_of(file: Option<&str>) -> String {
 pub fn render(r: &HwReport, checks: &[Check], now: &str, color: bool) -> String {
     let mut o = String::new();
     let width = 74;
-    let title = "ALPArchive  ·  Hardware check";
+    let title = "ALP-OS  ·  Hardware check";
     if color {
         let _ = writeln!(o, " ┌{}┐", "─".repeat(width));
         let _ = writeln!(o, " │ \x1b[1m{title:<w$}\x1b[0m│", w = width - 1);
@@ -559,14 +559,14 @@ pub fn render(r: &HwReport, checks: &[Check], now: &str, color: bool) -> String 
         .max_by_key(|s| *s as u8)
         .unwrap_or(Status::Ok);
     let (code, verdict) = match worst {
-        Status::Ok => ("\x1b[1;32m", "This computer can run ALPArchive."),
+        Status::Ok => ("\x1b[1;32m", "This computer can run ALP-OS."),
         Status::Note => (
             "\x1b[1;32m",
-            "This computer can run ALPArchive. Read the notes below.",
+            "This computer can run ALP-OS. Read the notes below.",
         ),
         Status::Fail => (
             "\x1b[1;31m",
-            "This computer cannot run ALPArchive as it is. See below.",
+            "This computer cannot run ALP-OS as it is. See below.",
         ),
     };
     let _ = writeln!(
@@ -1062,7 +1062,7 @@ fn without_descriptions(log: &str) -> String {
 /// ([`for_others`]).
 pub fn boot_log_text(now: &str) -> String {
     let mut t = format!(
-        "ALPArchive boot log, {now} (updated every minute at first, then every hour and when a program fails)\n\n== Version ==\n"
+        "ALP-OS boot log, {now} (updated every minute at first, then every hour and when a program fails)\n\n== Version ==\n"
     );
     t += &fs::read_to_string("/usr/lib/alp/build").unwrap_or_else(|_| "(unknown)\n".into());
     t += "\n== The way this start took ==\n";
@@ -1077,7 +1077,7 @@ pub fn boot_log_text(now: &str) -> String {
         "systemctl",
         &["--failed", "--no-pager", "--plain", "--no-legend"],
     ));
-    t += "\n== ALPArchive units ==\n";
+    t += "\n== ALP-OS units ==\n";
     let mut args = vec!["status", "--no-pager", "-n", "0"];
     // The login's state without its processes: `status` lists what is typed
     // after a program's name there (ADR 0062).
@@ -1113,7 +1113,7 @@ pub fn boot_log_text(now: &str) -> String {
             "http://127.0.0.1:8411/",
         ],
     );
-    t += "\n== Messages of ALPArchive units ==\n";
+    t += "\n== Messages of ALP-OS units ==\n";
     let mut args = vec!["-b", "--no-pager", "-o", "short-iso", "-n", "400"];
     for u in BOOT_UNITS {
         args.extend(["-u", u]);
@@ -1497,7 +1497,7 @@ fn out(cmd: &str, args: &[&str]) -> String {
 /// the job and archive lines of alpd and the disk lines of the kernel.
 /// No secrets: alpd never logs any, and only these lines are taken.
 pub fn diag_text(now: &str) -> String {
-    let mut t = format!("ALPArchive diagnosis, {now}\n\n== Last archive job ==\n");
+    let mut t = format!("ALP-OS diagnosis, {now}\n\n== Last archive job ==\n");
     t += &crate::job::read_last().unwrap_or_else(|| "(none recorded)\n".into());
     t += "\n== Disks ==\n";
     t += &out("lsblk", &["-o", "NAME,SIZE,FSTYPE,TRAN,RO,MOUNTPOINTS"]);

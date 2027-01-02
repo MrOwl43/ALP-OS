@@ -317,7 +317,7 @@ pub fn check_request(security: &str, password: &str) -> Result<(), crate::fail::
         "psk" | "open" => Ok(()),
         "8021x" => Err(Fail::new(
             "wifi.enterprise",
-            "This network needs a work or school login, which ALPArchive cannot use yet. Please pick another network.",
+            "This network needs a work or school login, which ALP-OS cannot use yet. Please pick another network.",
         )),
         _ => Err(Fail::new(
             "wifi.wep",
@@ -836,7 +836,7 @@ fn told(all: &[Why]) -> crate::fail::Fail {
 /// It was not there to join, so nothing was tried.
 pub const NOT_FOUND: &str = "This network is not in range any more. Please look again.";
 
-const FAILED: &str = "ALPArchive could not join this network. Please try again.";
+const FAILED: &str = "ALP-OS could not join this network. Please try again.";
 
 /// Store the password (psk) and ask iwd to connect. If a password network
 /// does not join, the other ways ([`other_ways`]) are tried in turn: some
@@ -1011,7 +1011,7 @@ pub fn setup(next: &mut dyn FnMut() -> String) {
         print!("{s}");
         let _ = std::io::stdout().flush();
     };
-    say("\x1b[H\x1b[2J\x1b[?25h ALPArchive  ·  Wi-Fi\n\n");
+    say("\x1b[H\x1b[2J\x1b[?25h ALP-OS  ·  Wi-Fi\n\n");
     let Some(dev) = device() else {
         say(" No working Wi-Fi was found on this computer. Press Enter to go back.\n");
         next();

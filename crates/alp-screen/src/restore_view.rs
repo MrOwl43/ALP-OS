@@ -285,7 +285,7 @@ mod tests {
     fn milestones_follow_the_jobs_lines() {
         for (line, n) in [
             ("Checking your disks…", 0),
-            ("Checking your recovery code…", 0),
+            ("Checking your recovery words…", 0),
             ("Checking your password…", 0),
             ("Giving your disks this computer's key…", 1),
             ("Opening your archive…", 2),
