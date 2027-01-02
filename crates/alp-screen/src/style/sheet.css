@@ -787,23 +787,6 @@ label.title-1.welcome-big { font-size: 42pt; }
 .term-head label { color: #f2f2f5; font-weight: 600; }
 .term-head button { color: #f2f2f5; min-height: 32px; }
 .term-body { padding: 6px; }
-
-/* Files (demo 0.28): the side list, its Secret folder, the tool row.
-   All of them are also "flat", which leaves out the grey of other buttons. */
-.alp button.files-side { min-height: 19px; padding: 7px 10px; font-size: 11pt; border-radius: 8px;
-  color: @a_txt; font-weight: 400; }
-.alp button.files-side:hover { background-color: @a_surf2; }
-.alp button.files-side.on { background-color: @a_surf2; }
-.alp button.files-side.on > box > label:not(.files-pill) { font-weight: 700; }
-.files-pill { font-size: 0.72em; font-weight: 700; color: #ffffff; background-color: @a_acc; border-radius: 8px; padding: 1px 7px; }
-.alp button.files-side-title { font-size: 9pt; font-weight: 700; color: @a_sub; min-height: 15px; margin-top: 10px; letter-spacing: 0.7px; }
-.files-side-head { font-size: 8.3pt; font-weight: 700; letter-spacing: 0.9px; color: @a_mut; }
-/* The Secret folder's own colour, used nowhere else (ADR 0037): neon purple
-   with black diagonal stripes. No words stand on the stripes. */
-.alp button.files-secret, .alp button.files-secret:hover { padding: 2px;
-  background-image: repeating-linear-gradient(45deg, #111111 0px, #111111 6px, #9d4edd 6px, #9d4edd 12px); }
-.files-secret > box { background-color: #1b0f26; border-radius: 6px; padding: 5px 8px; }
-.files-thumb { border-radius: 8px; }
 /* Demo 0.29: Settings > Advanced in roomy cards. */
 .alp preferencespage.adv-page preferencesgroup { margin-bottom: 10px; }
 .alp preferencesgroup.advg > box { background-color: @a_surf; border-radius: 16px; }
@@ -825,26 +808,14 @@ label.title-1.welcome-big { font-size: 42pt; }
 .alp .settings-pane preferencesgroup.advg.danger > box > box.header, .alp preferencesgroup.advg.danger > box > box:first-child { border-bottom-color: alpha(#d4202c, 0.4); }
 .alp preferencesgroup.advg > box > box:first-child label { color: @a_txt; opacity: 1; }
 .alp preferencesgroup.advg.danger > box > box:first-child label { color: @a_crt; }
-.files-secret:hover > box, .files-secret.on > box { background-color: #3a1f52; }
-.files-secret label { color: #e0aaff; }
 .secret-tape { min-height: 12px; border-radius: 6px;
   background-image: repeating-linear-gradient(135deg, #b026ff 0px, #b026ff 14px, #0b0b0d 14px, #0b0b0d 28px); }
 .secret-band { border: 2px solid #b026ff; border-radius: 12px; padding: 10px; }
-.alp button.files-tool { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; background-color: @a_surf2; color: @a_txt; }
-.alp button.files-tool.files-pill { min-height: 16px; padding: 3px 11px; font-size: 8.8pt; border-radius: 999px; }
-.alp button.files-tool:hover { background-color: @a_hov; }
-.alp button.files-tool:checked { background-color: @a_acc; color: @a_acc_fg; }
 .alp .files-tools dropdown > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn), .alp row .files-tools dropdown > button:not(.help-btn):not(.swatch):not(.flat) { min-height: 22px; padding: 5px 10px; font-weight: 400; font-size: 10.6pt; border-radius: 8px;
   background-color: @a_inp; border: 1px solid @a_line; }
 .alp .files-tools dropdown > button label { font-weight: 400; }
 .alp .files-tools dropdown > button row { min-height: 0; padding: 0; }
 .alp .files-tools entry { min-height: 34px; }
-.alp button.files-crumb { min-height: 18px; padding: 2px 4px; border-radius: 5px; font-size: 11pt; font-weight: 400; color: @a_cbt; }
-/* Files 0.36: the control panel, the crumbs' box, the preview pane and
-   Columns (demo 0.35 fpanel, fcrumb, fpane, fcols) */
-.files-panel { background-color: mix(@a_surf, white, 0.12); border: 1px solid alpha(@a_txt, 0.14); border-radius: 16px;
-  padding: 10px 14px 8px 14px; box-shadow: 0 4px 16px alpha(black, 0.4); }
-.alp .files-size scale { padding: 0 6px; min-height: 0; }
 .alp .syslog-tools dropdown > button row { min-height: 0; padding: 0; }
 .alp .syslog-tools dropdown > button { min-height: 24px; padding: 0 10px; font-size: 10.5pt; }
 .syslog { background-color: @a_surf; border-radius: 12px; }
@@ -852,52 +823,9 @@ label.title-1.welcome-big { font-size: 42pt; }
 .syslog-line { font-family: monospace; font-size: 11.5pt; }
 .syslog-line.bad { color: @a_crt; font-weight: 600; }
 .syslog-title { font-size: 13pt; font-weight: 700; padding-top: 10px; }
-.files-crumbs { background-color: @a_surf; border: 1px solid alpha(@a_txt, 0.14); border-radius: 12px; padding: 3px 10px; }
-.files-pane-box { background-color: @a_surf; border-radius: 12px; }
-.files-pane-box.in-cols { border-radius: 0; background-color: @a_surf2; }
-.files-pane { padding: 12px; }
-.files-pane-pic { border-radius: 8px; }
-.alp .files-pane-title { font-weight: 700; font-size: 11pt; }
-.alp .files-pane-sub { color: @a_sub; font-size: 9.6pt; margin-bottom: 4px; }
 .alp .files-sec { font-size: 8pt; letter-spacing: 1px; font-weight: 700; color: @a_sub; margin-top: 10px; margin-bottom: 4px; }
 .alp .files-key { color: @a_sub; }
-.files-pane label { font-size: 9.6pt; }
 .alp .files-none { color: @a_sub; font-style: italic; }
-.alp button.files-play, .alp button.files-play:hover { min-width: 56px; min-height: 56px; padding: 0; border-radius: 999px;
-  background: alpha(black, 0.65); color: #ffffff; font-size: 18pt; }
-.files-cols { border: 1px solid @a_line; border-radius: 10px; background-color: @a_surf; }
-.files-col-box { border-right: 1px solid @a_line; }
-.files-col { background: transparent; padding: 4px; }
-.alp .files-col > row { min-height: 0; padding: 5px 8px; border-radius: 7px; }
-.alp .files-col > row:hover { background-color: @a_surf2; }
-.alp .files-col > row:selected { background-color: @a_acc; color: #ffffff; }
-.alp .files-col.up > row:selected { background-color: alpha(@a_acc, 0.35); color: @a_txt; }
-/* The column the arrow keys are in, as in the Finder. */
-.alp .files-col.up:focus-within > row:selected, .alp .files-col.up:focus-within > row:selected .files-ch { background-color: @a_acc; color: #ffffff; }
-.alp .files-keys:focus:focus-visible { outline: none; box-shadow: none; }
-.files-col .files-th { border-radius: 4px; box-shadow: none; background-color: @a_surf2; }
-.alp .files-ch { color: @a_sub; }
-.alp .files-col > row:selected .files-ch { color: #ffffff; }
-/* Files 0.37: Show info, Edit list, the floating preview */
-.alp button.files-tool.on { background-color: @a_acc; color: @a_acc_fg; }
-.alp button.files-edit { font-size: 9.6pt; padding: 5px 12px; }
-.alp button.files-off { opacity: 0.5; }
-/* Files 0.40: Icons, List, Columns in one box */
-.files-seg { background-color: alpha(black, 0.25); border-radius: 9px; padding: 2px; }
-.alp .files-seg button.files-tool { min-height: 22px; padding: 3px 12px; border-radius: 7px; background-color: transparent; }
-.alp .files-seg button.files-tool:checked { background-color: @a_acc; color: #ffffff; }
-/* Files 0.38: the recycle bin */
-.files-bin-head { background-color: @a_surf; border-radius: 10px; padding: 12px 14px; }
-.alp .files-bin-title { font-weight: 700; font-size: 11pt; }
-.alp .files-bin-sub { font-size: 9.6pt; }
-.files-bin-row { background-color: @a_surf; border-radius: 8px; padding: 8px 12px; }
-.files-bin-thumb { background-color: @a_surf2; border-radius: 5px; }
-.alp .files-bin-meta { font-size: 9.6pt; min-width: 150px; }
-.alp .files-bin-left { font-size: 9.6pt; min-width: 90px; }
-.alp .files-bin-left.files-bin-low { color: #ffb454; opacity: 1; }
-.alp .files-bin-n { font-size: 9pt; }
-.alp button.files-bin-empty { background-color: @destructive_bg_color; color: #ffffff; font-size: 9.6pt; padding: 5px 12px; }
-.alp button.files-side checkbutton { min-height: 0; padding: 0; }
 .alp .ql button.ql-info-btn.on:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_acc; }
 .alp .ql button.ql-side-close:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-width: 26px; min-height: 26px; padding: 0; border-radius: 999px; background-color: alpha(white, 0.12); color: #ffffff; font-size: 13pt; font-weight: 400; }
 /* The small moving graphs (demo 0.28 spark) */
@@ -906,45 +834,6 @@ label.title-1.welcome-big { font-size: 42pt; }
 .spark-teal { color: @i_tea; }
 .spark-green { color: @i_ok; }
 .spark-orange { color: @i_or; }
-.files-grid, .files-list { background: transparent; }
-.files-grid > child { background-color: transparent; border-radius: 12px; padding: 8px 8px 10px; margin: 0 6px 6px 0; }
-.files-grid > child:hover { background-color: @a_surf; }
-/* Demo 0.29: Finder-like choice and the large preview. */
-.files-th { background-color: @a_surf; border-radius: 8px; box-shadow: 0 0 0 1px alpha(black, 0.16), 0 2px 6px alpha(black, 0.14); }
-.files-list .files-th { border-radius: 5px; box-shadow: none; background-color: @a_surf2; }
-.files-grid > child:selected { background-color: @a_surf2; }
-.files-grid > child:selected .files-th { box-shadow: 0 0 0 3px @a_acc; }
-.files-grid > child:selected label { background-color: @a_acc; color: #ffffff; border-radius: 6px; padding: 1px 8px; }
-/* Photos chosen to be moved or tagged (demo 0.42). */
-.files-marked { background-color: alpha(@a_acc, 0.28); border-radius: 8px; box-shadow: 0 0 0 5px alpha(@a_acc, 0.28); outline: 2px solid @a_acc; outline-offset: 4px; }
-.files-list .files-marked, .files-col .files-marked { border-radius: 6px; box-shadow: 0 0 0 3px alpha(@a_acc, 0.28); outline: none; }
-.files-grid.marking > child:selected { background-color: transparent; }
-.files-grid.marking > child:selected .files-th { box-shadow: 0 0 0 1px alpha(black, 0.16); }
-.files-grid.marking > child:selected label { background-color: transparent; color: inherit; }
-.alp .files-list.marking > row:selected, .files-col.marking > row:selected { background-color: @a_surf2; color: @a_txt; }
-.alp .files-list.marking > row:selected .dim-label { color: @a_sub; }
-.alp checkbutton.files-ck { min-height: 0; min-width: 0; padding: 0; }
-.alp checkbutton.files-ck check { min-width: 18px; min-height: 18px; border-radius: 999px; border: 2px solid @a_mut; background-color: transparent; box-shadow: none; }
-.alp checkbutton.files-ck.over { margin: 6px; }
-.alp checkbutton.files-ck.over check { border-color: #ffffff; background-color: rgba(0,0,0,0.5); color: #ffffff; }
-.alp checkbutton.files-ck check:checked, .alp checkbutton.files-ck.over check:checked { background-color: @a_acc; border-color: #ffffff; color: #ffffff; }
-.alp checkbutton.files-ck:focus-visible check { outline: 2px solid @a_pine; outline-offset: 2px; }
-.files-tag, .files-grid > child label.files-tag, .files-grid.marking > child:selected label.files-tag { font-size: 8.6pt; background-color: @h_pu; color: @a_txt; border-radius: 999px; padding: 1px 8px; }
-.files-info { background-color: @a_hb; border-radius: 10px; padding: 10px 14px; }
-.files-info.warn { background-color: @h_or; border: 1px solid @i_or; }
-.files-info label { font-size: 10.4pt; }
-.files-act-count, .files-opt-name { font-weight: 700; }
-.files-act { background-color: @a_top; border-radius: 10px; padding: 7px 12px; }
-.alp .files-act button.files-act-go { min-height: 26px; padding: 4px 14px; font-size: 10.6pt; }
-.alp button.files-undo label { color: @a_cbt; }
-.alp button.files-opt { padding: 10px 14px; border-radius: 10px; background-color: @a_surf2; border: 2px solid transparent; }
-.alp button.files-opt label, .alp button.files-chip label { color: @a_txt; }
-.alp button.files-opt:checked, .alp button.files-chip:checked { border-color: @a_acc; background-color: alpha(@a_acc, 0.28); color: @a_txt; }
-.alp button.files-chip { min-height: 22px; padding: 5px 14px; border-radius: 999px; background-color: @a_surf2; border: 2px solid transparent; font-weight: 400; }
-.files-grid > child:focus-visible .files-th { box-shadow: 0 0 0 3px @a_pine; }
-.alp .files-list > row:selected { background-color: @a_acc; color: #ffffff; }
-.alp .files-list > row:selected .dim-label { color: alpha(white, 0.85); opacity: 1; }
-.files-status { font-size: 0.9em; }
 .ql { background-color: #1e1f22; color: #ffffff; }
 .ql-bar, .ql-foot { background-color: #2a2b2f; padding: 10px 14px; }
 .ql-close, .alp button.ql-close:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn), .alp button.ql-close:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; background: #ff5f57; color: #4a0b08; font-size: 17pt; font-weight: 700; }
@@ -974,10 +863,8 @@ label.title-1.welcome-big { font-size: 42pt; }
 .ql.full .ql-hint { color: #ffffff; background-color: alpha(#1e1f22, 0.78); padding: 0 14px 8px 14px; }
 .ql.full .ql-nav, .ql.full box { transition: opacity 200ms; }
 .ql.full .calm { opacity: 0; }
-.ql .files-tool { color: #ffffff; }
 .alp .ql button.ql-act:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: alpha(white, 0.14); color: #ffffff; }
 .alp .ql button.ql-act:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: alpha(white, 0.24); }
-.files-grid > child label { font-size: 10.2pt; }
 /* The Disk manager (demo: .mgr) */
 .disk-list { background: none; }
 .alp .disk-list > row { background-color: @a_surf; border: 2px solid transparent; border-radius: 12px; padding: 10px 12px; margin-bottom: 6px; min-height: 36px; }
@@ -1014,10 +901,6 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
 .alp .notes-list > row { background: none; padding: 11px 0; min-height: 38px; }
 .alp .notes-list > row:not(:first-child) { border-top: 1px solid @a_line; }
 .note-small { font-size: 10.55pt; color: @a_sub; }
-/* A quiet line about the page (demo: .fnote) */
-.files-note { background-color: @a_hb; border-radius: 10px; padding: 8px 12px; }
-.alp .files-note label { font-size: 10.2pt; color: @a_sub; }
-.alp .files-note.large label { font-size: 11.4pt; }
 /* The card's folders in one card with the search over them (demo: .impl) */
 .pack { background-color: @a_surf; border-radius: 12px; padding: 10px 12px; }
 .alp .pack .boxed-list > row { background: none; border: none; border-radius: 8px; margin: 0; min-height: 46px; }
@@ -1029,26 +912,6 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
 .alp .pack button.pill { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; }
 .alp button.two-ways { min-height: 20px; padding: 14px; font-size: 10.2pt; border-radius: 10px; }
 .hero-badge.grass { background-color: #a5e856; color: #184418; }
-.alp .files-list > row { min-height: 0; padding: 7px 8px; }
-
-/* Choosing single files (demo 0.28 picker24) */
-.pick-grid { background: transparent; }
-.pick-grid > child { border-radius: 14px; padding: 5px; background: none; }
-.pick-cell { padding: 8px; border-radius: 12px; border: 2px solid transparent; background-color: @a_surf; }
-.pick-grid > child:hover .pick-cell:not(.on) { border-color: @a_line; }
-.pick-cell.on { border-color: @a_acc; background-color: mix(@a_surf, @a_acc, 0.13); }
-.pick-picture { border-radius: 6px; background-color: @a_surf2; }
-.pick-tick { min-width: 20px; min-height: 20px; border-radius: 999px; border: 1px solid #ffffff;
-  background-color: rgba(24,25,29,0.47); color: #ffffff; margin: 5px; }
-.pick-cell.on .pick-tick { background-color: @a_acc; }
-.pick-tick image { color: #ffffff; }
-.pick-play { min-width: 30px; min-height: 30px; border-radius: 999px; background-color: rgba(0,0,0,0.6); }
-.pick-play image { color: #ffffff; }
-.pick-side { border-radius: 16px; padding: 14px; background-color: @a_surf; }
-.pick-side listview { background: transparent; }
-.pick-side listview > row { border-radius: 10px; padding: 7px 6px; min-height: 0; }
-.pick-side listview > row:hover { background-color: @a_surf2; }
-.pick-frame { border: 1px solid @a_acc; border-radius: 4px; background-color: alpha(@a_acc, 0.15); }
 
 /* The status window on Home (demo 0.36 .sbub): half-transparent, left */
 .status-win { padding: 14px 12px 12px 12px; border-radius: 16px; font-size: 0.8em;
