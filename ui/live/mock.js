@@ -97,7 +97,7 @@
   if (["home", "settings"].includes(preset)) W.archive.recovery_made = "2026-11-01T10:00:00Z";
   if (p.get("media") === "1") W.media = [{ id: "m1", label: "Camera card", fs_type: "exfat", size_bytes: 64 * GB, photos: true }];
   if (preset === "files") W.media = [{ id: "m1", label: "Camera card", fs_type: "exfat", size_bytes: 64 * GB, mounted: false, refused: null },
-    { id: "m2", label: "<b>Old disk</b>", fs_type: "btrfs", size_bytes: 500 * GB, mounted: false, refused: "ALPArchive cannot read this kind of disk (btrfs)." }];
+    { id: "m2", label: "<b>Old disk</b>", fs_type: "btrfs", size_bytes: 500 * GB, mounted: false, refused: "ALP-OS cannot read this kind of disk (btrfs)." }];
   if (preset === "home-missing") { W.archive.state = "missing"; W.archive.place = null; W.immich.state = "off"; W.archive.error = { key: "archive.missing", message: "We cannot find your archive." }; }
 
   let pendingRec = null, fmtJob = null, resetAt = 0, impAt = 0;

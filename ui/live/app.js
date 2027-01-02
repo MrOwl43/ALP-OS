@@ -2796,7 +2796,7 @@
       function pick(m) {
         err.replaceChildren();
         media = m.id; trail = []; entries = [];
-        if (m.refused) {   // the server's reason, as text (e.g. "ALPArchive cannot read this kind of disk (btrfs).")
+        if (m.refused) {   // the server's reason, as text (e.g. "ALP-OS cannot read this kind of disk (btrfs).")
           right.replaceChildren(h("div", { class: "plug" }, iconEl("lock"), h("p", { class: "t" }, t("files.refused", { name: label(m) })), h("p", { class: "fine" }, String(m.refused))));
           drawDevices(S); return;
         }
