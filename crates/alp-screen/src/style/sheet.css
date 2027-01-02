@@ -224,6 +224,18 @@ clamp > .panel.bare.small { padding: 0; }
 .alp .hazard-paper button.destructive-action { background-color: #c3202b; color: #ffffff; }
 /* One ring round the whole line, not a second one round its box. */
 .alp checkbutton:focus:focus-visible > check, .alp checkbutton:focus:focus-visible > radio { outline: none; }
+/* A question in a small window: the same card and round buttons. */
+dialog-host > dialog.alert.floating sheet { border-radius: 22px; background-color: @a_paper; }
+dialog.alert .heading { font-family: "Fraunces", "Noto Serif", serif; font-weight: 560; letter-spacing: -0.2px; }
+dialog.alert .message-area { padding-bottom: 14px; }
+dialog.alert .response-area { padding: 6px 18px 20px 18px; }
+dialog.alert separator { opacity: 0; }
+dialog.alert.floating .response-area > button:first-child, dialog.alert.floating .response-area > button:last-child, dialog.alert.floating .response-area > button { margin: 0 6px; padding: 6px 18px; min-height: 28px; border: none; border-radius: 99px; box-shadow: none; }
+dialog.alert .response-area.compact > button { margin: 4px 6px; }
+dialog.alert .response-area > button { background-color: @a_surf2; color: @a_txt; }
+dialog.alert .response-area > button:hover { background-color: @a_hov; }
+dialog.alert .response-area > button.suggested { background-color: @a_acc; color: #ffffff; }
+dialog.alert .response-area > button.destructive { background-color: #b3261e; color: #ffffff; }
 /* The first question and the Live notice: a dialog with a yellow top edge */
 .wiz-popup { border-radius: 22px; border-top: 6px solid #f5c211; background-color: @a_paper; }
 .wiz-popup-inner { padding: 22px 26px 24px 26px; }
