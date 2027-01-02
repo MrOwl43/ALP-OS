@@ -670,6 +670,39 @@ impl Finder {
         own.grab_focus();
     }
 
+    /// A name for a phone that Files does not know yet.
+    pub(super) fn ask_phone(self: &Rc<Self>) {
+        let t = &self.ctx.texts;
+        let own = entry(&t.t("import3.whose.name"), TAG_MOST);
+        let inside = column_box(8, &[]);
+        inside.append(&own);
+        let a = self.dialog(
+            &t.t("import3.whose.title"),
+            &t.t("import3.whose.help"),
+            &inside,
+            &t.t("import3.whose.go"),
+        );
+        let d = a.downgrade();
+        own.connect_changed(move |e| {
+            if let Some(d) = d.upgrade() {
+                d.set_response_enabled("go", !e.text().trim().is_empty());
+            }
+        });
+        a.set_response_enabled("go", false);
+        let (w, e) = (Rc::downgrade(self), own.clone());
+        a.connect_response(None, move |_, r| {
+            let Some(me) = w.upgrade() else { return };
+            if r == "go" {
+                me.tell(Out::Whose(e.text().trim().into()));
+            } else {
+                // The chooser says the old one again.
+                me.draw_filters();
+            }
+        });
+        a.present(Some(&self.root));
+        own.grab_focus();
+    }
+
     // ---- what was done ----
 
     pub fn say(self: &Rc<Self>, words: &str, undo: Option<Undo>) {

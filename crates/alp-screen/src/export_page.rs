@@ -277,7 +277,8 @@ impl ExportUi {
                     me.draw_buttons();
                 });
             }
-            Press::Done => self.leave(),
+            // An export goes to no phone.
+            Press::Done | Press::Enough | Press::GoOn => self.leave(),
         }
     }
 }

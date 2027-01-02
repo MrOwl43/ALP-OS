@@ -98,6 +98,9 @@ fn hold_button(words: &str, tip: &str, done: impl Fn() + 'static) -> gtk4::Butto
 
 /// A disk as every screen draws it.
 fn picture(d: &Disk, size: i32) -> gtk4::Image {
+    if d.phone {
+        return sign("phone", size);
+    }
     style::glyph(d.drive.icon(), style::Tone::Blue, size)
 }
 

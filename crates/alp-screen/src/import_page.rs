@@ -5,22 +5,27 @@
 //! copied disk after disk. Leaving the page does not stop it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
+use std::time::Duration;
 
+use alp_screen::cable_view::{self, Phone};
 use alp_screen::copy_view::{self, Copy, Look, Phase, name_of};
 use alp_screen::finder_view::{Source, files, many};
 use alp_screen::set::Media;
+use gtk4::glib;
 use gtk4::prelude::*;
 use serde_json::{Value, json};
 
 use crate::copy_page::CopyPage;
 use crate::dialogs::Ctx;
 use crate::finder::progress::Press;
-use crate::finder::{Disk, Out};
+use crate::finder::{Disk, Out, Owner};
 
 /// The page's name in the stack.
 pub const PAGE: &str = "import3";
+/// Between two questions to a phone that shows nothing yet.
+const ASK_AGAIN: Duration = Duration::from_millis(2500);
 
 thread_local! {
     /// The page, for the gallery window's Upload.
@@ -47,6 +52,13 @@ pub struct ImportUi {
     secret: Cell<bool>,
     /// Still to be copied: the disk, and what is ticked on it.
     queue: RefCell<VecDeque<(String, Value)>>,
+    /// The phones among the disks, and the names their photos go under.
+    phones: RefCell<Vec<Phone>>,
+    owners: RefCell<BTreeMap<String, String>>,
+    /// This phone shows nothing yet: it is asked again and again.
+    waiting: RefCell<Option<String>>,
+    /// What a phone that was pulled out still owes.
+    rest: RefCell<Vec<(String, Value)>>,
     /// The disk a copy was asked for, until alpd says that it runs.
     asked: RefCell<Option<String>>,
     /// The copies of this import that ended.
@@ -95,6 +107,10 @@ impl ImportUi {
                 shown: Cell::new(0),
                 secret: Cell::new(false),
                 queue: RefCell::default(),
+                phones: RefCell::default(),
+                owners: RefCell::default(),
+                waiting: RefCell::default(),
+                rest: RefCell::default(),
                 asked: RefCell::default(),
                 before: RefCell::default(),
                 now: RefCell::default(),
@@ -170,7 +186,7 @@ impl ImportUi {
             Phase::Ended => !self.seen.get(),
             _ => false,
         };
-        if busy || !self.page.on_screen() {
+        if busy || !self.page.on_screen() || self.waiting.borrow().is_some() {
             return;
         }
         let l = self.look.borrow().clone();
@@ -189,27 +205,102 @@ impl ImportUi {
     }
 
     fn read(self: &Rc<Self>, media: &str) {
+        self.waiting.take();
         self.page
             .finder
-            .show_reading(Some(media), &self.ctx.t("import3.reading"));
+            .show_reading(Some(media), &self.reading(media));
         self.shown.set(0);
+        self.look_at(media);
+    }
+
+    fn phone(&self, id: &str) -> Option<Phone> {
+        self.phones.borrow().iter().find(|p| p.id == id).cloned()
+    }
+
+    fn reading(&self, media: &str) -> String {
+        self.ctx.t(match self.phone(media) {
+            Some(_) => "import3.reading.phone",
+            None => "import3.reading",
+        })
+    }
+
+    fn look_at(self: &Rc<Self>, media: &str) {
         let into = self.secret.get().then_some("secret");
-        let me = self.clone();
-        self.page.ask(
-            "live/media/import/look",
-            json!({"media": media, "into": into}),
-            move |ok| {
-                if !ok {
-                    me.page.finder.show_reading(None, "");
+        let (me, id) = (self.clone(), media.to_string());
+        let body = json!({"media": media, "into": into});
+        self.ctx
+            .post("live/media/import/look", body, move |r| match r {
+                Ok(_) => {
+                    me.waiting.take();
+                    me.ctx.refresh();
                 }
-            },
-        );
+                Err(e) if e.key == cable_view::WAITS => me.wait_for(&id),
+                Err(e) => {
+                    me.waiting.take();
+                    me.queue.take();
+                    me.page.finder.show_reading(None, "");
+                    me.page.finder.failed(&e);
+                    me.draw_buttons();
+                }
+            });
+    }
+
+    /// The phone shows nothing yet: the page says what to do on it, and asks
+    /// again until it does, or another disk is chosen, or the page is left.
+    fn wait_for(self: &Rc<Self>, id: &str) {
+        let Some(p) = self.phone(id) else {
+            self.waiting.take();
+            return;
+        };
+        if self.waiting.replace(Some(p.id.clone())).as_ref() != Some(&p.id) {
+            self.page.finder.show_allow(&p);
+        }
+        let (w, id) = (Rc::downgrade(self), p.id);
+        glib::timeout_add_local_once(ASK_AGAIN, move || {
+            let Some(me) = w.upgrade() else { return };
+            let still = me.waiting.borrow().as_deref() == Some(&id);
+            if !still {
+                return;
+            }
+            if me.page.on_screen() && me.phone(&id).is_some() {
+                me.look_at(&id);
+            } else {
+                me.waiting.take();
+                me.queue.take();
+            }
+        });
+    }
+
+    /// The name the photos of this phone go under.
+    fn owner(&self, p: &Phone) -> String {
+        let chosen = self.owners.borrow().get(&p.id).cloned();
+        chosen.unwrap_or_else(|| p.first_name(&self.ctx.texts))
+    }
+
+    /// "Whose phone?", when a phone is read. The Secret folder does not say
+    /// whose a file is.
+    fn tell_owner(self: &Rc<Self>) {
+        let phone = self.phone(&self.look.borrow().media);
+        let o = phone.filter(|_| !self.secret.get()).map(|phone| Owner {
+            name: self.owner(&phone),
+            phone,
+        });
+        self.page.finder.set_owner(o);
     }
 
     /// What the finder asks for.
     fn told(self: &Rc<Self>, o: Out) {
         match o {
-            Out::Disk(id) if !self.busy() => self.read(&id),
+            Out::Disk(id) if !self.busy() || self.waiting.borrow().is_some() => {
+                // What was to go on from a phone that is waited for.
+                self.queue.take();
+                self.read(&id);
+            }
+            Out::Whose(name) => {
+                let media = self.look.borrow().media.clone();
+                self.owners.borrow_mut().insert(media, name);
+                self.tell_owner();
+            }
             Out::Cart => self.draw_buttons(),
             _ => {}
         }
@@ -217,7 +308,10 @@ impl ImportUi {
 
     /// alpd's state changed (every few seconds).
     pub fn update(self: &Rc<Self>, state: &Value) {
-        let now = copy_view::to_read(state);
+        let phones = cable_view::phones(state);
+        let mut now = copy_view::to_read(state);
+        now.extend(phones.iter().map(|p| p.media(&self.ctx.texts)));
+        self.phones.replace(phones);
         if *self.disks.borrow() != now {
             self.page
                 .finder
@@ -249,11 +343,11 @@ impl ImportUi {
         if self.queue.borrow().is_empty() {
             self.page.progress.show(None);
         }
-        let mut words = self.ctx.t("import3.reading");
+        let media = self.look.borrow().media.clone();
+        let mut words = self.reading(&media);
         if n > 0 {
             words = format!("{words} {}", files(&self.ctx.texts, n));
         }
-        let media = self.look.borrow().media.clone();
         self.page.finder.show_reading(Some(&media), &words);
     }
 
@@ -282,10 +376,15 @@ impl ImportUi {
             hints.push(many(t, "import3.known", l.known));
         }
         if l.left > 0 {
-            hints.push(many(t, "import3.left_out", l.left));
+            let key = match self.phone(&l.media) {
+                Some(_) => "import3.left_out.phone",
+                None => "import3.left_out",
+            };
+            hints.push(many(t, key, l.left));
         }
         self.page.finder.set_hints(hints);
         self.page.finder.show_disk(&l.media, l.number);
+        self.tell_owner();
     }
 
     /// A copy ended: on to the next disk, or the card that says how.
@@ -302,6 +401,9 @@ impl ImportUi {
             }
             let more = {
                 let mut q = self.queue.borrow_mut();
+                if c.phone_gone() {
+                    self.rest.replace(q.iter().cloned().collect());
+                }
                 q.pop_front();
                 if !good {
                     // Stop means all of it; what was not copied stays
@@ -413,7 +515,9 @@ impl ImportUi {
         self.queue.replace(queue.into());
         let first = self.queue.borrow().front().cloned();
         let Some((id, picked)) = first else { return };
-        if self.look.borrow().media == id {
+        // What a copy that ended had found is no list to copy from any more.
+        let found = self.phase.get() == Phase::Found;
+        if found && self.look.borrow().media == id {
             self.start(&id, Some(picked));
         } else {
             self.read(&id);
@@ -426,6 +530,9 @@ impl ImportUi {
         let mut body = json!({"look": self.look.borrow().number});
         if let Some(p) = picked.filter(|p| !p.is_null()) {
             body["picked"] = p;
+        }
+        if let Some(p) = self.phone(id).filter(|_| !self.secret.get()) {
+            body["whose"] = self.owner(&p).into();
         }
         let me = self.clone();
         self.page.ask("live/media/import/start", body, move |ok| {
@@ -456,6 +563,17 @@ impl ImportUi {
                     me.draw_buttons();
                 });
             }
+            Press::Enough => {
+                self.rest.take();
+                self.forget_end();
+                self.read_if_needed();
+                self.draw_buttons();
+            }
+            Press::GoOn => {
+                let rest = self.rest.take();
+                self.forget_end();
+                self.begin(rest);
+            }
             Press::Done => {
                 let (folder, secret) = (c.folder.clone(), c.secret);
                 self.forget_end();
@@ -473,5 +591,6 @@ pub fn disk_of(ctx: &Ctx, m: &Media) -> Disk {
         drive: copy_view::drive(m),
         sub: copy_view::about(&ctx.texts, m),
         free: None,
+        phone: copy_view::is_phone(m),
     }
 }

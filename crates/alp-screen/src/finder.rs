@@ -11,6 +11,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use alp_screen::api::ApiError;
+use alp_screen::cable_view::Phone;
 use alp_screen::drive_icons::Drive;
 use alp_screen::files_view::FileType;
 use alp_screen::finder_view::pick::{Line, Steps};
@@ -88,6 +89,8 @@ pub enum Out {
     Remove(Value, String),
     /// Import: another disk is to be read.
     Disk(String),
+    /// Import: the photos of this phone go under this name.
+    Whose(String),
     /// What is ticked, or what fits where, is another by now.
     Cart,
 }
@@ -102,6 +105,15 @@ pub struct Disk {
     pub sub: String,
     /// Bytes free, where it is written to.
     pub free: Option<u64>,
+    /// A phone by cable.
+    pub phone: bool,
+}
+
+/// Import: whose the phone is that is read now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owner {
+    pub phone: Phone,
+    pub name: String,
 }
 
 /// One list on the page: the open folder, or a column beside it.
@@ -168,6 +180,9 @@ pub struct Finder {
     main: gtk4::Stack,
     empty: gtk4::Box,
     wait_words: gtk4::Label,
+    /// Import: what the person does on a phone first.
+    allow: gtk4::Box,
+    owner: RefCell<Option<Owner>>,
     /// The head of the list look, and the years beside the gallery.
     head: gtk4::Box,
     years: gtk4::Box,
@@ -284,6 +299,9 @@ impl Finder {
         over.add_overlay(&years);
 
         let (wait, wait_words) = waiting();
+        let allow = column_box(0, &["fi-allow"]);
+        allow.set_valign(gtk4::Align::Center);
+        allow.set_halign(gtk4::Align::Center);
         let empty = column_box(8, &["fi-empty"]);
         empty.set_valign(gtk4::Align::Center);
         let main = gtk4::Stack::builder()
@@ -295,6 +313,7 @@ impl Finder {
         main.add_named(&over, Some("files"));
         main.add_named(&wait, Some("wait"));
         main.add_named(&style::scroll(&empty), Some("empty"));
+        main.add_named(&style::scroll(&allow), Some("allow"));
         style::say(&main, &ctx.t("files3.title"));
 
         let status = row_box(10, &["fi-status"]);
@@ -376,6 +395,8 @@ impl Finder {
             main,
             empty,
             wait_words,
+            allow,
+            owner: RefCell::default(),
             head,
             years,
             holder,
@@ -576,6 +597,52 @@ impl Finder {
         self.draw_pane();
     }
 
+    /// Import: the phone shows nothing until its owner allows it there.
+    pub fn show_allow(self: &Rc<Self>, p: &Phone) {
+        self.show_reading(Some(&p.id), "");
+        let (b, t) = (&self.allow, &self.ctx.texts);
+        sheet::empty(b);
+        let (title, steps) = p.allow();
+        let i = signs::sign("phone", 62);
+        i.set_halign(gtk4::Align::Center);
+        b.append(&i);
+        b.append(&style::text(&t.t(title), &["fi-allow-title"], true));
+        for (n, (key, word)) in steps.into_iter().enumerate() {
+            let words = glib::markup_escape_text(&t.t(key)).to_string();
+            let word = word.map(|w| glib::markup_escape_text(&t.t(w)).to_string());
+            let l = gtk4::Label::builder()
+                .css_classes(["fi-allow-step"])
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            let step = match word {
+                Some(w) => words.replace("{word}", &format!("<b>{w}</b>")),
+                None => words,
+            };
+            l.set_markup(&format!("{}. {step}", n + 1));
+            b.append(&l);
+        }
+        let w = row_box(10, &["fi-allow-wait"]);
+        w.set_halign(gtk4::Align::Center);
+        w.append(&gtk4::Spinner::builder().spinning(true).build());
+        w.append(&line(&t.t("import3.allow.wait"), &[]));
+        b.append(&w);
+        self.main.set_visible_child_name("allow");
+    }
+
+    /// Import: whose phone is read; `None`: it is a disk.
+    pub fn set_owner(self: &Rc<Self>, o: Option<Owner>) {
+        let new = o.is_some() && self.owner.borrow().is_none();
+        if *self.owner.borrow() == o {
+            return;
+        }
+        self.owner.replace(o);
+        if new {
+            self.load_places();
+        }
+        self.draw_filters();
+    }
+
     /// Another disk: as if the page had just opened on it.
     fn fresh_state(&self, place: &str) {
         let mut s = self.state.borrow_mut();
@@ -627,10 +694,13 @@ impl Finder {
     }
 
     fn load_places(self: &Rc<Self>) {
-        if !matches!(
-            self.source(),
-            Source::Files | Source::Export | Source::Photo
-        ) {
+        let wanted = match self.source() {
+            Source::Files | Source::Export | Source::Photo => true,
+            // The phones that Files knows, for "Whose phone?".
+            Source::Import => self.owner.borrow().is_some(),
+            _ => false,
+        };
+        if !wanted {
             return;
         }
         let w = Rc::downgrade(self);
@@ -644,6 +714,9 @@ impl Finder {
                     if *me.offer.borrow() != o {
                         me.offer.replace(o);
                         me.draw_side();
+                        if me.owner.borrow().is_some() {
+                            me.draw_filters();
+                        }
                     }
                 }
             },

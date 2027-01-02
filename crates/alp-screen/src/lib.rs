@@ -10,6 +10,7 @@ pub mod api;
 pub mod awaiting;
 pub mod backup_status;
 pub mod bootpage;
+pub mod cable_view;
 pub mod card_view;
 pub mod colours;
 pub mod copy_view;

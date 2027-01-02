@@ -21,6 +21,9 @@ pub enum Press {
     Eject,
     /// Import: the files. Export: back to Files.
     Done,
+    /// A phone that was pulled out: not any more, or from where it was.
+    Enough,
+    GoOn,
 }
 
 pub struct Progress {
@@ -302,7 +305,11 @@ impl Progress {
             round.add_css_class("warn");
         }
         round.set_halign(gtk4::Align::Center);
-        let i = sign(if e.good { "check" } else { "info" }, 44);
+        let i = match () {
+            _ if c.phone_gone() => sign("phone", 40),
+            _ if e.good => sign("check", 44),
+            _ => sign("info", 44),
+        };
         i.set_hexpand(true);
         round.append(&i);
         self.card.append(&round);
@@ -318,7 +325,10 @@ impl Progress {
             let words = t.fill("import3.eject", &[("name", &c.disk)]);
             row.append(&self.button(&words, false, Press::Eject));
         }
-        if let Some(k) = c.next() {
+        if c.phone_gone() {
+            row.append(&self.button(&t.t("import3.stop"), false, Press::Enough));
+            row.append(&self.button(&t.t("import3.phone.go"), true, Press::GoOn));
+        } else if let Some(k) = c.next() {
             let b = self.button(&t.t(k), true, Press::Done);
             row.append(&b);
         }

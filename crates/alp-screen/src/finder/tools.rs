@@ -11,7 +11,7 @@ use alp_screen::finder_view::{BEST, BIN_DAYS, Filter, Look, Source, Step, View};
 use gtk4::glib;
 use gtk4::prelude::*;
 
-use super::cell::row_box;
+use super::cell::{line, row_box};
 use super::signs::sign;
 use super::{Finder, Out, menu, sheet};
 use crate::style;
@@ -464,6 +464,7 @@ impl Finder {
         } else if s.place == BEST && !s.searching() {
             self.draw_shapes(&s);
         } else {
+            self.draw_owner(&s);
             self.draw_scope(&s);
             for f in Filter::ALL {
                 if f == Filter::Kind && s.source == Source::Photo {
@@ -508,6 +509,42 @@ impl Finder {
         self.tools.filters.append(&b);
         let help = style::Help::new(&t.t("files3.best.help"), &t.t("files3.best"));
         self.tools.filters.append(&help.button);
+    }
+
+    /// Import from a phone: under which name its photos go in Files.
+    fn draw_owner(self: &Rc<Self>, s: &alp_screen::finder_view::State) {
+        let owner = self.owner.borrow().clone();
+        let Some(o) = owner.filter(|o| o.phone.id == s.place) else {
+            return;
+        };
+        let t = &self.ctx.texts;
+        let mut names = o.phone.names(t, &o.name, &self.offer.borrow().phones);
+        let new = names.len();
+        names.push(t.t("import3.whose.new"));
+        let words: Vec<&str> = names.iter().map(String::as_str).collect();
+        let d = gtk4::DropDown::from_strings(&words);
+        d.add_css_class("fi-chip");
+        d.add_css_class("on");
+        d.set_valign(gtk4::Align::Center);
+        style::say(&d, &t.t("import3.whose"));
+        let at = names.iter().position(|n| *n == o.name).unwrap_or(0);
+        d.set_selected(at as u32);
+        let w = Rc::downgrade(self);
+        d.connect_selected_notify(move |d| {
+            let n = d.selected() as usize;
+            let (w, name) = (w.clone(), names.get(n).cloned());
+            // Not while the menu still closes: the chips are made anew.
+            glib::idle_add_local_once(move || match (w.upgrade(), name) {
+                (Some(me), _) if n == new => me.ask_phone(),
+                (Some(me), Some(name)) => me.tell(Out::Whose(name)),
+                _ => {}
+            });
+        });
+        let to = &self.tools.filters;
+        to.append(&line(&t.t("import3.whose"), &["fi-whose"]));
+        to.append(&d);
+        let help = style::Help::new(&o.phone.help(t), &t.t("import3.whose"));
+        to.append(&help.button);
     }
 
     /// "This folder" or everything, for a search in a folder.

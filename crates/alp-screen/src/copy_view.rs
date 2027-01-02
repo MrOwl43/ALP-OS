@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
+use crate::cable_view::{self, UNPLUGGED};
 use crate::drive_icons::{Drive, Kind};
 use crate::finder_view::{many, number, size};
 use crate::i18n::Texts;
@@ -61,6 +62,8 @@ pub struct Copy {
     pub end: Option<End>,
     /// A disk of it is still connected.
     pub can_eject: bool,
+    /// Import: from a phone by cable.
+    pub phone: bool,
 }
 
 /// The look at a disk (`state.import`).
@@ -127,6 +130,9 @@ pub fn drive(m: &Media) -> Drive {
 
 /// `Memory card · 64 GB`.
 pub fn about(t: &Texts, m: &Media) -> String {
+    if is_phone(m) {
+        return t.t("import3.kind.phone");
+    }
     let kind = t.t(match drive(m).kind {
         Kind::Card => "import3.kind.card",
         Kind::Stick => "import3.kind.stick",
@@ -148,6 +154,11 @@ pub fn room(t: &Texts, m: &Media, free: Option<u64>) -> String {
         ),
         _ => about(t, m),
     }
+}
+
+/// Is it a phone by cable, among the disks?
+pub fn is_phone(m: &Media) -> bool {
+    m.kind.as_deref() == Some(cable_view::KIND)
 }
 
 /// The disks Import can read.
@@ -206,6 +217,7 @@ impl Copy {
                 why,
             }),
             can_eject,
+            phone: v["phone"] == true,
         })
     }
 
@@ -227,6 +239,7 @@ impl Copy {
             self.folder.clone_from(&old.folder);
         }
         self.can_eject |= old.can_eject;
+        self.phone |= old.phone;
         if let (Some(e), Some(o)) = (&mut self.end, &old.end) {
             e.good &= o.good;
         }
@@ -309,8 +322,17 @@ impl Copy {
         t.fill("import3.checked", &[("of", &self.of(t))])
     }
 
+    /// A phone was pulled out in the middle: it can go on.
+    pub fn phone_gone(&self) -> bool {
+        let why = self.end.as_ref().and_then(|e| e.why.as_ref());
+        self.phone && why.is_some_and(|(k, _)| k == UNPLUGGED)
+    }
+
     /// How it ended, in the largest words.
     pub fn ended(&self, t: &Texts) -> String {
+        if self.phone_gone() {
+            return t.t("import3.phone.gone");
+        }
         let why = self.end.as_ref().and_then(|e| e.why.as_ref());
         let (copied, by_hand) = (self.copied(), self.by_hand());
         match why {
@@ -342,6 +364,12 @@ impl Copy {
 
     /// What there is to say besides; `false`: it is a warning.
     pub fn notes(&self, t: &Texts) -> Vec<(bool, String)> {
+        if self.phone_gone() {
+            let n = [("n", number(self.files)), ("all", number(self.all))];
+            let n = [(n[0].0, n[0].1.as_str()), (n[1].0, n[1].1.as_str())];
+            let safe = t.fill("import3.phone.safe", &n);
+            return vec![(true, safe), (true, t.t("import3.phone.again"))];
+        }
         let mut v = Vec::new();
         let copied = self.copied();
         let early = self.end.as_ref().is_some_and(|e| e.why.is_some());
@@ -372,6 +400,9 @@ impl Copy {
         }
         if !self.import && copied + self.same > 0 {
             v.push((true, t.fill("export3.saved", &[("name", &self.disk)])));
+        }
+        if self.phone && !early {
+            v.push((true, t.t("import3.phone.free")));
         }
         if self.failed > 0 {
             let key = if self.import {
@@ -513,6 +544,7 @@ pub const KEYS: &[&str] = &[
     "import3.identical",
     "import3.kind.card",
     "import3.kind.hdd",
+    "import3.kind.phone",
     "import3.kind.ssd",
     "import3.kind.stick",
     "import3.left.hours",
@@ -520,6 +552,10 @@ pub const KEYS: &[&str] = &[
     "import3.left.minutes",
     "import3.minutes",
     "import3.n_of",
+    "import3.phone.again",
+    "import3.phone.free",
+    "import3.phone.gone",
+    "import3.phone.safe",
     "import3.running",
     "import3.safe",
     "import3.safe.one",
@@ -626,6 +662,34 @@ mod tests {
         assert_eq!(c.ended(t), "The disk was unplugged.");
         assert_eq!(c.notes(t)[0].1, "3 files are safe on the disk.");
         assert_eq!(c.disk, "Disk without a name");
+    }
+
+    #[test]
+    fn a_phone_says_when_it_can_go_and_goes_on_when_it_went_too_soon() {
+        let t = &t();
+        let end = |phase: &str, key: &str| {
+            let s = json!({"import": {"phase": phase, "phone": true, "media": "p", "label": "Pixel 8",
+                "files": 120, "all_files": 1900, "error": {"key": key, "message": "x"}}});
+            Copy::read(t, &s, true).unwrap()
+        };
+        let c = end("done", "");
+        assert!(!c.phone_gone() && !c.can_eject);
+        assert!(
+            c.notes(t)
+                .contains(&(true, "You can unplug the phone.".into()))
+        );
+        let c = end("stopped", "import.unplugged");
+        assert_eq!(c.ended(t), "The phone was unplugged");
+        let n: Vec<String> = c.notes(t).into_iter().map(|(_, w)| w).collect();
+        assert_eq!(
+            n,
+            [
+                "120 of 1,900 files are copied and safe.",
+                "Connect it again to go on."
+            ]
+        );
+        // Stopped by the person: nothing about the plug.
+        assert!(!end("stopped", "import.stopped").phone_gone());
     }
 
     #[test]

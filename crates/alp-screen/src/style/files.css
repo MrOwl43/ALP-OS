@@ -76,7 +76,8 @@ image.fi-c6 { background: none; color: #f5c211; }
 .fi dropdown.fi-chip > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-height: 27px; padding: 0 10px 0 12px; border-radius: 99px; font-size: 9.75pt; font-weight: normal; background-color: alpha(@a_txt, 0.08); }
 .fi dropdown.fi-chip > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: alpha(@a_txt, 0.14); }
 .fi dropdown.fi-chip.on > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: alpha(@a_acc, 0.24); font-weight: 600; }
-.fi dropdown.fi-chip row { min-height: 0; padding: 0; margin: 0; }
+.fi dropdown.fi-chip > button row { min-height: 0; padding: 0; margin: 0; }
+.fi dropdown.fi-chip > popover row { min-height: 0; margin: 0; padding: 7px 12px; border-radius: 8px; }
 .fi dropdown.fi-chip arrow { min-width: 12px; min-height: 12px; }
 .fi button.fi-chip { min-height: 27px; padding: 0 12px; border-radius: 99px; font-size: 9.75pt; background-color: alpha(@a_txt, 0.08); }
 .fi button.fi-chip:hover { background-color: alpha(@a_txt, 0.14); }
@@ -234,6 +235,12 @@ popover.fi-menu > contents { padding: 6px; min-width: 224px; border-radius: 11px
 .fi-foot { padding: 12px 16px; border-top: 1px solid @a_rule; }
 
 /* ---- a copy that runs, and how it ended ---- */
+.fi-allow { padding: 24px; }
+.fi-allow > image { color: @a_sub; }
+.fi-allow-title { margin: 14px 0 8px 0; font-size: 15.75pt; font-weight: 700; color: @a_txt; }
+.fi-allow-step { padding: 3px 0; font-size: 11.25pt; color: @a_txt; }
+.fi-allow-wait { margin-top: 20px; font-size: 10.5pt; color: @a_sub; }
+.fi-whose { font-size: 9.75pt; color: @a_txt; }
 .fi-copy-over { background-color: alpha(@a_paper, 0.93); }
 .fi-copy { padding: 26px 28px; border-radius: 18px; background-color: @a_surf; color: @a_txt; font-size: 10.5pt; box-shadow: 0 14px 44px rgba(0,0,0,0.38); }
 .fi-copy-sign { min-width: 128px; min-height: 90px; border-radius: 9px; background-color: alpha(@a_txt, 0.08); color: @a_pine; }
