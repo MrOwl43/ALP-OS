@@ -33,7 +33,7 @@ written by whoever made, or changed, the phone.
 
 ## Consequences
 
-- The image needs the programs, the user and the unit. Without them the page says that the phone could not
-  be read.
+- The image needs the programs, the user and the unit. **Until they are in it, no phone is offered by
+  cable**: one line in `cable.rs` (`OFFERED`) decides it, and a test holds it to the unit in the image.
 - Photos that an iPhone keeps only in iCloud are not on it. The "?" says so.
 - Only real phones can prove it: see the tests in the hand-back of this build.

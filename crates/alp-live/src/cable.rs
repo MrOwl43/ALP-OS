@@ -26,6 +26,10 @@ use crate::fail::{Fail, display_safe};
 use crate::media::MountedMedia;
 use crate::{index, layout, whose, within};
 
+/// Is a phone by cable offered at all? Only with its unit in the image: a way
+/// that does not lead to the end is not shown. A test holds the two together.
+const OFFERED: bool = false;
+
 /// The unit's own folders: one for each phone, named by its plug.
 const ROOT: &str = "/run/alp/phone";
 const UNIT: &str = "alp-phone";
@@ -113,8 +117,11 @@ fn shows_files(at: &Path) -> bool {
 /// again is the same one, and a copy can go on.
 static IDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
-/// The phones that are plugged in now.
+/// The phones that are plugged in now; none while they are not [`OFFERED`].
 pub fn list() -> Vec<Phone> {
+    if !OFFERED {
+        return Vec::new();
+    }
     let all = plugged(Path::new(USB));
     let mut ids = IDS.lock().unwrap_or_else(PoisonError::into_inner);
     let mut out: Vec<Phone> = Vec::new();
@@ -363,6 +370,18 @@ mod tests {
     impl Drop for Dir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_phone_is_offered_only_with_its_unit_in_the_image() {
+        let unit = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../image/units/alp-phone@.service"
+        );
+        assert_eq!(OFFERED, Path::new(unit).exists());
+        if !OFFERED {
+            assert!(list().is_empty());
         }
     }
 

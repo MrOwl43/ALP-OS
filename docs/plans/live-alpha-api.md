@@ -1028,7 +1028,7 @@ the archive's disk; allowed file systems only).
 - `state.media` (signed in only; `[]` otherwise): `[{id, kind, label, fs_type, size_bytes,
   mounted, refused}]`; `kind` is `ssd`, `hdd`, `stick` or `card`; `refused` is the reason as text, or `null`. Refreshed at most
   every 5 s, and at once after open and eject.
-- `state.cable` (signed in only; `[]` otherwise; ADR 0112): `[{id, name, kind, whose}]`, the phones plugged in; `kind` is `phone` or
+- `state.cable` (signed in only; `[]` otherwise, and as long as the image has no unit for phones; ADR 0112): `[{id, name, kind, whose}]`, the phones plugged in; `kind` is `phone` or
   `iphone`, `whose` the name its photos went under the last time, or `null`. Its `id` goes where a disk's does in `media/open`,
   `media/list`, `media/file`, `media/eject` and `media/import/*`, never to an export. Until its owner allows it on the phone, `media/open`
   and `media/import/look` answer `409 import.phone_waits`: ask again.
