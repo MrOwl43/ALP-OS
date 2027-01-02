@@ -1,59 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-
-//! Every combination of the six [`PwAnswers`] flags against
-//! [`password_page`] (batch K89 task K1, local model; checked against the
-//! code of 2026-12-21, which added the "Ready to set up" summary page).
-//!
-//! Order (demo 0.28): Saving > Where (place && !chosen) > Protect
-//! (encrypt not answered) > Name (unnamed) >
-//! Password (!held) > Summary.
+//! Every combination of the four [`PwAnswers`] flags against
+//! [`password_page`]: the first answer that is missing is asked for, in the
+//! order of demo 0.70, and "Ready to set up" shows only when none is.
 
 use alp_screen::model::setup::{PwAnswers, PwPage, password_page};
 
-fn expected(a: PwAnswers) -> PwPage {
-    if a.saving {
-        PwPage::Saving
-    } else if a.place && !a.chosen {
-        PwPage::Where
-    } else if !a.encrypt {
-        PwPage::Protect
-    } else if a.unnamed {
-        PwPage::Name
-    } else if !a.held {
-        PwPage::Password
-    } else {
-        PwPage::Summary
-    }
-}
-
 #[test]
-fn every_answer_combination_opens_the_right_page() {
-    let mut seen = Vec::new();
-    for mask in 0u8..64 {
+fn the_first_missing_answer_is_asked_for() {
+    for mask in 0u8..16 {
+        let has = |bit: u8| mask & bit != 0;
         let a = PwAnswers {
-            held: mask & 0b00_0001 != 0,
-            saving: mask & 0b00_0010 != 0,
-            place: mask & 0b00_0100 != 0,
-            chosen: mask & 0b00_1000 != 0,
-            encrypt: mask & 0b01_0000 != 0,
-            unnamed: mask & 0b10_0000 != 0,
+            sent: has(8),
+            chosen: has(1),
+            held: has(2),
+            encrypt: has(4),
         };
-        let page = password_page(a);
-        assert_eq!(page, expected(a), "answers {a:?}");
-        if !seen.contains(&page) {
-            seen.push(page);
-        }
+        let want = match (mask & 7).trailing_ones() {
+            _ if a.sent => PwPage::Making,
+            0 => PwPage::Place,
+            1 => PwPage::Password,
+            2 => PwPage::Lock,
+            _ => PwPage::Ready,
+        };
+        assert_eq!(password_page(a), want, "answers {a:?}");
     }
-    // The table reaches every page the setup can show.
-    assert_eq!(seen.len(), 6, "pages reached: {seen:?}");
-}
-
-#[test]
-fn saving_wins_over_everything() {
-    let a = PwAnswers {
-        saving: true,
-        place: true,
-        ..PwAnswers::default()
-    };
-    assert_eq!(password_page(a), PwPage::Saving);
 }

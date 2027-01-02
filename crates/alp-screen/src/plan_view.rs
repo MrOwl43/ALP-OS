@@ -12,6 +12,7 @@
 use serde_json::{Value, json};
 
 use crate::disk_cards::{self, Card, Cards, Page, StickPick, StickWay};
+use crate::drive_icons::{Drive, Kind, System};
 use crate::i18n::Texts;
 use crate::model::install::{self, Disk};
 
@@ -63,7 +64,7 @@ pub enum Run {
 /// What fits this computer, from its disks and alpd's advice.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Fits {
-    /// Windows or macOS on a disk inside.
+    /// The operating system on a disk inside.
     pub os: Option<&'static str>,
     /// Is there a disk inside at all, and is it a hard disk?
     pub inside: bool,
@@ -76,19 +77,9 @@ pub struct Fits {
     any: bool,
 }
 
-/// Windows or macOS on this disk, as alpd's disk rules say on any page.
+/// The operating system on this disk, by its name.
 pub fn desktop_os(d: &Disk) -> Option<&'static str> {
-    let name = |v: &Value| match v.as_str() {
-        Some("windows" | "holds_windows") => Some("Windows"),
-        Some("macos" | "holds_macos") => Some("macOS"),
-        _ => None,
-    };
-    d.offers.as_object()?.values().find_map(|o| {
-        name(&o["caution"]).or_else(|| name(&o["why"])).or_else(|| {
-            let actions = o["actions"].as_array()?;
-            actions.iter().find_map(|a| name(&a["loss"]))
-        })
-    })
+    System::on_disk(d).map(System::name)
 }
 
 fn start_stick(d: &Disk) -> bool {
@@ -177,13 +168,13 @@ impl Fits {
 /// What is deleted on a disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Loss {
-    Windows,
-    MacOs,
+    Os(System),
     /// An ALP-OS that does not run now, with any archive beside it.
     AlpOs,
     Archive,
-    Encrypted,
     Files,
+    /// What ALP-OS cannot look inside, or does not know.
+    Everything,
 }
 
 impl Loss {
@@ -191,19 +182,17 @@ impl Loss {
     pub fn of(action: &Value) -> Option<Loss> {
         Some(match (action["do"].as_str()?, action["loss"].as_str()) {
             ("destroy", _) | ("delete", Some("old_archive")) => Loss::Archive,
-            ("delete", Some("windows")) => Loss::Windows,
-            ("delete", Some("macos")) => Loss::MacOs,
+            ("delete", Some(w)) if System::parse(w).is_some() => Loss::Os(System::parse(w)?),
             ("delete", Some("alp_os")) => Loss::AlpOs,
-            ("delete", Some("encrypted")) => Loss::Encrypted,
-            ("delete", _) => Loss::Files,
+            ("delete", Some("files")) => Loss::Files,
+            ("delete", _) => Loss::Everything,
             _ => return None,
         })
     }
 
     fn system(self, t: &Texts) -> Option<String> {
         Some(match self {
-            Loss::Windows => "Windows".into(),
-            Loss::MacOs => "macOS".into(),
+            Loss::Os(os) => os.name().into(),
             Loss::AlpOs => t.t("plan.loss.alpos"),
             _ => return None,
         })
@@ -212,8 +201,16 @@ impl Loss {
     /// "Windows will be deleted."
     pub fn chip(self, t: &Texts) -> String {
         match self.system(t) {
-            Some(os) => t.fill("plan.chip.os", &[("os", &os)]),
+            Some(os) => capital(&t.fill("plan.chip.os", &[("os", &os)])),
             None => t.t("plan.chip.all"),
+        }
+    }
+
+    /// "Windows will be deleted", on a line without a full stop.
+    pub fn will(self, t: &Texts) -> String {
+        match self.system(t) {
+            Some(os) => capital(&t.fill("plan.will.os", &[("os", &os)])),
+            None => t.t("plan.will.all"),
         }
     }
 
@@ -221,10 +218,10 @@ impl Loss {
     pub fn button(self, t: &Texts, system: bool) -> String {
         let os = self.system(t).unwrap_or_default();
         let key = match self {
-            Loss::Windows | Loss::MacOs | Loss::AlpOs if system => "plan.go.os.install",
-            Loss::Windows | Loss::MacOs | Loss::AlpOs => "plan.go.os",
+            Loss::Os(_) | Loss::AlpOs if system => "plan.go.os.install",
+            Loss::Os(_) | Loss::AlpOs => "plan.go.os",
             Loss::Archive => "plan.go.archive",
-            Loss::Encrypted => "plan.go.all",
+            Loss::Everything => "plan.go.all",
             Loss::Files => "plan.go.files",
         };
         t.fill(key, &[("os", &os)])
@@ -235,7 +232,7 @@ impl Loss {
         match self {
             Loss::Archive => t.t("plan.mark.archive"),
             Loss::Files => t.t("plan.mark.files"),
-            Loss::Encrypted => t.t("plan.mark.all"),
+            Loss::Everything => t.t("plan.mark.all"),
             _ => t.fill(
                 "plan.mark.os",
                 &[("os", &self.system(t).unwrap_or_default())],
@@ -244,10 +241,19 @@ impl Loss {
     }
 }
 
+/// A sentence starts with a capital, also with "the old ALP-OS".
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
 /// A disk of the plan that is deleted once setup starts, in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gone {
     pub disk: String,
+    /// The disk's own name, as the installer's progress says it.
+    pub model: String,
     pub loss: Loss,
     /// "internal disk (512 GB)", "WD Elements (4 TB)".
     pub name: String,
@@ -462,6 +468,7 @@ pub fn gone(t: &Texts, disks: &[Disk], p: &Plan) -> Vec<Gone> {
             Some(Gone {
                 loss: Loss::of(&c.buttons.first()?.action)?,
                 name: named(t, disks, d).said,
+                model: d.model.clone(),
                 disk: c.disk,
             })
         })
@@ -472,6 +479,8 @@ pub fn gone(t: &Texts, disks: &[Disk], p: &Plan) -> Vec<Gone> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub card: Card,
+    /// What is on it now, for its picture.
+    pub system: Option<System>,
     pub name: String,
     /// "SSD · 512 GB", with a second disk after it.
     pub line: String,
@@ -517,6 +526,7 @@ pub fn yours(t: &Texts, disks: &[Disk], p: &Plan, agreed: &Agreed) -> Option<You
             name: named(t, disks, d).long,
             line: kind_and_size(card),
             loss: Loss::of(&card.buttons.first()?.action),
+            system: System::on_disk(d),
             card: card.clone(),
         })
     };
@@ -591,7 +601,7 @@ pub enum Mark {
     Green(String),
     Red(String),
     Plain(String),
-    /// Not to be picked, and why.
+    /// Not to be picked.
     Off(String),
 }
 
@@ -599,7 +609,8 @@ pub enum Mark {
 pub struct ManualRow {
     /// `None`: the USB stick ALP-OS runs from.
     pub disk: Option<String>,
-    pub card: Option<Card>,
+    pub drive: Drive,
+    pub system: Option<System>,
     pub name: String,
     pub line: String,
     pub mark: Mark,
@@ -678,7 +689,8 @@ impl Manual {
         };
         let mut rows = vec![ManualRow {
             disk: None,
-            card: None,
+            drive: Drive::new(Kind::Stick, true),
+            system: None,
             name: t.t("plan.stick"),
             line: kind(stick),
             mark: match slot {
@@ -721,6 +733,10 @@ impl Manual {
                 None => archive_any(disks, &d.name),
             },
         };
+        let why = match &card {
+            Some(_) => String::new(),
+            None => why_not(disks, slot, self, d),
+        };
         let mark = match &card {
             Some(_) if other => Mark::Plain(t.t(match slot {
                 Slot::System => "plan.mark.is2",
@@ -730,19 +746,29 @@ impl Manual {
                 Some(loss) => Mark::Red(loss.mark(t)),
                 None => Mark::Green(t.t("plan.mark.empty")),
             },
-            None => Mark::Off(t.t(&format!("install.reason.{}", why_not(disks, slot, self, d)))),
+            None if why == "system_outside" => Mark::Off(t.t("plan.mark.only2")),
+            None => Mark::Off(t.t("disk.legend.off")),
         };
-        Some(ManualRow {
-            name: named(t, disks, d).short,
-            line: [disk_cards::kind_shown(d), d.size.clone()]
+        // What keeps it from being picked stands in place of its size; only
+        // the first sentence, the list behind "Change" has the rest.
+        let line = if card.is_none() && why != "system_outside" {
+            let reason = t.t(&format!("install.reason.{why}"));
+            capital(reason.split(". ").next().unwrap_or_default())
+        } else {
+            [disk_cards::kind_shown(d), d.size.clone()]
                 .into_iter()
                 .filter(|w| !w.is_empty())
                 .collect::<Vec<_>>()
-                .join(" \u{b7} "),
+                .join(" \u{b7} ")
+        };
+        Some(ManualRow {
+            name: named(t, disks, d).short,
+            line,
             mark,
             enabled: card.is_some(),
             on,
-            card,
+            drive: Drive::of_disk(d),
+            system: System::on_disk(d),
             disk: Some(d.name.clone()),
         })
     }
@@ -844,9 +870,20 @@ pub fn full_checked(
         .collect();
     let same =
         answer.erases.len() == names.len() && answer.erases.iter().all(|(n, ..)| names.contains(n));
-    (same && ask_for(disks, p, agreed).is_none() && install::plan_was_agreed(answer, disks, &yes))
-        .then(|| answer.erases.iter().map(|(n, ..)| n.clone()).collect())
+    let kept_as_said = p.second.as_ref().is_none_or(|(_, all_space)| {
+        let want = if *all_space { "single" } else { "raid1" };
+        answer.data_profile == want
+    });
+    (same
+        && kept_as_said
+        && ask_for(disks, p, agreed).is_none()
+        && install::plan_was_agreed(answer, disks, &yes))
+    .then(|| answer.erases.iter().map(|(n, ..)| n.clone()).collect())
 }
+
+pub mod advice;
+pub mod flow;
+pub mod spots;
 
 #[cfg(test)]
 mod tests;

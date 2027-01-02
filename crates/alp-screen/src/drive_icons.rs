@@ -8,6 +8,8 @@
 //! computer with that system's logo, where a screen asks for it
 //! ([`with_system`]).
 
+use serde_json::Value;
+
 use crate::model::install::Disk;
 use crate::pictures::Computer;
 use crate::pictures::last::Source;
@@ -17,8 +19,11 @@ use crate::set::DiskItem;
 pub enum Kind {
     /// NVMe too: the word on the picture is the same.
     Ssd,
-    /// A spinning disk, or one that does not say what it is.
+    /// A spinning disk.
     Hdd,
+    /// A hard disk or an SSD in a USB case that does not say which: drawn
+    /// as a disk with its cable, never called "HDD".
+    Cased,
     Stick,
     Card,
 }
@@ -31,11 +36,17 @@ pub struct Drive {
     pub outside: bool,
 }
 
+/// In a sentence, like the other systems' names.
+const OTHER: &str = "the operating system";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum System {
     Windows,
     MacOs,
     Linux,
+    ChromeOs,
+    /// One that nobody names (BSD, a lone start-up partition).
+    Other,
 }
 
 impl System {
@@ -45,8 +56,25 @@ impl System {
             "windows" | "Windows" => Some(System::Windows),
             "macos" | "macOS" => Some(System::MacOs),
             "linux" | "Linux" => Some(System::Linux),
+            "chrome_os" | "ChromeOS" => Some(System::ChromeOs),
+            "other_os" | OTHER => Some(System::Other),
             _ => None,
         }
+    }
+
+    /// The system that alpd's disk rules name for this disk on any page
+    /// (never an old ALP-OS: that has its own words).
+    pub fn on_disk(d: &Disk) -> Option<System> {
+        let of = |v: &Value| {
+            let word = v.as_str()?;
+            System::parse(word.strip_prefix("holds_").unwrap_or(word))
+        };
+        d.offers.as_object()?.values().find_map(|o| {
+            of(&o["caution"]).or_else(|| of(&o["why"])).or_else(|| {
+                let actions = o["actions"].as_array()?;
+                actions.iter().find_map(|a| of(&a["loss"]))
+            })
+        })
     }
 
     pub fn name(self) -> &'static str {
@@ -54,10 +82,13 @@ impl System {
             System::Windows => "Windows",
             System::MacOs => "macOS",
             System::Linux => "Linux",
+            System::ChromeOs => "ChromeOS",
+            System::Other => OTHER,
         }
     }
 
-    /// The computer with its logo on the screen.
+    /// The computer with its logo on the screen; a plain one where the demo
+    /// has no logo.
     pub fn icon(self, on: Computer) -> &'static str {
         match (self, on) {
             (System::Windows, Computer::Laptop) => "alp:laptopwin",
@@ -66,6 +97,19 @@ impl System {
             (System::MacOs, Computer::Desktop) => "alp:displaymac",
             (System::Linux, Computer::Laptop) => "alp:laptoplinux",
             (System::Linux, Computer::Desktop) => "alp:displaylinux",
+            (System::ChromeOs | System::Other, Computer::Laptop) => "alp:laptop",
+            (System::ChromeOs | System::Other, Computer::Desktop) => "alp:display",
+        }
+    }
+
+    /// The same with a laptop's keyboard below it.
+    pub fn icon_open(self, on: Computer) -> &'static str {
+        match (self, on) {
+            (System::Windows, Computer::Laptop) => "alp:laptoptopwin",
+            (System::MacOs, Computer::Laptop) => "alp:laptoptopmac",
+            (System::Linux, Computer::Laptop) => "alp:laptoptoplinux",
+            (System::ChromeOs | System::Other, Computer::Laptop) => "alp:laptoptop",
+            (_, Computer::Desktop) => self.icon(on),
         }
     }
 }
@@ -87,7 +131,8 @@ impl Drive {
             _ if d.usb_ssd => Kind::Ssd,
             "ssd" => Kind::Ssd,
             "card" => Kind::Card,
-            "usb" if d.removable && !d.usb_drive => Kind::Stick,
+            "usb" if d.medium_out => Kind::Stick,
+            "usb" if !d.usb_turns => Kind::Cased,
             _ => Kind::Hdd,
         };
         Drive::new(kind, outside)
@@ -101,6 +146,7 @@ impl Drive {
         let kind = match () {
             _ if !inside && (d.kind == "stick" || d.facts.stick) => Kind::Stick,
             _ if d.facts.ssd => Kind::Ssd,
+            _ if !inside && !d.facts.turns => Kind::Cased,
             _ => Kind::Hdd,
         };
         Drive::new(kind, !inside)
@@ -110,10 +156,20 @@ impl Drive {
         match (self.kind, self.outside) {
             (Kind::Ssd, false) => "alp:ssd",
             (Kind::Ssd, true) => "alp:extssd",
-            (Kind::Hdd, false) => "alp:hdd",
-            (Kind::Hdd, true) => "alp:exthdd",
+            (Kind::Hdd | Kind::Cased, false) => "alp:hdd",
+            (Kind::Hdd | Kind::Cased, true) => "alp:exthdd",
             (Kind::Stick, _) => "alp:usb",
             (Kind::Card, _) => "alp:sd",
+        }
+    }
+
+    /// Its kind in a picture.
+    pub fn word(self) -> &'static str {
+        match self.kind {
+            Kind::Ssd => "SSD",
+            Kind::Hdd => "HDD",
+            Kind::Stick | Kind::Cased => "USB",
+            Kind::Card => "SD",
         }
     }
 
@@ -121,7 +177,7 @@ impl Drive {
     pub fn source(self) -> Source {
         Source::Disk(match self.kind {
             Kind::Ssd => Some("SSD"),
-            Kind::Hdd => None,
+            Kind::Hdd | Kind::Cased => None,
             Kind::Stick => Some("USB"),
             Kind::Card => Some("SD"),
         })
@@ -218,13 +274,24 @@ mod tests {
                 "alp:sd",
             ),
             (
-                json!({"name": "a", "kind": "usb", "internal": false, "removable": true}),
+                json!({"name": "a", "kind": "usb", "internal": false, "medium_out": true}),
                 "alp:usb",
             ),
             (
                 json!({"name": "a", "kind": "usb", "internal": false, "usb_drive": true,
-                    "removable": true}),
+                    "usb_turns": true}),
                 "alp:exthdd",
+            ),
+            // R06-6: it sleeps, or its case does not answer. No stick.
+            (
+                json!({"name": "a", "kind": "usb", "internal": false}),
+                "alp:exthdd",
+            ),
+            // One that ALP-OS cannot read is drawn as what it is, too.
+            (
+                json!({"name": "a", "kind": "hdd", "internal": true, "usable": false,
+                    "reason": {"key": "unreadable", "text": "x"}}),
+                "alp:hdd",
             ),
             (
                 json!({"name": "a", "kind": "usb", "internal": false, "usb_drive": true,
@@ -239,5 +306,21 @@ mod tests {
         ] {
             assert_eq!(of(v.clone()), icon, "{v}");
         }
+    }
+
+    /// R06-6: only a disk that said so is called a hard disk.
+    #[test]
+    fn a_disk_in_a_silent_case_is_never_called_a_hard_disk() {
+        let of = |extra: &str| {
+            let mut v = json!({"name": "a", "kind": "usb", "internal": false, "usb_drive": true});
+            v[extra] = json!(true);
+            let d = crate::model::install::disks(&json!({"disks": [v]})).remove(0);
+            let words = (Drive::of_disk(&d).word(), crate::disk_cards::kind_shown(&d));
+            assert_eq!(words.0, words.1, "{extra}");
+            words.0
+        };
+        assert_eq!(of("usb_turns"), "HDD");
+        assert_eq!(of("ssd"), "SSD");
+        assert_eq!(of("usb_drive"), "USB");
     }
 }

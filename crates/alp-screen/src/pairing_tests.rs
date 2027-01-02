@@ -47,10 +47,10 @@ pub fn run(ctx: &Ctx) {
     assert_eq!(page(), "pair-approve", "still busy with the answer");
     // It failed: the reason and the phone are still there.
     ui.handle(PairMsg::Answered("7".into(), true, Err(refused())));
-    let why = ui.approve_note.label();
+    let why = ui.approve.note.label();
     ui.show_pending(waiting);
     assert_eq!(page(), "pair-approve", "the phone still waits");
-    assert_eq!(ui.approve_note.label(), why);
+    assert_eq!(ui.approve.note.label(), why);
     assert!(!why.is_empty());
 
     // Approved; the screen locks before the phone's password comes.
@@ -58,10 +58,13 @@ pub fn run(ctx: &Ctx) {
     open.set(false);
     stack.set_visible_child_name("lock");
     ui.locked();
-    let pw = json!({"password": "abc", "uses_main_password": false});
+    let pw = json!({"password": "abc"});
     ui.handle(PairMsg::Answered("7".into(), true, Ok(json!({}))));
     ui.handle(PairMsg::PhonePassword(0, Ok(pw.clone())));
-    assert_eq!((page().as_str(), ui.pw_code.label().as_str()), ("lock", ""));
+    assert_eq!(
+        (page().as_str(), ui.connected.code.label().as_str()),
+        ("lock", "")
+    );
 
     // Shown while signed in, forgotten at the lock.
     open.set(true);
@@ -70,24 +73,24 @@ pub fn run(ctx: &Ctx) {
     ui.handle(PairMsg::PhonePassword(ui.locks.get(), Ok(pw)));
     assert_eq!(page(), "pair-password");
     // The password is behind the "?" (owner, 2026-12-30).
-    assert!(ui.pw_ask.is_visible() && !ui.pw_more.is_visible());
-    ui.pw_ask.emit_clicked();
-    assert!(ui.pw_more.is_visible());
+    assert!(ui.connected.ask.is_visible() && !ui.connected.more.is_visible());
+    ui.connected.ask.emit_clicked();
+    assert!(ui.connected.more.is_visible());
     ui.locked();
-    assert_eq!(ui.pw_code.label(), "");
+    assert_eq!(ui.connected.code.label(), "");
 
     // The code comes after the person went back: no timer, no code.
     stack.set_visible_child_name("home");
     ui.handle(PairMsg::Opened(Ok(
         json!({"uri": "alp:x", "expires_in": 300}),
     )));
-    assert!(ui.tick.borrow().is_none() && ui.cells.borrow().is_none());
+    assert!(ui.tick.borrow().is_none() && ui.code.cells.borrow().is_none());
 
     // Remote access saved while the code shows: a new code is asked for.
     stack.set_visible_child_name("pair-qr");
-    ui.left.set_label("old");
+    ui.code.left.set_label("old");
     ui.remote_changed();
-    assert_eq!(ui.left.label(), ui.texts.t("pair.qr.making"));
+    assert_eq!(ui.code.left.label(), ui.texts.t("pair.qr.making"));
     ui.close_qr();
     // Elsewhere it opens nothing.
     stack.set_visible_child_name("home");

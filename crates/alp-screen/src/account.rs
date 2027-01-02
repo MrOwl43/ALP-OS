@@ -248,7 +248,7 @@ impl AccountUi {
             run_done.connect_clicked(move |_| c.back_to("password"));
         }
         let c = ctx.clone();
-        *ui.setup.on_standalone_done.borrow_mut() = Some(Box::new(move || {
+        *ui.setup.on_standalone_done.borrow_mut() = Some(Rc::new(move || {
             c.refresh();
             c.back_to("password");
         }));

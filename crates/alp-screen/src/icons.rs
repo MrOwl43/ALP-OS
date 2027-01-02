@@ -56,6 +56,7 @@ pub const UI: &[&str] = &[
     "recov",
     "restart",
     "search",
+    "sliders",
     "sparkle",
     "ssd",
     "stop",
@@ -225,14 +226,25 @@ const SYMBOLS: &[(&str, &str)] = &[
 ];
 
 /// The bar's battery with its level inside (owner, 0.3.65: the empty
-/// outline read as an empty battery).
-pub fn battery(percent: u8) -> String {
-    let w = 12.0 * f32::from(percent.min(100)) / 100.0;
-    let fill =
-        format!(r#"<rect x="5" y="10" width="{w}" height="5" fill="currentColor" stroke="none"/>"#);
-    svg("bat", false)
-        .unwrap_or_default()
-        .replace("</svg>", &(fill + "</svg>"))
+/// outline read as an empty battery): green with a bolt while it charges,
+/// red when it is nearly empty. `bar`: what the bolt is cut out of.
+pub fn battery(percent: u8, charging: bool, bar: &str) -> String {
+    let level = percent.min(100);
+    let wide = (22.0 * f32::from(level) / 100.0).max(1.5);
+    let ink = match (charging, level) {
+        (true, _) => "#33b864",
+        (false, 0..=20) => "#ff7b63",
+        _ => "currentColor",
+    };
+    let bolt = match charging {
+        true => format!(
+            r##"<path d="M16 2.8 9.8 10h4l-1.2 5.2L19 8h-4.2z" fill="{bar}" stroke="{bar}" stroke-width="1.4" stroke-linejoin="round"/><path d="M16 2.8 9.8 10h4l-1.2 5.2L19 8h-4.2z" fill="#fff"/>"##
+        ),
+        false => String::new(),
+    };
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -7 32 32"><rect x="1" y="1.5" width="27" height="15" rx="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M30 6.5v5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><rect x="3.5" y="4" width="{wide}" height="10" rx="2.2" fill="{ink}"/>{bolt}</svg>"#
+    )
 }
 
 /// The id of the drawing the demo shows for `id` (its own `symbols` table
@@ -297,8 +309,6 @@ pub fn svg(id: &str, dark: bool) -> Option<&'static str> {
 /// red, yellow and orange keep their meaning. The gallery keeps its picture
 /// in blues, and the computer on Welcome its blue screen.
 pub fn one_colour(id: &str, svg: &str) -> String {
-    const BLUE: [&str; 2] = ["#3b8eff", "#0071e3"];
-    const GREEN: [&str; 2] = ["#34c759", "#1e8e3e"];
     let swap = |s: String, from: &[&str], to: &str| from.iter().fold(s, |s, f| s.replace(f, to));
     match id {
         "laptop" | "display" => svg.to_string(),
@@ -307,12 +317,19 @@ pub fn one_colour(id: &str, svg: &str) -> String {
             let hills = swap(sky, &GREEN, "#2a6dcc");
             swap(hills, &["#ffd60a", "#f6c026"], "#ffffff")
         }
-        _ => swap(
-            swap(svg.to_string(), &BLUE, "currentColor"),
-            &GREEN,
-            "currentColor",
-        ),
+        _ => all_ink(svg),
     }
+}
+
+const BLUE: [&str; 2] = ["#3b8eff", "#0071e3"];
+const GREEN: [&str; 2] = ["#34c759", "#1e8e3e"];
+
+/// Any drawing without the pack's blue and green, the computers too: on the
+/// rows of "Ready to set up." the demo's computer has a dark screen.
+pub fn all_ink(svg: &str) -> String {
+    BLUE.iter()
+        .chain(&GREEN)
+        .fold(svg.to_string(), |s, c| s.replace(c, "currentColor"))
 }
 
 /// The drawing in two colours only: `ink`, and `paper` where it has parts
@@ -381,9 +398,12 @@ mod tests {
 
     #[test]
     fn the_battery_shows_its_level() {
-        assert!(battery(95).contains(r#"width="11.4""#));
-        assert!(battery(0).contains(r#"width="0""#));
-        assert!(battery(200).contains(r#"width="12""#));
+        let b = |p, c| battery(p, c, "#f6f5ec");
+        assert!(b(50, false).contains(r#"width="11""#));
+        assert!(b(0, false).contains(r#"width="1.5""#));
+        assert!(b(200, false).contains(r#"width="22""#));
+        assert!(!b(50, false).contains("#ff7b63") && b(20, false).contains("#ff7b63"));
+        assert!(b(20, true).contains("#33b864") && !b(20, true).contains("#ff7b63"));
     }
 
     #[test]

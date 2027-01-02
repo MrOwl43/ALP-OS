@@ -28,8 +28,7 @@ use crate::pictures::last::Source;
 /// What the screens say is deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Loss {
-    /// Windows or macOS ("Windows", "macOS").
-    Os(String),
+    Os(System),
     Files,
     OldArchive,
     /// An ALP-OS that does not run now, and any ALP-Archive beside it.
@@ -136,12 +135,11 @@ impl Loss {
     pub fn from_offer(action: &Value) -> Loss {
         match (action["do"].as_str(), action["loss"].as_str()) {
             (Some("destroy"), _) => Loss::OldArchive,
-            (_, Some("windows")) => Loss::Os("Windows".into()),
-            (_, Some("macos")) => Loss::Os("macOS".into()),
             (_, Some("alp_os")) => Loss::OldAlpOs,
             (_, Some("files")) => Loss::Files,
             (_, Some("old_archive")) => Loss::OldArchive,
             (_, Some("encrypted")) => Loss::Encrypted,
+            (_, Some(word)) => System::parse(word).map_or(Loss::Unknown, Loss::Os),
             _ => Loss::Unknown,
         }
     }
@@ -157,7 +155,12 @@ pub fn archive_line(share: &Value) -> Option<String> {
         .map(|o| {
             let word = |k: &str| o[k].as_str().unwrap_or_default();
             let name = Some(word("model")).filter(|m| !m.is_empty());
-            format!("{} ({})", name.unwrap_or(word("name")), word("size"))
+            let serial = match word("serial_end") {
+                "" => String::new(),
+                end => format!(", serial number ending in {end}"),
+            };
+            let name = name.unwrap_or(word("name"));
+            format!("{name} ({}{serial})", word("size"))
         })
         .collect();
     let named = others.join(" and ");
@@ -275,6 +278,14 @@ impl Wizard {
     pub fn archive_last(disks: &str, choice: Choice) -> Wizard {
         let mut w = Wizard::of_archive(vec![Page::LastChance], disks);
         w.choice = Some(choice);
+        w
+    }
+
+    /// Only that ALP-OS keeps starting from the stick: the archive goes on
+    /// the empty disk inside, and nothing is deleted.
+    pub fn stick_notice(disk: &str) -> Wizard {
+        let mut w = Wizard::of_archive(vec![Page::LiveStickOnly], disk);
+        w.loss = Loss::Files;
         w
     }
 
@@ -436,7 +447,7 @@ impl Wizard {
     pub fn what(&self) -> String {
         match &self.loss {
             Loss::Os(_) if self.whole_disk => format!("everything on {}", self.disk),
-            Loss::Os(os) => format!("{os} from {}", self.disk),
+            Loss::Os(os) => format!("{} from {}", os.name(), self.disk),
             Loss::Files => format!("all files on {}", self.disk),
             Loss::OldArchive => format!("the old ALP-Archive on {}", self.disk),
             Loss::OldAlpOs => format!("the old ALP-OS system and any ALP-Archive on {}", self.disk),
@@ -463,7 +474,7 @@ impl Wizard {
         let disk = self.disk_marked();
         match &self.loss {
             Loss::Os(_) if self.whole_disk => format!("*everything* on {disk}"),
-            Loss::Os(os) => format!("*{os}* from {disk}"),
+            Loss::Os(os) => format!("*{}* from {disk}", os.name()),
             Loss::Files => format!("*all files* on {disk}"),
             Loss::OldArchive => format!("*the old ALP-Archive* on {disk}"),
             Loss::OldAlpOs => format!("*the old ALP-OS system and any ALP-Archive* on {disk}"),
@@ -478,7 +489,7 @@ impl Wizard {
     /// The desktop system that goes.
     fn system(&self) -> Option<System> {
         match &self.loss {
-            Loss::Os(os) => System::parse(os),
+            Loss::Os(os) => Some(*os),
             _ => None,
         }
     }
@@ -505,6 +516,15 @@ impl Wizard {
         }
     }
 
+    /// The word on the first popup's red button: an ALP-Archive is
+    /// destroyed, anything else deleted.
+    pub fn popup_button(&self) -> &'static str {
+        match self.loss {
+            Loss::OldArchive | Loss::Archive => "delete.destroy",
+            _ => "delete.button",
+        }
+    }
+
     /// Title and text of the first popup (the text with its heavier words between two `*`).
     pub fn popup(&self) -> (String, String) {
         let disk = self.disk.replace('*', " ");
@@ -521,18 +541,25 @@ impl Wizard {
                     "This hard disk comes from *{os}*, and the system itself may be on it. You are about to delete *everything on {disk}*. This cannot be undone."
                 ),
             ),
-            Loss::Os(os) => (
-                format!("{} found on this hard disk", os.to_uppercase()),
-                if self.whole_disk {
-                    format!(
-                        "You are about to delete the *{os} operating system* from this hard disk. This cannot be undone."
-                    )
+            Loss::Os(os) => {
+                let name = match os {
+                    System::Other => "operating system".to_string(),
+                    _ => format!("{} operating system", os.name()),
+                };
+                let found = match os {
+                    System::Other => "OPERATING SYSTEM".to_string(),
+                    _ => os.name().to_uppercase(),
+                };
+                let why = if self.whole_disk {
+                    "from this hard disk"
                 } else {
-                    format!(
-                        "You are about to delete the *{os} operating system* to install ALP-OS here. This cannot be undone."
-                    )
-                },
-            ),
+                    "to install ALP-OS here"
+                };
+                (
+                    format!("{found} found on this hard disk"),
+                    format!("You are about to delete the *{name}* {why}. This cannot be undone."),
+                )
+            }
             Loss::OldArchive => (
                 "ALP-ARCHIVE found on this hard disk".into(),
                 "You are about to delete *the old ALP-Archive*. This cannot be undone.".into(),
@@ -576,7 +603,7 @@ pub mod text {
     pub const NOT_CONNECTED: &str = "Not connected now, so not erased:";
     pub const TICK_TRASH_CHECKED: &str =
         "I have checked the recycle bin and there is nothing in it that I need";
-    pub const STOP_TRASH: &str = "ALP-OS cannot bring back files deleted from the recycle bin.";
+    pub const STOP_TRASH: &str = "Files deleted from the recycle bin can never be brought back.";
     pub const SLIDE: &str = "Slide to confirm";
     pub const HOLD_ENTER: &str = "Or hold Enter for two seconds";
     pub const LIVE_TITLE: &str = "This computer needs the ALP-OS USB stick to start";
@@ -599,6 +626,8 @@ mod tests {
     fn the_warning_names_the_other_disks_of_the_archive() {
         let wd = json!({"name": "sdb", "model": "WD Elements", "size": "4 TB"});
         let bare = json!({"name": "sdc", "model": "", "size": "2 TB"});
+        let twin = json!({"name": "sdb", "model": "WD Elements", "size": "4 TB",
+            "serial_end": "22A9"});
         let say = |disks: Value, others: Value, sure: bool| {
             archive_line(&json!({"disks": disks, "others": others, "sure": sure}))
         };
@@ -616,6 +645,12 @@ mod tests {
                 json!([wd]),
                 true,
                 format!("{two} The other one is WD Elements (4 TB)."),
+            ),
+            (
+                json!(2),
+                json!([twin]),
+                true,
+                format!("{two} The other one is WD Elements (4 TB, serial number ending in 22A9)."),
             ),
             (
                 json!(2),
@@ -838,6 +873,7 @@ mod tests {
         let w = Wizard::from_offer(&d, "Seagate Backup").unwrap();
         assert_eq!(w.loss, Loss::OldArchive);
         assert!(w.popup().0.starts_with("ALP-ARCHIVE"));
+        assert_eq!(w.popup_button(), "delete.destroy");
         let f =
             json!({"do": "delete", "loss": "files", "confirm": ["popup", "stop", "last_chance"]});
         let w = Wizard::from_offer(&f, "WD Elements").unwrap();
@@ -879,7 +915,7 @@ mod tests {
         w.next();
         assert_eq!(w.state(), &State::Confirmed);
         let b = Wizard::for_settings(&["bitlocker".into()], false, "x").unwrap();
-        assert_eq!(b.loss, Loss::Os("Windows".into()));
+        assert_eq!(b.loss, Loss::Os(System::Windows));
         let u = Wizard::for_settings(&["system".into()], false, "x").unwrap();
         assert_eq!(u.loss, Loss::Unknown);
         assert!(Wizard::for_settings(&["alparchive_folder".into()], false, "x").is_none());
@@ -889,5 +925,24 @@ mod tests {
         let mixed = ["windows".to_string(), "alp_pool".to_string()];
         assert!(Wizard::for_settings(&mixed, false, "x").is_none());
         assert!(Wizard::for_settings(&["windows".into()], true, "x").is_none());
+    }
+
+    /// Every operating system is named on its first page and asks three
+    /// times; one that nobody can name is called that.
+    #[test]
+    fn any_operating_system_is_named_and_asks_three_times() {
+        for (word, title, goes) in [
+            ("linux", "LINUX", "*Linux operating system*"),
+            ("chrome_os", "CHROMEOS", "*ChromeOS operating system*"),
+            ("other_os", "OPERATING SYSTEM", "*operating system*"),
+        ] {
+            let action = json!({"do": "delete", "loss": word,
+                "confirm": ["popup", "stop", "last_chance"]});
+            let w = Wizard::from_offer(&action, "PC disk").unwrap();
+            let (head, text) = w.popup();
+            assert_eq!(head, format!("{title} found on this hard disk"));
+            assert!(text.contains(goes), "{text}");
+            assert_eq!(w.pages, [Page::Popup, Page::Stop, Page::LastChance]);
+        }
     }
 }

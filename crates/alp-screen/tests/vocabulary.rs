@@ -103,7 +103,9 @@ fn what_stands_behind_a_question_mark_has_its_text() {
         let Some(first) = t[key].as_str() else {
             continue;
         };
-        assert!(first.ends_with('.'), "{key}: {first}");
+        // A whole sentence, or the name of a row.
+        let row = !first.contains(['.', ',', ':', '!']);
+        assert!(row || first.ends_with('.'), "{key}: {first}");
         assert!(!more.contains('{'), "{k}: a value cannot be filled in here");
         assert!(!first.contains(more), "{k} says the same again");
     }

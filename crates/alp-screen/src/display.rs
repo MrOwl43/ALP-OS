@@ -30,7 +30,7 @@ use crate::dialogs::Ctx;
 use crate::style::{self, Tone};
 
 /// Told the text size picked on this screen.
-type ScaleHook = Rc<dyn Fn(f64, [f64; 3])>;
+type ScaleHook = Rc<dyn Fn(f64, Vec<(&'static str, f64)>)>;
 
 pub struct DisplayUi {
     ctx: Ctx,
@@ -410,7 +410,7 @@ pub struct ScreenRows {
     compact: bool,
     /// Settings only, not Welcome.
     bright: Option<Rc<brightness::Brightness>>,
-    /// Told the scale at every change (the three sizes on Welcome).
+    /// Told the scale at every change (the sizes on "More options").
     on_scale: RefCell<Option<ScaleHook>>,
     /// Welcome's "Screen settings" window, made when first opened.
     window: RefCell<Option<adw::Dialog>>,
@@ -439,9 +439,11 @@ impl ScreenRows {
             .visible(false)
             .build();
         crate::style::as_select(&res);
-        res.add_prefix(&style::chip("video-display-symbolic", Tone::Blue, 20));
         if compact {
-            res.set_subtitle("");
+            res.set_subtitle(&ctx.t("disp.res.more"));
+            res.set_subtitle_lines(0);
+        } else {
+            res.add_prefix(&style::chip("video-display-symbolic", Tone::Blue, 20));
         }
         let scale = adw::ComboRow::builder()
             .title(ctx.t("disp.size"))
@@ -449,9 +451,11 @@ impl ScreenRows {
             .model(&gtk4::StringList::new(&[]))
             .build();
         crate::style::as_select(&scale);
-        scale.add_prefix(&style::chip("zoom-in-symbolic", Tone::Blue, 20));
         if compact {
-            scale.set_subtitle("");
+            scale.set_title(&ctx.t("disp.scale"));
+            scale.set_subtitle(&ctx.t("disp.scale.more"));
+        } else {
+            scale.add_prefix(&style::chip("zoom-in-symbolic", Tone::Blue, 20));
         }
         let bright = (!compact).then(|| brightness::Brightness::new(ctx));
         if !compact {
@@ -524,7 +528,7 @@ impl ScreenRows {
     }
 
     /// Calls `f` with the scale now and after every change.
-    fn on_scale(&self, f: impl Fn(f64, [f64; 3]) + 'static) {
+    fn on_scale(&self, f: impl Fn(f64, Vec<(&'static str, f64)>) + 'static) {
         f(self.scale_now(), self.sizes());
         *self.on_scale.borrow_mut() = Some(Rc::new(f));
     }
@@ -541,8 +545,8 @@ impl ScreenRows {
         auto.unwrap_or(1.0).min(self.most())
     }
 
-    /// Normal, Large and Extra large on this screen.
-    fn sizes(&self) -> [f64; 3] {
+    /// Small to Extra large on this screen.
+    fn sizes(&self) -> Vec<(&'static str, f64)> {
         set::text_sizes(self.auto(), self.most())
     }
 
@@ -618,34 +622,45 @@ impl ScreenRows {
     /// "Screen settings").
     fn open_window(self: &Rc<Self>, ctx: &Ctx, from: &impl IsA<gtk4::Widget>) {
         if self.window.borrow().is_none() {
-            let list = gtk4::ListBox::builder()
-                .selection_mode(gtk4::SelectionMode::None)
-                .css_classes(["boxed-list"])
+            let rows = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(8))
                 .build();
-            list.append(&self.res);
-            list.append(&self.scale);
-            let close = style::button(
-                "object-select-symbolic",
-                &ctx.t("common.done"),
-                &["suggested-action", "pill"],
-            );
-            close.set_halign(gtk4::Align::End);
+            for row in [&self.scale, &self.res] {
+                let list = gtk4::ListBox::builder()
+                    .selection_mode(gtk4::SelectionMode::None)
+                    .css_classes(["boxed-list"])
+                    .build();
+                list.append(row);
+                rows.append(&list);
+            }
+            let close = gtk4::Button::builder()
+                .label(ctx.t("common.done"))
+                .css_classes(["suggested-action", "pill"])
+                .halign(gtk4::Align::End)
+                .build();
             let col = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
-                .spacing(style::px(16))
-                .margin_top(style::px(24))
-                .margin_bottom(style::px(24))
-                .margin_start(style::px(24))
-                .margin_end(style::px(24))
-                .css_classes(["alp"])
+                .spacing(style::px(14))
+                .margin_top(style::px(20))
+                .margin_bottom(style::px(20))
+                .margin_start(style::px(22))
+                .margin_end(style::px(22))
+                .css_classes(["alp", "screen-window"])
                 .build();
-            col.append(&style::text(&ctx.t("disp.more"), &["title-2"], false));
-            col.append(&list);
+            let head = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(style::px(4))
+                .build();
+            head.append(&style::text(&ctx.t("disp.more"), &["title-2"], false));
+            head.append(&style::text(&ctx.t("disp.more.d"), &["dim-label"], false));
+            col.append(&head);
+            col.append(&rows);
             col.append(&close);
             let d = adw::Dialog::builder()
                 .title(ctx.t("disp.more"))
                 .child(&col)
-                .content_width(style::px(520))
+                .content_width(style::px(560))
                 .build();
             let d2 = d.clone();
             close.connect_clicked(move |_| {

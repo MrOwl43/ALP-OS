@@ -1,202 +1,239 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! "Do you want to lock your ALP-Archive?" and "Pay Attention!" as in demo
-//! 0.28: two cards to choose from with what happens next under them, then,
-//! for an encrypted archive, one page that says what can open it. Nothing
-//! is saved or sent here; the password comes after it.
+//! "Do you want to lock your ALP-Archive?" and "Pay Attention!" (demo
+//! 0.70). Two cards to choose from, for the disk that the strip over them
+//! names; an encrypted archive is only chosen after the second page.
+
+use std::rc::Weak;
 
 use alp_screen::i18n::Texts;
-use alp_screen::model::setup::LockView;
+use alp_screen::plan_view::spots::Spots;
 use gtk4::prelude::*;
 
+use super::SetupUi;
+use super::page::{Head, band, gold};
+use crate::plan::parts::{self, Foot, act};
 use crate::style::{self, Tone};
 
-/// The page's body and its controls; setup.rs owns the footer.
-pub struct LockPage {
+pub struct Page {
     pub root: gtk4::Box,
-    choose: gtk4::Box,
-    attention: gtk4::Box,
-    /// "Encrypt my files" (the other card of the group is "Keep my files
-    /// unlocked", the default).
-    pub encrypt: gtk4::ToggleButton,
-    pub open: gtk4::ToggleButton,
-    /// Why encrypting is not possible, or what it erases.
-    pub reason: style::Note,
-    /// "Go back to unlocked files".
-    pub unlocked: gtk4::Button,
-    /// "I understand. Continue".
-    pub understood: gtk4::Button,
+    head: Head,
+    foot: Foot,
+    strip: gtk4::Box,
+    drive: gtk4::Box,
+    disk: gtk4::Label,
+    /// What happens to the disk, with an open or a shut padlock.
+    says: gtk4::Stack,
+    open: gtk4::Button,
+    encrypt: gtk4::Button,
+    line: gtk4::Label,
 }
 
-impl LockPage {
-    pub fn new(t: &Texts) -> Self {
-        let root = column(0);
-        let choose = column(12);
-        let attention = column(8);
-        root.append(&choose);
-        root.append(&attention);
+/// Blue for encrypted, olive for open: the strip and the cards.
+fn colour(w: &impl IsA<gtk4::Widget>, encrypt: bool) {
+    for (class, on) in [("is-enc", encrypt), ("is-open", !encrypt)] {
+        if on {
+            w.add_css_class(class);
+        } else {
+            w.remove_css_class(class);
+        }
+    }
+}
 
-        // What does this mean? (?)
-        let what = gtk4::Box::builder()
-            .spacing(style::px(8))
-            .halign(gtk4::Align::Center)
-            .css_classes(["infobox"])
+fn card(icon: &str, name: &str, line: &str, encrypt: bool) -> gtk4::Button {
+    let inside = parts::column(5);
+    let i = parts::in_words(icon, 38);
+    i.set_halign(gtk4::Align::Center);
+    i.add_css_class(if encrypt { "in-enc" } else { "in-open" });
+    inside.append(&i);
+    inside.append(&style::text(name, &["lock-name"], true));
+    inside.append(&style::text(line, &["lock-line"], true));
+    let b = gtk4::Button::builder()
+        .child(&inside)
+        .css_classes(["flat", "lock-card"])
+        .accessible_role(gtk4::AccessibleRole::Radio)
+        .build();
+    b.update_property(&[gtk4::accessible::Property::Label(&format!(
+        "{name}. {line}"
+    ))]);
+    colour(&b, encrypt);
+    b
+}
+
+fn says(icon: &str, words: &str, ink: &str) -> gtk4::Box {
+    let b = gtk4::Box::builder()
+        .spacing(style::px(7))
+        .halign(gtk4::Align::End)
+        .build();
+    let i = parts::in_words(icon, 16);
+    i.add_css_class(ink);
+    b.append(&i);
+    // On one line beside the disk's name.
+    b.append(&gtk4::Label::new(Some(words)));
+    b
+}
+
+impl Page {
+    pub fn new(t: &Texts, me: &Weak<SetupUi>) -> Self {
+        let title = t.t("lockp.title");
+        let head = Head::new(&title, "").more("", &title);
+
+        let drive = gtk4::Box::builder().width_request(style::px(52)).build();
+        let words = parts::column(1);
+        words.set_hexpand(true);
+        words.set_valign(gtk4::Align::Center);
+        words.append(&style::text(&t.t("lockp.strip"), &["strip-name"], false));
+        let disk = style::text("", &["strip-disk"], false);
+        words.append(&disk);
+        let state = gtk4::Stack::builder()
+            .valign(gtk4::Align::Center)
+            .css_classes(["strip-says"])
             .build();
-        let label = style::text(&t.t("lockp.what"), &["heading"], false);
-        label.set_wrap(false);
-        what.append(&label);
-        let more = format!("{}\n\n{}", t.t("lockp.what.open"), t.t("lockp.what.enc"));
-        what.append(&style::Help::new(&more, &t.t("lockp.what")).button);
-        choose.append(&what);
-
-        let reason = style::Note::new("", "");
-        choose.append(&reason.root);
-
-        let open = card(
-            "alp:lockO",
-            Tone::Lime,
-            &t.t("lockp.open"),
-            &t.t("lockp.open.d"),
+        state.add_named(
+            &says("alp:lockO", &t.t("lockp.strip.open"), "in-open"),
+            Some("open"),
         );
-        let encrypt = card(
-            "alp:lockC",
-            Tone::Blue,
-            &t.t("lockp.enc"),
-            &t.t("lockp.enc.d"),
+        state.add_named(
+            &says("alp:lockC", &t.t("lockp.strip.enc"), "in-enc"),
+            Some("enc"),
         );
-        encrypt.set_group(Some(&open));
-        open.set_active(true);
+        let strip = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .margin_top(style::px(16))
+            .margin_bottom(style::px(16))
+            .css_classes(["lock-strip"])
+            .build();
+        strip.append(&parts::number("2"));
+        strip.append(&drive);
+        strip.append(&words);
+        strip.append(&state);
+
+        let open = card("alp:lockO", &t.t("lockp.open"), &t.t("lockp.open.d"), false);
+        let encrypt = card("alp:lockC", &t.t("lockp.enc"), &t.t("lockp.enc.d"), true);
         let two = gtk4::Box::builder()
-            .spacing(style::px(14))
+            .spacing(style::px(18))
             .homogeneous(true)
             .build();
         two.append(&open);
         two.append(&encrypt);
-        choose.append(&two);
+        let line = style::text("", &["dim-label"], true);
+        line.set_margin_top(style::px(14));
+        line.set_margin_bottom(style::px(18));
+        let inside = parts::column(0);
+        inside.append(&head.root);
+        inside.append(&strip);
+        inside.append(&two);
+        inside.append(&line);
 
-        let next_open = next_box(
-            t,
-            true,
-            &[
-                ("alp:pwd", "lockp.next.open.1"),
-                ("alp:lockO", "lockp.next.open.2"),
-            ],
-        );
-        let next_enc = next_box(
-            t,
-            false,
-            &[
-                ("alp:pwd", "lockp.next.enc.1"),
-                ("alp:rcode", "lockp.next.enc.2"),
-                ("alp:lockC", "lockp.next.enc.3"),
-                ("alp:warn", "lockp.next.enc.4"),
-            ],
-        );
-        next_enc.set_visible(false);
-        choose.append(&next_open);
-        choose.append(&next_enc);
-        encrypt.connect_toggled(move |b| {
-            next_enc.set_visible(b.is_active());
-            next_open.set_visible(!b.is_active());
-        });
-
-        for (icon, tone, title, line) in [
-            ("alp:lockC", Tone::Blue, "lockp.att.1", "lockp.att.1.d"),
-            ("alp:warn", Tone::Warn, "lockp.att.2", "lockp.att.2.d"),
-            ("alp:rcode", Tone::Blue, "", "lockp.att.3.d"),
-            ("alp:list", Tone::Ok, "lockp.att.4", "lockp.att.4.d"),
-        ] {
-            let title = if title.is_empty() {
-                String::new()
-            } else {
-                t.t(title)
-            };
-            attention.append(&super::answer_row(icon, tone, &title, &t.t(line)));
+        for (b, enc) in [(&open, false), (&encrypt, true)] {
+            let pick = act(me, move |u| u.lock_picked(enc));
+            b.connect_clicked(move |_| pick());
         }
-        let unlocked = gtk4::Button::builder()
-            .label(t.t("lockp.att.back"))
-            .css_classes(["pill", "big-btn"])
-            .build();
-        let understood = gtk4::Button::builder()
-            .label(t.t("lockp.att.go"))
-            .css_classes(["suggested-action", "pill", "big-btn"])
-            .build();
-        let acts = gtk4::Box::builder()
-            .spacing(style::px(12))
-            .halign(gtk4::Align::Center)
-            .margin_top(style::px(8))
-            .build();
-        acts.append(&unlocked);
-        acts.append(&understood);
-        attention.append(&acts);
-        attention.set_visible(false);
-        // Narrower than the page, as in the demo.
-        attention.set_margin_start(style::px(80));
-        attention.set_margin_end(style::px(80));
-
-        LockPage {
-            root,
-            choose,
-            attention,
-            encrypt,
+        let foot = Foot::new(t, &[]);
+        let go = act(me, |u| u.lock_answered());
+        foot.go.connect_clicked(move |_| go());
+        let back = act(me, |u| u.back());
+        foot.back.connect_clicked(move |_| back());
+        Page {
+            root: parts::page_wide(&inside, &foot),
+            head,
+            foot,
+            strip,
+            drive,
+            disk,
+            says: state,
             open,
-            reason,
-            unlocked,
-            understood,
+            encrypt,
+            line,
         }
     }
 
-    /// The cards, or "Pay Attention!".
-    pub fn show(&self, view: LockView) {
-        self.choose.set_visible(view == LockView::Choose);
-        self.attention.set_visible(view == LockView::Attention);
+    /// `spots`: the disks that are locked, for an ALP-OS that asked for them.
+    pub fn show(&self, t: &Texts, spots: Option<&Spots>, encrypt: bool) {
+        let mut help = format!("{}\n\n{}", t.t("lockp.what.open"), t.t("lockp.what.enc"));
+        self.strip.set_visible(spots.is_some());
+        if let Some(s) = spots {
+            parts::clear(&self.drive);
+            self.drive
+                .append(&parts::in_words(s.archive.drive.icon(), 40));
+            self.disk.set_label(&s.strip(t));
+            if s.system.is_none() {
+                help = format!("{help}\n\n{}", t.t("lockp.live"));
+            }
+        }
+        if let Some(h) = &self.head.help {
+            h.set(&help, &t.t("lockp.title"));
+        }
+        self.says
+            .set_visible_child_name(if encrypt { "enc" } else { "open" });
+        colour(&self.strip, encrypt);
+        for (b, on) in [(&self.open, !encrypt), (&self.encrypt, encrypt)] {
+            parts::mark(b, on);
+            b.update_state(&[gtk4::accessible::State::Checked(if on {
+                gtk4::AccessibleTristate::True
+            } else {
+                gtk4::AccessibleTristate::False
+            })]);
+        }
+        self.line.set_label(&t.t(match encrypt {
+            true => "lockp.line.enc",
+            false => "lockp.line.open",
+        }));
+    }
+
+    pub fn focus(&self) {
+        self.foot.go.grab_focus();
     }
 }
 
-fn column(space: i32) -> gtk4::Box {
-    gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(style::px(space))
-        .build()
-}
-
-/// One of the two cards: a large icon, the choice, a short line.
-fn card(icon: &str, tone: Tone, title: &str, line: &str) -> gtk4::ToggleButton {
-    let b = column(6);
-    let i = style::glyph(icon, tone, 40);
-    i.set_halign(gtk4::Align::Center);
-    b.append(&i);
-    b.append(&style::text(title, &["heading"], true));
-    b.append(&style::text(line, &["dim-label"], true));
-    let c = gtk4::ToggleButton::builder()
-        .child(&b)
-        .css_classes(["opt"])
+/// "Pay Attention!": what opens an encrypted archive.
+pub fn attention(t: &Texts, me: &Weak<SetupUi>) -> gtk4::Box {
+    let head = Head::new(&t.t("lockp.att.title"), &t.t("lockp.att.sub"))
+        .over(&style::hero("alp:lockC", Tone::Teal));
+    head.lead.add_css_class("strong");
+    let way = |icon: &str, key: &str| {
+        let b = parts::column(8);
+        b.add_css_class("att-card");
+        b.append(&gold(icon, 30, 46));
+        b.append(&style::text(&t.t(key), &["heading"], true));
+        b
+    };
+    let ways = gtk4::Box::builder()
+        .spacing(style::px(18))
+        .halign(gtk4::Align::Center)
+        .margin_top(style::px(18))
+        .margin_bottom(style::px(16))
         .build();
-    c.update_property(&[
-        gtk4::accessible::Property::Label(title),
-        gtk4::accessible::Property::Description(line),
-    ]);
-    c
-}
+    ways.append(&way("alp:pwd", "lockp.att.pw"));
+    ways.append(&style::text(&t.t("lockp.att.or"), &[], true));
+    ways.append(&way("alp:rcode", "lockp.att.words"));
+    let unlocked = gtk4::Button::builder()
+        .label(t.t("lockp.att.back"))
+        .css_classes(["pill", "big-btn"])
+        .build();
+    let understood = gtk4::Button::builder()
+        .label(t.t("lockp.att.go"))
+        .css_classes(["suggested-action", "pill", "big-btn"])
+        .build();
+    let buttons = gtk4::Box::builder()
+        .spacing(style::px(8))
+        .halign(gtk4::Align::Center)
+        .margin_top(style::px(22))
+        .build();
+    buttons.append(&unlocked);
+    buttons.append(&understood);
+    let inside = parts::column(0);
+    inside.append(&head.root);
+    inside.append(&ways);
+    inside.append(&band(Some("alp:warn"), &t.t("lockp.att.lose"), "warn"));
+    inside.append(&buttons);
 
-/// "What happens next": a stripe in the choice's colour and short lines.
-fn next_box(t: &Texts, open: bool, lines: &[(&str, &str)]) -> gtk4::Box {
-    let b = column(6);
-    b.add_css_class("next-box");
-    if open {
-        b.add_css_class("open");
-    }
-    b.append(&style::text(&t.t("lockp.next"), &["heading"], false));
-    for (icon, key) in lines {
-        let line = gtk4::Box::builder().spacing(style::px(12)).build();
-        line.set_margin_top(style::px(12));
-        let i = style::glyph(icon, if open { Tone::Lime } else { Tone::Blue }, 18);
-        i.add_css_class("next-dot");
-        i.set_valign(gtk4::Align::Center);
-        line.append(&i);
-        let words = style::text(&t.t(key), &[], false);
-        words.set_hexpand(true);
-        line.append(&words);
-        b.append(&line);
-    }
-    b
+    let go = act(me, |u| u.choose_lock(false));
+    unlocked.connect_clicked(move |_| go());
+    let go = act(me, |u| u.choose_lock(true));
+    understood.connect_clicked(move |_| go());
+    let foot = Foot::new(t, &[]);
+    foot.go.set_visible(false);
+    let back = act(me, |u| u.back());
+    foot.back.connect_clicked(move |_| back());
+    parts::page(&inside, &foot, style::SETUP_W, false)
 }

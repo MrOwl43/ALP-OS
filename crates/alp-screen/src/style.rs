@@ -25,6 +25,7 @@ use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+pub mod art;
 pub mod held;
 pub mod motion;
 mod scenery;
@@ -102,21 +103,14 @@ const LIGHT: &str = "
 /// Every rule of the screen; its colours are the names above.
 const CSS: &str = concat!(
     include_str!("style/sheet.css"),
-    include_str!("style/files.css")
+    include_str!("style/files.css"),
+    include_str!("style/plan.css"),
+    include_str!("style/setup.css")
 );
-
-/// Opens a done setup step again (main.rs), with the words for its
-/// tooltip ("Back to step {n}").
-pub type StepJump = Rc<dyn Fn(usize)>;
 
 thread_local! {
     /// The screen's size when it was last on ([`screen_size`]).
     static LAST_SIZE: Cell<(i32, i32)> = const { Cell::new((1366, 768)) };
-    /// A click on a done step's dot (owner, 2026-12-01): set by main.rs;
-    /// `None` (or [`set_steps_open`] false) leaves the dots as pictures.
-    static STEP_JUMP: RefCell<Option<(StepJump, String)>> = const { RefCell::new(None) };
-    /// Done steps can be opened again only while nothing is saved yet.
-    static STEPS_OPEN: Cell<bool> = const { Cell::new(false) };
     /// The text and control size chosen for this screen (1.0 = 96 dpi).
     static SCALE: Cell<f64> = const { Cell::new(1.0) };
     static PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
@@ -184,6 +178,11 @@ pub fn screen_size() -> (i32, i32) {
 /// scale 1.0 (a 1366 x 768 screen at 100%).
 pub fn roomy() -> bool {
     f64::from(screen_size().1) / scale() >= 740.0
+}
+
+/// Large text on a small screen: two columns have less room than they ask for.
+pub fn narrow() -> bool {
+    f64::from(screen_size().0) / scale() < 960.0
 }
 
 /// `n` pixels at scale 1.0, in pixels for this screen.
@@ -317,7 +316,26 @@ pub fn set_scale(s: f64) -> bool {
             None => false,
         });
     });
+    VERSIONS.with(|v| {
+        let all = v.borrow();
+        all.iter()
+            .filter_map(|l| l.upgrade())
+            .for_each(stand_version);
+    });
+    art::again();
     true
+}
+
+/// The version stands beside "ALP-OS", under it where the bar has less room.
+fn stand_version(l: gtk4::Label) {
+    if let Some(b) = l.parent().and_downcast::<gtk4::Box>() {
+        b.set_orientation(match narrow() {
+            true => gtk4::Orientation::Vertical,
+            false => gtk4::Orientation::Horizontal,
+        });
+        b.set_spacing(px(if narrow() { 0 } else { 6 }));
+        l.set_xalign(0.0);
+    }
 }
 
 /// The look shown now.
@@ -354,6 +372,7 @@ pub fn set_look(look: Look) -> bool {
             None => false,
         });
     });
+    art::again();
     true
 }
 
@@ -381,7 +400,7 @@ pub fn install(theme: &Theme) {
 /// Where the project's own symbolic icons are installed (image extra tree).
 pub const ICON_DIR: &str = "/usr/share/icons/alp";
 
-fn clamp(width: i32) -> adw::Clamp {
+pub fn clamp(width: i32) -> adw::Clamp {
     // Plain pixels: `px` already follows the scale. In the default unit
     // (sp, which follows the font resolution set in `set_scale`) the width
     // was scaled twice: a 640 card was 1440 pixels wide at 150% (owner,
@@ -707,25 +726,6 @@ pub fn hold_keys(
     w.add_controller(focus);
 }
 
-/// [`hold_keys`] on a `GtkScale` slide: its own `value_changed` handlers run
-/// exactly as for a drag.
-pub fn hold_to_confirm(slide: &gtk4::Scale) {
-    let (a, b) = (slide.downgrade(), slide.downgrade());
-    hold_keys(
-        slide,
-        move || a.upgrade().is_some_and(|s| s.value() >= 100.0),
-        move |v| {
-            if let Some(s) = b.upgrade() {
-                s.set_value(v);
-            }
-        },
-    );
-    slide.add_css_class("hold");
-    slide.update_property(&[gtk4::accessible::Property::Description(
-        "Or hold Enter for two seconds",
-    )]);
-}
-
 pub fn icon(name: &str, size: i32) -> gtk4::Image {
     let i = gtk4::Image::from_icon_name(name);
     i.set_pixel_size(px(size));
@@ -766,19 +766,29 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
     // so are the solid tiles of the setup choice.
     let (color, dark) = match tone {
         _ if i.has_css_class("on-colour") => ("#ffffff", true),
+        // Locked is blue, open is olive, whatever stands around it.
+        _ if i.has_css_class("in-enc") && LOOK.get() == Look::Dark => ("#8fc1f7", true),
+        _ if i.has_css_class("in-enc") => ("#2563a8", false),
+        _ if i.has_css_class("in-open") && LOOK.get() == Look::Dark => ("#c4dc6a", true),
+        _ if i.has_css_class("in-open") => ("#5f6f16", false),
+        _ if i.has_css_class("sum-tick") && LOOK.get() == Look::Dark => ("#a5e8c5", true),
+        _ if i.has_css_class("sum-tick") => ("#175238", false),
         _ if i.has_css_class("in-words") && LOOK.get() == Look::Dark => ("#f1f4ee", true),
         _ if i.has_css_class("in-words") => ("#16302f", false),
+        // The large pictures on the setup's cards, and what belongs to a link.
+        _ if i.has_css_class("in-picture") && LOOK.get() == Look::Dark => ("#e4e6ea", true),
+        _ if i.has_css_class("in-picture") => ("#33363c", false),
+        _ if i.has_css_class("in-pine") && LOOK.get() == Look::Dark => ("#9fd4c2", true),
+        _ if i.has_css_class("in-pine") => ("#1f5c50", false),
         // On the light green of Import: its dark green.
         _ if i.has_css_class("grass") => ("#184418", false),
         _ if i.has_css_class("on-lime") => ("#233300", false),
         _ if i.has_css_class("on-sky") => ("#1b4f9c", false),
-        // The points of an open way, in that way's colour.
-        _ if i.has_css_class("ink-full") => ("#3584e4", LOOK.get() == Look::Dark),
-        _ if i.has_css_class("ink-live") => ("#26a269", LOOK.get() == Look::Dark),
-        _ if i.has_css_class("ink-restore") && LOOK.get() == Look::Dark => ("#f4c84f", true),
-        _ if i.has_css_class("ink-restore") => ("#9a6700", false),
-        _ if i.has_css_class("ink-internal") => ("#d9652b", LOOK.get() == Look::Dark),
-        _ if i.has_css_class("ink-portable") => ("#b768bd", LOOK.get() == Look::Dark),
+        // A disk on its card, in both looks.
+        _ if i.has_css_class("disk-blue") => ("#3584e4", false),
+        // The phone on the pages that connect it.
+        _ if i.has_css_class("in-blue") && LOOK.get() == Look::Dark => ("#62a0ea", true),
+        _ if i.has_css_class("in-blue") => ("#4773a8", false),
         _ if i.has_css_class("gold") => ("#5b3f00", false),
         _ if i.has_css_class("on-yellow") => ("#06201f", false),
         Tone::Warn if i.has_css_class("ring") => ("#b36b00", false),
@@ -789,7 +799,11 @@ fn paint(i: &gtk4::Image, id: &str, size: i32) {
     let Some(svg) = alp_screen::icons::svg(id, dark) else {
         return;
     };
-    let svg = alp_screen::icons::one_colour(id, svg);
+    let svg = match () {
+        () if i.has_css_class("own-colours") => svg.to_string(),
+        () if i.has_css_class("sum-icon") => alp_screen::icons::all_ink(svg),
+        () => alp_screen::icons::one_colour(id, svg),
+    };
     let drawn = alp_screen::icons::tinted(&svg, color, (px(size) * 3).max(1) as u32);
     match gtk4::gdk::Texture::from_bytes(&glib::Bytes::from_owned(drawn.into_bytes())) {
         Ok(t) => i.set_paintable(Some(&t)),
@@ -980,14 +994,6 @@ pub fn hero(name: &str, tone: Tone) -> gtk4::Image {
     i
 }
 
-/// The same tile with the larger drawing of the two lock pages.
-pub fn hero_large(name: &str, tone: Tone) -> gtk4::Image {
-    let i = drawn_or_theme(name, 56, tone);
-    i.add_css_class("hero-badge");
-    i.set_halign(gtk4::Align::Center);
-    i
-}
-
 /// The status on a disc: Home and the lock screen (52 px).
 pub fn hero_ring(name: &str, tone: Tone) -> gtk4::Image {
     let i = drawn_or_theme(name, 30, tone);
@@ -997,32 +1003,6 @@ pub fn hero_ring(name: &str, tone: Tone) -> gtk4::Image {
     i.set_halign(gtk4::Align::Center);
     i.set_valign(gtk4::Align::Center);
     i
-}
-
-/// Another size for a [`hero`]: the drawing `size` px, the whole tile
-/// `whole` px (100, 110 or 120).
-pub fn hero_resize(i: &gtk4::Image, size: i32, whole: i32) {
-    i.remove_css_class("small");
-    i.add_css_class(&format!("w{whole}"));
-    i.set_pixel_size(px(size));
-    ICONS.with(|v| {
-        for (w, s) in v.borrow_mut().iter_mut() {
-            if w.upgrade().as_ref() == Some(i) {
-                *s = size;
-            }
-        }
-    });
-    let id = DRAWN.with(|v| {
-        let mut v = v.borrow_mut();
-        let d = v
-            .iter_mut()
-            .find(|d| d.image.upgrade().as_ref() == Some(i))?;
-        d.size = size;
-        Some(d.id)
-    });
-    if let Some(id) = id {
-        paint(i, id, size);
-    }
 }
 
 /// A button with an icon before its words; the arrow of a main button
@@ -1067,14 +1047,19 @@ pub fn button(icon_name: &str, text: &str, classes: &[&str]) -> gtk4::Button {
         .label(text)
         .use_underline(false)
         .build();
-    if icon_name == "go-next-symbolic" {
-        content.add_css_class("goes-on");
-    }
     arrow_last(&content, icon_name);
     let b = gtk4::Button::builder()
         .child(&content)
         .css_classes(classes.to_vec())
         .build();
+    // A button that waits does not point on.
+    if icon_name == "go-next-symbolic"
+        && let Some(arrow) = content.first_child().and_then(|b| b.first_child())
+    {
+        b.bind_property("sensitive", &arrow, "visible")
+            .sync_create()
+            .build();
+    }
     // The way back of a page looks the same everywhere (demo 0.70).
     if icon_name == "go-previous-symbolic" && classes.contains(&"pill") {
         b.add_css_class("back");
@@ -1203,18 +1188,6 @@ pub fn set_button_text(b: &gtk4::Button, text: &str) {
     }
 }
 
-/// Changes the icon and the words of a [`button`].
-pub fn set_button_icon_text(b: &gtk4::Button, icon_name: &str, text: &str) {
-    match b.child().and_downcast::<adw::ButtonContent>() {
-        Some(c) => {
-            c.set_icon_name(icon_name);
-            c.set_label(text);
-            arrow_last(&c, icon_name);
-        }
-        None => b.set_label(text),
-    }
-}
-
 /// `s` with "ALP-Archive" and "ALP-OS" never parted at the end of a line.
 pub fn whole(s: &str) -> String {
     s.replace("ALP-", "ALP-\u{2060}")
@@ -1239,7 +1212,7 @@ pub fn text(s: &str, classes: &[&str], center: bool) -> gtk4::Label {
 
 /// Shows `s` in `l` with the words between two `*` heavier.
 pub fn set_strong(l: &gtk4::Label, s: &str) {
-    let safe = glib::markup_escape_text(s);
+    let safe = glib::markup_escape_text(&whole(s));
     let mut out = String::new();
     for (i, part) in safe.split('*').enumerate() {
         if i % 2 == 1 {
@@ -1580,119 +1553,6 @@ pub fn group_more(group: &adw::PreferencesGroup) {
     group.set_header_suffix(Some(&help.button));
 }
 
-/// "Step 2 of 4" with dots, for the first-start pages.
-/// Hides (or shows again) the step dots inside `page`: during the first
-/// setup the top bar shows the act instead (demo 0.28 has no dots in the
-/// card); an install opened from Settings keeps its dots.
-pub fn steps_in_bar(page: &gtk4::Widget, in_bar: bool) {
-    let mut todo = vec![page.clone()];
-    while let Some(w) = todo.pop() {
-        if w.has_css_class("steps") {
-            w.set_visible(!in_bar);
-            continue;
-        }
-        let mut c = w.first_child();
-        while let Some(x) = c {
-            c = x.next_sibling();
-            todo.push(x);
-        }
-    }
-}
-
-pub fn steps(now: usize, of: usize, words: &str) -> gtk4::Box {
-    let b = gtk4::Box::builder()
-        .spacing(px(8))
-        .halign(gtk4::Align::Center)
-        .css_classes(["steps"])
-        .build();
-    fill_steps(&b, now, of, words);
-    b
-}
-
-fn fill_steps(b: &gtk4::Box, now: usize, of: usize, words: &str) {
-    // The same dots: only the words, so a dot keeps the keyboard.
-    let same = format!("steps-{now}-{of}-{}", STEPS_OPEN.get());
-    if b.widget_name() == same
-        && let Some(l) = b.last_child().and_downcast::<gtk4::Label>()
-    {
-        if l.label() != words {
-            l.set_label(words);
-        }
-        return;
-    }
-    b.set_widget_name(&same);
-    while let Some(c) = b.first_child() {
-        b.remove(&c);
-    }
-    let dots = gtk4::Box::builder()
-        .spacing(px(6))
-        .valign(gtk4::Align::Center)
-        .build();
-    dots.set_accessible_role(gtk4::AccessibleRole::Presentation);
-    let jump = STEP_JUMP
-        .with(|j| j.borrow().clone())
-        .filter(|_| STEPS_OPEN.get());
-    // Clickable dots: 24 px targets that do not overlap (UX, 2026-12-01).
-    if jump.is_some() && now > 1 {
-        dots.set_spacing(px(16));
-    }
-    for i in 1..=of {
-        let d = gtk4::Box::builder()
-            .css_classes(["step-dot"])
-            .valign(gtk4::Align::Center)
-            .build();
-        if i < now {
-            d.add_css_class("done");
-        } else if i == now {
-            d.add_css_class("now");
-        }
-        match &jump {
-            Some((f, tip)) if i < now => {
-                let tip = tip.replace("{n}", &i.to_string());
-                let b = gtk4::Button::builder()
-                    .css_classes(["flat", "step-btn"])
-                    .child(&d)
-                    .tooltip_text(&tip)
-                    .valign(gtk4::Align::Center)
-                    .build();
-                b.update_property(&[gtk4::accessible::Property::Label(&tip)]);
-                let f = f.clone();
-                b.connect_clicked(move |_| f(i));
-                dots.append(&b);
-            }
-            _ => dots.append(&d),
-        }
-    }
-    b.append(&dots);
-    b.append(
-        &gtk4::Label::builder()
-            .label(words)
-            .css_classes(["caption-up"])
-            .build(),
-    );
-}
-
-/// What a click on a done step does, and its tooltip ("Back to step {n}").
-pub fn set_step_jump(f: StepJump, tip: &str) {
-    STEP_JUMP.with(|j| *j.borrow_mut() = Some((f, tip.to_string())));
-}
-
-/// Done steps can be opened again (nothing saved or erased yet). Returns
-/// whether it changed, so the pages' step lines are drawn again.
-pub fn set_steps_open(open: bool) -> bool {
-    STEPS_OPEN.replace(open) != open
-}
-
-/// Sets the step line of a first-start page again (the number of steps
-/// depends on the choices made: no recovery code without encryption).
-pub fn set_steps(page: &impl IsA<gtk4::Widget>, now: usize, of: usize, words: &str) {
-    if let Some(s) = find_class(page.upcast_ref(), "steps")
-        && let Ok(b) = s.downcast::<gtk4::Box>()
-    {
-        fill_steps(&b, now, of, words);
-    }
-}
-
 /// The first widget under `w` that has the css class `class`.
 pub fn find_class(w: &gtk4::Widget, class: &str) -> Option<gtk4::Widget> {
     if w.has_css_class(class) {
@@ -1706,14 +1566,6 @@ pub fn find_class(w: &gtk4::Widget, class: &str) -> Option<gtk4::Widget> {
         c = x.next_sibling();
     }
     None
-}
-
-/// Shows or hides the "Step n of m" line of a first-start page (it makes
-/// no sense when the page is opened from Settings).
-pub fn show_steps(page: &impl IsA<gtk4::Widget>, shown: bool) {
-    if let Some(s) = find_class(page.upcast_ref(), "steps") {
-        s.set_visible(shown);
-    }
 }
 
 /// A centred column, at most `width` wide, that holds a page's content.
@@ -1750,8 +1602,6 @@ pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i3
     let c = clamp(width);
     c.set_child(Some(&content));
     c.set_valign(gtk4::Align::Center);
-    c.set_margin_top(px(6));
-    c.set_margin_bottom(px(6));
     c.set_margin_start(px(24));
     c.set_margin_end(px(24));
     // The bar is at the right edge of the screen, always drawn: a cut page
@@ -1764,90 +1614,8 @@ pub fn panel_pinned(children: &[&gtk4::Widget], footer: &gtk4::Widget, width: i3
     page
 }
 
-/// Several pinned pieces in one bottom-bar row (demo 0.28 `.foot`): the
-/// "why" lines (labels) in the middle, the buttons on the right; a Back
-/// row (a box with a stretching gap) keeps Back on the left, with the why
-/// lines in its gap.
-pub fn foot_row(pins: &[&gtk4::Widget]) -> gtk4::Box {
-    let why = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(px(4))
-        .hexpand(true)
-        .valign(gtk4::Align::Center)
-        .build();
-    let mut rest: Vec<&gtk4::Widget> = Vec::new();
-    for p in pins {
-        // A why line with its "?" is a box around the label ([`with_more`]).
-        let line = p
-            .downcast_ref::<gtk4::Label>()
-            .cloned()
-            .or_else(|| p.first_child().and_downcast::<gtk4::Label>())
-            .filter(|_| !p.is::<gtk4::Button>());
-        if let Some(l) = line {
-            l.set_justify(gtk4::Justification::Center);
-            l.set_halign(gtk4::Align::Center);
-            // Never one letter wide: GTK may ask how high the line is at its
-            // least width, and the page then grew far below the screen.
-            if l.width_chars() < 0 {
-                let n = l.label().chars().count().min(24);
-                l.set_width_chars(i32::try_from(n).unwrap_or(24));
-            }
-            why.append(*p);
-        } else {
-            rest.push(*p);
-        }
-    }
-    let row = gtk4::Box::builder().spacing(px(12)).hexpand(true).build();
-    // A Back row: its empty stretching gap becomes the why lines' place.
-    let gap = |b: &gtk4::Box| {
-        let mut c = b.first_child();
-        while let Some(x) = c {
-            if x.is_hexpand_set() && x.first_child().is_none() && x.is::<gtk4::Box>() {
-                return Some(x);
-            }
-            c = x.next_sibling();
-        }
-        None
-    };
-    if let [one] = rest.as_slice()
-        && let Some(nav) = one.downcast_ref::<gtk4::Box>()
-        && let Some(g) = gap(nav)
-    {
-        if why.first_child().is_some() {
-            nav.insert_child_after(&why, Some(&g));
-            nav.remove(&g);
-        }
-        nav.set_hexpand(true);
-        row.append(nav);
-        return row;
-    }
-    // No Back: the same empty place on the left (demo: 120 px), so the
-    // why lines stay in the middle; none while no button shows.
-    let left = gtk4::Box::builder().width_request(px(120)).build();
-    row.append(&left);
-    row.append(&why);
-    let buttons: Vec<_> = rest.iter().map(|w| w.downgrade()).collect();
-    let sync = move || {
-        let shows = |b: &glib::WeakRef<gtk4::Widget>| {
-            b.upgrade().is_some_and(|b| b.property::<bool>("visible"))
-        };
-        left.set_visible(buttons.iter().any(shows));
-    };
-    sync();
-    for p in &rest {
-        let sync = sync.clone();
-        p.connect_visible_notify(move |_| sync());
-    }
-    for p in rest {
-        p.set_hexpand(false);
-        p.set_valign(gtk4::Align::Center);
-        row.append(p);
-    }
-    row
-}
-
 /// "Setting up ALP-OS": the line with a "?" and no button in view stood at
-/// the right edge (field report 0.3.65; called by lockdown's one GTK test).
+/// the right edge (field report 0.3.6; called by lockdown's one GTK test).
 #[cfg(test)]
 pub(crate) fn a_why_line_stands_in_the_middle(win: &adw::ApplicationWindow) {
     let why = gtk4::Label::builder()
@@ -1860,7 +1628,10 @@ pub(crate) fn a_why_line_stands_in_the_middle(win: &adw::ApplicationWindow) {
         .label("Cancel")
         .visible(false)
         .build();
-    let row = foot_row(&[button.upcast_ref(), line.upcast_ref()]);
+    let row = gtk4::CenterBox::builder()
+        .center_widget(&line)
+        .end_widget(&button)
+        .build();
     adw::prelude::AdwApplicationWindowExt::set_content(win, Some(&foot_bar(row.upcast_ref())));
     let off = || {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -1910,6 +1681,7 @@ fn foot_brand() -> gtk4::Box {
         l.set_valign(gtk4::Align::BaselineCenter);
         words.append(l);
     }
+    stand_version(no.clone());
     VERSIONS.with(|v| {
         push_live(&mut v.borrow_mut(), no.downgrade(), |l| {
             l.upgrade().is_some()
@@ -1929,7 +1701,18 @@ pub fn foot_bar(footer: &gtk4::Widget) -> gtk4::Box {
         .css_classes(["footbar"])
         .valign(gtk4::Align::End)
         .build();
-    bar.append(&foot_brand());
+    if let Some(row) = footer.downcast_ref::<gtk4::CenterBox>() {
+        // Inside the row: its middle is then the middle of the whole bar.
+        let start = gtk4::Box::builder().spacing(px(12)).build();
+        start.append(&foot_brand());
+        if let Some(w) = row.start_widget() {
+            row.set_start_widget(None::<&gtk4::Widget>);
+            start.append(&w);
+        }
+        row.set_start_widget(Some(&start));
+    } else {
+        bar.append(&foot_brand());
+    }
     if footer.is::<gtk4::Button>() {
         // One button: on the right, its own size (demo: the main action).
         bar.append(&gtk4::Box::builder().hexpand(true).build());
@@ -1987,6 +1770,7 @@ fn words_may_wrap(w: &gtk4::Widget) {
     if let Some(l) = w.downcast_ref::<gtk4::Label>() {
         l.set_wrap(true);
         l.set_natural_wrap_mode(gtk4::NaturalWrapMode::None);
+        l.set_justify(gtk4::Justification::Center);
         return;
     }
     let mut c = w.first_child();
@@ -2196,19 +1980,6 @@ pub fn field(label: &str, entry: &(impl IsA<gtk4::Widget> + IsA<gtk4::Accessible
     b
 }
 
-/// A large Cancel for a page that shows a slide to confirm (owner
-/// 2026-12-12: such a page can always be cancelled, with a big button at
-/// the bottom). `on` false gives the button back its Back look.
-pub fn cancel_role(b: &gtk4::Button, on: bool, t: &alp_screen::i18n::Texts) {
-    if on {
-        set_button_icon_text(b, "window-close-symbolic", &t.t("common.cancel"));
-        b.add_css_class("cancel-big");
-    } else {
-        set_button_icon_text(b, "go-previous-symbolic", &t.t("common.back"));
-        b.remove_css_class("cancel-big");
-    }
-}
-
 /// Whether Enter in a field may press a page's main button: only when the
 /// button is there, enabled, and not one of the buttons the design guards
 /// with a slide or hold (erase, format, start over, power off). Those keep
@@ -2315,8 +2086,8 @@ mod tests {
     fn the_whole_sheet_scales() {
         for look in [super::Look::Dark, super::Look::Light] {
             let s = super::sheet(look, super::Colours::DEFAULT, 2.0);
-            assert!(s.contains("min-height: 84px"));
-            assert!(!s.contains("min-height: 42px"));
+            assert!(s.contains("min-height: 140px"));
+            assert!(!s.contains("min-height: 70px"));
         }
     }
 

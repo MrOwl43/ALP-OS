@@ -1,17 +1,14 @@
 use super::*;
 use crate::delete_wizard::Wizard;
 
-fn t() -> Texts {
+pub(super) fn t() -> Texts {
     Texts::from_json(include_str!("../../../../ui/live/i18n/en.json")).unwrap()
 }
 
-/// alp-installer's home fixture, with where each disk is and its exact size.
-fn home() -> Vec<Disk> {
+/// alp-installer's home fixture, with every disk of it on the stick's page.
+pub(super) fn home() -> Vec<Disk> {
     let mut l = disk_cards::sample();
-    for (d, n) in l.iter_mut().zip(1..) {
-        d.internal = Some(d.name == "nvme0n1");
-        d.size_bytes = n * 1_000_000;
-        d.plugged = n.to_string();
+    for d in &mut l {
         if d.name != "nvme0n1" && d.offers["live_archive"].is_null() {
             d.offers["live_archive"] = d.offers["full_archive"].clone();
         }
@@ -27,7 +24,7 @@ fn advice(list: &[(&str, &str, &str)]) -> Value {
     json!({"advice": {"main": all, "small": null}})
 }
 
-fn laptop() -> Value {
+pub(super) fn laptop() -> Value {
     advice(&[
         ("internal", "sdc", "nvme0n1"),
         ("full", "nvme0n1", "sda"),
@@ -35,7 +32,7 @@ fn laptop() -> Value {
     ])
 }
 
-fn full(system: &str, archive: &str) -> Plan {
+pub(super) fn full(system: &str, archive: &str) -> Plan {
     Plan::of(Os::Disk(system.into()), archive)
 }
 
@@ -102,6 +99,9 @@ fn your_setup_says_what_is_deleted_and_asks_one_disk_after_the_other() {
         ("Internal disk (Windows)", "SSD \u{b7} 512 GB")
     );
     assert_eq!(s.loss.unwrap().chip(&t), "Windows will be deleted.");
+    assert_eq!(Loss::AlpOs.chip(&t), "The old ALP-OS will be deleted.");
+    let other = Loss::Os(System::Other);
+    assert_eq!(other.will(&t), "The operating system will be deleted");
     assert_eq!(
         y.archive.loss.unwrap().chip(&t),
         "Everything on it will be deleted."
@@ -168,7 +168,10 @@ fn a_yes_is_only_for_the_disk_it_was_given_for() {
 fn the_warning_pages_are_the_ones_alpd_sent() {
     let l = home();
     let ask = ask_for(&l, &full("nvme0n1", "sda"), &Agreed::default()).unwrap();
-    assert_eq!((ask.what, ask.loss), (For::System, Loss::Windows));
+    assert_eq!(
+        (ask.what, ask.loss),
+        (For::System, Loss::Os(System::Windows))
+    );
     assert!(Wizard::from_offer(&ask.action, "x").is_some());
 }
 
@@ -241,7 +244,14 @@ fn manual_shows_every_disk_twice_with_what_it_deletes() {
         ("Internal disk".into(), red("Deletes Windows"), true)
     );
     // alpd does not offer this one for ALP-OS: it stays, and says why.
-    assert!(matches!(first[3].1, Mark::Off(_)) && !first[3].2);
+    assert_eq!(
+        first[3],
+        (
+            "WD Elements".into(),
+            Mark::Off("Only for disk 2".into()),
+            false
+        )
+    );
     assert_eq!(
         m.rows(&t, &l, Slot::System)[0].line,
         "USB \u{b7} 32 GB",
@@ -292,6 +302,32 @@ fn the_sticks_setup_gets_its_pick() {
     assert_eq!(full_body(&l, &Plan::of(Os::Stick, "sda")), None);
 }
 
+/// R06-2: an installation never opens an old archive again, encrypted or
+/// not. It is restored with ALP-OS on the stick, where its secret is asked
+/// for and every disk of it is found before anything starts.
+#[test]
+fn an_installation_never_opens_an_old_archive() {
+    for encrypted in [false, true] {
+        let mut l = home();
+        let i = l.iter().position(|d| d.name == "sdd").unwrap();
+        l[i].old_encrypted = encrypted;
+        for system in ["nvme0n1", "sda"] {
+            let body = full_body(&l, &full(system, "sdd")).unwrap();
+            assert_eq!(body["destroy_archive"], json!(["sdd"]));
+            assert!(body.get("reopen").is_none());
+        }
+        let restore = json!({"do": "restore"});
+        let way = disk_cards::StickWay::Restore;
+        let p = disk_cards::stick_pick(&l, way, "sdd", &restore).unwrap();
+        assert_eq!(p.encrypted, encrypted);
+        let body = disk_cards::stick_plan_body(&p);
+        assert_eq!(
+            (&body["system"], &body["keep_running"]),
+            (&Value::Null, &json!(true))
+        );
+    }
+}
+
 #[test]
 fn an_installation_is_checked_with_alpds_plan() {
     let l = home();
@@ -302,7 +338,7 @@ fn an_installation_is_checked_with_alpds_plan() {
     );
     let erase = |d: &Disk, c: Vec<String>| {
         json!({"name": d.name, "model": d.model, "size": d.size,
-            "size_bytes": d.size_bytes, "contents": c})
+            "size_bytes": d.size_bytes, "plugged": d.plugged, "contents": c})
     };
     let one = |name: &str| l.iter().find(|d| d.name == name).unwrap();
     let system = erase(one("nvme0n1"), vec!["ntfs \"Windows\" (511 GB)".into()]);
@@ -321,9 +357,94 @@ fn an_installation_is_checked_with_alpds_plan() {
     // Something else than the pages showed.
     let other = answer(json!([system]));
     assert_eq!(full_checked(&l, &p, &agreed, &other), None);
+    // R06-5: the twin of a disk, plugged in while the warnings were read.
+    let mut twin = one("sdb").clone();
+    twin.plugged = "99".into();
+    let twin = erase(&twin, twin.contents.clone());
+    let swapped = answer(json!([system, twin]));
+    assert_eq!(full_checked(&l, &p, &agreed, &swapped), None);
     let new = erase(one("sdb"), vec!["ext4 \"new\" (4 TB)".into()]);
     assert_eq!(
         full_checked(&l, &p, &agreed, &answer(json!([system, new]))),
         None
     );
+    // A second disk keeps a copy, or adds space: as it was chosen.
+    let three = |profile: &str| {
+        let second = erase(one("sda"), one("sda").contents.clone());
+        install::plan(
+            &json!({"erases": [system, data, second], "confirm_token": "t",
+            "pool": {"data_profile": profile}}),
+        )
+    };
+    let copy = Plan {
+        second: Some(("sda".into(), false)),
+        ..p
+    };
+    let agreed = agree_all(&l, &copy);
+    assert!(full_checked(&l, &copy, &agreed, &three("raid1")).is_some());
+    assert!(full_checked(&l, &copy, &agreed, &three("single")).is_none());
+}
+
+#[test]
+fn the_pages_after_it_know_the_disks_of_an_answer() {
+    use super::spots::spots;
+    let (t, l) = (t(), home());
+    let s = spots(&t, &l, &full("nvme0n1", "sda")).unwrap();
+    let os = s.system.as_ref().unwrap();
+    assert_eq!(
+        (os.name.as_str(), os.loss),
+        ("Internal disk", Some(Loss::Os(System::Windows)))
+    );
+    assert!(s.has("sda") && s.has("nvme0n1") && !s.has("sdc"));
+    assert_eq!(s.gone[0].model, l[0].model);
+    assert_eq!(
+        s.strip(&t),
+        format!("{} \u{b7} {}", s.archive.name, s.archive.size)
+    );
+    assert!(!s.stick.is_empty());
+    assert_eq!(s.archive_loss(), None);
+
+    // Two disks: what each is for, and what the second one loses.
+    let p = Plan {
+        second: Some(("sdb".into(), false)),
+        ..full("nvme0n1", "sda")
+    };
+    let s = spots(&t, &l, &p).unwrap();
+    assert!(s.archive_line(&t).ends_with("(second copy)"));
+    assert_eq!(s.archive_loss(), Some(Loss::Files));
+    assert_eq!(s.gone.len(), 2);
+}
+
+/// Two disks of one model and size: every place that names one of them
+/// says which (a wrong one would be deleted).
+#[test]
+fn two_equal_disks_are_told_apart_in_every_list() {
+    let t = t();
+    let mut raw = by_serial();
+    let disks = crate::model::install::disks(&raw);
+    let one = named(&t, &disks, &disks[0]);
+    assert_eq!(one.said, "WD Elements (4 TB, serial \u{2026}\u{2060}22A9)");
+    let c = disk_cards::cards(&disks, disk_cards::Page::LiveArchive);
+    let lines: Vec<_> = c.disks.iter().map(kind_and_size).collect();
+    assert_eq!(
+        lines,
+        [
+            "HDD \u{b7} 4 TB, serial \u{2026}\u{2060}22A9",
+            "HDD \u{b7} 4 TB, serial \u{2026}\u{2060}1111"
+        ]
+    );
+    // No second one like it: the size alone.
+    raw["disks"][0]["serial_end"] = json!("");
+    let disks = crate::model::install::disks(&raw);
+    assert_eq!(named(&t, &disks, &disks[0]).said, "WD Elements (4 TB)");
+}
+
+fn by_serial() -> Value {
+    let disk = |name: &str, end: &str| {
+        json!({"name": name, "model": "WD Elements", "size": "4 TB", "size_bytes": 4_000_000_000_000u64,
+            "transport": "usb", "kind": "usb", "usb_drive": true, "usb_turns": true, "usable": true,
+            "internal": false, "roles": ["data"], "contents": [], "plugged": name, "serial_end": end,
+            "offers": {"live_archive": {"show": "pick", "group": "disks", "actions": [{"do": "use"}]}}})
+    };
+    json!({"disks": [disk("sda", "22A9"), disk("sdb", "1111")]})
 }

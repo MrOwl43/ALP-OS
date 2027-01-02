@@ -25,23 +25,8 @@ pub enum Tab {
     Words,
 }
 
-/// The tabs of the restore page. `remembers`: the answer to "Do you
-/// remember your ALP-OS Password?" (`None`: not asked, so both are
-/// offered). "No, set a new one" leaves only the words: the new password
-/// cannot open the old disks.
-pub fn tabs(remembers: Option<bool>) -> &'static [Tab] {
-    match remembers {
-        Some(false) => &[Tab::Words],
-        _ => &[Tab::Password, Tab::Words],
-    }
-}
-
 /// The three steps the restoring page shows (demo `restoring`).
-pub const MILESTONES: [(&str, &str); 3] = [
-    ("restore.ms.open", "Opening your archive"),
-    ("restore.ms.keys", "Connecting your disks to this computer"),
-    ("restore.ms.files", "Checking your files"),
-];
+pub const MILESTONES: [&str; 3] = ["restore.ms.open", "restore.ms.keys", "restore.ms.files"];
 
 /// The milestone (0 to 2) for the `archive.reopen` job's message (the
 /// lines `alp-live` `pool::reopen_with` says). Unknown lines stay on the
@@ -183,33 +168,17 @@ pub fn old_disks(answer: &Value) -> OldDisks {
 /// signs in.
 ///
 /// `without_lost`: nothing was written to the disk, so it keeps its own.
-pub fn password_line(by: Tab, kept_old: bool, without_lost: bool) -> (&'static str, &'static str) {
+pub fn password_line(by: Tab, kept_old: bool, without_lost: bool) -> &'static str {
     match by {
-        Tab::Words if !kept_old && without_lost => (
-            "restored.pw.without",
-            "Sign in with your new password. The disk itself keeps the old one.",
-        ),
-        Tab::Words if !kept_old => (
-            "restored.pw.new",
-            "Your new password replaced the old one in the restored archive.",
-        ),
-        _ => (
-            "restored.pw.old",
-            "Use the ALP-OS Password you used before.",
-        ),
+        Tab::Words if !kept_old && without_lost => "restored.pw.without",
+        Tab::Words if !kept_old => "restored.pw.new",
+        _ => "restored.pw.old",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn forgetting_the_password_leaves_only_the_words() {
-        assert_eq!(tabs(Some(false)), &[Tab::Words]);
-        assert_eq!(tabs(Some(true)), &[Tab::Password, Tab::Words]);
-        assert_eq!(tabs(None), &[Tab::Password, Tab::Words]);
-    }
 
     #[test]
     fn milestones_follow_the_jobs_lines() {
@@ -265,7 +234,7 @@ mod tests {
 
     #[test]
     fn the_password_line_says_which_password_opens_it() {
-        let line = |by, kept, without| password_line(by, kept, without).0;
+        let line = password_line;
         assert_eq!(line(Tab::Words, false, false), "restored.pw.new");
         assert_eq!(line(Tab::Words, false, true), "restored.pw.without");
         assert_eq!(line(Tab::Words, true, true), "restored.pw.old");

@@ -43,16 +43,17 @@ pub fn checks(w: &Value) -> (Vec<Check>, bool) {
     (list, hw["pending"].as_bool().unwrap_or(false))
 }
 
+/// The computer's make and model, where its maker wrote them.
+pub fn machine(w: &Value) -> Option<String> {
+    let m = w["hardware"]["machine"].as_str()?.trim();
+    (!m.is_empty()).then(|| m.to_string())
+}
+
 /// The line under "Computer" on Welcome (demo 0.28): its model, memory and
 /// rating, as far as they are known; "Details" before that.
 pub fn computer_line(w: &Value, t: &crate::i18n::Texts) -> String {
     let hw = &w["hardware"];
-    let mut parts = Vec::new();
-    if let Some(m) = hw["machine"].as_str().map(str::trim)
-        && !m.is_empty()
-    {
-        parts.push(m.to_string());
-    }
+    let mut parts: Vec<String> = machine(w).into_iter().collect();
     if let Some(b) = hw["specs"]["memory_bytes"].as_u64().filter(|b| *b > 0) {
         // What was sold as 16 GB reports a little less.
         let gb = (b as f64 / 1_073_741_824.0).ceil() as u64;
@@ -166,6 +167,114 @@ pub fn driver_missing(w: &Value) -> bool {
     w["network"]["drivers"]
         .as_array()
         .is_some_and(|a| a.iter().any(|d| d["installed"] == false))
+}
+
+/// Setup cannot reach the internet before something is done: no network, or
+/// a Wi-Fi chip without its driver.
+pub fn needs_net(w: &Value) -> bool {
+    match net(w) {
+        Net::None { wifi_present } => !wifi_present || driver_missing(w),
+        _ => false,
+    }
+}
+
+/// The Network row of "More options".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetLine {
+    pub icon: &'static str,
+    pub words: String,
+    /// What stands at its end: the words, and whether they say it is ready.
+    pub chip: Option<(String, bool)>,
+    /// The driver to install, and whether it can be now.
+    pub driver: Option<(String, bool)>,
+}
+
+/// `refused`: why alpd did not begin to install the driver; `asked`: it has
+/// not answered yet.
+pub fn net_line(w: &Value, t: &crate::i18n::Texts, refused: Option<&str>, asked: bool) -> NetLine {
+    let now = net(w);
+    let missing = w["network"]["drivers"]
+        .as_array()
+        .and_then(|a| a.iter().find(|d| d["installed"] == false));
+    let line = |icon, words, chip: Option<(&str, bool)>| NetLine {
+        icon,
+        words,
+        chip: chip.map(|(k, ok)| (t.t(k), ok)),
+        driver: None,
+    };
+    if let Some(d) = missing {
+        let job = &w["network"]["drivers_job"];
+        let said = job["message"].as_str().unwrap_or_default();
+        let running = job["state"] == "running";
+        let words = match refused {
+            _ if running => said.to_string(),
+            Some(why) => why.to_string(),
+            None if job["state"] == "failed" => said.to_string(),
+            None => t.t("options.net.helper"),
+        };
+        let online = w["network"]["online"] == true;
+        let id = d["pci_id"].as_str().unwrap_or_default().to_string();
+        return NetLine {
+            driver: Some((id, online && !running && !asked)),
+            ..line("alp:wifi", words, Some(("options.net.helper.chip", false)))
+        };
+    }
+    match now {
+        Net::Cable => line(
+            "alp:cable",
+            t.t("options.net.cable"),
+            Some(("welcome.net.ready", true)),
+        ),
+        Net::Wifi(name) => line("alp:wifi", name, Some(("welcome.net.ready", true))),
+        Net::Waiting => line("alp:cable", t.t("net.waiting_address"), None),
+        Net::None { wifi_present: true } => line("alp:wifi", t.t("options.net.off"), None),
+        Net::None { .. } => line(
+            "alp:info",
+            t.t("options.net.none"),
+            Some(("options.net.none.chip", false)),
+        ),
+    }
+}
+
+/// What stands under the time: who set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeFrom {
+    Internet,
+    /// By a person; `online`: the internet could set it again.
+    Hand {
+        online: bool,
+    },
+    /// The computer's own clock.
+    Unsure,
+}
+
+pub fn time_from(w: &Value) -> TimeFrom {
+    let c = &w["clock"];
+    if c["synced"] == true {
+        TimeFrom::Internet
+    } else if c["by_hand"] == true {
+        TimeFrom::Hand {
+            online: w["network"]["online"] == true,
+        }
+    } else {
+        TimeFrom::Unsure
+    }
+}
+
+/// A typed time of the day: "9:05", "0905", "21.30".
+pub fn typed_time(s: &str) -> Option<(i32, i32)> {
+    let s = s.trim();
+    let (h, m) = match s.split_once([':', '.']) {
+        Some((h, m)) if m.len() == 2 => (h, m),
+        None if s.is_ascii() && (3..=4).contains(&s.len()) => s.split_at(s.len() - 2),
+        _ => return None,
+    };
+    let n = |p: &str| -> Option<i32> {
+        (!p.is_empty() && p.len() < 3 && p.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| p.parse().ok())?
+    };
+    let (h, m) = (n(h)?, n(m)?);
+    (h < 24 && m < 60).then_some((h, m))
 }
 
 /// Internet from a phone on a cable, for the Wi-Fi driver: where the person
@@ -388,6 +497,74 @@ mod tests {
         assert_eq!(p["America/New_York"], "New York");
         assert_eq!(p["Asia/Singapore"], "Singapore");
         assert_eq!(p.len(), 4);
+    }
+
+    #[test]
+    fn a_time_is_read_as_people_type_it() {
+        for (s, want) in [
+            ("09:05", (9, 5)),
+            ("9:05", (9, 5)),
+            (" 21.30 ", (21, 30)),
+            ("0905", (9, 5)),
+            ("905", (9, 5)),
+            ("00:00", (0, 0)),
+            ("23:59", (23, 59)),
+        ] {
+            assert_eq!(typed_time(s), Some(want), "{s}");
+        }
+        for bad in [
+            "", "9", "95", "24:00", "12:60", "1:5", "123:00", "-1:20", "ab:cd", "1:2:3", "12345",
+            "٠٩٠٥",
+        ] {
+            assert_eq!(typed_time(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn who_set_the_time_is_said() {
+        let w = |s: bool, h: bool, on: bool| json!({"clock": {"now": 1, "synced": s, "by_hand": h}, "network": {"online": on}});
+        assert_eq!(time_from(&w(true, false, true)), TimeFrom::Internet);
+        assert_eq!(
+            time_from(&w(false, true, true)),
+            TimeFrom::Hand { online: true }
+        );
+        assert_eq!(
+            time_from(&w(false, true, false)),
+            TimeFrom::Hand { online: false }
+        );
+        assert_eq!(time_from(&w(false, false, true)), TimeFrom::Unsure);
+    }
+
+    #[test]
+    fn the_network_row_says_what_to_do() {
+        let t =
+            crate::i18n::Texts::from_json(include_str!("../../../ui/live/i18n/en.json")).unwrap();
+        let say = |w: &Value| net_line(w, &t, None, false);
+        let none = json!({"network": {"online": false}});
+        assert!(needs_net(&none));
+        assert_eq!(say(&none).chip, Some((t.t("options.net.none.chip"), false)));
+        let wifi = json!({"network": {"online": false, "wifi_present": true}});
+        assert!(!needs_net(&wifi));
+        assert_eq!(
+            (say(&wifi).words, say(&wifi).chip),
+            (t.t("options.net.off"), None)
+        );
+        // A chip without its driver: the button waits for a network.
+        let mut w = json!({"network": {"online": false, "drivers": [{"pci_id": "a:b", "installed": false}]}});
+        assert!(needs_net(&w));
+        assert_eq!(say(&w).driver, Some(("a:b".into(), false)));
+        w["network"]["online"] = json!(true);
+        assert_eq!(say(&w).driver, Some(("a:b".into(), true)));
+        assert_eq!(
+            net_line(&w, &t, None, true).driver,
+            Some(("a:b".into(), false))
+        );
+        assert_eq!(net_line(&w, &t, Some("No."), false).words, "No.");
+        w["network"]["drivers_job"] = json!({"state": "running", "message": "Downloading"});
+        assert_eq!(say(&w).words, "Downloading");
+        assert_eq!(say(&w).driver, Some(("a:b".into(), false)));
+        w["network"]["drivers"][0]["installed"] = json!(true);
+        assert_eq!(say(&w).chip, Some((t.t("welcome.net.ready"), true)));
     }
 
     #[test]

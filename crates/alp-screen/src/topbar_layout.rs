@@ -14,11 +14,11 @@ pub const ACT_KEYS: [&str; 4] = ["act.hello", "act.decide", "act.make", "act.con
 /// page name; `None` for a page outside the first setup.
 pub fn act_of(page: &str) -> Option<u8> {
     Some(match page {
-        "start-welcome" | "start-network" | "start-zone" => 1,
-        "where" | "install" | "install-confirm" | "setup-password" | "setup-protect"
-        | "setup-name" | "setup-words" => 2,
-        "install-progress" | "setup-pool" | "setup-recovery" | "setup-confirm"
-        | "setup-summary" | "setup-restored" | "setup-restorefail" | "setup-rpw" => 3,
+        "plan-welcome" | "plan-run" | "start-options" | "start-network" | "start-zone" => 1,
+        "plan-manual" | "plan-yours" | "plan-disks" | "plan-second" | "plan-best"
+        | "setup-password" | "setup-lock" | "setup-restore" => 2,
+        "setup-attention" | "setup-ready" | "setup-making" | "setup-recovery" | "setup-confirm"
+        | "setup-restoring" | "setup-restored" | "setup-restorefail" | "setup-rpw" => 3,
         "setup-phone" | "setup-installed" | "setup-home" | "pair-choose" | "pair-qr"
         | "pair-password" | "pair-immich" | "pair-approve" => 4,
         _ => return None,
@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(l.act, Some(2));
         assert_eq!(l.right, vec![Item::Battery, Item::Theme]);
         assert_eq!(
-            layout("start-welcome", true, 1, false).right,
+            layout("plan-welcome", true, 1, false).right,
             vec![Item::Theme]
         );
     }
@@ -121,23 +121,25 @@ mod tests {
     #[test]
     fn acts_match_the_demo() {
         for (p, a) in [
-            ("start-welcome", 1),
+            ("plan-welcome", 1),
+            ("plan-run", 1),
             ("start-zone", 1),
-            ("where", 2),
-            ("setup-protect", 2),
-            ("setup-name", 2),
-            ("setup-summary", 3),
-            ("setup-words", 2),
-            ("setup-home", 4),
-            ("setup-pool", 3),
+            ("plan-manual", 2),
+            ("plan-yours", 2),
+            ("setup-lock", 2),
+            ("setup-restore", 2),
+            ("setup-ready", 3),
+            ("setup-attention", 3),
+            ("setup-making", 3),
             ("setup-rpw", 3),
             ("setup-phone", 4),
+            ("setup-home", 4),
         ] {
             assert_eq!(act_of(p), Some(a), "{p}");
         }
         assert_eq!(act_of("home"), None);
         assert_eq!(ACT_KEYS.len(), 4);
         // The same page after setup is an app page: no act.
-        assert_eq!(layout("install", false, 1, false).act, None);
+        assert_eq!(layout("plan-yours", false, 1, false).act, None);
     }
 }

@@ -1,0 +1,157 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* The setup after the disks (demo 0.70): password, lock, "Ready", the long
+   job, recovery words, restore, and the pages for time and network. */
+.set-head label.set-lead { color: @a_sub; font-size: 12pt; margin-top: 4px; }
+.pg-wide .panel { padding: 30px 44px 32px 44px; }
+.pg-wide label.title-1 { font-size: 22.8pt; }
+.pg-wide label.set-lead { color: @a_txt; font-size: 12.6pt; }
+label.set-lead.strong { color: @a_txt; font-size: 15.6pt; font-weight: 700; margin-top: 9px; }
+.ready-page .panel { padding: 20px 34px 24px 34px; }
+.pg-network .panel { padding: 20px 40px 18px 40px; }
+.pg-disks .panel { padding: 24px 30px 28px 30px; }
+label.set-more { color: @a_txt; font-weight: 650; margin-top: 10px; }
+.set-band { background-color: @a_surf2; color: @a_txt; border-radius: 99px; padding: 8px 18px; font-weight: 650; }
+.set-band.small { padding: 6px 15px; font-size: 11pt; }
+.set-band.slim { padding: 2px 10px; font-size: 9.8pt; font-weight: 600; }
+.set-hint { font-size: 10.6pt; color: @a_sub; }
+.set-band label { color: inherit; }
+.set-band.warn { background-color: @a_ca; color: @a_cat; }
+.set-band.bad { background-color: @a_cr; color: @a_crt; }
+.set-band.blue { background-color: @a_cb; color: @a_cbt; }
+/* Gold: the password and the recovery words. */
+.gold-disc { background-color: #f0c55c; border-radius: 99px; }
+.gold-disc image, image.gold { color: #3a2a05; }
+
+/* "Lock your files?": blue when encrypted, olive when open. */
+.lock-strip { border-radius: 18px; padding: 12px 20px; }
+.lock-strip.is-enc { background-color: @a_enc; }
+.lock-strip.is-open { background-color: @a_open; }
+.lock-strip.is-enc label.path-no { background-color: @a_enct; color: @a_enc; }
+.lock-strip.is-open label.path-no { background-color: @a_opent; color: @a_open; }
+.lock-strip label.strip-name { font-size: 13.2pt; font-weight: 700; }
+.lock-strip label.strip-disk { font-size: 11pt; }
+.strip-says label { font-weight: 650; }
+.is-enc .strip-says label, .is-enc .strip-says image { color: @a_enct; }
+.is-open .strip-says label, .is-open .strip-says image { color: @a_opent; }
+.alp button.flat.lock-card { background-color: @a_surf; color: @a_txt; border: 1px solid @a_line; border-radius: 20px; padding: 22px 16px; font-weight: 400;
+  transition: background-color 180ms ease-out, border-color 180ms ease-out; }
+.alp button.flat.lock-card.is-enc:hover { background-color: mix(@a_surf, @a_enc, 0.55); }
+.alp button.flat.lock-card.is-open:hover { background-color: mix(@a_surf, @a_open, 0.55); }
+.alp button.flat.lock-card.is-enc.sel { background-color: @a_enc; border-color: @a_enct; box-shadow: inset 0 0 0 1px @a_enct; }
+.alp button.flat.lock-card.is-open.sel { background-color: @a_open; border-color: @a_opent; box-shadow: inset 0 0 0 1px @a_opent; }
+.lock-card.is-enc.sel label.lock-name { color: @a_enct; }
+.lock-card.is-open.sel label.lock-name { color: @a_opent; }
+.lock-card label.lock-name { font-size: 12.6pt; font-weight: 700; }
+.lock-card label.lock-line { color: @a_sub; font-size: 10.6pt; }
+.att-card { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 20px; padding: 20px 14px; min-width: 220px; }
+
+/* "Ready to set up?" */
+.ready-deletes { background-color: @a_cr; color: @a_crt; border-radius: 16px; padding: 11px 18px; }
+.ready-deletes label, .ready-deletes image { color: @a_crt; }
+.ready-shade { color: @a_acc; }
+.pg-wide checkbutton label { color: @a_sub; font-size: 11pt; }
+.sum-row { background-color: @a_surf; }
+.sum-row.name { border-radius: 16px; padding: 7px 18px; min-height: 40px; }
+.alp button.flat.sum-row { border-radius: 0; border-top: 1px solid @a_rule; padding: 7px 18px; min-height: 40px; font-weight: 400; color: @a_txt; }
+.alp button.flat.sum-row:hover { background-color: @a_sel; }
+.sum-row label.sum-name { font-weight: 650; }
+.sum-row label.sum-value { font-size: 11.4pt; }
+.alp image.sum-icon { padding: 6px; }
+.alp image.sum-icon.gold { background-color: #f0c55c; color: #3a2a05; }
+.sum-row label.sum-change { color: @a_pine; font-weight: 600; font-size: 10.8pt; }
+.sum-row .plan-chip { padding: 2px 10px; font-size: 9.2pt; }
+.alp .sum-row entry { min-height: 34px; }
+
+/* The steps of a long job. */
+.ms-dot { min-width: 28px; min-height: 28px; border-radius: 99px; border: 2px solid @a_line; }
+.milestones > box { color: @a_mut; font-size: 12pt; }
+.milestones > .cur { color: @a_txt; font-weight: 600; }
+.milestones > .done { color: @a_txt; }
+.milestones > .cur .ms-dot { border-color: alpha(@a_acc, 0.35); color: @a_acc; }
+.milestones > .done .ms-dot { border-color: @a_acc; background-color: @a_acc; color: @a_acc_fg; }
+.milestones > .del label.ms-words { color: @a_crt; font-weight: 700; }
+.milestones label.ms-note { color: @a_mut; font-weight: 400; }
+.milestones label.ms-percent { color: @a_sub; font-weight: 700; font-feature-settings: "tnum"; }
+label.title-1.welcome-big { font-size: 54pt; }
+
+/* Recovery words. */
+.word-cell { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 10px; padding: 9px 12px; }
+.word-cell.typed { padding: 4px 12px; }
+.word-cell label.word-n { background-color: @a_pine; color: @a_paper; font-size: 9.6pt; font-weight: 700; border-radius: 99px; min-width: 24px; min-height: 24px; }
+.word-cell label.word { font-weight: 650; color: @a_txt; }
+.alp entry.word-entry.error { color: @a_crt; border-color: @a_crt; }
+
+/* Restore. */
+.alp button.flat.set-tab { border-radius: 99px; padding: 6px 12px; min-height: 22px; background-color: @a_surf2; color: @a_txt; font-size: 10.2pt; font-weight: 550; }
+.alp button.flat.set-tab:hover { background-color: @a_hov; }
+.alp button.flat.set-tab.sel { background-color: @a_acc; color: @a_acc_fg; }
+.alp button.flat.yes-no { background-color: @a_surf; color: @a_txt; border: 1px solid @a_line; border-radius: 16px; padding: 18px 14px; font-size: 12.6pt; font-weight: 700; }
+.alp button.flat.yes-no:hover { border-color: alpha(@a_pine, 0.5); }
+.alp button.flat.yes-no.sel { background-color: @a_sel; border-color: @a_pine; box-shadow: inset 0 0 0 1px @a_pine; }
+.fact-row { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 12px 14px; }
+.fact-row label.heading { font-size: 12pt; font-weight: 650; }
+.fact-row label.row-line { font-size: 10.6pt; color: @a_sub; }
+
+/* Time and language. */
+.time-part { margin-top: 29px; border-top: 1px solid @a_rule; padding-top: 14px; }
+.pg-network .time-part { margin-top: 12px; padding-top: 10px; }
+label.part-title { font-family: "Fraunces", "Noto Serif", serif; font-weight: 560; font-size: 15pt; }
+.time-chip { background-color: @a_surf2; color: @a_sub; border-radius: 99px; padding: 5px 12px; font-size: 10.4pt; font-weight: 650; }
+.time-chip label, .time-chip image { color: inherit; }
+.time-chip.good { background-color: @a_cg; color: @a_cgt; }
+.time-chip.look { background-color: @a_cb; color: @a_cbt; }
+.time-chip.bad { background-color: @a_ca; color: @a_cat; }
+.alp button.flat.word-link { color: @a_pine; font-weight: 650; padding: 6px 10px; min-height: 22px; border-radius: 99px; }
+.alp button.flat.word-link:hover { background-color: @a_sage; }
+.alp .time-hand menubutton > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-height: 32px; padding: 4px 12px; border-radius: 12px; border: 1px solid alpha(@a_txt, 0.45); background-color: @a_inp; }
+.time-hand menubutton > button label, .time-hand entry { color: @a_txt; font-size: 12pt; font-weight: 600; }
+.time-hand label.field-label { color: @a_txt; font-weight: 600; }
+.alp .time-hand > button.pill { min-height: 24px; padding: 8px 15px; font-size: 11pt; }
+.alp button.zone-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
+  background-color: @a_surf; color: @a_txt; border: 1px solid @a_line; border-radius: 15px; padding: 15px 20px; font-weight: 400; }
+.alp button.zone-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover,
+.alp button.zone-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: @a_pine; }
+.zone-card label.zone-time { color: @a_pine; font-size: 22pt; font-weight: 650; font-feature-settings: "tnum"; }
+.zone-card label.zone-off { border-radius: 8px; padding: 5px 11px; background-color: @a_cb; color: @a_cbt; font-weight: 600; }
+.zone-menu { background-color: @a_surf; border: 1px solid @a_line; border-radius: 15px; margin-top: 7px; }
+.zone-menu > entry { background: none; border: none; border-bottom: 1px solid @a_rule; border-radius: 15px 15px 0 0; min-height: 48px; box-shadow: none; }
+.zone-menu > entry:focus-within { border-bottom: 2px solid @a_pine; outline: none; }
+.zone-list { background: none; padding: 5px; }
+.alp .zone-list row { min-height: 30px; border-radius: 10px; padding: 6px 14px; }
+.zone-list row:hover { background-color: @a_surf2; }
+.zone-list row:selected, .zone-list row.sel { background-color: @a_sel; color: @a_pine; }
+.zone-list row.sel label.zone-name { font-weight: 650; }
+
+/* Network and "More options". */
+.alp list.opt-cards > row:not(.row-bare):not(.row-under) { min-height: 63px; }
+.alp .pg-zone list.boxed-list > row { min-height: 68px; }
+.alp .pg-network list.boxed-list > row, .pg-network list.boxed-list > row > box.header { min-height: 48px; }
+.pg-network list.boxed-list > row > box.header > box.title { margin-top: 2px; margin-bottom: 2px; }
+.pg-network label.set-lead { margin-bottom: 11px; }
+.pg-network list.boxed-list > row.sel { background-color: @a_sage; box-shadow: inset 0 0 0 2px @a_pine; }
+label.net-on { background-color: @a_cg; color: @a_cgt; border-radius: 99px; padding: 4px 11px; font-size: 10pt; font-weight: 650; }
+.row-go { color: @a_sub; font-size: 18pt; }
+.alp list.boxed-list > row.row-bare, .alp list.boxed-list > row.row-bare:hover { background: none; border: none; min-height: 0; margin-bottom: 8px; }
+.alp list.boxed-list > row.row-over { border-bottom: none; border-radius: 14px 14px 0 0; margin-bottom: 0; }
+.alp list.opt-cards > row.row-over { min-height: 48px; }
+.alp list.boxed-list > row.row-under, .alp list.boxed-list > row.row-under:hover { background-color: @a_surf; border-top: none; border-radius: 0 0 14px 14px; min-height: 0; padding: 0 14px 10px 64px; }
+.alp list.boxed-list > row.hw-row { border: none; border-radius: 12px; margin-top: -4px; padding: 14px 14px 12px 14px; }
+.hw-table label, label.hw-line { font-size: 10.8pt; }
+label.hw-line { color: @a_sub; }
+.rated { margin-top: 6px; }
+.plug-in { background-color: @a_ca; color: @a_cat; border-radius: 99px; padding: 6px 15px; }
+.plug-in label, .plug-in image { color: @a_cat; font-weight: 650; }
+.alp button.small-pill { min-height: 24px; padding: 5px 16px; border-radius: 99px; font-size: 10.8pt; }
+.alp button.small-pill.soft { background-color: @a_surf2; color: @a_txt; }
+.alp levelbar.rating trough { min-height: 10px; border-radius: 5px; background-color: @a_surf2; padding: 0; }
+.alp levelbar.rating block { min-height: 10px; border-radius: 5px; border: none; }
+.alp levelbar.rating block.filled { background-image: linear-gradient(to right, #f5c211, #57e389); }
+.size-line { min-height: 4px; border-radius: 2px; background-color: alpha(@a_txt, 0.22); }
+.size-dot { min-width: 10px; min-height: 10px; border-radius: 99px; background-color: mix(@a_surf, @a_txt, 0.45); }
+.size-dot.on { background-color: @a_acc; }
+.alp scale.size-scale { padding: 0; min-height: 28px; }
+.alp scale.size-scale trough { background: none; min-height: 4px; border: none; box-shadow: none; }
+.alp scale.size-scale slider { min-width: 16px; min-height: 16px; margin: -9px; background-color: @a_acc; border: 3px solid @a_surf; box-shadow: 0 1px 4px alpha(@a_shade, 0.6); }
+label.size-small, label.size-large { font-family: "Fraunces", "Noto Serif", serif; font-weight: 600; }
+label.size-small { font-size: 12pt; }
+label.size-large { font-size: 22.5pt; }

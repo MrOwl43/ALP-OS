@@ -40,10 +40,10 @@ mod pairing;
 mod people_page;
 mod phones;
 mod photos;
+mod plan;
 mod power;
 mod quicklook;
 mod refresh;
-mod restore_page;
 mod saver;
 mod search_page;
 mod secret_page;
@@ -55,7 +55,6 @@ mod termwin;
 mod topbar;
 mod webproc;
 mod welcome;
-mod where_page;
 mod work_panel;
 
 use alp_screen::api::{ApiError, Client};
@@ -88,7 +87,7 @@ enum Msg {
     Pair(pairing::PairMsg),
     Setup(setup::SetupMsg),
     Start(welcome::StartMsg),
-    Where(where_page::WhereMsg),
+    Plan(plan::PlanMsg),
     /// Read the state now (a setup step was left).
     Refresh,
     /// Restart (`true`) or switch off, with the progress page.
@@ -138,7 +137,7 @@ struct Ui {
     /// The Health page behind the Health tile.
     inst: Rc<install::InstallUi>,
     power: Rc<power::PowerUi>,
-    where_: Rc<where_page::WhereUi>,
+    plan: Rc<plan::PlanUi>,
     pair: Rc<pairing::PairUi>,
     setup: Rc<setup::SetupUi>,
     start: Rc<welcome::StartUi>,
@@ -239,7 +238,6 @@ struct SettingsUi {
     notes: Rc<notes_page::NotesPage>,
     /// This screen runs from the install stick (the install pages work).
     can_install: Cell<bool>,
-    note: Rc<style::Note>,
     /// Advanced: install on this computer (only while running from a stick).
     advanced: adw::PreferencesGroup,
     install_btn: gtk4::Button,
@@ -638,6 +636,50 @@ fn warm_up(app: &adw::Application) {
     win.present();
 }
 
+/// Which page of the setup leads to which.
+fn link_setup(
+    setup: &Rc<setup::SetupUi>,
+    plan: &Rc<plan::PlanUi>,
+    start: &Rc<welcome::StartUi>,
+    inst: &Rc<install::InstallUi>,
+    stack: &gtk4::Stack,
+) {
+    let again = {
+        let p = plan.clone();
+        move || -> welcome::Back {
+            let p = p.clone();
+            Rc::new(move || p.open_again())
+        }
+    };
+    let (answer, ready, skip) = (setup.clone(), setup.clone(), setup.clone());
+    let (options, time) = (start.clone(), start.clone());
+    let (to_options, to_time) = (again.clone(), again);
+    let (inst, settings) = (inst.clone(), stack.clone());
+    plan.set_hooks(plan::Hooks {
+        answer: Box::new(move |a| answer.answered(a)),
+        ready: Box::new(move || ready.back_to_ready()),
+        options: Box::new(move || options.open_options(to_options())),
+        time: Box::new(move || time.open_zone(to_time(), false)),
+        skip: Box::new(move || skip.skip()),
+        install: Box::new(move |pick, spots| inst.confirm(pick, &spots)),
+        settings: Box::new(move || settings.set_visible_child_name("settings")),
+    });
+    let to_ready = {
+        let s = setup.clone();
+        move || -> welcome::Back {
+            let s = s.clone();
+            Rc::new(move || s.back_to_ready())
+        }
+    };
+    let (network, zone) = (start.clone(), start.clone());
+    let zone_back = to_ready.clone();
+    setup.link(setup::Links {
+        plan: plan.clone(),
+        network: Box::new(move || network.open_network(to_ready(), false)),
+        zone: Box::new(move || zone.open_zone(zone_back(), false)),
+    });
+}
+
 fn build(app: &adw::Application) {
     let client = Arc::new(Client::default());
     prepare_look(&client);
@@ -702,14 +744,11 @@ fn build(app: &adw::Application) {
         ctx.open.clone(),
     );
     let (settings_page, set) = settings_page(&ctx, &setup_ui);
-    let inst = install::InstallUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
-    let where_ = where_page::WhereUi::new(
-        texts.clone(),
-        client.clone(),
-        tx.clone(),
-        &stack,
-        setup_ui.setup_pw.clone(),
-    );
+    let plan = plan::PlanUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
+    let inst = install::InstallUi::new(texts.clone(), client.clone(), tx.clone(), &stack, {
+        let p = plan.clone();
+        Box::new(move || p.back_to_answer())
+    });
     let pair = pairing::PairUi::new(
         texts.clone(),
         client.clone(),
@@ -729,10 +768,13 @@ fn build(app: &adw::Application) {
         set.phones.pair_remote.on_saved(move || p.remote_changed());
     }
     let start = welcome::StartUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
-    start.set_ctx(ctx.clone());
+    start.set_ctx(&ctx);
+    link_setup(&setup_ui, &plan, &start, &inst, &stack);
     {
         let p = pair.clone();
-        setup_ui.phone_connect.connect_clicked(move |_| p.open());
+        setup_ui.phone.connect.connect_clicked(move |_| p.open());
+        let s = setup_ui.clone();
+        pair.set_end_setup(move || s.welcome_home());
     }
 
     // The neutral page: shown until alpd has answered once, so the sign-in
@@ -808,7 +850,7 @@ fn build(app: &adw::Application) {
         }),
         inst: inst.clone(),
         power,
-        where_: where_.clone(),
+        plan: plan.clone(),
         pair,
         setup: setup_ui,
         start: start.clone(),
@@ -832,174 +874,29 @@ fn build(app: &adw::Application) {
         idle_secs: Cell::new(300),
         zone: RefCell::new(None),
     });
-    // Install from the stick: chosen in the first setup; here only under
-    // Settings > Advanced, for testing (owner, 2026-11-25).
-    {
-        let i = inst.clone();
-        *ui.setup.open_install.borrow_mut() = Some(Rc::new(move || i.open_setup()));
-        // Back from the install choice in the setup: the time zone step.
-        let st = start.clone();
-        *ui.inst.back.borrow_mut() = Some(Box::new(move || st.back_to_zone()));
-        // Back from the protect step: the place step, or the time zone.
-        let (st, i) = (start.clone(), inst.clone());
-        *ui.setup.back.borrow_mut() = Some(Rc::new(move |place| {
-            if place {
-                i.open_setup();
-            } else {
-                st.back_to_zone();
-            }
-        }));
-        let st = start.clone();
-        ui.set
-            .network_btn
-            .connect_clicked(move |_| st.open_network(true));
-        let st = start.clone();
-        ui.set
-            .time
-            .zone_btn
-            .connect_clicked(move |_| st.open_zone(true));
-    }
-    // Running from the stick (owner 2026-11-29): keeping it asks no disk
-    // in the place step; the archive's place comes after the password, on
-    // the Where page.
-    {
-        let s = ui.setup.clone();
-        let (w, inst_w) = (ui.where_.clone(), Rc::downgrade(&ui.inst));
-        *ui.inst.on_keep.borrow_mut() = Some(Box::new(move || {
-            let way = inst_w.upgrade().map(|i| i.way());
-            w.set_portable(way == Some(install::Way::Portable));
-            s.keep_stick()
-        }));
-        // Setup v3 (ADR 0034): installing; every question is asked before
-        // anything is erased (system disk, password, photos, encrypt).
-        let s = ui.setup.clone();
-        *ui.inst.on_system_pick.borrow_mut() = Some(Rc::new(move |d| s.install_picked(d)));
-        let i = inst.clone();
-        *ui.setup.show_install_photos.borrow_mut() = Some(Rc::new(move |d| i.open_setup_photos(d)));
-        let i = inst.clone();
-        let u = ui.clone();
-        *ui.setup.open_early.borrow_mut() = Some(Rc::new(move |j| {
-            use setup::Jump;
-            match j {
-                Jump::Welcome => u.start.back_to_welcome(),
-                Jump::Network => u.start.back_to_network(),
-                Jump::Zone => u.start.back_to_zone(),
-                Jump::Place => u.inst.open_setup(),
-            }
-        }));
-        *ui.setup.back_to_system.borrow_mut() = Some(Rc::new(move || i.back_to_system()));
-        let w = where_.clone();
-        *ui.setup.show_where.borrow_mut() = Some(Box::new(move |step| {
-            if let model::setup::Step::Where {
-                failed,
-                skipped,
-                locked,
-            } = step
-            {
-                w.show_step(*locked, failed.as_deref(), skipped);
-            }
-        }));
-        // 0.2.87 order (owner, 2026-12-01): password, then the photos'
-        // place, then encrypt or keep open; the password is sent last and
-        // the picked place is made right after it.
-        let w = where_.clone();
-        *ui.setup.show_where_pre.borrow_mut() = Some(Rc::new(move |no_pw| w.show_pre(no_pw)));
-        let s = ui.setup.clone();
-        *where_.on_pick.borrow_mut() = Some(Box::new(move |p| s.picked(p)));
-        let s = ui.setup.clone();
-        *where_.on_applied.borrow_mut() = Some(Box::new(move |ok| s.pick_applied(ok)));
-        let w = where_.clone();
-        *ui.setup.on_forget.borrow_mut() = Some(Box::new(move || w.reset_copy()));
-        let (w, i) = (where_.clone(), inst.clone());
-        *ui.setup.after_password.borrow_mut() = Some(Box::new(move |p| match p {
-            Some(where_page::Pick::Folder(id, _, _)) => w.create_picked(&id),
-            // Confirmed on the "Ready to set up" page: planned again and
-            // erased at once (the install confirm page only when a disk
-            // changed meanwhile). Two disks: the second copy (a mirror).
-            // The old Where list is the Live way: never an internal disk
-            // (the installer refuses one; owner 2026-12-17).
-            Some(where_page::Pick::Erase(e, _)) => i.erase_picked(&e, Some(false)),
-            // 0.3 stick cards: the delete (if any) was confirmed in the
-            // wizard; the plan is checked again before anything starts.
-            Some(where_page::Pick::Card(c)) if c.reopen => i.reopen_picked(&c),
-            Some(where_page::Pick::Card(c)) => i.erase_card(&c),
-            Some(where_page::Pick::Later) => w.skip_picked(),
-            // Installed (ADR 0032): the disks confirmed before the password.
-            Some(where_page::Pick::Disks(d)) => i.start_first(&d),
-            None => {}
-        }));
-        // Installed, first start: where the photos are kept, on the
-        // install pages (`true`: before the password is sent).
-        let i = inst.clone();
-        *ui.setup.show_disks.borrow_mut() = Some(Rc::new(move |pre| i.open_first(pre)));
-        // 0.3 stick cards: the pick goes to the password step; Back from
-        // there opens the cards again.
-        let s = ui.setup.clone();
-        *ui.inst.on_stick_pick.borrow_mut() = Some(Box::new(move |p| s.stick_picked(p)));
-        let i = inst.clone();
-        *ui.setup.back_to_cards.borrow_mut() = Some(Rc::new(move || i.back_to_stick_cards()));
-        let i = inst.clone();
-        *ui.setup.open_ways.borrow_mut() =
-            Some(Rc::new(move |locked| i.open_ways_after_password(locked)));
-        let s = ui.setup.clone();
-        *ui.inst.on_first_pick.borrow_mut() =
-            Some(Box::new(move |p| s.picked(p.map(where_page::Pick::Disks))));
-        let w = where_.clone();
-        *ui.inst.back_pool.borrow_mut() = Some(Box::new(move || w.back_here()));
-        // The disk chosen could not be erased and prepared: the Where page
-        // again with the reason (the password is saved already).
-        let s = ui.setup.clone();
-        *ui.inst.on_erase_started.borrow_mut() = Some(Box::new(move || s.erase_started()));
-        let (w, s, i) = (where_.clone(), ui.setup.clone(), Rc::downgrade(&inst));
-        *ui.inst.on_erase_failed.borrow_mut() = Some(Box::new(move |why| {
-            s.pick_applied(false);
-            // A stick card: its cards again with the reason, never the
-            // old list (which could make a folder instead).
-            match i.upgrade() {
-                Some(i) if s.stick_cards() || i.erase_was_card() => i.show_stick_failure(&why),
-                _ => w.show_failure(&why),
-            }
-        }));
-        let (i, u) = (inst.clone(), ui.clone());
-        *where_.open_pool.borrow_mut() = Some(Box::new(move |from_settings| {
-            if from_settings {
-                // Erasing disks from Settings: the same password gate as
-                // Settings > Advanced (review S5, 2026-11-28).
-                let i = i.clone();
-                u.set.adv.ask(&u.stack, move || i.open_pool());
-            } else {
-                i.open_pool();
-            }
-        }));
-        let st = stack.clone();
-        *where_.on_done.borrow_mut() =
-            Some(Box::new(move || st.set_visible_child_name("settings")));
-    }
-    {
-        let (i, u) = (inst.clone(), ui.clone());
-        ui.set.disk.resume.connect_clicked(move |_| {
-            if u.where_.on_stick() {
-                // On the stick: the Where page (nothing is erased there;
-                // its pool choice asks the password).
-                u.where_.open_standalone();
-            } else if u.set.can_install.get() {
-                // The install pages can erase disks: the same password
-                // gate as Settings > Advanced (review S5, 2026-11-28).
-                let i = i.clone();
-                u.set.adv.ask(&u.stack, move || i.open());
-            } else {
-                u.set.note.say(
-                    "warn",
-                    &setup::text(
-                        &u.texts,
-                        "rem.where.d",
-                        "Plug in an external disk or USB stick.",
-                    ),
-                );
+    for (btn, page) in [(&ui.set.network_btn, false), (&ui.set.time.zone_btn, true)] {
+        let (st, s) = (start.clone(), stack.clone());
+        btn.connect_clicked(move |_| {
+            let s = s.clone();
+            let back: welcome::Back = Rc::new(move || s.set_visible_child_name("settings"));
+            match page {
+                true => st.open_zone(back, true),
+                false => st.open_network(back, true),
             }
         });
     }
-    ui.set.install_btn.connect_clicked(move |_| inst.open());
+    // Both end in pages that delete disks: behind the same password as
+    // Settings > Advanced (review S5, 2026-11-28).
+    {
+        let u = ui.clone();
+        ui.set.disk.resume.connect_clicked(move |_| {
+            let u2 = u.clone();
+            u.set.adv.ask(&u.stack, move || u2.setup.resume());
+        });
+    }
+    ui.set
+        .install_btn
+        .connect_clicked(move |_| plan.open_install());
     {
         let u = ui.clone();
         ui.bar.home.connect_clicked(move |_| {
@@ -1048,22 +945,6 @@ fn build(app: &adw::Application) {
             u.gallery.hide();
             u.stack.set_visible_child_name("settings");
         });
-        // A done step's dot opens that step again (owner, 2026-12-01),
-        // only while nothing is saved or erased ([`style::set_steps_open`]).
-        let u = ui.clone();
-        style::set_step_jump(
-            Rc::new(move |n| {
-                use setup::Jump;
-                match u.setup.jump(n) {
-                    Some(Jump::Welcome) => u.start.back_to_welcome(),
-                    Some(Jump::Network) => u.start.back_to_network(),
-                    Some(Jump::Zone) => u.start.back_to_zone(),
-                    Some(Jump::Place) => u.inst.open_setup(),
-                    None => {}
-                }
-            }),
-            &ui.texts.t("setup.step.back"),
-        );
         // The status icons open their settings (owner, 2026-12-01).
         for (btn, cat) in [
             (&ui.bar.net_btn, "network"),
@@ -1405,7 +1286,8 @@ fn build(app: &adw::Application) {
     let over = gtk4::Overlay::new();
     over.set_child(Some(&shell));
     ui.set.adv.attach_windows(&over);
-    ui.inst.cover_all(&over);
+    ui.plan.cover_all(&over);
+    ui.setup.cover_all(&over);
     over.add_overlay(&ui.away.root);
     // A wrong password is told in the lock page's bar, and comes first.
     let seen = |on: bool| {
@@ -1720,7 +1602,7 @@ fn test_press(ui: &Rc<Ui>) {
 /// Network, the time zone, the place step), as a person presses them.
 fn setup_press(ui: &Rc<Ui>, next: bool) {
     let page = ui.stack.visible_child_name().unwrap_or_default();
-    let taken = ui.start.test_press(&page, next) || (page == "install" && ui.inst.test_press(next));
+    let taken = ui.start.test_press(&page, next) || ui.plan.test_press(next);
     if !taken {
         eprintln!("alp-screen: test press not possible on {page}");
     }
@@ -1751,10 +1633,6 @@ fn redraw_bar(ui: &Ui) {
         show_ground(ui, &page);
         ui.bar
             .show(&ui.texts, b, &page, ui.open.get(), ui.in_setup.get());
-        if let Some(w) = ui.stack.visible_child() {
-            let acts = ui.in_setup.get() && alp_screen::topbar_layout::act_of(&page).is_some();
-            style::steps_in_bar(&w, acts);
-        }
     }
 }
 
@@ -1851,31 +1729,14 @@ fn handle(ui: &Ui, m: Msg) {
                 // Settings must not stay over the lock page.
                 ui.setup.close_standalone();
             }
-            // Done steps open again only before the password is set and
-            // while no install or keep-running job exists (nothing saved
-            // or erased yet).
-            let steps_open = w["lock"]["state"].as_str() == Some("setup")
-                && model::install::state(&w).1.is_none();
-            if style::set_steps_open(steps_open) {
-                ui.start.update(&w);
-            }
-            let step = model::setup::step_with(&w, ui.setup.kept_stick());
-            ui.where_.note_state(&w);
+            let step = ui.setup.step(&w);
+            ui.plan.state(&w);
             ui.setup.note_state(&w);
-            let early = matches!(
-                step,
-                Some(model::setup::Step::Place | model::setup::Step::Password)
-            );
-            if early && model::install::state(&w).1.is_some() {
-                ui.start.resume_job();
-            }
-            let in_setup = (early && ui.start.show()) || ui.setup.show(step.as_ref());
+            let in_setup = ui.setup.show(step.as_ref());
             ui.in_setup.set(in_setup);
             if in_setup {
-                // The place step uses the install pages: keep their progress.
-                ui.inst.show_job(&model::install::state(&w).1);
                 if s.open {
-                    ui.pair.show_pending(&model::pairing::pending(&w));
+                    ui.pair.update(&w);
                     // Also the remote-access part on the QR page: it shows only once this has read the
                     // state (it was updated only after setup, so it never
                     // appeared there; owner report 0.2.92).
@@ -1959,7 +1820,7 @@ fn handle(ui: &Ui, m: Msg) {
                     }
                     None => {}
                 }
-                ui.pair.show_pending(&model::pairing::pending(&w));
+                ui.pair.update(&w);
                 ui.set.about.update(&w);
                 ui.fileman.update(&w);
                 ui.set.time.update(&w);
@@ -1980,15 +1841,10 @@ fn handle(ui: &Ui, m: Msg) {
                 // The image keeps the installer: offered only from the stick.
                 ui.set
                     .advanced
-                    .set_visible(can_install && ui.where_.on_stick());
+                    .set_visible(can_install && w["hardware"]["on_stick"] == true);
                 ui.set.adv.update(&w);
-                ui.inst.show_job(&job);
-                // Setup over: also the setup's Where page ("Set up later"
-                // after the password, laptop report 0.2.93).
-                if alp_screen::bootpage::setup_over_covers(
-                    ui.stack.visible_child_name().as_deref(),
-                    ui.where_.opened_from_settings(),
-                ) {
+                ui.inst.show_job(job.as_ref());
+                if alp_screen::bootpage::covers_home(ui.stack.visible_child_name().as_deref()) {
                     ui.saver.stop();
                     ui.stack.set_visible_child_name("home");
                 }
@@ -2049,7 +1905,7 @@ fn handle(ui: &Ui, m: Msg) {
         Msg::Pair(m) => ui.pair.handle(m),
         Msg::Setup(m) => ui.setup.handle(m),
         Msg::Start(m) => ui.start.handle(m),
-        Msg::Where(m) => ui.where_.handle(m),
+        Msg::Plan(m) => ui.plan.handle(m),
         Msg::ErrorsChanged => {
             ui.bar.set_kind_dot(ui.errs.borrow().kind_dot());
             ui.status
@@ -2463,7 +2319,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         mouse,
         chain,
         can_install: Cell::new(false),
-        note,
         advanced,
         adv,
         install_btn,
@@ -2690,7 +2545,9 @@ fn waits_stay_in_the_middle(both: &gtk4::Stack, wait: &dyn Fn()) {
         .height_request(3000)
         .visible(false)
         .build();
-    let steps = setup::milestones::Milestones::new(&["Opening".into(), "A longer step".into()]);
+    let steps = setup::making::Steps::new();
+    let jobs = ["Opening".to_string(), "A longer step".to_string()];
+    steps.at(&jobs, Some(0));
     let page = style::scroll(&style::panel(
         &[
             title.upcast_ref(),
@@ -2717,13 +2574,14 @@ fn waits_stay_in_the_middle(both: &gtk4::Stack, wait: &dyn Fn()) {
     let all = [title.upcast_ref::<gtk4::Widget>(), &list_of];
     let before = all.map(middle);
     assert!(before.iter().all(|m| (m - half).abs() < 2.0), "{before:?}");
-    steps.at(Some(1));
+    steps.at(&jobs, Some(1));
     list.set_visible(true);
     wait();
     assert_eq!(before, all.map(middle), "the scroll bar pushed the middle");
     note.set("said");
     wait();
-    assert!(at(&icon).expect("there").0 < 100.0, "a message is no wait");
+    let left = at(&icon).expect("there").0;
+    assert!(left < half / 2.0, "a message is no wait: {left}");
 }
 
 fn home_layout(tiles: &home3::Home3) -> (gtk4::ScrolledWindow, adw::Clamp) {

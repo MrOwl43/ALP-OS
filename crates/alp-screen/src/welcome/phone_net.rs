@@ -89,7 +89,8 @@ impl PhoneNetUi {
             return;
         };
         let refused = self.refused.borrow().clone();
-        let now = match (phone_net(&self.last.borrow(), self.apple.get()), refused) {
+        let net = phone_net(&self.last.borrow(), self.apple.get());
+        let now = match (net, refused) {
             (PhoneNet::Online { driver: true }, Some(why)) => PhoneNet::Failed(why),
             (n, _) => n,
         };

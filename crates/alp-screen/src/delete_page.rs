@@ -383,7 +383,7 @@ impl DeletePage {
         let cancel = self.cancel(&[]);
         let delete = style::button(
             "alp:trash",
-            &self.texts.t("delete.button"),
+            &self.texts.t(w.popup_button()),
             &["destructive-action", "pill", "wiz-btn"],
         );
         inner.append(&self.answers(12, &cancel, &delete));

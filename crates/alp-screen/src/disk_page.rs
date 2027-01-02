@@ -7,13 +7,15 @@
 
 use std::rc::Rc;
 
-use alp_screen::disk_cards::{Card, Cards, Chip, Page, Tone};
+use alp_screen::delete_wizard::Wizard;
+use alp_screen::disk_cards::{Button, Card, Cards, Chip, Page, Tone};
+use alp_screen::drive_icons::{System, with_system};
 use alp_screen::i18n::Texts;
-use alp_screen::pictures::{Computer, Ink};
 use gtk4::prelude::*;
 use serde_json::Value;
 
 use crate::delete_page::DeletePage;
+use crate::plan::parts::{self, in_words};
 use crate::style;
 
 /// Called with the disk and the action (as alpd sent it) once chosen and,
@@ -32,23 +34,26 @@ pub struct DiskPage {
     on_pick: OnPick,
     /// Warnings shown right under a disk's card, by disk name.
     warnings: std::cell::RefCell<Vec<(String, String)>>,
+    /// The disk in the small map.
+    about: std::cell::RefCell<Option<gtk4::Image>>,
     /// What is drawn now: the same again keeps the page as it is (an open
     /// list, the keyboard).
     drawn: std::cell::RefCell<Option<Drawn>>,
 }
 
-/// The cards, the page they are for, and the warnings under them.
-type Drawn = (Cards, Page, Vec<(String, String)>);
+/// The cards, the page they are for, the warnings under them and the text
+/// size they were drawn for.
+type Drawn = (Cards, Page, Vec<(String, String)>, f64);
 
 fn chip(c: Chip) -> gtk4::Box {
     let (class, icon) = match c {
-        Chip::Recommended => ("chip-ok", Some(("alp:check", style::Tone::Ok))),
+        Chip::Recommended | Chip::YourChoice => ("chip-ok", Some(("alp:check", style::Tone::Ok))),
         Chip::Empty | Chip::NotAvailable => ("chip-plain", None),
         Chip::FilesFound => ("chip-warn", Some(("alp:folder", style::Tone::Warn))),
-        Chip::Encrypted | Chip::HasWindows | Chip::HasMacOs | Chip::HasAlpOs => ("chip-warn", None),
+        Chip::Encrypted | Chip::Has(_) | Chip::HasAlpOs => ("chip-warn", None),
         Chip::OldArchive => ("chip-ok", None),
     };
-    pill(c.text(), class, icon)
+    pill(&c.text(), class, icon)
 }
 
 /// A small rounded label, with an icon before its words.
@@ -67,29 +72,21 @@ fn pill(words: &str, class: &str, icon: Option<(&str, style::Tone)>) -> gtk4::Bo
     b
 }
 
+/// The disk, or the computer with the logo of the system on it.
 fn drive_icon(c: &Card, size: i32) -> gtk4::Image {
-    let i = style::glyph(c.drive.icon(), style::Tone::Blue, size);
+    let name = with_system(c.drive, c.system, style::motion::computer());
+    let i = style::glyph(name, style::Tone::Blue, size);
     i.add_css_class("disk-blue");
     i.set_valign(gtk4::Align::Center);
     i
 }
 
-/// Two photos on a folder: what goes onto the archive's disk (demo 0.28).
-fn media(t: &str, paper: &str) -> String {
-    format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 -4 60 60\">\
-         <path fill=\"{t}\" d=\"M3 10Q3 6 7 6H20Q22 6 24 8L28 12H43Q47 12 47 16V34Q47 38 43 38H7Q3 38 3 34Z\"/>\
-         <path d=\"M3 17H47\" stroke=\"{paper}\" stroke-width=\"2\"/>\
-         <g transform=\"translate(25 24)\"><rect x=\"-1\" y=\"-1\" width=\"34\" height=\"26\" rx=\"5\" fill=\"{t}\" \
-         stroke=\"{paper}\" stroke-width=\"3\"/><circle cx=\"23\" cy=\"6.5\" r=\"3\" fill=\"{paper}\"/>\
-         <path d=\"M3 20L12 8L19 16L23 12L29 20Z\" fill=\"{paper}\"/></g></svg>"
-    )
-}
-
 /// The small map beside the title: ALP-OS from the stick (or onto the
-/// computer), and the photos onto the archive disk. The part this page is
-/// not about stands back; a finished first part has a tick.
-fn path_map(t: &Texts, page: Page, disks: Option<(&str, &str)>) -> gtk4::Box {
+/// computer), and the photos onto the archive's disk, or back from it. The
+/// part this page is not about stands back; a finished first part has a
+/// tick. The second part is the picture of the disk it is about, `disk` at
+/// first and then the one the pointer or the keyboard is on.
+fn path_map(t: &Texts, page: Page, os: &str, disk: &str) -> (gtk4::Box, gtk4::Image) {
     let map = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .valign(gtk4::Align::Center)
@@ -97,50 +94,33 @@ fn path_map(t: &Texts, page: Page, disks: Option<(&str, &str)>) -> gtk4::Box {
         .build();
     let on_os = page == Page::FullSystem;
     let full = matches!(page, Page::FullSystem | Page::FullArchive);
-    let pc = match style::motion::computer() {
-        Computer::Laptop => "alp:laptoptop",
-        Computer::Desktop => "alp:display",
+    let computer = || in_words(parts::computer_top(), 45);
+    let about = in_words(disk, 43);
+    let first = match (on_os, full) {
+        (true, _) => about.clone(),
+        (_, true) => in_words(os, 41),
+        _ => in_words("alp:usbr", 43),
     };
-    let drawing = |name: &str, size: i32| {
-        let i = style::glyph(name, style::Tone::Blue, size);
-        i.add_css_class("in-words");
-        i
+    let (from, to) = match page {
+        Page::Restore => (about.clone(), computer()),
+        Page::FullSystem => (parts::media(54), in_words("alp:exthdd", 43)),
+        _ => (parts::media(54), about.clone()),
     };
-    let (os, archive) = disks.unwrap_or(("alp:ssd", "alp:exthdd"));
-    let photos = gtk4::Image::new();
-    let ink = Ink::card(style::dark());
-    style::paint_drawing(&photos, &media(ink.text, ink.paper), 54, ink.text);
+    let os_words = t.t(if page == Page::LiveArchive {
+        "disk.map.live"
+    } else {
+        "disk.map.os"
+    });
     let lines = [
-        (
-            "1",
-            drawing(if full { os } else { "alp:usbr" }, 34),
-            t.t(if page == Page::LiveArchive {
-                "disk.map.live"
-            } else {
-                "disk.map.os"
-            }),
-            drawing(pc, 43),
-            on_os,
-        ),
-        (
-            "2",
-            photos,
-            t.t("disk.map.archive"),
-            drawing(archive, 34),
-            !on_os,
-        ),
+        ("1", first, os_words, computer(), on_os),
+        ("2", from, t.t("disk.map.archive"), to, !on_os),
     ];
     for (n, from, words, to, now) in lines {
         let l = gtk4::Box::builder()
             .spacing(style::px(7))
             .css_classes(["path-line"])
             .build();
-        let num = gtk4::Label::builder()
-            .label(n)
-            .css_classes(["path-no"])
-            .valign(gtk4::Align::Center)
-            .build();
-        let num = gtk4::Overlay::builder().child(&num).build();
+        let num = gtk4::Overlay::builder().child(&parts::number(n)).build();
         num.set_valign(gtk4::Align::Center);
         if !on_os && n == "1" {
             num.add_overlay(
@@ -156,28 +136,7 @@ fn path_map(t: &Texts, page: Page, disks: Option<(&str, &str)>) -> gtk4::Box {
         from.set_width_request(style::px(54));
         to.set_width_request(style::px(54));
         l.append(&from);
-        let w = style::text(&words, &["path-word"], true);
-        w.set_wrap(false);
-        // The arrow: a thin line with its point at the end.
-        let arrow = gtk4::Box::builder().margin_top(style::px(2)).build();
-        let line = gtk4::Separator::builder()
-            .hexpand(true)
-            .valign(gtk4::Align::Center)
-            .margin_start(style::px(7))
-            .css_classes(["path-arrow"])
-            .build();
-        arrow.append(&line);
-        let point = style::icon("go-next-symbolic", 11);
-        point.add_css_class("path-point");
-        arrow.append(&point);
-        let track = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .valign(gtk4::Align::Center)
-            .hexpand(true)
-            .build();
-        track.append(&w);
-        track.append(&arrow);
-        l.append(&track);
+        l.append(&parts::track(&words, now));
         l.append(&to);
         if !now {
             l.set_opacity(if on_os { 0.68 } else { 0.55 });
@@ -186,31 +145,26 @@ fn path_map(t: &Texts, page: Page, disks: Option<(&str, &str)>) -> gtk4::Box {
     }
     // Set, not only left out: the arrows inside ask for all the room.
     map.set_hexpand(false);
-    map
+    (map, about)
 }
 
 /// Two short bars before "Step 1: ALP-OS": which of the two disks this is.
-fn step_line(step: &str) -> gtk4::Box {
+fn step_line(step: &str, second: bool) -> gtk4::Box {
     let b = gtk4::Box::builder().spacing(style::px(10)).build();
-    let second = step.starts_with("Step 2");
-    if step.starts_with("Step") {
-        let bars = gtk4::Box::builder()
-            .spacing(style::px(4))
-            .valign(gtk4::Align::Center)
-            .build();
-        for class in if second {
-            ["was", "now"]
-        } else {
-            ["now", "later"]
-        } {
-            bars.append(
-                &gtk4::Box::builder()
-                    .css_classes(["pair-bar", class])
-                    .build(),
-            );
-        }
-        b.append(&bars);
+    let bars = gtk4::Box::builder()
+        .spacing(style::px(4))
+        .valign(gtk4::Align::Center)
+        .build();
+    let of = if second {
+        ["was", "now"]
+    } else {
+        ["now", "later"]
+    };
+    for class in of {
+        let bar = gtk4::Box::builder().css_classes(["pair-bar", class]);
+        bars.append(&bar.build());
     }
+    b.append(&bars);
     let words = style::text(step, &["disk-step"], false);
     words.set_wrap(false);
     b.append(&words);
@@ -251,7 +205,9 @@ fn volume(c: &Card, big: bool) -> gtk4::Box {
     ));
     l.set_wrap(false);
     words.append(&l);
-    words.append(&part("disk-bar"));
+    let bar = part("disk-bar");
+    bar.set_width_request(style::px(145));
+    words.append(&bar);
     b.append(&words);
     b
 }
@@ -290,26 +246,12 @@ fn folded(name: &str, head: &gtk4::Box, inside: &gtk4::Box) -> gtk4::Box {
     fold
 }
 
-/// The map once both of its parts are chosen: the pictures of the disk of
-/// ALP-OS (`None`: it stays on the stick) and of the archive's disk.
-pub fn chosen_map(t: &Texts, os: Option<&str>, archive: &str) -> gtk4::Box {
-    let page = if os.is_some() {
-        Page::FullArchive
-    } else {
-        Page::LiveArchive
-    };
-    let m = path_map(t, page, Some((os.unwrap_or_default(), archive)));
-    m.set_width_request(style::px(380));
-    m.add_css_class("disk-page");
-    m
-}
-
 impl DiskPage {
     /// Part of a page that scrolls (`install.rs`, `add_disk.rs`).
     pub fn embedded(texts: Rc<Texts>, on_pick: OnPick) -> Rc<Self> {
         let list = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(style::px(10))
+            .spacing(style::px(8))
             .css_classes(["disk-page"])
             .build();
         let root = gtk4::Overlay::builder().child(&list).build();
@@ -321,6 +263,7 @@ impl DiskPage {
             texts,
             on_pick,
             warnings: Default::default(),
+            about: Default::default(),
             drawn: Default::default(),
         })
     }
@@ -333,7 +276,7 @@ impl DiskPage {
     /// Whether the card `was` still stands for the very same disk, and still
     /// offers `action`.
     fn offers(&self, was: &Card, action: &Value) -> bool {
-        self.drawn.borrow().as_ref().is_some_and(|(c, _, _)| {
+        self.drawn.borrow().as_ref().is_some_and(|(c, ..)| {
             [&c.old_archives, &c.disks].into_iter().flatten().any(|c| {
                 (&c.disk, &c.which, &c.title) == (&was.disk, &was.which, &was.title)
                     && c.buttons.iter().any(|b| b.action == *action)
@@ -361,29 +304,16 @@ impl DiskPage {
         *self.host.borrow_mut() = Some(o.clone());
     }
 
-    /// The page's demo texts: step line, title, lead.
-    pub fn heading(page: Page) -> (&'static str, &'static str, &'static str) {
+    /// The page's words: step line, title, lead.
+    fn heading(page: Page) -> (&'static str, &'static str, &'static str) {
         match page {
-            Page::FullSystem => (
-                "Step 1: ALP-OS",
-                "Install ALP-OS",
-                "Which hard disk should ALP-OS be installed on? A fast disk (SSD) is the best choice.",
-            ),
-            Page::Restore => (
-                "Restore",
-                "Restore an existing or old ALP-Archive",
-                "Choose the hard disk with your old ALP-Archive.",
-            ),
-            // Demo 0.28: ALP-OS Live stays on the stick.
-            Page::LiveArchive => (
-                "Step 2: ALP-Archive",
-                "Where will your ALP-Archive be created?",
-                "Choose ALP-Archive disk. ALP-OS LIVE stays on the USB stick.",
-            ),
+            Page::FullSystem => ("disk.step.os", "disk.title.os", "disk.lead.os"),
+            Page::Restore => ("disk.step.archive", "disk.title.restore", ""),
+            Page::LiveArchive => ("disk.step.archive", "disk.title.archive", "disk.lead.live"),
             _ => (
-                "Step 2: ALP-Archive",
-                "Where will your ALP-Archive be created?",
-                "Where should your photos be kept?",
+                "disk.step.archive",
+                "disk.title.archive",
+                "disk.lead.archive",
             ),
         }
     }
@@ -391,7 +321,12 @@ impl DiskPage {
     /// Draws `cards` (from [`alp_screen::disk_cards::cards`] or
     /// [`alp_screen::disk_cards::cards_for`]) for `page`.
     pub fn show_cards(self: &Rc<Self>, cards: Cards, page: Page) {
-        let now = (cards.clone(), page, self.warnings.borrow().clone());
+        let now = (
+            cards.clone(),
+            page,
+            self.warnings.borrow().clone(),
+            style::scale(),
+        );
         if self.drawn.borrow().as_ref() == Some(&now) {
             return;
         }
@@ -400,7 +335,12 @@ impl DiskPage {
         while let Some(c) = self.list.first_child() {
             self.list.remove(&c);
         }
+        let t = self.texts.clone();
         let (step, title, lead) = Self::heading(page);
+        let lead = match lead {
+            "" => String::new(),
+            key => t.t(key),
+        };
         let words = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(6))
@@ -410,18 +350,19 @@ impl DiskPage {
         // Settings' page for a second disk has its own words above.
         let setup = page != Page::SecondDisk;
         if setup {
-            words.append(&step_line(step));
+            words.append(&step_line(&t.t(step), page != Page::FullSystem));
             let name = gtk4::Box::builder().spacing(style::px(10)).build();
             let archive = matches!(page, Page::FullArchive | Page::LiveArchive);
-            if archive {
+            if page != Page::FullSystem {
                 name.append(&style::glyph("alp:pics", style::Tone::Blue, 30));
             }
-            let title = style::text(title, &["disk-title"], false);
+            let title = style::text(&t.t(title), &["disk-title"], false);
             title.set_max_width_chars(-1);
             name.append(&title);
             words.append(&name);
             let about = gtk4::Box::builder().spacing(style::px(7)).build();
-            let lead = style::text(lead, &["dim-label"], false);
+            about.set_visible(!lead.is_empty());
+            let lead = style::text(&lead, &["dim-label"], false);
             lead.set_max_width_chars(-1);
             about.append(&lead);
             if archive {
@@ -430,14 +371,11 @@ impl DiskPage {
             }
             words.append(&about);
         }
-        let head = gtk4::Box::builder().spacing(style::px(20)).build();
-        head.append(&words);
-        if setup && page != Page::Restore {
-            head.append(&path_map(&self.texts, page, None));
-        }
-        if setup {
-            self.list.append(&head);
-        }
+        let mut cards = cards;
+        let protected = match page {
+            Page::LiveArchive => cards.take_protected(),
+            _ => Vec::new(),
+        };
         let Cards {
             old_archives,
             disks: usable,
@@ -448,11 +386,35 @@ impl DiskPage {
         let (holds_os, locked): (Vec<Card>, Vec<Card>) =
             locked.into_iter().partition(|c| match c.locked.as_deref() {
                 Some("chosen_for_system") => true,
-                Some("start_stick") => page == Page::LiveArchive,
+                Some("start_stick") => matches!(page, Page::LiveArchive | Page::Restore),
                 _ => false,
             });
+        self.about.take();
+        if setup {
+            let head = gtk4::Box::builder()
+                .spacing(style::px(20))
+                .margin_bottom(style::px(5))
+                .build();
+            head.append(&words);
+            let first = match page {
+                Page::Restore => old_archives.first(),
+                _ => usable.first(),
+            };
+            let (map, about) = path_map(
+                &self.texts,
+                page,
+                holds_os.first().map_or("alp:ssd", |c| c.drive.icon()),
+                first.map_or("alp:exthdd", |c| c.drive.icon()),
+            );
+            head.append(&map);
+            self.about.replace(Some(about));
+            self.list.append(&head);
+        }
         for c in &holds_os {
             self.list.append(&self.os_line(c));
+        }
+        for c in &protected {
+            self.list.append(&self.protected_line(c));
         }
         let section = |s: &str, icon: &str| {
             let b = gtk4::Box::builder()
@@ -466,33 +428,40 @@ impl DiskPage {
         let old = !old_archives.is_empty();
         let has_locked = !locked.is_empty();
         let has_rec = usable.iter().any(|c| c.chips.contains(&Chip::Recommended));
-        let has_system = usable
-            .iter()
-            .chain(&locked)
-            .any(|c| c.chips.iter().any(|ch| ch.system()));
+        let on_them = || usable.iter().chain(&locked).chain(&protected);
+        let systems: Vec<&str> = {
+            let mut all: Vec<&str> = on_them().filter_map(|c| Some(c.system?.name())).collect();
+            all.sort_unstable();
+            all.dedup();
+            all
+        };
         if !old_archives.is_empty() {
-            self.list
-                .append(&section("ALP-Archive found. Restore it?", "alp:recov"));
+            self.list.append(&section(
+                &t.t(if page == Page::Restore {
+                    "disk.old.title"
+                } else {
+                    "disk.old.found"
+                }),
+                "alp:recov",
+            ));
             for c in &old_archives {
                 self.list
                     .append(&self.card(c, &["disk-card", "disk-card-archive"]));
             }
         }
         if !usable.is_empty() {
-            self.list.append(&section(
-                if page == Page::FullSystem {
-                    "Hard disks you can install on"
-                } else {
-                    "Hard disks you can use"
-                },
-                "alp:disk",
-            ));
+            let words = if page == Page::FullSystem {
+                "disk.use.os"
+            } else {
+                "disk.use"
+            };
+            self.list.append(&section(&t.t(words), "alp:disk"));
             // The disk for ALP-OS: large cards side by side, as in the demo.
             let grid = (page == Page::FullSystem).then(|| {
                 let g = gtk4::FlowBox::builder()
                     .homogeneous(true)
                     .selection_mode(gtk4::SelectionMode::None)
-                    .max_children_per_line(2)
+                    .max_children_per_line(3)
                     .column_spacing(style::px(16) as u32)
                     .row_spacing(style::px(16) as u32)
                     .build();
@@ -562,8 +531,15 @@ impl DiskPage {
             n.root.set_visible(true);
             self.list.append(&n.root);
         }
-        self.list
-            .append(&self.legend(!holds_os.is_empty(), has_rec, old, has_system, has_locked));
+        if page != Page::Restore && (old || has_locked || !usable.is_empty()) {
+            self.list.append(&self.legend(
+                !holds_os.is_empty(),
+                has_rec,
+                old,
+                &systems,
+                has_locked,
+            ));
+        }
     }
 
     /// Why an old archive is not offered to restore beside ALP-OS's disk.
@@ -599,8 +575,30 @@ impl DiskPage {
         b
     }
 
+    /// The disk inside that stays as it is, in one line.
+    fn protected_line(&self, c: &Card) -> gtk4::Box {
+        let b = gtk4::Box::builder()
+            .spacing(style::px(10))
+            .css_classes(["os-line", "protected"])
+            .build();
+        let name = with_system(c.drive, c.system, style::motion::computer());
+        b.append(&style::glyph(name, style::Tone::Blue, 38));
+        b.append(&style::glyph("alp:lockC", style::Tone::Blue, 18));
+        let os = c.system.map_or("", System::name);
+        let words = self.texts.fill("disk.protected", &[("os", os)]);
+        for (words, class) in [
+            (words, "os-name"),
+            (self.texts.t("disk.protected.d"), "dim-label"),
+        ] {
+            let l = style::text(&words, &[class], false);
+            l.set_wrap(false);
+            b.append(&l);
+        }
+        b
+    }
+
     /// What the coloured edge of a card means.
-    fn legend(&self, os: bool, rec: bool, old: bool, system: bool, locked: bool) -> gtk4::Box {
+    fn legend(&self, os: bool, rec: bool, old: bool, systems: &[&str], locked: bool) -> gtk4::Box {
         let line = gtk4::Box::builder().css_classes(["disk-legend"]).build();
         let b = gtk4::Box::builder()
             .spacing(style::px(18))
@@ -608,12 +606,17 @@ impl DiskPage {
             .halign(gtk4::Align::Center)
             .build();
         line.append(&b);
-        for (class, key, show) in [
-            ("leg-rec", "disk.legend.rec", rec),
-            ("leg-old", "disk.legend.old", old),
-            ("leg-sys", "disk.legend.system", system),
-            ("leg-os", "disk.legend.os", os),
-            ("leg-off", "disk.legend.off", locked),
+        let t = &self.texts;
+        let installed = match systems {
+            [one] => t.fill("disk.legend.system", &[("os", one)]),
+            _ => t.t("disk.legend.systems"),
+        };
+        for (class, words, show) in [
+            ("leg-rec", t.t("disk.legend.rec"), rec),
+            ("leg-old", t.t("disk.legend.old"), old),
+            ("leg-os", t.t("disk.legend.os"), os),
+            ("leg-off", t.t("disk.legend.off"), locked),
+            ("leg-sys", installed, !systems.is_empty()),
         ] {
             if !show {
                 continue;
@@ -625,11 +628,7 @@ impl DiskPage {
                     .valign(gtk4::Align::Center)
                     .build(),
             );
-            one.append(&style::text(
-                &self.texts.t(key),
-                &["dim-label", "caption"],
-                false,
-            ));
+            one.append(&style::text(&words, &["dim-label", "caption"], false));
             b.append(&one);
         }
         line.set_visible(b.first_child().is_some());
@@ -637,41 +636,66 @@ impl DiskPage {
     }
 
     /// Name and kind.
-    fn names(c: &Card, title: &str) -> gtk4::Box {
+    fn names(c: &Card, class: &str) -> gtk4::Box {
         let names = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(3))
             .valign(gtk4::Align::Center)
             .build();
-        names.append(&style::text(&c.title, &[title], false));
-        if !c.kind.is_empty() {
-            names.append(&style::text(
-                c.kind_shown.as_str(),
-                &["dim-label", "disk-kind"],
-                false,
-            ));
+        let (name, kind) = c.names();
+        let name = style::text(&name, &[class], false);
+        name.set_max_width_chars(18);
+        names.append(&name);
+        if !kind.is_empty() {
+            names.append(&style::text(&kind, &["dim-label", "disk-kind"], false));
         }
         names
     }
 
-    fn chips_of(&self, c: &Card) -> gtk4::Box {
+    /// The marks of a card: what is on the disk, and for an old archive
+    /// whether it is locked.
+    fn chips_of(&self, c: &Card, narrow: bool) -> gtk4::Box {
+        let t = &self.texts;
         let chips = gtk4::Box::builder().valign(gtk4::Align::Center).build();
         style::wrap(&chips, 6);
         for ch in &c.chips {
-            chips.append(&chip(*ch));
+            let (mark, more) = match ch.system_name() {
+                // It can be used, once the system on it is deleted.
+                Some(os) if c.locked.is_none() => {
+                    let words = t.fill("disk.caution", &[("os", os)]);
+                    let mark = pill(&words, "chip-red", Some(("alp:warn", style::Tone::Warn)));
+                    // In a row's narrow column it stands on two lines.
+                    if narrow && let Some(l) = mark.last_child().and_downcast::<gtk4::Label>() {
+                        l.set_wrap(true);
+                        l.set_hexpand(true);
+                        l.set_max_width_chars(20);
+                        // Its own width, not all there is.
+                        mark.set_hexpand(false);
+                    }
+                    let more = match os {
+                        "Windows" | "macOS" => "disk.caution.why",
+                        _ => "disk.caution.other",
+                    };
+                    (mark, Some(t.fill(more, &[("os", os)])))
+                }
+                _ if *ch == Chip::FilesFound && c.locked.is_none() => {
+                    (chip(*ch), Some(t.t("disk.files.more")))
+                }
+                _ => (chip(*ch), None),
+            };
+            match more {
+                None => chips.append(&mark),
+                Some(more) => {
+                    let b = gtk4::Box::builder().spacing(style::px(6)).build();
+                    b.append(&mark);
+                    b.append(&style::Help::new(&more, &ch.text()).button);
+                    chips.append(&b);
+                }
+            }
         }
         let Some(encrypted) = c.encrypted else {
             return chips;
         };
-        let (key, class, icon) = match encrypted {
-            true => ("home3.chip.encrypted", "chip-enc", "alp:lockC"),
-            false => ("home3.chip.open", "chip-open", "alp:lockO"),
-        };
-        let lock = pill(&self.texts.t(key), class, Some((icon, style::Tone::Blue)));
-        if let Some(i) = lock.first_child() {
-            // On a white card in both looks.
-            i.add_css_class(if encrypted { "on-sky" } else { "on-lime" });
-        }
         // Under the first mark, as in the demo.
         let two = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -679,17 +703,53 @@ impl DiskPage {
             .valign(gtk4::Align::Center)
             .build();
         two.append(&chips);
-        lock.set_halign(gtk4::Align::Start);
-        two.append(&lock);
+        two.append(&self.lock_mark(encrypted));
         two
     }
 
+    /// "Encrypted" or "Not encrypted", which says more when it is pressed.
+    fn lock_mark(&self, encrypted: bool) -> gtk4::Button {
+        let t = &self.texts;
+        let (key, more, class, icon, ink) = match encrypted {
+            true => (
+                "home3.chip.encrypted",
+                "disk.old.locked",
+                "chip-enc",
+                "alp:lockC",
+                "on-sky",
+            ),
+            false => (
+                "home3.chip.open",
+                "disk.old.open",
+                "chip-open",
+                "alp:lockO",
+                "on-lime",
+            ),
+        };
+        let words = t.t(key);
+        let inside = gtk4::Box::builder().spacing(style::px(6)).build();
+        // On a white card in both looks.
+        let mark = |name: &str, size| {
+            let i = style::glyph(name, style::Tone::Blue, size);
+            i.add_css_class(ink);
+            i
+        };
+        inside.append(&mark(icon, 16));
+        inside.append(&gtk4::Label::new(Some(&words)));
+        inside.append(&mark("alp:info", 15));
+        let b = style::Help::new(&t.t(more), &words).button;
+        b.set_child(Some(&inside));
+        b.set_css_classes(&["flat", "lock-mark", class]);
+        b.set_halign(gtk4::Align::Start);
+        b
+    }
+
     /// A card's button and its "?".
-    fn button(self: &Rc<Self>, c: &Card, b: &alp_screen::disk_cards::Button) -> gtk4::Box {
+    fn button(self: &Rc<Self>, c: &Card, b: &Button) -> gtk4::Box {
         let (classes, icon) = match b.tone {
             Tone::Plain => (vec!["suggested-action"], "alp:check"),
             Tone::Delete => (vec!["destructive-action"], "alp:trash"),
-            Tone::Restore => (vec!["restore-action", "pill"], "alp:recov"),
+            Tone::Restore => (vec!["restore-action"], "alp:recov"),
         };
         let btn = style::button(icon, &b.label, &classes);
         btn.add_css_class("disk-do");
@@ -702,19 +762,8 @@ impl DiskPage {
         btn.set_valign(gtk4::Align::Center);
         btn.set_width_request(style::px(198));
         btn.set_hexpand(true);
-        btn.set_tooltip_text(Some(b.help));
-        let me = self.clone();
-        let disk = c.disk.clone();
-        let card = c.clone();
-        let action = b.action.clone();
-        let deletes = b.deletes();
-        btn.connect_clicked(move |_| {
-            if deletes {
-                me.confirm_delete(&card, &action);
-            } else {
-                (me.on_pick)(&disk, &action);
-            }
-        });
+        let (me, card, what) = (self.clone(), c.clone(), b.clone());
+        btn.connect_clicked(move |_| me.press(&card, &what));
         let line = gtk4::Box::builder().spacing(style::px(9)).build();
         line.append(&btn);
         line.append(&style::Help::new(b.help, &b.label).button);
@@ -730,7 +779,7 @@ impl DiskPage {
             .css_classes(classes.to_vec())
             .build();
         card.add_css_class("disk-card-big");
-        mark_system(&card, c);
+        self.mark(&card, c);
         let head = gtk4::Box::builder().spacing(style::px(10)).build();
         let art = drive_icon(c, 72);
         art.add_css_class("disk-art");
@@ -740,7 +789,7 @@ impl DiskPage {
         head.append(&names);
         card.append(&head);
         card.append(&volume(c, true));
-        card.append(&self.chips_of(c));
+        card.append(&self.chips_of(c, false));
         let foot = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(style::px(14))
@@ -756,11 +805,12 @@ impl DiskPage {
     }
 
     fn card(self: &Rc<Self>, c: &Card, classes: &[&str]) -> gtk4::Box {
-        let row = gtk4::Box::builder()
-            .spacing(style::px(14))
+        let card = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
             .css_classes(classes.to_vec())
             .build();
-        mark_system(&row, c);
+        self.mark(&card, c);
+        let row = gtk4::Box::builder().spacing(style::px(14)).build();
         let art = drive_icon(c, 50);
         art.add_css_class("disk-art-row");
         row.append(&art);
@@ -769,7 +819,7 @@ impl DiskPage {
         let words = gtk4::Box::builder().hexpand(true).build();
         style::wrap(&words, 14);
         let names = Self::names(c, "disk-name");
-        names.set_width_request(style::px(156));
+        names.set_width_request(style::px(202));
         words.append(&names);
         // The size and the marks stay together, so that on a narrow line
         // they go under the name as one, at its left edge, instead of
@@ -778,9 +828,9 @@ impl DiskPage {
         style::wrap(&facts, 14);
         let size = volume(c, false);
         // One width on every card, so the marks line up.
-        size.set_width_request(style::px(182));
+        size.set_width_request(style::px(208));
         facts.append(&size);
-        let chips = self.chips_of(c);
+        let chips = self.chips_of(c, true);
         if let Some(why) = &c.locked {
             chips.append(&style::text(
                 &self.texts.t(&format!("install.reason.{why}")),
@@ -799,11 +849,95 @@ impl DiskPage {
             .build();
         // Set, not only left out: the button inside asks for all the room.
         buttons.set_hexpand_set(true);
-        for b in &c.buttons {
+        // An archive that can be restored: to destroy it stands one step
+        // further away.
+        let restores = c.buttons.iter().any(|b| b.tone == Tone::Restore);
+        let (away, here): (Vec<&Button>, Vec<&Button>) = c
+            .buttons
+            .iter()
+            .partition(|b| restores && b.tone == Tone::Delete);
+        for b in here {
             buttons.append(&self.button(c, b));
         }
         row.append(&buttons);
-        row
+        card.append(&row);
+        if !away.is_empty() {
+            let more = self.details(c, &away);
+            row.append(&more_button(
+                &self.texts.fill("disk.more", &[("name", &c.names().0)]),
+                &more,
+            ));
+            card.append(&more);
+        }
+        card
+    }
+
+    /// What is behind "⋯" of an old archive.
+    fn details(self: &Rc<Self>, c: &Card, away: &[&Button]) -> gtk4::Box {
+        let b = gtk4::Box::builder()
+            .spacing(style::px(14))
+            .css_classes(["disk-details"])
+            .visible(false)
+            .build();
+        let words = style::text(&self.texts.t("disk.first"), &["dim-label"], false);
+        words.set_hexpand(true);
+        b.append(&words);
+        for a in away {
+            let line = self.button(c, a);
+            line.set_hexpand(false);
+            line.set_hexpand_set(true);
+            b.append(&line);
+        }
+        b
+    }
+
+    /// A disk with a system on it has the warning edge, the chosen one a
+    /// frame. A click anywhere on a card is its button's, and the small map
+    /// shows the disk the pointer or the keyboard is on.
+    fn mark(self: &Rc<Self>, card: &gtk4::Box, c: &Card) {
+        if c.chips.iter().any(|ch| ch.system()) {
+            card.add_css_class("disk-card-system");
+        }
+        if c.chips.contains(&Chip::YourChoice) {
+            card.add_css_class("disk-card-chosen");
+        }
+        let Some(first) = c.buttons.first().filter(|_| c.locked.is_none()) else {
+            return;
+        };
+        let click = gtk4::GestureClick::new();
+        let (me, of, what) = (Rc::downgrade(self), c.clone(), first.clone());
+        click.connect_released(move |_, _, _, _| {
+            if let Some(me) = me.upgrade() {
+                me.press(&of, &what);
+            }
+        });
+        card.add_controller(click);
+        let icon = c.drive.icon();
+        let show = {
+            let me = Rc::downgrade(self);
+            move || {
+                let about = me.upgrade().and_then(|me| me.about.borrow().clone());
+                if let Some(i) = about {
+                    style::set_icon(&i, icon);
+                }
+            }
+        };
+        let over = gtk4::EventControllerMotion::new();
+        let now = show.clone();
+        over.connect_enter(move |_, _, _| now());
+        card.add_controller(over);
+        let keys = gtk4::EventControllerFocus::new();
+        keys.connect_enter(move |_| show());
+        card.add_controller(keys);
+    }
+
+    /// What a card's button does: a delete asks first.
+    fn press(self: &Rc<Self>, c: &Card, b: &Button) {
+        if b.deletes() {
+            self.confirm_delete(c, &b.action);
+        } else {
+            (self.on_pick)(&c.disk, &b.action);
+        }
     }
 
     /// Runs the delete wizard over the cards; reports the pick only once
@@ -834,12 +968,17 @@ impl DiskPage {
         under: &gtk4::Widget,
         done: impl Fn(bool) + 'static,
     ) {
-        let Some(mut w) = alp_screen::delete_wizard::Wizard::from_offer(action, &card.title) else {
+        let Some(mut w) = Wizard::from_offer(action, &card.title) else {
             return;
         };
         w.drive = card.drive;
         w.whole_disk = whole_disk;
         w.archive = card.archive_line.clone();
+        self.ask(w, under, done);
+    }
+
+    /// The pages of `w` over the whole window, as [`DiskPage::ask_delete`].
+    pub fn ask(&self, w: Wizard, under: &gtk4::Widget, done: impl Fn(bool) + 'static) {
         let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
         let shade2 = shade.clone();
         let host = self
@@ -888,6 +1027,24 @@ impl DiskPage {
     }
 }
 
+/// "⋯", which opens and closes `inside`.
+fn more_button(name: &str, inside: &gtk4::Box) -> gtk4::ToggleButton {
+    let b = gtk4::ToggleButton::builder()
+        .child(&style::icon("view-more-horizontal-symbolic", 20))
+        .css_classes(["flat", "disk-more"])
+        .valign(gtk4::Align::Center)
+        .build();
+    b.update_property(&[gtk4::accessible::Property::Label(name)]);
+    b.update_state(&[gtk4::accessible::State::Expanded(Some(false))]);
+    let inside = inside.clone();
+    b.connect_toggled(move |b| {
+        let open = b.is_active();
+        inside.set_visible(open);
+        b.update_state(&[gtk4::accessible::State::Expanded(Some(open))]);
+    });
+    b
+}
+
 /// Whether what lies under the wizard's shade can take the keyboard: Tab
 /// must not reach the cards and Power behind it.
 fn behind(host: &gtk4::Overlay, on: bool) {
@@ -907,11 +1064,4 @@ fn outermost_stack(w: &gtk4::Widget, host: &gtk4::Overlay) -> Option<gtk4::Widge
         at = p.parent();
     }
     found
-}
-
-/// A disk with Windows or macOS on it has the warning edge.
-fn mark_system(card: &gtk4::Box, c: &Card) {
-    if c.chips.iter().any(|ch| ch.system()) {
-        card.add_css_class("disk-card-system");
-    }
 }

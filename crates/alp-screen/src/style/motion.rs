@@ -54,7 +54,6 @@ pub fn computer() -> Computer {
 /// What a picture stands on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum On {
-    Page,
     Card,
     /// The delete screens: their striped frame, or their dialog.
     Frame,
@@ -63,7 +62,6 @@ pub enum On {
 impl On {
     fn ink(self) -> Ink {
         match self {
-            On::Page => Ink::page(dark()),
             On::Card => Ink::card(dark()),
             On::Frame => Ink::frame(dark()),
         }
@@ -232,9 +230,9 @@ impl Inner {
     }
 
     fn rest(&self) {
-        if let Some(now) = self.now.borrow().as_ref() {
-            self.pose(now, now.picture.still());
-        }
+        let now = self.now.borrow();
+        let Some(now) = now.as_ref() else { return };
+        self.pose(now, now.picture.still());
     }
 
     fn zoom(&self) -> f64 {

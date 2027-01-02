@@ -136,11 +136,13 @@ fn only_a_full_hold_of_enter_confirms(ctx: &Ctx, win: &libadwaita::ApplicationWi
     let slide = Slide::new(ctx, "slide", move || d.set(true));
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     let other = gtk4::Button::with_label("other");
-    let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 100.0, 1.0);
-    crate::style::hold_to_confirm(&scale);
+    let held = gtk4::Button::with_label("held");
+    let filled = Rc::new(Cell::new(0.0));
+    let (a, b) = (filled.clone(), filled.clone());
+    crate::style::hold_keys(&held, move || a.get() >= 100.0, move |v| b.set(v));
     col.append(&other);
     col.append(&slide.root);
-    col.append(&scale);
+    col.append(&held);
     win.set_content(Some(&col));
     spin(500);
 
@@ -159,11 +161,11 @@ fn only_a_full_hold_of_enter_confirms(ctx: &Ctx, win: &libadwaita::ApplicationWi
     assert!(done.get(), "a full hold did not confirm");
 
     // The focus leaving ends a hold: it must not go on without the key.
-    scale.grab_focus();
-    press(scale.upcast_ref(), gtk4::gdk::Key::Return, 37);
+    held.grab_focus();
+    press(held.upcast_ref(), gtk4::gdk::Key::Return, 37);
     spin(500);
-    assert!(scale.value() > 0.0);
+    assert!(filled.get() > 0.0);
     other.grab_focus();
     spin(500);
-    assert_eq!(scale.value(), 0.0, "the hold went on without the focus");
+    assert_eq!(filled.get(), 0.0, "the hold went on without the focus");
 }

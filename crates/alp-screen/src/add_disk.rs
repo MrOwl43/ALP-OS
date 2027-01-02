@@ -710,6 +710,12 @@ impl AddDisk {
         done.connect_clicked(move |_| c.back_to("disk"));
         let me = self.clone();
         again.connect_clicked(move |_| me.open());
+        let foot = gtk4::Box::builder()
+            .spacing(style::px(12))
+            .halign(gtk4::Align::End)
+            .build();
+        foot.append(&again);
+        foot.append(&done);
         let page = style::panel_pinned(
             &[
                 hero.upcast_ref(),
@@ -717,7 +723,7 @@ impl AddDisk {
                 bar.upcast_ref(),
                 line.upcast_ref(),
             ],
-            style::foot_row(&[again.upcast_ref(), done.upcast_ref()]).upcast_ref(),
+            foot.upcast_ref(),
             620,
         );
         ctx.show_page(PAGE, &page);

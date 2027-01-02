@@ -188,6 +188,13 @@ pub fn is_rtl(lang: &str) -> bool {
     )
 }
 
+/// Words from outside (a disk's name, a file's name) inside markup.
+pub(crate) fn escaped(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

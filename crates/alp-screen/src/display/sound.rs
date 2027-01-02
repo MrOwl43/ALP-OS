@@ -44,7 +44,8 @@ thread_local! {
 
 /// The one Sound page (made at the first call).
 pub fn ui(ctx: &Ctx) -> Rc<SoundUi> {
-    if let Some(u) = UI.with(|u| u.borrow().clone()) {
+    let made = UI.with(|u| u.borrow().clone());
+    if let Some(u) = made {
         return u;
     }
     let u = SoundUi::new(ctx);
@@ -167,7 +168,8 @@ impl SoundUi {
     /// Once the slider rests for a moment.
     fn send_soon(self: &Rc<Self>) {
         self.moved.set(Some(Instant::now()));
-        if let Some(id) = self.send.borrow_mut().take() {
+        let waiting = self.send.borrow_mut().take();
+        if let Some(id) = waiting {
             id.remove();
         }
         let v = self.clone();

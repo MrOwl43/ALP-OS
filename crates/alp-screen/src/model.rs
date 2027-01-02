@@ -218,6 +218,7 @@ pub mod install {
     pub struct Disk {
         pub name: String,
         pub model: String,
+        /// In words: "2 TB", or "2 TB, serial …7731" beside an equal disk.
         pub size: String,
         /// Exact size (0: not given): with the model, tells a disk swapped
         /// under the same kernel name apart ([`plan_erases`]).
@@ -261,9 +262,12 @@ pub mod install {
         /// A USB disk that answered as a hard disk or an SSD, so not a
         /// stick: it may hold a second copy.
         pub usb_drive: bool,
-        /// The kernel calls it removable: a USB stick or a card, not a disk
-        /// in a USB case.
-        pub removable: bool,
+        /// A USB disk that said that it turns. With neither this nor
+        /// [`Disk::usb_ssd`] its case hides what it is.
+        pub usb_turns: bool,
+        /// Its medium comes out: a USB stick or a card, not a disk in a USB
+        /// case.
+        pub medium_out: bool,
         /// Under 8 GB: the archive fills up fast (owner, 2026-11-29).
         pub small: bool,
         /// The 0.3 disk rules per setup page (`full_system`, `full_archive`,
@@ -323,54 +327,6 @@ pub mod install {
         }
     }
 
-    /// `GET install/disks`: every disk, in alpd's order.
-    /// What is on a disk, in plain words (UX review 0.2.86, P1 setup 2):
-    /// "empty", "has Windows on it", "has files on it ("PHOTOS")" instead
-    /// of `ntfs "Windows" (511 GB)`. English key words; the page asks the
-    /// catalog with these keys: `disk.has.<kind>`.
-    pub fn plain_contents(contents: &[String]) -> (&'static str, Option<String>) {
-        if contents.is_empty() {
-            return ("empty", None);
-        }
-        let mut label = None;
-        let mut kind = "files";
-        for c in contents {
-            if c.contains("ALP-OS install") {
-                return ("alp_install", None);
-            }
-            let fs = c
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_lowercase();
-            let l = c
-                .split('"')
-                .nth(1)
-                .map(str::to_string)
-                .filter(|l| !l.is_empty());
-            if l.as_deref()
-                .is_some_and(|l| l.to_lowercase().contains("windows"))
-            {
-                return ("windows", None);
-            }
-            if fs == "bitlocker" {
-                return ("bitlocker", None);
-            }
-            let k = match fs.as_str() {
-                "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs" => "linux",
-                "apfs" | "hfs" | "hfsplus" => "mac",
-                _ => "files",
-            };
-            if kind == "files" {
-                kind = k;
-            }
-            if label.is_none() {
-                label = l;
-            }
-        }
-        (kind, label)
-    }
-
     pub fn disks(w: &Value) -> Vec<Disk> {
         w["disks"]
             .as_array()
@@ -384,7 +340,7 @@ pub mod install {
                         Disk {
                             name: s(&d["name"]),
                             model: s(&d["model"]),
-                            size: s(&d["size"]),
+                            size: size_words(d),
                             size_bytes: d["size_bytes"].as_u64().unwrap_or(0),
                             plugged: s(&d["plugged"]),
                             usb: d["transport"] == "usb",
@@ -404,7 +360,8 @@ pub mod install {
                             kind: kind(d),
                             usb_ssd: d["ssd"] == true,
                             usb_drive: d["usb_drive"] == true,
-                            removable: d["removable"] == true,
+                            usb_turns: d["usb_turns"] == true,
+                            medium_out: d["medium_out"] == true,
                             small: d["size_bytes"]
                                 .as_u64()
                                 .is_some_and(|b| b > 0 && b < super::SMALL_DISK_BYTES),
@@ -414,6 +371,37 @@ pub mod install {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// "2 TB"; with a second disk of the same model and size,
+    /// "2 TB, serial …7731", wherever the size stands.
+    fn size_words(d: &Value) -> String {
+        let size = s(&d["size"]);
+        match d["serial_end"].as_str().unwrap_or_default() {
+            "" => size,
+            end => format!("{size}, serial \u{2026}\u{2060}{end}"),
+        }
+    }
+
+    /// One disk, told apart from every other one: a disk swapped under the
+    /// same kernel name, even one of the same model and size, differs in
+    /// `plugged`.
+    #[derive(Debug, Clone, PartialEq, Default)]
+    pub struct Which {
+        pub name: String,
+        pub model: String,
+        pub size_bytes: u64,
+        /// [`Disk::plugged`].
+        pub plugged: String,
+    }
+
+    impl Which {
+        fn is(&self, d: &Disk) -> bool {
+            self.name == d.name
+                && self.model == d.model
+                && self.size_bytes == d.size_bytes
+                && self.plugged == d.plugged
+        }
     }
 
     #[derive(Debug, Clone, PartialEq, Default)]
@@ -433,8 +421,8 @@ pub mod install {
         /// The photos disks are chosen after the restart (`archive`
         /// `choose`, ADR 0032): no pool yet, so no space or protection.
         pub archive_later: bool,
-        /// (name, model, exact size) of every disk erased, as `erases`.
-        pub erase_ids: Vec<(String, String, u64)>,
+        /// Which disk each of `erases` is, exactly.
+        pub erase_ids: Vec<Which>,
         /// The pool's data profile (`dup`, `raid1`, ...; empty: no pool).
         pub data_profile: String,
     }
@@ -468,12 +456,11 @@ pub mod install {
                 .as_array()
                 .map(|a| {
                     a.iter()
-                        .map(|e| {
-                            (
-                                s(&e["name"]),
-                                s(&e["model"]),
-                                e["size_bytes"].as_u64().unwrap_or(0),
-                            )
+                        .map(|e| Which {
+                            name: s(&e["name"]),
+                            model: s(&e["model"]),
+                            size_bytes: e["size_bytes"].as_u64().unwrap_or(0),
+                            plugged: s(&e["plugged"]),
                         })
                         .collect()
                 })
@@ -484,62 +471,48 @@ pub mod install {
 
     /// The restore picked on a stick's card starts without asking again
     /// only when the fresh plan erases nothing and opens exactly the disks
-    /// of that old archive again (any order); anything else is refused
+    /// of that old archive again (any order), and carries the token of the
+    /// plan that was agreed to (`agreed`); anything else is refused
     /// (nothing is shown for confirming: a restore never erases).
-    pub fn reopen_starts_unasked(p: &Plan, disks: &[String]) -> bool {
+    pub fn reopen_starts_unasked(p: &Plan, disks: &[String], agreed: &str) -> bool {
+        !agreed.is_empty() && p.confirm_token == agreed && reopens(p, disks)
+    }
+
+    /// Does the plan erase nothing and open exactly `disks` again?
+    pub fn reopens(p: &Plan, disks: &[String]) -> bool {
         p.erases.is_empty()
             && p.erase_ids.is_empty()
             && !disks.is_empty()
             && p.reopen.len() == disks.len()
             && disks.iter().all(|d| p.reopen.contains(d))
+    }
+
+    /// The plan deletes nothing and opens no old archive.
+    pub fn only_adds(p: &Plan) -> bool {
+        p.erases.is_empty()
+            && p.erase_ids.is_empty()
+            && p.reopen.is_empty()
             && !p.confirm_token.is_empty()
     }
 
     /// The erase the person confirmed starts without asking again only when
-    /// the fresh plan [`plan_erases`] exactly these disks and carries the
+    /// the fresh plan [`plan_erases`] exactly this disk and carries the
     /// token of the plan that was agreed to (`agreed`): a disk of the same
-    /// model and size in the same place has another one. With no such plan
-    /// (the first setup's single list) it starts only on empty disks.
-    /// Anything else is shown for confirming.
-    pub fn plan_starts_unasked(
-        p: &Plan,
-        disks: &[super::place::Erasable],
-        all_space: bool,
-        agreed: &str,
-    ) -> bool {
-        plan_erases(p, disks, all_space)
-            && match agreed {
-                "" => disks.iter().all(|d| d.contents.is_empty()),
-                token => p.confirm_token == token,
-            }
+    /// model and size in the same place has another one.
+    pub fn plan_starts_unasked(p: &Plan, disk: &Erasable, agreed: &str) -> bool {
+        !agreed.is_empty() && p.confirm_token == agreed && plan_erases(p, disk)
     }
 
-    /// Does the plan erase exactly these disks (any order), each the same
-    /// one (name, model and exact size) with the contents confirmed, and
-    /// make two of them a mirror (`raid1`), or with `all_space` one big
-    /// space?
-    pub fn plan_erases(p: &Plan, disks: &[super::place::Erasable], all_space: bool) -> bool {
-        let same = |e: &super::place::Erasable| {
-            e.size_bytes > 0
-                && p.erases
-                    .iter()
-                    .any(|(name, _, _, contents)| *name == e.disk && *contents == e.contents)
-                && p.erase_ids.iter().any(|(name, model, bytes)| {
-                    *name == e.disk && *model == e.model && *bytes == e.size_bytes
-                })
+    /// Does the plan erase exactly this disk, the same one ([`Which`]) with
+    /// the contents that were confirmed?
+    pub fn plan_erases(p: &Plan, d: &Erasable) -> bool {
+        let [(name, _, _, contents)] = p.erases.as_slice() else {
+            return false;
         };
-        let profile_ok = match disks.len() {
-            1 => true,
-            2 => p.data_profile == if all_space { "single" } else { "raid1" },
-            _ => false,
+        let [id] = p.erase_ids.as_slice() else {
+            return false;
         };
-        profile_ok
-            && p.erases.len() == disks.len()
-            && p.erase_ids.len() == disks.len()
-            && disks.iter().all(same)
-            && p.erases
-                .iter()
-                .all(|(name, ..)| disks.iter().any(|e| e.disk == *name))
+        *name == d.which.name && *id == d.which && d.which.size_bytes > 0 && *contents == d.contents
     }
 
     /// The plan's words for a disk that holds an old ALP-Archive and
@@ -552,7 +525,7 @@ pub mod install {
     /// question: "Ready to set up" names them, and only that page sends
     /// them. The list is left out only when the person has already said yes
     /// to everything the plan deletes: each disk is the one the cards showed
-    /// (name, model, exact size and what is on it), and it is empty or went
+    /// ([`Which`], and what is on it), and it is empty or went
     /// through the delete screens (`confirmed`). A disk with a system on it
     /// (Windows, macOS) comes without its contents in the list; the delete
     /// screens named that system, so there the yes counts for the same disk.
@@ -570,9 +543,7 @@ pub mod install {
                                 && d.contents.is_empty()
                                 && confirmed.contains(name)
                                 && (!d.reopenable || is_old_archive(contents))))
-                        && p.erase_ids.iter().any(|(n, model, bytes)| {
-                            n == name && *model == d.model && *bytes == d.size_bytes
-                        })
+                        && p.erase_ids.iter().any(|id| id.is(d))
                 }) && (contents.is_empty() || confirmed.contains(name))
             })
     }
@@ -588,6 +559,15 @@ pub mod install {
         pub detail: String,
         /// ALP-OS itself goes on a disk; no: only the archive's disks.
         pub installs: Option<bool>,
+    }
+
+    /// A disk that is erased and used whole, as the list showed it.
+    #[derive(Debug, Clone, PartialEq, Default)]
+    pub struct Erasable {
+        /// The fresh plan must name the same one ([`plan_erases`]).
+        pub which: Which,
+        /// What is on it now (empty: blank).
+        pub contents: Vec<String>,
     }
 
     /// `state.install`: whether this system can install, and the job.
@@ -617,10 +597,6 @@ pub mod setup {
 
     #[derive(Debug, Clone, PartialEq)]
     pub enum Step {
-        /// Running from a USB stick, nothing set up: where ALP-OS lives
-        /// (install on a disk, or keep running from the stick). Comes
-        /// first: nothing secret carries over to an installed disk.
-        Place,
         /// Installed on a disk from this stick: remove it and restart;
         /// setup goes on on the installed disk.
         Installed,
@@ -636,10 +612,6 @@ pub mod setup {
             failed: Option<String>,
             /// It stopped because a disk of the old archive is missing.
             one_missing: bool,
-            /// alpd can still stop it (`archive/cancel`): a plain folder
-            /// being made on the stick. Making the encrypted pool cannot
-            /// be stopped (alpd runs it to the end).
-            stoppable: bool,
         },
         /// The installer kept old archive disks (`pool` `reopen`): type the
         /// recovery words to open them (`archive/reopen-pool`).
@@ -652,17 +624,12 @@ pub mod setup {
             /// do not open it, nothing changed) and message. A retry resumes.
             failed: Option<(String, String)>,
         },
-        /// Running from the stick with no archive yet (owner 2026-11-29,
-        /// the 0.2.7 "where" page): choose the disk for the archive. A
-        /// plain folder on the disk's own file system (nothing erased), or
-        /// with encryption also a protected pool on erased disks.
+        /// Running from the stick, the password set, and no archive yet: its
+        /// disk is still to be chosen or prepared.
         Where {
-            /// The last `archive.create` of a folder failed (alpd's words).
+            /// The last `archive.create` failed (alpd's words).
             failed: Option<String>,
-            /// `setup.skipped` now: "Later" adds `where` to it.
-            skipped: Vec<String>,
-            /// Encryption was chosen ([`locked_files`]): the protected pool
-            /// on erased disks is offered too.
+            /// The archive will be encrypted ([`locked_files`]).
             locked: bool,
         },
         /// Installed system, password set, the photos disks not chosen yet
@@ -693,68 +660,6 @@ pub mod setup {
         Words,
         /// Done; `install/finish` closes everything.
         Ready,
-    }
-
-    /// The password answer on this screen (setup v3).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum PwChoice {
-        /// Not answered yet.
-        Unset,
-        /// Typed and checked (held in memory, not sent).
-        Set,
-        /// "Continue without a password", confirmed with the slide.
-        NoPassword,
-    }
-
-    /// Encryption needs a system password (owner 2026-12-05). One not
-    /// chosen yet is fine: the lock page comes before it (demo 0.28), and
-    /// setup asks for it next.
-    pub fn can_encrypt(pw: PwChoice) -> bool {
-        pw != PwChoice::NoPassword
-    }
-
-    /// The lock page (demo 0.28): the question with its two cards, and
-    /// "Pay Attention!" when the files are to be encrypted.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum LockView {
-        /// "Do you want to lock your ALP-Archive?", unlocked by default.
-        Choose,
-        /// "Pay Attention!": what opens an encrypted archive.
-        Attention,
-    }
-
-    /// The view after Continue (`None`: the answer is given, the page is
-    /// done). An encrypted archive is only chosen after "Pay Attention!".
-    pub fn lock_next(view: LockView, encrypt: bool) -> Option<LockView> {
-        (view == LockView::Choose && encrypt).then_some(LockView::Attention)
-    }
-
-    /// The view Back goes to (`None`: leave the page).
-    pub fn lock_back(view: LockView) -> Option<LockView> {
-        (view == LockView::Attention).then_some(LockView::Choose)
-    }
-
-    /// The whole disk on the stick (a pool, also a mirror of two) is always
-    /// encrypted (ADR 0029), so it needs a system password.
-    pub fn whole_disk_allowed(pw: PwChoice) -> bool {
-        can_encrypt(pw)
-    }
-
-    /// The encrypt answer after the password answer changed: "encrypt" is
-    /// cleared when there is no password any more (the only answer an
-    /// earlier change can make impossible); every other answer stays.
-    pub fn encrypt_after(pw: PwChoice, encrypt: Option<bool>) -> Option<bool> {
-        match encrypt {
-            Some(true) if !can_encrypt(pw) => None,
-            e => e,
-        }
-    }
-
-    /// Coming back to the password page shows "System password already
-    /// set" (or no password chosen) with a Change button, never empty
-    /// fields.
-    pub fn password_set(pw: PwChoice) -> bool {
-        pw != PwChoice::Unset
     }
 
     /// [`Prep`] from alpd's state.
@@ -813,17 +718,14 @@ pub mod setup {
 
     /// The setup step for alpd's state.
     pub fn step(w: &Value) -> Option<Step> {
-        step_with(w, false)
+        step_again(w, false)
     }
 
-    /// [`step`], with `kept_stick`: "Keep running from this USB stick" was
-    /// just picked on this screen (no disk chosen there any more). alpd
-    /// still says `choose` until the password is set, so the protect and
-    /// password pages come next.
-    pub fn step_with(w: &Value, kept_stick: bool) -> Option<Step> {
+    /// [`step`]; `again`: the archive left for later is set up now (Settings
+    /// > ALP-Archive Disk), so what was finished or skipped goes on.
+    pub fn step_again(w: &Value, again: bool) -> Option<Step> {
         // `setup.place` (alpd 0.2.8): checked before everything else.
         match w["setup"]["place"].as_str() {
-            Some("choose") if !kept_stick => return Some(Step::Place),
             Some("installed") => return Some(Step::Installed),
             Some("preparing") => return Some(Step::Preparing(prep_of(w))),
             _ => {}
@@ -831,7 +733,7 @@ pub mod setup {
         if w["lock"]["state"].as_str() == Some("setup") {
             return Some(Step::Password);
         }
-        if finished(w) || w["console"]["state"].as_str() != Some("open") {
+        if (finished(w) && !again) || w["console"]["state"].as_str() != Some("open") {
             return None;
         }
         let a = &w["archive"];
@@ -870,25 +772,16 @@ pub mod setup {
             return Some(Step::Disks);
         }
         let skipped = |name: &str| {
-            w["setup"]["skipped"]
-                .as_array()
-                .is_some_and(|s| s.iter().any(|v| v.as_str() == Some(name)))
+            let list = w["setup"]["skipped"].as_array();
+            list.is_some_and(|s| s.iter().any(|v| v.as_str() == Some(name)))
         };
-        // Running from the stick without a pool: the archive is a folder
-        // made by `archive/create` (the Where page), never `create-pool`.
+        let later = !again && skipped("where");
+        // Running from the stick, its archive's disk not prepared yet.
         let folder = w["hardware"]["on_stick"].as_bool() == Some(true)
             && w["pool"].as_str().unwrap_or("none") == "none";
         let where_step = |failed: Option<String>| Step::Where {
             failed,
             locked: locked_files(w),
-            skipped: w["setup"]["skipped"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default(),
         };
         if job["id"].as_str() == Some("archive.create") || w["pool"].as_str() == Some("waiting") {
             // Another job's end says nothing about the archive's disks.
@@ -901,8 +794,8 @@ pub mod setup {
             let state = job["state"].as_str().unwrap_or("");
             let running = matches!(state, "running" | "cancelling");
             if folder && !running && a["state"].as_str() != Some("open") {
-                // A folder that failed: back to the Where page with why.
-                if state == "failed" && !skipped("where") {
+                // It failed: the disks again, with why.
+                if state == "failed" && !later {
                     return Some(where_step(Some(
                         job["error"]["message"]
                             .as_str()
@@ -930,17 +823,11 @@ pub mod setup {
                             && job["error"]["key"].as_str()
                                 == Some(crate::restore_view::ONE_MISSING),
                         failed,
-                        stoppable: folder
-                            && job["id"].as_str() == Some("archive.create")
-                            && state == "running",
                     });
                 }
             }
         }
-        if folder
-            && matches!(a["state"].as_str().unwrap_or("none"), "none" | "failed")
-            && !skipped("where")
-        {
+        if folder && matches!(a["state"].as_str().unwrap_or("none"), "none" | "failed") && !later {
             return Some(where_step(None));
         }
         // The recovery words only when the files are locked (owner 2026-11-29).
@@ -970,106 +857,50 @@ pub mod setup {
         w["archive"]["state"].as_str() == Some("open")
     }
 
-    /// The page the password step shows (0.2.89 order: the photos' place,
-    /// then the password, then encrypt or keep open; the password is sent
-    /// last). alpd says `Password` until it is saved, so
-    /// this comes from what was answered on the screen, never from a
-    /// state read alone (laptop report 0.2.88: an empty password form came
-    /// back while the password was being saved, then setup moved on by
-    /// itself).
+    /// The page the password step shows. alpd says `Password` until it is
+    /// saved, so this comes from what was answered on the screen, never from
+    /// a state read alone (laptop report 0.2.88: an empty password form came
+    /// back while the password was being saved).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum PwPage {
-        /// What the archive is called (demo 0.28 `name`), before the
-        /// password.
-        Name,
-        /// Type the password (twice).
+        /// Where ALP-OS runs and where the archive goes.
+        Place,
         Password,
-        /// Where the photos are kept (the Where page, before-password form).
-        Where,
-        /// Encrypt the photos, or keep them open.
-        Protect,
-        /// "Ready to set up" (UX strategy 0.2.89, owner 2026-12-12): every
-        /// answer in plain words; the only page that sends them, so nothing
-        /// is written or erased before it.
-        Summary,
-        /// The password is being saved, or its disk answer applied: a
-        /// "please wait" line, no form.
-        Saving,
+        /// Encrypt the archive, or keep it open.
+        Lock,
+        /// "Ready to set up": the only page that sends the answers, so
+        /// nothing is written or deleted before it.
+        Ready,
+        /// Everything was sent: "Setting up ALP-OS."
+        Making,
     }
 
     /// What the screen holds for [`password_page`].
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
     pub struct PwAnswers {
+        /// The answers were sent, and the next step is not here yet.
+        pub sent: bool,
+        /// Where the archive goes was answered.
+        pub chosen: bool,
         /// The password was typed and checked, not sent yet.
         pub held: bool,
-        /// `password/setup` is out, or it was accepted and the disk answer
-        /// is still being applied.
-        pub saving: bool,
-        /// The disk question is part of this setup (running from the
-        /// stick, installing, or an installed system choosing its disks).
-        pub place: bool,
-        /// The disk question was answered (a disk, the whole disk, or Later).
-        pub chosen: bool,
-        /// The new archive still has to be named. Never for an old one that
-        /// is opened again: it has its own name.
-        pub unnamed: bool,
-        /// Encrypt or keep open was answered.
+        /// Encrypt or keep open was answered (an old archive answers it).
         pub encrypt: bool,
     }
 
-    /// Setup order (demo 0.28): where the archive goes first, then encrypt
-    /// or keep open, then its name and the ALP-OS Password.
+    /// The order of demo 0.70: the disks, the password, the lock.
     pub fn password_page(a: PwAnswers) -> PwPage {
-        if a.saving {
-            PwPage::Saving
-        } else if a.place && !a.chosen {
-            PwPage::Where
-        } else if !a.encrypt {
-            PwPage::Protect
-        } else if a.unnamed {
-            PwPage::Name
+        if a.sent {
+            PwPage::Making
+        } else if !a.chosen {
+            PwPage::Place
         } else if !a.held {
             PwPage::Password
+        } else if !a.encrypt {
+            PwPage::Lock
         } else {
-            PwPage::Summary
+            PwPage::Ready
         }
-    }
-
-    /// After a restart between the saved password and the archive's
-    /// place (the pick lived only on the screen): show the ways page again
-    /// ("How do you want to set up ALP-OS and Archive?"). Not when this run
-    /// sent the password (its own flow goes on), when the stick's cards
-    /// are in use, when making the place failed (the Where page says why),
-    /// when the place was skipped ("Later"), or while the ways, cards or
-    /// Where pages already show (the person is choosing there). An
-    /// ordinary password save whose answer was lost looks like a restart:
-    /// that pick was lost anyway, so choosing again is right.
-    pub fn ways_after_restart(
-        step: &Step,
-        sent_this_run: bool,
-        stick_cards: bool,
-        choosing: bool,
-    ) -> bool {
-        match step {
-            Step::Where {
-                failed: None,
-                skipped,
-                ..
-            } => {
-                !skipped.iter().any(|s| s == "where") && !sent_this_run && !stick_cards && !choosing
-            }
-            _ => false,
-        }
-    }
-
-    /// While the password is saved ([`PwAnswers::saving`]), a state read
-    /// that still says `Password` (not saved yet) or `Where` (saved, the
-    /// disk answer not applied yet) keeps the "please wait" page: the
-    /// answers given stay, nothing is asked twice. An archive that could not
-    /// be made ends the wait: the Where page says why. (It can fail between
-    /// two state reads, so that no read ever showed it running.)
-    pub fn saving_holds(step: &Step) -> bool {
-        matches!(step, Step::Password | Step::Where { failed: None, .. })
     }
 
     /// Where the screen's `password/setup` request is, for
@@ -1109,78 +940,6 @@ pub mod setup {
                 PwSave::Out(t) => t < OUT_LIMIT,
                 PwSave::Answered(t) => t < SIGNED_OUT_GRACE,
             }
-    }
-
-    /// How a setup page can be left (owner 2026-12-14): a Back button on
-    /// every page; after the point of no return ("Set up ALP-OS" on the
-    /// summary, ADR 0034 #2) a Cancel only while alpd can still stop the
-    /// work, otherwise plain words why going back is not possible.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Leave {
-        /// Back to the page before; no answer is lost.
-        Back,
-        /// alpd can still stop the work (`archive/cancel`).
-        Cancel,
-        /// Neither: the text key says why, in plain words.
-        Stay(&'static str),
-    }
-
-    /// A setup page after the point of no return.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum After {
-        /// The installer erases and writes the chosen disks.
-        Installing,
-        /// The archive is prepared on the installed disks, from the stick
-        /// (`install/prepare` .. `install/finish`).
-        Preparing,
-        /// The archive is being made (`archive/create`, `create-pool`).
-        Making { stoppable: bool },
-        /// "ALPArchive is installed": remove the stick, restart.
-        Installed,
-        /// The recovery words, shown once.
-        Words,
-        /// Three of the words typed back.
-        WordsCheck,
-        /// An old archive kept by the installer: its recovery words.
-        Reopen,
-        /// "All ready! Connect a phone?"
-        Phone,
-    }
-
-    /// The page after the point of no return for a setup step
-    /// (`checking`: the typed-back page of the words is shown). `None`:
-    /// a page before it, where Back is always free (nothing sent yet).
-    pub fn after_of(step: &Step, checking: bool) -> Option<After> {
-        Some(match step {
-            Step::Preparing(Prep::Installing { .. }) => After::Installing,
-            Step::Preparing(Prep::Words) | Step::Recovery if checking => After::WordsCheck,
-            Step::Preparing(Prep::Words) | Step::Recovery => After::Words,
-            Step::Preparing(_) => After::Preparing,
-            Step::Pool { stoppable, .. } => After::Making {
-                stoppable: *stoppable,
-            },
-            Step::Installed => After::Installed,
-            Step::Words { .. } => After::Reopen,
-            Step::Phone => After::Phone,
-            Step::Place | Step::Password | Step::Where { .. } | Step::Disks => return None,
-        })
-    }
-
-    /// How a page after the point of no return can be left.
-    pub fn leave_after(page: After) -> Leave {
-        match page {
-            // The same words again: nothing is made twice.
-            After::WordsCheck => Leave::Back,
-            // The unfinished folder is removed; the place is chosen again.
-            After::Making { stoppable: true } => Leave::Cancel,
-            After::Making { stoppable: false } => Leave::Stay("setup.noback.making"),
-            After::Installing => Leave::Stay("setup.noback.installing"),
-            After::Preparing => Leave::Stay("setup.noback.preparing"),
-            After::Installed => Leave::Stay("setup.noback.installed"),
-            After::Words => Leave::Stay("setup.noback.words"),
-            After::Reopen => Leave::Stay("setup.noback.reopen"),
-            After::Phone => Leave::Stay("setup.noback.phone"),
-        }
     }
 
     /// The three word positions `recovery/create` asks to type back.
@@ -1236,43 +995,9 @@ pub mod setup {
             assert!(!waits("pair.no_archive"));
             assert_eq!(wait(&serde_json::json!({"pairing": {"wait": null}})), None);
         }
-
-        #[test]
-        fn the_ways_page_comes_back_only_after_a_restart() {
-            use super::{Step, ways_after_restart};
-            let w = |failed: Option<&str>, skipped: &[&str]| Step::Where {
-                failed: failed.map(str::to_string),
-                skipped: skipped.iter().map(|s| s.to_string()).collect(),
-                locked: false,
-            };
-            // A restart: nothing sent in this run, nothing showing.
-            assert!(ways_after_restart(&w(None, &[]), false, false, false));
-            assert!(ways_after_restart(
-                &w(None, &["recovery"]),
-                false,
-                false,
-                false
-            ));
-            // This run's own flow, the cards, or a page already chosen on.
-            assert!(!ways_after_restart(&w(None, &[]), true, false, false));
-            assert!(!ways_after_restart(&w(None, &[]), false, true, false));
-            assert!(!ways_after_restart(&w(None, &[]), false, false, true));
-            // A failed place (its reason shows) or "Later".
-            assert!(!ways_after_restart(&w(Some("x"), &[]), false, false, false));
-            assert!(!ways_after_restart(
-                &w(None, &["where"]),
-                false,
-                false,
-                false
-            ));
-            // Other steps never.
-            assert!(!ways_after_restart(&Step::Password, false, false, false));
-        }
     }
 }
 
-/// The places for the archive on the Where page (alpd's
-/// `archive/candidates`, the 0.2.7 web page's list).
 /// Settings > About > Security (owner 2026-12-12): a padlock that always
 /// matches the archive's real protection, with words (never colour only).
 pub mod security {
@@ -1330,422 +1055,6 @@ pub mod security {
             assert_eq!(of(&w("open", "missing", json!(null))), Security::Unknown);
             assert_eq!(of(&w("open", "open", json!(null))), Security::Unknown);
         }
-    }
-}
-
-pub mod place {
-    use serde_json::Value;
-
-    #[derive(Debug, Clone, PartialEq, Default)]
-    pub struct Place {
-        pub partuuid: String,
-        /// Kernel name of the disk it is on (`sdb`): ties it to the disk
-        /// list of `install/disks`.
-        pub disk: String,
-        /// The name to show: the volume label, else the partition name.
-        pub title: String,
-        /// Disk model, size and file system, as one line.
-        pub line: String,
-        pub size_bytes: u64,
-        pub free_bytes: u64,
-        /// Room the archive can grow into (`max_size_bytes`).
-        pub room_bytes: u64,
-        pub usable: bool,
-        pub recommended: bool,
-        /// Why it cannot be used, and its code (shown greyed out).
-        pub reason: Option<String>,
-        pub code: Option<String>,
-        /// alpd's note (a disk not removed safely is repaired first).
-        pub note: Option<String>,
-    }
-
-    impl Place {
-        /// The small-disk warning applies.
-        pub fn small(&self) -> bool {
-            // Not known (0) is not small.
-            (1..super::SMALL_DISK_BYTES).contains(&self.size_bytes)
-        }
-    }
-
-    pub fn list(v: &Value) -> Vec<Place> {
-        let s = |x: &Value| x.as_str().filter(|t| !t.is_empty()).map(str::to_string);
-        v["candidates"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|c| {
-                        let size = c["size_bytes"].as_u64().unwrap_or(0);
-                        let line = [
-                            s(&c["disk_model"]),
-                            (size > 0).then(|| super::home::size(size)),
-                            s(&c["fs"]).map(|f| f.to_uppercase()),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" · ");
-                        let free = c["free_bytes"].as_u64().unwrap_or(0);
-                        Some(Place {
-                            partuuid: s(&c["partuuid"])?,
-                            disk: s(&c["disk"]).unwrap_or_default(),
-                            title: s(&c["label"]).or_else(|| s(&c["name"])).unwrap_or_default(),
-                            line,
-                            size_bytes: size,
-                            free_bytes: free,
-                            room_bytes: c["max_size_bytes"]
-                                .as_u64()
-                                .filter(|m| *m > 0)
-                                .unwrap_or(free),
-                            usable: c["usable"].as_bool().unwrap_or(false),
-                            recommended: c["recommended"].as_bool().unwrap_or(false),
-                            reason: s(&c["reason"]),
-                            code: s(&c["code"]),
-                            note: s(&c["note"]),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// A disk the person may erase and use whole (alpd's `install/disks`
-    /// says it can hold data): the folder choice on it turns into this
-    /// when encryption is chosen, and a disk without a usable folder is
-    /// offered only this way.
-    #[derive(Debug, Clone, PartialEq, Default)]
-    pub struct Erasable {
-        /// Kernel name, as `install/plan` takes it.
-        pub disk: String,
-        /// What is on it now (empty: blank).
-        pub contents: Vec<String>,
-        /// Model and exact size as the list showed them: the fresh plan
-        /// must name the same disk ([`super::install::plan_erases`]).
-        pub model: String,
-        pub size_bytes: u64,
-    }
-
-    impl Erasable {
-        pub fn holds_files(&self) -> bool {
-            !self.contents.is_empty()
-        }
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum RowKind {
-        /// A folder on the disk's own file system: nothing is erased.
-        Folder,
-        /// The whole disk, erased and prepared.
-        Erase,
-        /// Cannot be used: greyed with its reason.
-        Blocked,
-    }
-
-    /// One line of the single disk list of the first setup.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct Row {
-        pub kind: RowKind,
-        pub disk: String,
-        /// `Folder`: the place the folder goes on.
-        pub place: Option<Place>,
-        /// The disk as `install/disks` shows it (`None`: the list could
-        /// not be read).
-        pub info: Option<super::install::Disk>,
-        /// `Folder`: this disk could be erased instead (encryption).
-        /// `Erase`: this disk.
-        pub erasable: Option<Erasable>,
-        /// `Blocked`: translation key and English text of the reason (the
-        /// disk list's), else alpd's words for the place.
-        pub reason: Option<(String, String)>,
-        pub code: Option<String>,
-        pub recommended: bool,
-    }
-
-    /// The single list of the first setup: every disk that can hold the
-    /// archive (a folder on a usable place; USB and internal disks without
-    /// another system; never the start stick), then the disks that cannot,
-    /// one greyed row each with one reason. `places` is alpd's
-    /// `archive/candidates` (partitions), `disks` its `install/disks`
-    /// (whole disks, empty when that could not be read).
-    pub fn rows(places: &[Place], disks: &[super::install::Disk]) -> Vec<Row> {
-        let find = |name: &str| disks.iter().find(|d| d.name == name);
-        // The Live way never erases a disk inside the computer (owner
-        // 2026-12-17; the installer refuses it too): a folder on it is
-        // fine, the whole disk only in scenario C, on the cards.
-        let inside = |d: &super::install::Disk| d.internal == Some(true);
-        let erasable = |name: &str| {
-            find(name)
-                .filter(|d| d.can_be_data && !inside(d))
-                .map(|d| Erasable {
-                    disk: d.name.clone(),
-                    contents: d.contents.clone(),
-                    model: d.model.clone(),
-                    size_bytes: d.size_bytes,
-                })
-        };
-        let mut out: Vec<Row> = Vec::new();
-        let has_row = |out: &[Row], name: &str| out.iter().any(|r| r.disk == name);
-        for p in places.iter().filter(|p| p.usable) {
-            out.push(Row {
-                kind: RowKind::Folder,
-                disk: p.disk.clone(),
-                place: Some(p.clone()),
-                info: find(&p.disk).cloned(),
-                erasable: erasable(&p.disk),
-                reason: None,
-                code: None,
-                recommended: p.recommended,
-            });
-        }
-        for d in disks.iter().filter(|d| d.can_be_data && !inside(d)) {
-            if !has_row(&out, &d.name) {
-                out.push(Row {
-                    kind: RowKind::Erase,
-                    disk: d.name.clone(),
-                    place: None,
-                    info: Some(d.clone()),
-                    erasable: erasable(&d.name),
-                    reason: None,
-                    code: None,
-                    recommended: false,
-                });
-            }
-        }
-        // The start stick is never offered, not even greyed.
-        let stick =
-            |d: &super::install::Disk| d.reason.as_ref().is_some_and(|(k, _)| k == "boot_stick");
-        for d in disks
-            .iter()
-            .filter(|d| (!d.can_be_data || inside(d)) && !stick(d))
-        {
-            if has_row(&out, &d.name) {
-                continue;
-            }
-            if d.can_be_data {
-                out.push(Row {
-                    kind: RowKind::Blocked,
-                    disk: d.name.clone(),
-                    place: None,
-                    info: Some(d.clone()),
-                    erasable: None,
-                    reason: Some((
-                        "live_internal".into(),
-                        "Not used when you run from the USB stick. To keep your ALP-Archive inside this computer, go back and choose that way.".into(),
-                    )),
-                    code: None,
-                    recommended: false,
-                });
-                continue;
-            }
-            // The disk list's reason, else the first one alpd gave for one
-            // of its places.
-            let first = places.iter().find(|p| p.disk == d.name && !p.usable);
-            let reason = d
-                .reason
-                .clone()
-                .filter(|(k, t)| !k.is_empty() || !t.is_empty())
-                .or_else(|| {
-                    first
-                        .and_then(|p| p.reason.clone())
-                        .map(|t| (String::new(), t))
-                });
-            out.push(Row {
-                kind: RowKind::Blocked,
-                disk: d.name.clone(),
-                place: None,
-                info: Some(d.clone()),
-                erasable: None,
-                reason,
-                code: first.and_then(|p| p.code.clone()),
-                recommended: false,
-            });
-        }
-        // Places of a disk the list does not know (it could not be read):
-        // shown as alpd gave them, one greyed row per place.
-        for p in places
-            .iter()
-            .filter(|p| !p.usable && find(&p.disk).is_none())
-        {
-            out.push(Row {
-                kind: RowKind::Blocked,
-                disk: p.disk.clone(),
-                place: Some(p.clone()),
-                info: None,
-                erasable: None,
-                reason: p.reason.clone().map(|t| (String::new(), t)),
-                code: p.code.clone(),
-                recommended: false,
-            });
-        }
-        out
-    }
-
-    /// The free room as fine as it is shown: not every byte written is a
-    /// change of the list.
-    fn as_shown(mut p: Place) -> Place {
-        p.free_bytes /= 100_000_000;
-        p
-    }
-
-    /// What changed between two row lists (redraw only when this differs).
-    pub fn rows_signature(rows: &[Row]) -> String {
-        rows.iter()
-            .map(|r| {
-                let mut r = r.clone();
-                r.place = r.place.map(as_shown);
-                format!("{r:?}")
-            })
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-
-    /// The first setup's "Keep a second copy on another disk" (owner,
-    /// 0.2.93: back in setup, off by default): the disk picked in the list
-    /// and a second one are both erased and prepared, and every photo is
-    /// kept on both (alpd makes a Btrfs mirror, raid1, of the two
-    /// encrypted disks when `install/plan` gets two data disks).
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct SecondCopy {
-        /// The switch.
-        pub on: bool,
-        /// Kernel name of the second disk (`None`: not picked yet).
-        pub disk: Option<String>,
-    }
-
-    /// Whether the second copy can be switched on.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum CopyOffer {
-        /// Yes: the second disk is one of these rows (indexes into the
-        /// list, one row per disk, never the disk picked first).
-        Ready(Vec<usize>),
-        /// Fewer than two disks in the list can be erased whole.
-        TooFew,
-        /// The disk picked in the list cannot be erased (a folder only).
-        FirstCannot,
-    }
-
-    /// One row per disk that can be erased whole, in list order: its
-    /// whole-disk row, else its first folder row.
-    pub fn erasable_disks(rows: &[Row]) -> Vec<usize> {
-        let mut seen: Vec<&str> = Vec::new();
-        let mut out = Vec::new();
-        // Whole-disk rows come after the folder rows; either stands for
-        // the disk, the first one wins.
-        for (i, r) in rows.iter().enumerate() {
-            if r.kind != RowKind::Blocked
-                && r.erasable.is_some()
-                && !seen.contains(&r.disk.as_str())
-            {
-                seen.push(&r.disk);
-                out.push(i);
-            }
-        }
-        out
-    }
-
-    /// What the second copy can do with `first` (the row picked in the
-    /// list) as the first disk.
-    pub fn copy_offer(rows: &[Row], first: Option<usize>) -> CopyOffer {
-        let all = erasable_disks(rows);
-        if all.len() < 2 {
-            return CopyOffer::TooFew;
-        }
-        let Some(f) = first.and_then(|i| rows.get(i)) else {
-            return CopyOffer::FirstCannot;
-        };
-        if f.kind == RowKind::Blocked || f.erasable.is_none() {
-            return CopyOffer::FirstCannot;
-        }
-        CopyOffer::Ready(
-            all.into_iter()
-                .filter(|&i| rows[i].disk != f.disk)
-                .collect(),
-        )
-    }
-
-    impl SecondCopy {
-        /// The answer made to fit the list as it is now: off when it
-        /// cannot be used; a second disk no longer offered (unplugged, or
-        /// now picked first) is dropped, never replaced by another (the
-        /// person picks again).
-        pub fn fit(&self, rows: &[Row], first: Option<usize>) -> SecondCopy {
-            let CopyOffer::Ready(others) = copy_offer(rows, first) else {
-                return SecondCopy::default();
-            };
-            let offered = |d: &str| others.iter().any(|&i| rows[i].disk == d);
-            SecondCopy {
-                on: self.on,
-                disk: self.disk.clone().filter(|d| offered(d)),
-            }
-        }
-
-        /// The switch turned on: when no second disk was chosen yet and
-        /// only one is offered, that one is picked.
-        pub fn switched_on(&self, rows: &[Row], first: Option<usize>) -> SecondCopy {
-            let mut c = SecondCopy {
-                on: true,
-                disk: self.disk.clone(),
-            }
-            .fit(rows, first);
-            if c.on
-                && c.disk.is_none()
-                && let CopyOffer::Ready(o) = copy_offer(rows, first)
-                && o.len() == 1
-            {
-                c.disk = Some(rows[o[0]].disk.clone());
-            }
-            c
-        }
-    }
-
-    /// With the second copy on and its disk picked: the two disks erased
-    /// (the one picked in the list first). `None` otherwise.
-    pub fn mirror_pair(
-        rows: &[Row],
-        first: Option<usize>,
-        copy: &SecondCopy,
-    ) -> Option<(Erasable, Erasable)> {
-        let copy = copy.fit(rows, first);
-        let a = rows.get(first?)?.erasable.clone()?;
-        let d = copy.disk.filter(|_| copy.on)?;
-        let b = rows
-            .iter()
-            .find(|r| r.disk == d && r.kind != RowKind::Blocked)?
-            .erasable
-            .clone()?;
-        Some((a, b))
-    }
-
-    /// What changed between two lists (the page asks every few seconds and
-    /// redraws only when this differs).
-    pub fn signature(l: &[Place]) -> String {
-        l.iter()
-            .map(|p| format!("{:?}", as_shown(p.clone())))
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-
-    /// ALP-OS Live Portable (0.3, owner 2026-12-14: Portable never
-    /// deletes): only folders, never a whole disk, and no folder can turn
-    /// into an erased disk (no encryption, no second copy). Greyed rows
-    /// stay, with their reason.
-    pub fn portable_only(rows: Vec<Row>) -> Vec<Row> {
-        rows.into_iter()
-            .filter(|r| r.kind != RowKind::Erase)
-            .map(|mut r| {
-                r.erasable = None;
-                r
-            })
-            .collect()
-    }
-
-    /// The skipped list with `where` added (alpd's `setup/progress` takes
-    /// the whole list).
-    pub fn skip_where(skipped: &[String]) -> Vec<String> {
-        let mut v = skipped.to_vec();
-        if !v.iter().any(|s| s == "where") {
-            v.push("where".into());
-        }
-        v
     }
 }
 
@@ -2113,25 +1422,68 @@ pub mod pairing {
         ((seconds / 60).to_string(), format!("{:02}", seconds % 60))
     }
 
-    /// The status line on the phone step (`POST phone/pair`): its kind
-    /// ("ok", "warn", "bad") and its catalog key, or alpd's own reason
-    /// (empty key) when it gave one. Shown always, so the person sees the
-    /// gallery go from starting to ready while setting up the app.
-    pub fn chip(pair: &Value) -> (&'static str, &'static str) {
-        if pair["ready"].as_bool().unwrap_or(false) {
-            return ("ok", "phone.chip.ready");
+    /// What stands where the code or the address will be while no phone can
+    /// connect (demo 0.70).
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum Wait {
+        /// The gallery starts. `part` of the bar is full, by the time gone:
+        /// the gallery tells no percentage, so the bar never fills up.
+        Starting { slow: bool, part: f64 },
+        /// It did not start: "Restart gallery".
+        Stopped,
+        /// Anything else is said in its own words.
+        Words,
+    }
+
+    /// A first start takes about a minute.
+    const SLOW_AFTER: u64 = 120;
+
+    /// `key`: why no phone can connect; `seconds`: since it was first so.
+    pub fn wait_page(key: &str, seconds: u64) -> Wait {
+        match key {
+            "pair.gallery_starting" => Wait::Starting {
+                slow: seconds >= SLOW_AFTER,
+                part: 0.94 * (1.0 - (-(seconds as f64) / 40.0).exp()),
+            },
+            "pair.gallery_stopped" => Wait::Stopped,
+            _ => Wait::Words,
         }
-        let has_reason = pair["immich"]["reason"]
+    }
+
+    /// Why the Immich app cannot sign in yet (`POST phone/pair`): the same
+    /// keys as the code's, and alpd's own words. `None`: it can.
+    pub fn immich_wait(pair: &Value) -> Option<(&'static str, String)> {
+        if pair["ready"] == true {
+            return None;
+        }
+        let words = pair["immich"]["reason"]
             .as_str()
-            .is_some_and(|r| !r.is_empty());
-        match pair["immich"]["state"].as_str().unwrap_or_default() {
-            "failed" if has_reason => ("bad", ""),
-            "failed" => ("bad", "phone.gallery_failed"),
-            "paused" | "off" => ("bad", ""),
-            _ if has_reason => ("warn", ""),
-            "starting" => ("warn", "phone.gallery_starting"),
-            _ => ("warn", "phone.preparing"),
-        }
+            .unwrap_or_default()
+            .to_string();
+        // Without an address to type the gallery is not what is missing.
+        let reachable = pair["qr_text"].is_string();
+        let key = match pair["immich"]["state"].as_str() {
+            _ if !reachable => "",
+            Some("failed") => "pair.gallery_stopped",
+            Some("paused" | "off") => "",
+            _ => "pair.gallery_starting",
+        };
+        Some((key, words))
+    }
+
+    /// The name this computer answers to at home (ADR 0031).
+    pub const NAME: &str = "alparchive.local";
+
+    /// The address to type in the Immich app, and the same by number for a
+    /// phone that does not find the name.
+    pub fn immich_address(pair: &Value) -> Option<(String, Vec<String>)> {
+        let numbers: Vec<String> = pair["addresses"]
+            .as_array()?
+            .iter()
+            .filter_map(|a| a.as_str().map(str::to_string))
+            .collect();
+        let (scheme, _) = numbers.first()?.split_once("://")?;
+        Some((format!("{scheme}://{NAME}"), numbers))
     }
 
     /// One line of "Check connection" (`GET phone/connection`): good or
@@ -2335,30 +1687,50 @@ pub mod bar {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_phone_step_says_how_far_the_gallery_is() {
-        use super::pairing::chip;
-        use serde_json::json;
-        assert_eq!(chip(&json!({"ready": true})), ("ok", "phone.chip.ready"));
+    fn the_wait_for_the_gallery() {
+        use super::pairing::{Wait, wait_page};
+        let Wait::Starting { slow, part } = wait_page("pair.gallery_starting", 0) else {
+            panic!("the gallery starts");
+        };
+        assert!(!slow && part == 0.0);
+        let Wait::Starting { slow, part } = wait_page("pair.gallery_starting", 3600) else {
+            panic!("the gallery still starts");
+        };
+        assert!(slow && part > 0.9 && part < 1.0, "never full: {part}");
+        assert_eq!(wait_page("pair.gallery_stopped", 9), Wait::Stopped);
+        assert_eq!(wait_page("pair.password_late", 9), Wait::Words);
+    }
+
+    #[test]
+    fn why_the_immich_app_waits() {
+        use super::pairing::{immich_address, immich_wait};
+        let pair = |state: &str, reason: &str| {
+            json!({"ready": false, "qr_text": "http://192.168.1.23",
+                   "immich": {"state": state, "reason": reason}})
+        };
+        assert_eq!(immich_wait(&json!({"ready": true})), None);
+        let key = |v: &Value| immich_wait(v).map(|w| w.0);
         assert_eq!(
-            chip(&json!({"ready": false, "immich": {"state": "starting"}})),
-            ("warn", "phone.gallery_starting")
+            key(&pair("starting", "Wait.")),
+            Some("pair.gallery_starting")
         );
+        // Up, but without the family account: the same wait.
+        assert_eq!(key(&pair("ready", "Wait.")), Some("pair.gallery_starting"));
+        assert_eq!(key(&pair("failed", "No.")), Some("pair.gallery_stopped"));
         assert_eq!(
-            chip(
-                &json!({"ready": false, "immich": {"state": "ready", "reason": "Getting the phone password ready."}})
-            ),
-            ("warn", "")
+            immich_wait(&pair("paused", "No room.")),
+            Some(("", "No room.".to_string()))
         );
-        assert_eq!(
-            chip(&json!({"ready": false, "immich": {"state": "failed"}})),
-            ("bad", "phone.gallery_failed")
-        );
-        assert_eq!(
-            chip(
-                &json!({"ready": false, "immich": {"state": "off", "reason": "Set up the archive first."}})
-            ),
-            ("bad", "")
-        );
+        // No network: that is said, not that the gallery starts.
+        let mut off = pair("starting", "No network.");
+        off["qr_text"] = Value::Null;
+        assert_eq!(immich_wait(&off), Some(("", "No network.".to_string())));
+
+        let v = json!({"addresses": ["http://192.168.1.23", "http://192.168.1.24"]});
+        let (name, numbers) = immich_address(&v).unwrap();
+        assert_eq!(name, "http://alparchive.local");
+        assert_eq!(numbers.len(), 2);
+        assert_eq!(immich_address(&json!({"addresses": []})), None);
     }
 
     #[test]
@@ -2389,18 +1761,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn encrypting_always_passes_pay_attention() {
-        use super::setup::{LockView::*, lock_back, lock_next};
-        // Keeping the files unlocked: the answer at once.
-        assert_eq!(lock_next(Choose, false), None);
-        // Encrypting: first what opens the archive, then the answer.
-        assert_eq!(lock_next(Choose, true), Some(Attention));
-        assert_eq!(lock_next(Attention, true), None);
-        assert_eq!(lock_back(Attention), Some(Choose));
-        assert_eq!(lock_back(Choose), None);
-    }
-
-    #[test]
     fn the_open_padlock_follows_encryption_not_the_password() {
         let open = home::Tiles::from_state(&json!({"archive": {"state": "open",
             "encrypted": false}, "lock": {"protection": "password"}}));
@@ -2422,25 +1782,6 @@ mod tests {
         t.space = "low".into();
         t.free_bytes = 0;
         assert_eq!(t.space_state(), "low");
-    }
-
-    #[test]
-    fn disk_contents_in_plain_words() {
-        use install::plain_contents as p;
-        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(p(&[]), ("empty", None));
-        assert_eq!(
-            p(&v(&["vfat (100 MB)", "ntfs \"Windows\" (511 GB)"])),
-            ("windows", None)
-        );
-        assert_eq!(
-            p(&v(&["vfat \"PHOTOS\" (6 GB)"])),
-            ("files", Some("PHOTOS".into()))
-        );
-        assert_eq!(p(&v(&["ext4 \"backup\" (20 TB)"])).0, "linux");
-        assert_eq!(p(&v(&["apfs (1 TB)"])).0, "mac");
-        assert_eq!(p(&v(&["an unfinished ALP-OS install"])).0, "alp_install");
-        assert_eq!(p(&v(&["unknown contents (2 TB)"])), ("files", None));
     }
 
     #[test]
@@ -2872,15 +2213,13 @@ mod tests {
     #[test]
     fn setup_place_comes_first() {
         use super::setup::{Step, step};
-        // On the stick, nothing set up: the place before the password.
-        let w = json!({"setup": {"place": "choose"}, "lock": {"state": "setup"}});
-        assert_eq!(step(&w), Some(Step::Place));
         // Installed from this stick: restart into the disk, even though no
         // password was set here.
         let w = json!({"setup": {"place": "installed"}, "lock": {"state": "setup"}});
         assert_eq!(step(&w), Some(Step::Installed));
-        // Done (or an older alpd without the field): the usual order.
-        for place in [json!("done"), Value::Null] {
+        // Nothing is set up yet (the screen asks for the disks first), or
+        // done: the usual order.
+        for place in [json!("choose"), json!("done"), Value::Null] {
             let w = json!({"setup": {"place": place}, "lock": {"state": "setup"}});
             assert_eq!(step(&w), Some(Step::Password));
         }
@@ -2891,260 +2230,20 @@ mod tests {
     }
 
     #[test]
-    fn places_for_the_archive() {
-        use super::place::{list, signature, skip_where};
-        let v = json!({"candidates": [
-            {"partuuid": "a", "name": "sdb1", "label": "Photos", "fs": "exfat",
-             "disk_model": "Samsung T7", "size_bytes": 500_000_000_000u64,
-             "free_bytes": 400_000_000_000u64, "max_size_bytes": 399_000_000_000u64,
-             "usable": true, "recommended": true},
-            {"partuuid": "b", "name": "sdc1", "label": "", "fs": "exfat",
-             "size_bytes": 4_000_000_000u64, "free_bytes": 3_500_000_000u64, "usable": true},
-            {"partuuid": "c", "name": "sdd1", "fs": "vfat", "size_bytes": 16_000_000_000u64,
-             "usable": false, "reason": "FAT32 can't hold the archive.", "code": "ALP-STO-103"},
-            {"name": "no partuuid"}]});
-        let l = list(&v);
-        assert_eq!(l.len(), 3);
-        assert_eq!(l[0].title, "Photos");
-        assert_eq!(l[0].line, "Samsung T7 · 500 GB · EXFAT");
-        assert_eq!(l[0].room_bytes, 399_000_000_000);
-        assert!(l[0].usable && l[0].recommended && !l[0].small());
-        // No label: the partition name; small: the warning; no room given:
-        // the free space.
-        assert_eq!(l[1].title, "sdc1");
-        assert!(l[1].small());
-        assert_eq!(l[1].room_bytes, 3_500_000_000);
-        assert!(!l[2].usable);
-        assert_eq!(l[2].code.as_deref(), Some("ALP-STO-103"));
-        assert_ne!(signature(&l), signature(&l[..2]));
-        assert!(list(&json!({})).is_empty());
-        assert_eq!(skip_where(&["recovery".into()]), ["recovery", "where"]);
-        assert_eq!(skip_where(&["where".into()]), ["where"]);
-    }
-
-    #[test]
-    fn one_list_of_every_disk_that_can_hold_the_archive() {
-        use super::place::{RowKind, list, rows, rows_signature};
-        // A USB disk with an exFAT partition (folder, nothing erased), an
-        // internal data disk with only an unreadable partition (erased
-        // whole), an internal disk with Windows (greyed), the stick (not
-        // shown), and a FAT32 USB stick (greyed with the places' reason).
-        let places = list(&json!({"candidates": [
-            {"partuuid": "a", "disk": "sdb", "name": "sdb1", "label": "Photos", "fs": "exfat",
-             "size_bytes": 500_000_000_000u64, "free_bytes": 400_000_000_000u64,
-             "usable": true, "recommended": true},
-            {"partuuid": "c", "disk": "sdd", "name": "sdd1", "fs": "vfat",
-             "size_bytes": 16_000_000_000u64, "usable": false,
-             "reason": "FAT32 can't hold the archive.", "code": "ALP-STO-103"}]}));
-        let disks = super::install::disks(&json!({"disks": [
-            {"name": "sda", "usable": false, "transport": "usb",
-             "reason": {"key": "boot_stick", "text": "stick"}},
-            {"name": "sdb", "usable": true, "transport": "usb", "roles": ["data"],
-             "contents": ["exfat \"Photos\" (500 GB)"]},
-            {"name": "nvme0n1", "usable": false, "transport": "nvme",
-             "reason": {"key": "holds_windows", "text": "Holds Windows."}},
-            {"name": "nvme1n1", "usable": true, "transport": "nvme", "roles": ["data"],
-             "contents": []},
-            {"name": "sdd", "usable": false, "transport": "usb"}]}));
-        let r = rows(&places, &disks);
-        let kinds: Vec<_> = r.iter().map(|r| (r.disk.as_str(), r.kind)).collect();
-        assert_eq!(
-            kinds,
-            [
-                ("sdb", RowKind::Folder),
-                ("nvme1n1", RowKind::Erase),
-                ("nvme0n1", RowKind::Blocked),
-                ("sdd", RowKind::Blocked),
-            ]
-        );
-        // The stick is never listed.
-        assert!(r.iter().all(|r| r.disk != "sda"));
-        // The folder disk could be erased instead (encryption), and says
-        // it holds files; the blank disk does not.
-        let e = r[0].erasable.as_ref().unwrap();
-        assert!(e.holds_files() && e.disk == "sdb");
-        assert!(!r[1].erasable.as_ref().unwrap().holds_files());
-        // One reason each: the disk list's, else alpd's for the place.
-        assert_eq!(r[2].reason.as_ref().unwrap().0, "holds_windows");
-        assert_eq!(
-            r[3].reason.as_ref().unwrap().1,
-            "FAT32 can't hold the archive."
-        );
-        assert_eq!(r[3].code.as_deref(), Some("ALP-STO-103"));
-        // Without the disk list the places stand alone (setup never blocks).
-        let alone = rows(&places, &[]);
-        assert_eq!(alone.len(), 2);
-        assert_eq!(alone[0].kind, RowKind::Folder);
-        assert!(alone[0].erasable.is_none());
-        assert_eq!(alone[1].kind, RowKind::Blocked);
-        assert_ne!(rows_signature(&r), rows_signature(&alone));
-        // A disk inside the computer is never erased on the Live way: a
-        // folder on it stays, the whole disk is greyed with the reason.
-        let places = list(&json!({"candidates": [
-            {"partuuid": "i", "disk": "sdi", "name": "sdi1", "fs": "ext4",
-             "size_bytes": 500_000_000_000u64, "free_bytes": 400_000_000_000u64,
-             "usable": true}]}));
-        let disks = super::install::disks(&json!({"disks": [
-            {"name": "sdi", "usable": true, "transport": "sata", "roles": ["data"],
-             "internal": true, "contents": ["ext4 (500 GB)"]},
-            {"name": "sdj", "usable": true, "transport": "sata", "roles": ["data"],
-             "internal": true, "contents": []},
-            {"name": "sdk", "usable": true, "transport": "usb", "roles": ["data"],
-             "internal": false, "contents": []}]}));
-        let r = rows(&places, &disks);
-        let kinds: Vec<_> = r.iter().map(|r| (r.disk.as_str(), r.kind)).collect();
-        assert_eq!(
-            kinds,
-            [
-                ("sdi", RowKind::Folder),
-                ("sdk", RowKind::Erase),
-                ("sdj", RowKind::Blocked),
-            ]
-        );
-        assert!(r[0].erasable.is_none());
-        assert_eq!(r[2].reason.as_ref().unwrap().0, "live_internal");
-    }
-
-    /// Three disks for the second-copy tests: a USB disk with a folder
-    /// place (erasable), a blank internal disk (erasable), a Windows disk
-    /// (greyed), and an exFAT stick whose disk cannot be erased (folder
-    /// only).
-    fn copy_rows() -> Vec<super::place::Row> {
-        use super::place::{list, rows};
-        let places = list(&json!({"candidates": [
-            {"partuuid": "a", "disk": "sdb", "name": "sdb1", "label": "Photos", "fs": "exfat",
-             "size_bytes": 500_000_000_000u64, "free_bytes": 400_000_000_000u64,
-             "usable": true, "recommended": true},
-            {"partuuid": "a2", "disk": "sdb", "name": "sdb2", "label": "More", "fs": "ext4",
-             "size_bytes": 100_000_000_000u64, "free_bytes": 90_000_000_000u64,
-             "usable": true},
-            {"partuuid": "s", "disk": "sde", "name": "sde1", "label": "Stick", "fs": "exfat",
-             "size_bytes": 64_000_000_000u64, "free_bytes": 60_000_000_000u64,
-             "usable": true}]}));
-        let disks = super::install::disks(&json!({"disks": [
-            {"name": "sdb", "usable": true, "transport": "usb", "roles": ["data"],
-             "model": "USB disk", "size_bytes": 500_000_000_000u64,
-             "contents": ["exfat \"Photos\" (500 GB)"]},
-            {"name": "nvme0n1", "usable": false, "transport": "nvme",
-             "reason": {"key": "holds_windows", "text": "Holds Windows."}},
-            {"name": "nvme1n1", "usable": true, "transport": "nvme", "roles": ["data"],
-             "model": "NVMe", "size_bytes": 1_000_000_000_000u64, "contents": []},
-            {"name": "sde", "usable": false, "transport": "usb"}]}));
-        rows(&places, &disks)
-    }
-
-    #[test]
     fn a_stick_restore_starts_only_when_it_erases_nothing() {
         use super::install::{plan, reopen_starts_unasked};
         let ok = plan(&json!({"erases": [], "reopen": ["sdd"], "confirm_token": "ab"}));
-        assert!(reopen_starts_unasked(&ok, &["sdd".to_string()]));
-        assert!(!reopen_starts_unasked(&ok, &["sde".to_string()]));
+        assert!(reopen_starts_unasked(&ok, &["sdd".to_string()], "ab"));
+        assert!(!reopen_starts_unasked(&ok, &["sde".to_string()], "ab"));
+        // R06-4: another disk under the same name has another token.
+        assert!(!reopen_starts_unasked(&ok, &["sdd".to_string()], "cd"));
         let no_token = plan(&json!({"erases": [], "reopen": ["sdd"]}));
-        assert!(!reopen_starts_unasked(&no_token, &["sdd".to_string()]));
+        assert!(!reopen_starts_unasked(&no_token, &["sdd".to_string()], ""));
         let erases = plan(&json!({"erases": [{"disk": "sdd", "model": "X",
             "size": "2 TB", "contents": []}], "reopen": ["sdd"], "confirm_token": "ab"}));
-        assert!(!reopen_starts_unasked(&erases, &["sdd".to_string()]));
+        assert!(!reopen_starts_unasked(&erases, &["sdd".to_string()], "ab"));
         let two = plan(&json!({"erases": [], "reopen": ["sdd", "sde"], "confirm_token": "ab"}));
-        assert!(!reopen_starts_unasked(&two, &["sdd".to_string()]));
-    }
-
-    #[test]
-    fn portable_never_offers_an_erase() {
-        use super::place::{RowKind, erasable_disks, portable_only};
-        let all = copy_rows();
-        assert!(all.iter().any(|r| r.kind == RowKind::Erase));
-        let p = portable_only(all);
-        assert!(
-            p.iter()
-                .all(|r| r.kind != RowKind::Erase && r.erasable.is_none())
-        );
-        assert!(p.iter().any(|r| r.kind == RowKind::Folder));
-        assert!(erasable_disks(&p).is_empty());
-    }
-
-    fn at(r: &[super::place::Row], disk: &str) -> usize {
-        r.iter()
-            .position(|x| x.disk == disk && x.kind != super::place::RowKind::Blocked)
-            .unwrap()
-    }
-
-    #[test]
-    fn the_second_copy_is_off_by_default_and_never_the_first_disk() {
-        use super::place::{CopyOffer, SecondCopy, copy_offer, erasable_disks, mirror_pair};
-        let r = copy_rows();
-        let (sdb, nvme1) = (at(&r, "sdb"), at(&r, "nvme1n1"));
-        // Off by default: nothing extra is erased.
-        let off = SecondCopy::default();
-        assert!(!off.on && off.disk.is_none());
-        assert_eq!(mirror_pair(&r, Some(sdb), &off), None);
-        // One row per erasable disk (sdb has two folder places).
-        let all: Vec<&str> = erasable_disks(&r)
-            .iter()
-            .map(|&i| r[i].disk.as_str())
-            .collect();
-        assert_eq!(all, ["sdb", "nvme1n1"]);
-        // The second disk is picked from the same list, without the first.
-        assert_eq!(copy_offer(&r, Some(sdb)), CopyOffer::Ready(vec![nvme1]));
-        assert_eq!(copy_offer(&r, Some(nvme1)), CopyOffer::Ready(vec![sdb]));
-        // Switched on: the only other disk is picked; both are erased,
-        // the one picked in the list first.
-        let on = off.switched_on(&r, Some(sdb));
-        assert_eq!(on.disk.as_deref(), Some("nvme1n1"));
-        let (a, b) = mirror_pair(&r, Some(sdb), &on).unwrap();
-        assert_eq!((a.disk.as_str(), b.disk.as_str()), ("sdb", "nvme1n1"));
-        assert!(a.holds_files() && !b.holds_files());
-        assert_eq!(
-            (a.model.as_str(), b.size_bytes),
-            ("USB disk", 1_000_000_000_000)
-        );
-        // Fitting never picks a disk by itself.
-        let wish = SecondCopy {
-            on: true,
-            disk: None,
-        };
-        assert_eq!(wish.fit(&r, Some(sdb)).disk, None);
-        assert_eq!(mirror_pair(&r, Some(sdb), &wish), None);
-        // The second disk picked first in the list: it is dropped, never
-        // swapped for the other one; the person picks again.
-        let both = SecondCopy {
-            on: true,
-            disk: Some("nvme1n1".into()),
-        };
-        assert_eq!(
-            both.fit(&r, Some(nvme1)),
-            SecondCopy {
-                on: true,
-                disk: None
-            }
-        );
-        assert_eq!(mirror_pair(&r, Some(nvme1), &both), None);
-        let again = SecondCopy {
-            on: true,
-            disk: Some("sdb".into()),
-        };
-        let (a, b) = mirror_pair(&r, Some(nvme1), &again).unwrap();
-        assert_eq!((a.disk.as_str(), b.disk.as_str()), ("nvme1n1", "sdb"));
-        // Never the same disk twice, also through its second place.
-        let same = SecondCopy {
-            on: true,
-            disk: Some("sdb".into()),
-        };
-        let second_place = r
-            .iter()
-            .position(|x| x.place.as_ref().is_some_and(|p| p.partuuid == "a2"))
-            .unwrap();
-        assert_eq!(
-            copy_offer(&r, Some(second_place)),
-            CopyOffer::Ready(vec![nvme1])
-        );
-        assert_eq!(same.fit(&r, Some(second_place)).disk, None);
-        // A disk that cannot be erased never takes part.
-        let stick = at(&r, "sde");
-        assert_eq!(copy_offer(&r, Some(stick)), CopyOffer::FirstCannot);
-        assert_eq!(on.fit(&r, Some(stick)), SecondCopy::default());
-        assert_eq!(on.switched_on(&r, Some(stick)), SecondCopy::default());
-        assert_eq!(mirror_pair(&r, Some(stick), &on), None);
-        assert_eq!(copy_offer(&r, None), CopyOffer::FirstCannot);
+        assert!(!reopen_starts_unasked(&two, &["sdd".to_string()], "ab"));
     }
 
     #[test]
@@ -3182,6 +2281,12 @@ mod tests {
         ] {
             assert!(!ok(&p, &[other, shown[1].clone()], &yes));
         }
+        // R06-5: its twin of the same model and size, plugged in since.
+        let twin = Disk {
+            plugged: "9".into(),
+            ..shown[0].clone()
+        };
+        assert!(!ok(&p, &[twin, shown[1].clone()], &yes));
         // A Windows disk is listed without its contents: the yes on its own
         // delete screens counts, and only that.
         let windows = Disk {
@@ -3213,222 +2318,69 @@ mod tests {
     }
 
     #[test]
-    fn the_confirmed_disks_start_only_when_the_fresh_plan_erases_exactly_them() {
-        use super::install::{Plan, plan, plan_erases, plan_starts_unasked};
-        use super::place::Erasable;
-        let ok = |p: &Plan, d: &[Erasable]| plan_erases(p, d, false);
-        let e = |d: &str, m: &str, b: u64, c: &[&str]| Erasable {
-            disk: d.into(),
-            contents: c.iter().map(|s| s.to_string()).collect(),
-            model: m.into(),
-            size_bytes: b,
-        };
+    fn the_confirmed_disk_starts_only_when_the_fresh_plan_erases_exactly_it() {
+        use super::install::{Erasable, Plan, Which, plan, plan_erases, plan_starts_unasked};
         const TB: u64 = 1_000_000_000_000;
-        let files = "exfat \"Photos\" (500 GB)";
-        let p = plan(&json!({"erases": [
-            {"name": "nvme1n1", "model": "M", "size": "1 TB", "size_bytes": TB, "contents": []},
-            {"name": "sdb", "model": "U", "size": "500 GB", "size_bytes": TB / 2,
-             "contents": [files]}],
-            "pool": {"data_profile": "raid1"}}));
-        let (a, b) = (e("sdb", "U", TB / 2, &[files]), e("nvme1n1", "M", TB, &[]));
-        // Both, in any order.
-        assert!(ok(&p, &[a.clone(), b.clone()]));
-        assert!(ok(&p, &[b.clone(), a.clone()]));
-        // One of them only, or contents changed meanwhile: asked again.
-        assert!(!ok(&p, std::slice::from_ref(&a)));
-        assert!(!ok(
-            &p,
-            &[a.clone(), e("nvme1n1", "M", TB, &["ntfs (1 TB)"])]
-        ));
-        assert!(!ok(&p, &[]));
-        // The same disk twice is not two disks.
-        assert!(!ok(&p, &[b.clone(), b.clone()]));
-        // Another disk under the same name (other model or size, also
-        // blank): asked again.
-        assert!(!ok(&p, &[a.clone(), e("nvme1n1", "Other", TB, &[])]));
-        assert!(!ok(&p, &[a.clone(), e("nvme1n1", "M", TB / 4, &[])]));
-        // Two disks that would not be a mirror: asked again.
-        let mut single = p.clone();
-        single.data_profile = "single".into();
-        assert!(!ok(&single, &[a.clone(), b.clone()]));
-        // Unless one big space was chosen, and then never a mirror.
-        assert!(plan_erases(&single, &[a.clone(), b.clone()], true));
-        assert!(!plan_erases(&p, &[a.clone(), b.clone()], true));
-        // One disk, as before (its profile is not asked).
-        let one = plan(
-            &json!({"erases": [{"name": "sdb", "model": "U", "size_bytes": TB / 2,
-            "contents": []}], "pool": {"data_profile": "dup"}}),
-        );
-        assert!(ok(&one, &[e("sdb", "U", TB / 2, &[])]));
-        assert!(!ok(&one, &[e("sdb", "V", TB / 2, &[])]));
-        assert!(!ok(&one, &[e("sdb", "U", TB / 2, &[]), b]));
-        // A list without exact sizes never starts unasked.
-        let unsized_ = plan(&json!({"erases": [{"name": "sdb", "model": "U", "contents": []}]}));
-        assert!(!ok(&unsized_, &[e("sdb", "U", 0, &[])]));
-        // R03 claim 2: the twin of a confirmed disk (same name, model, size
-        // and words for what is on it) has another token: asked again.
-        let old = "an old ALP-Archive";
-        let now = |token: &str| {
+        let e = |d: &str, m: &str, b: u64, c: &[&str]| Erasable {
+            which: Which {
+                name: d.into(),
+                model: m.into(),
+                size_bytes: b,
+                plugged: "4".into(),
+            },
+            contents: c.iter().map(|s| s.to_string()).collect(),
+        };
+        let now = |bytes: Value, on: &[&str], token: &str| -> Plan {
             plan(
-                &json!({"erases": [{"name": "sdb", "model": "U", "size_bytes": TB / 2,
-                "contents": [old]}], "pool": {"data_profile": "dup"}, "confirm_token": token}),
+                &json!({"erases": [{"name": "sdb", "model": "U", "size_bytes": bytes, "plugged": "4",
+                "contents": on}], "confirm_token": token}),
             )
         };
-        let agreed = [e("sdb", "U", TB / 2, &[old])];
-        assert!(plan_starts_unasked(&now("aa"), &agreed, false, "aa"));
-        assert!(!plan_starts_unasked(&now("bb"), &agreed, false, "aa"));
-        // Nothing was agreed to by its token: only an empty disk.
-        assert!(!plan_starts_unasked(&now("aa"), &agreed, false, ""));
+        let p = now(json!(TB), &[], "aa");
+        assert!(plan_erases(&p, &e("sdb", "U", TB, &[])));
+        // Another disk under the same name, or something new on it.
+        assert!(!plan_erases(&p, &e("sdb", "V", TB, &[])));
+        assert!(!plan_erases(&p, &e("sdb", "U", TB / 2, &[])));
+        assert!(!plan_erases(&p, &e("sdb", "U", TB, &["ntfs (1 TB)"])));
+        assert!(!plan_erases(&p, &e("sdc", "U", TB, &[])));
+        // R06-5: an identical twin, plugged in since.
+        let mut before = e("sdb", "U", TB, &[]);
+        before.which.plugged = "3".into();
+        assert!(!plan_erases(&p, &before));
+        // A list without exact sizes never starts unasked.
+        assert!(!plan_erases(
+            &now(Value::Null, &[], "aa"),
+            &e("sdb", "U", 0, &[])
+        ));
+        // One disk more than was confirmed.
+        let two = plan(&json!({"erases": [
+            {"name": "sdb", "model": "U", "size_bytes": TB, "contents": []},
+            {"name": "sdc", "model": "W", "size_bytes": TB, "contents": []}]}));
+        assert!(!plan_erases(&two, &e("sdb", "U", TB, &[])));
+        // R03 claim 2: the twin of a confirmed disk (same name, model, size
+        // and words for what is on it) has another token.
+        let old = "an old ALP-Archive";
+        let agreed = e("sdb", "U", TB, &[old]);
         assert!(plan_starts_unasked(
-            &one,
-            &[e("sdb", "U", TB / 2, &[])],
-            false,
+            &now(json!(TB), &[old], "aa"),
+            &agreed,
+            "aa"
+        ));
+        assert!(!plan_starts_unasked(
+            &now(json!(TB), &[old], "bb"),
+            &agreed,
+            "aa"
+        ));
+        assert!(!plan_starts_unasked(
+            &now(json!(TB), &[old], ""),
+            &agreed,
             ""
         ));
     }
 
     #[test]
-    fn the_second_copy_needs_two_erasable_disks() {
-        use super::place::{CopyOffer, SecondCopy, copy_offer, mirror_pair, rows};
-        let r = copy_rows();
-        let sdb = at(&r, "sdb");
-        // Only one erasable disk left (the blank one unplugged).
-        let one: Vec<_> = r.iter().filter(|x| x.disk != "nvme1n1").cloned().collect();
-        let sdb1 = at(&one, "sdb");
-        assert_eq!(copy_offer(&one, Some(sdb1)), CopyOffer::TooFew);
-        let on = SecondCopy {
-            on: true,
-            disk: Some("nvme1n1".into()),
-        };
-        // Switched off by itself, and nothing extra is erased.
-        assert_eq!(on.fit(&one, Some(sdb1)), SecondCopy::default());
-        assert_eq!(mirror_pair(&one, Some(sdb1), &on), None);
-        // No disk at all.
-        assert_eq!(copy_offer(&rows(&[], &[]), None), CopyOffer::TooFew);
-        // Several others: none is picked for the person.
-        let three = {
-            let mut v = r.clone();
-            let mut extra = v[at(&r, "nvme1n1")].clone();
-            extra.disk = "sdc".into();
-            extra.erasable.as_mut().unwrap().disk = "sdc".into();
-            v.push(extra);
-            v
-        };
-        let want = SecondCopy::default().switched_on(&three, Some(sdb));
-        assert!(want.on);
-        assert_eq!(want.disk, None);
-        assert_eq!(mirror_pair(&three, Some(sdb), &want), None);
-        let picked = SecondCopy {
-            on: true,
-            disk: Some("sdc".into()),
-        };
-        let (_, b) = mirror_pair(&three, Some(sdb), &picked).unwrap();
-        assert_eq!(b.disk, "sdc");
-    }
-
-    #[test]
-    fn keeping_the_stick_asks_no_disk_first() {
-        use super::setup::{Step, step, step_with};
-        // alpd says "choose" until the password is set: once "keep running"
-        // was picked on this screen, the protect and password pages follow.
-        let w = json!({"setup": {"place": "choose"}, "lock": {"state": "setup"},
-            "hardware": {"on_stick": true}, "pool": "none"});
-        assert_eq!(step(&w), Some(Step::Place));
-        assert_eq!(step_with(&w, true), Some(Step::Password));
-        // Installed from this stick still wins.
-        let w = json!({"setup": {"place": "installed"}, "lock": {"state": "setup"}});
-        assert_eq!(step_with(&w, true), Some(Step::Installed));
-    }
-
-    #[test]
-    fn back_or_cancel_after_the_point_of_no_return() {
-        use super::setup::{After, Leave, Prep, Step, after_of, leave_after, step};
-        let en: Value =
-            serde_json::from_str(include_str!("../../../ui/live/i18n/en.json")).unwrap();
-        let pool = |stoppable| Step::Pool {
-            start: false,
-            percent: 10,
-            message: String::new(),
-            failed: None,
-            one_missing: false,
-            stoppable,
-        };
-        // Pages before "Set up ALP-OS" send nothing: Back is always free.
-        for s in [
-            Step::Place,
-            Step::Password,
-            Step::Disks,
-            Step::Where {
-                failed: None,
-                skipped: vec![],
-                locked: false,
-            },
-        ] {
-            assert_eq!(after_of(&s, false), None, "{s:?}");
-        }
-        let words = Step::Preparing(Prep::Words);
-        let cases = [
-            (
-                Step::Preparing(Prep::Installing {
-                    percent: 3,
-                    message: String::new(),
-                }),
-                false,
-                After::Installing,
-            ),
-            (Step::Preparing(Prep::Start), false, After::Preparing),
-            (Step::Preparing(Prep::Ready), false, After::Preparing),
-            (pool(true), false, After::Making { stoppable: true }),
-            (pool(false), false, After::Making { stoppable: false }),
-            (Step::Installed, false, After::Installed),
-            (words.clone(), false, After::Words),
-            (words, true, After::WordsCheck),
-            (Step::Recovery, false, After::Words),
-            (Step::Recovery, true, After::WordsCheck),
-            (
-                Step::Words {
-                    running: false,
-                    percent: 0,
-                    message: String::new(),
-                    failed: None,
-                },
-                false,
-                After::Reopen,
-            ),
-            (Step::Phone, false, After::Phone),
-        ];
-        for (s, checking, page) in cases {
-            assert_eq!(after_of(&s, checking), Some(page), "{s:?}");
-            match leave_after(page) {
-                // Back only to the same words again; Cancel only while
-                // alpd can stop the work.
-                Leave::Back => assert_eq!(page, After::WordsCheck),
-                Leave::Cancel => assert_eq!(page, After::Making { stoppable: true }),
-                // Otherwise plain words why, in the shared texts.
-                Leave::Stay(key) => assert!(en[key].is_string(), "{key} missing in en.json"),
-            }
-        }
-        // alpd stops only a folder being made (`archive/cancel`), never the
-        // encrypted pool, and not twice.
-        let at = |pool: &str, state: &str| {
-            json!({"lock": {"state": "open", "protection": "console"},
-                "console": {"state": "open"}, "hardware": {"on_stick": true},
-                "setup": {"place": "done", "finished": false},
-                "pool": pool, "archive": {"state": "creating",
-                    "job": {"id": "archive.create", "state": state, "percent": 5, "message": ""}}})
-        };
-        let stop = |w: &Value| match step(w) {
-            Some(Step::Pool { stoppable, .. }) => stoppable,
-            other => panic!("{other:?}"),
-        };
-        assert!(stop(&at("none", "running")));
-        assert!(!stop(&at("none", "cancelling")));
-        assert!(!stop(&at("waiting", "running")));
-    }
-
-    #[test]
     fn the_where_step_on_the_stick() {
-        use super::setup::{Step, locked_files, step};
+        use super::setup::{Step, locked_files, step, step_again};
         let at = |protection: &str, pool: &str, archive: Value, skipped: Value| {
             json!({"lock": {"state": "open", "protection": protection},
                 "console": {"state": "open"}, "hardware": {"on_stick": true},
@@ -3436,11 +2388,10 @@ mod tests {
                 "pool": pool, "archive": archive})
         };
         let none = json!({"state": "none", "job": null, "recovery": "none"});
-        let where_ = |failed: Option<&str>, skipped: &[&str]| {
+        let where_ = |failed: Option<&str>| {
             Some(Step::Where {
                 locked: false,
                 failed: failed.map(str::to_string),
-                skipped: skipped.iter().map(|s| s.to_string()).collect(),
             })
         };
         // No archive yet: where, for every protection level; the pool
@@ -3454,7 +2405,7 @@ mod tests {
         }
         assert_eq!(
             step(&at("none", "none", none.clone(), json!([]))),
-            where_(None, &[])
+            where_(None)
         );
         // Put off with "Later": no archive, so no phone step either (a
         // phone could not connect); setup waits on the home screen.
@@ -3462,16 +2413,21 @@ mod tests {
             step(&at("none", "none", none.clone(), json!(["where"]))),
             None
         );
+        // Settings > ALP-Archive Disk sets it up after all.
+        let mut later = at("none", "none", none.clone(), json!(["where"]));
+        later["setup"]["finished"] = true.into();
+        assert_eq!(step(&later), None);
+        assert_eq!(step_again(&later, true), where_(None));
         // Installed system (not on the stick): never the where page.
         let mut w = at("none", "none", none.clone(), json!([]));
         w["hardware"]["on_stick"] = false.into();
-        assert_ne!(step(&w), where_(None, &[]));
+        assert_ne!(step(&w), where_(None));
         // A protected pool chosen from the where page: the pool steps.
         assert!(matches!(
             step(&at("password", "waiting", none.clone(), json!([]))),
             Some(Step::Pool { start: true, .. })
         ));
-        // The folder being made: the progress page, never create-pool.
+        // Being made: the progress page, never a second start.
         let making = json!({"state": "creating", "recovery": "none",
             "job": {"id": "archive.create", "state": "running", "percent": 30, "message": "Checking the disk"}});
         assert_eq!(
@@ -3482,7 +2438,6 @@ mod tests {
                 message: "Checking the disk".into(),
                 failed: None,
                 one_missing: false,
-                stoppable: true
             })
         );
         // It failed: back to the where page with alpd's words.
@@ -3491,7 +2446,7 @@ mod tests {
                     "error": {"message": "The disk is too slow."}}});
         assert_eq!(
             step(&at("console", "none", failed, json!([]))),
-            where_(Some("The disk is too slow."), &[])
+            where_(Some("The disk is too slow."))
         );
         // Made, not encrypted: no recovery step (owner 2026-11-29).
         let plain = json!({"state": "open", "recovery": "none", "encrypted": false,
@@ -3523,138 +2478,76 @@ mod tests {
             "archive": {"encrypted": false}})));
     }
 
-    /// Laptop report 0.2.88 (stick, first start), in the order of demo
-    /// 0.28: disk step ("Later"), encrypt, password. The password is asked once,
-    /// the answers survive every state read while it is saved, and nothing
-    /// moves on by itself before it is saved.
+    /// Laptop report 0.2.88: the password is asked once, the answers
+    /// survive every state read while it is saved, and nothing moves on by
+    /// itself before it is saved.
     #[test]
-    fn the_password_is_asked_once_and_setup_waits_for_it() {
-        use super::setup::{
-            OUT_LIMIT, PwAnswers, PwPage, PwSave, SIGNED_OUT_GRACE, Step, holds_signed_out,
-            password_page, saving_holds, step_with,
-        };
-        let stick = PwAnswers {
-            place: true,
-            ..PwAnswers::default()
-        };
-        // Nothing answered yet: where the archive goes, first.
-        assert_eq!(password_page(stick), PwPage::Where);
-        // A place chosen: encrypt or keep open, then the password form.
-        let placed = PwAnswers {
-            chosen: true,
-            ..stick
-        };
-        assert_eq!(password_page(placed), PwPage::Protect);
-        // A new archive is named before the password, after the lock
-        // question; a password typed before stays.
-        for held in [false, true] {
-            let a = PwAnswers {
-                unnamed: true,
-                encrypt: true,
+    fn the_questions_come_in_order_and_are_asked_once() {
+        use super::setup::{PwAnswers, PwPage, password_page};
+        let page = |chosen, held, encrypt, sent| {
+            password_page(PwAnswers {
+                sent,
+                chosen,
                 held,
-                ..placed
-            };
-            assert_eq!(password_page(a), PwPage::Name);
-            assert_eq!(
-                password_page(PwAnswers { chosen: false, ..a }),
-                PwPage::Where
-            );
-        }
-        let later = PwAnswers {
-            encrypt: true,
-            ..placed
+                encrypt,
+            })
         };
-        assert_eq!(password_page(later), PwPage::Password);
-        // A password typed before the place (Back to the place page) does
-        // not skip the place question.
-        let typed = PwAnswers {
-            held: true,
-            ..stick
-        };
-        assert_eq!(password_page(typed), PwPage::Where);
-        // Answered: the password is being saved. "Please wait", never the
-        // empty password form again (the typed password is no longer
-        // held: it went out with the call).
-        let saving = PwAnswers {
-            held: false,
-            saving: true,
-            ..later
-        };
-        assert_eq!(password_page(saving), PwPage::Saving);
-        // An installed system has no disk question; a password typed
-        // before never skips the lock question.
-        let installed = PwAnswers {
-            held: true,
-            ..PwAnswers::default()
-        };
-        assert_eq!(password_page(installed), PwPage::Protect);
-        // Everything answered: the summary, never a send by itself.
-        let answered = PwAnswers {
-            held: true,
-            encrypt: true,
-            ..PwAnswers::default()
-        };
-        assert_eq!(password_page(answered), PwPage::Summary);
-        // While it is saved, alpd still says Password (not saved yet) or
-        // Where (saved, "Later" not sent yet): the wait page holds.
+        assert_eq!(page(false, false, false, false), PwPage::Place);
+        assert_eq!(page(true, false, false, false), PwPage::Password);
+        assert_eq!(page(true, true, false, false), PwPage::Lock);
+        assert_eq!(page(true, true, true, false), PwPage::Ready);
+        // Going back to the disks keeps the other answers; an old archive
+        // answers the lock question itself.
+        assert_eq!(page(false, true, true, false), PwPage::Place);
+        assert_eq!(page(true, false, true, false), PwPage::Password);
+        // Sent: never the empty password form again.
+        assert_eq!(page(true, false, true, true), PwPage::Making);
+        assert_eq!(page(false, false, false, true), PwPage::Making);
+    }
+
+    #[test]
+    fn setup_waits_while_the_password_is_saved() {
+        use super::setup::{OUT_LIMIT, PwSave, SIGNED_OUT_GRACE, Step, holds_signed_out, step};
+        use std::time::Duration;
         let w = json!({"setup": {"place": "choose"}, "lock": {"state": "setup"},
             "hardware": {"on_stick": true}, "pool": "none",
             "console": {"state": "open"}, "archive": {"state": "none", "job": null}});
-        let s = step_with(&w, true).unwrap();
+        let s = step(&w).unwrap();
         assert_eq!(s, Step::Password);
-        assert!(saving_holds(&s));
-        assert!(saving_holds(&Step::Where {
-            failed: None,
-            skipped: vec![],
-            locked: true
-        }));
         // The archive could not be made, and no read saw it running: the
         // wait ends with the reason, never a wait without an end (0.3.5).
         let mut bad = w.clone();
         bad["lock"] = json!({"state": "open", "protection": "none"});
         bad["archive"]["job"] = json!({"id": "archive.create", "state": "failed",
             "error": {"message": "The disk is read-only."}});
-        let s = step_with(&bad, true).unwrap();
+        let s = step(&bad).unwrap();
         assert!(matches!(&s, Step::Where { failed: Some(e), .. } if e == "The disk is read-only."));
-        assert!(!saving_holds(&s));
-        // Once alpd moves on, the wait ends.
-        assert!(!saving_holds(&Step::Phone));
-        assert!(!saving_holds(&Step::Recovery));
         // Laptop report 0.2.93: while password/setup runs, alpd has
         // mounted the index but the cookie comes only with the answer, so
-        // reads say signed out. No setup step then (the screen used to
-        // drop its answers and show the sign-in page): the wait holds.
+        // reads say signed out. No setup step then: the wait holds.
         let mut out = w.clone();
         out["lock"]["state"] = "open".into();
         out["console"]["state"] = "locked".into();
-        assert_eq!(step_with(&out, true), None);
-        assert!(holds_signed_out(
-            &out,
-            PwSave::Out(std::time::Duration::from_secs(5))
-        ));
+        assert_eq!(step(&out), None);
+        assert!(holds_signed_out(&out, PwSave::Out(Duration::from_secs(5))));
         // A request that never answered (its worker died) stops holding.
         assert!(!holds_signed_out(&out, PwSave::Out(OUT_LIMIT)));
-        assert!(OUT_LIMIT > std::time::Duration::from_secs(180));
+        assert!(OUT_LIMIT > Duration::from_secs(180));
         assert!(holds_signed_out(
             &out,
-            PwSave::Answered(std::time::Duration::from_secs(2))
+            PwSave::Answered(Duration::from_secs(2))
         ));
         // Not saving, or long after the answer: a real sign-out.
         assert!(!holds_signed_out(&out, PwSave::Idle));
         assert!(!holds_signed_out(&out, PwSave::Answered(SIGNED_OUT_GRACE)));
-        // Signed in: nothing to hold.
-        assert!(!holds_signed_out(
-            &w,
-            PwSave::Out(std::time::Duration::ZERO)
-        ));
+        assert!(!holds_signed_out(&w, PwSave::Out(Duration::ZERO)));
         // No password saved yet: always the password step, whatever else
-        // the state says (no jump to the phone step while idle).
+        // the state says.
         for skipped in [json!([]), json!(["where", "recovery"])] {
             let mut w = w.clone();
             w["setup"]["place"] = "done".into();
             w["setup"]["skipped"] = skipped;
-            assert_eq!(step_with(&w, false), Some(Step::Password));
-            assert_eq!(step_with(&w, true), Some(Step::Password));
+            assert_eq!(step(&w), Some(Step::Password));
         }
     }
 
@@ -3673,34 +2566,6 @@ mod tests {
         let mut w = w;
         w["pool"] = json!("waiting");
         assert!(matches!(step(&w), Some(Step::Pool { start: true, .. })));
-    }
-
-    /// Setup v3 (owner 2026-12-05): going back never loses an answer; a
-    /// later answer is cleared only when an earlier one makes it
-    /// impossible (no password: no encryption), and the page says so.
-    #[test]
-    fn setup_v3_answers_survive_going_back() {
-        use super::setup::{PwChoice, can_encrypt, encrypt_after, password_set};
-        assert!(can_encrypt(PwChoice::Set));
-        assert!(!can_encrypt(PwChoice::NoPassword));
-        // Asked before the password (demo 0.28), which setup then needs.
-        assert!(can_encrypt(PwChoice::Unset));
-        // No password clears "encrypt", and only that.
-        assert_eq!(encrypt_after(PwChoice::NoPassword, Some(true)), None);
-        assert_eq!(
-            encrypt_after(PwChoice::NoPassword, Some(false)),
-            Some(false)
-        );
-        assert_eq!(encrypt_after(PwChoice::Set, Some(true)), Some(true));
-        assert_eq!(encrypt_after(PwChoice::Set, None), None);
-        // The whole disk on the stick is always encrypted (ADR 0029): never
-        // without a password.
-        assert!(super::setup::whole_disk_allowed(PwChoice::Set));
-        assert!(!super::setup::whole_disk_allowed(PwChoice::NoPassword));
-        // Coming back to the password page: "already set", not empty.
-        assert!(password_set(PwChoice::Set));
-        assert!(password_set(PwChoice::NoPassword));
-        assert!(!password_set(PwChoice::Unset));
     }
 
     /// Setup v3 (ADR 0034): installed from the stick, the archive is
@@ -3846,7 +2711,6 @@ mod tests {
                 message: "Locking".into(),
                 failed: None,
                 one_missing: false,
-                stoppable: false
             })
         );
         let w = open(json!({"pool": "waiting", "archive": {"state": "failed",

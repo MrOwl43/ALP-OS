@@ -5,7 +5,7 @@
 
 #[test]
 fn the_last_continue_never_takes_the_keyboard() {
-    let setup = include_str!("../src/setup.rs");
-    assert!(setup.contains("mark_guarded(&ui.summary_go)"));
-    assert!(!setup.contains("summary_go.grab_focus()"));
+    let ready = include_str!("../src/setup/ready.rs");
+    assert!(ready.contains("mark_guarded(&foot.go)"));
+    assert!(!ready.contains("go.grab_focus()"));
 }

@@ -82,7 +82,8 @@ impl Brightness {
         self.moved.set(Some(Instant::now()));
         self.latest.set(self.latest.get().wrapping_add(1));
         let (this, percent) = (self.latest.get(), self.scale.value().round() as i64);
-        if let Some(id) = self.send.borrow_mut().take() {
+        let waiting = self.send.borrow_mut().take();
+        if let Some(id) = waiting {
             id.remove();
         }
         let v = self.clone();

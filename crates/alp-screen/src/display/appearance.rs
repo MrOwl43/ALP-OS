@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Appearance (Dark or Light) and Text size (Normal, Large, Extra large),
-//! as in demo 0.28: on Welcome and in Settings > Display. The appearance is
+//! Appearance (Dark or Light) and Text size (Small to Extra large): in "More
+//! options" and in Settings > Display. The appearance is
 //! alpd's `ui_dark`, the same as the top bar's switch; the text size is its
 //! `ui_scale`, like the finer choice behind "Screen settings".
 
@@ -44,8 +44,8 @@ pub fn look_row(ctx: &Ctx, title: &str) -> adw::ComboRow {
         .build();
     crate::style::as_select(&row);
     // A moon in the dark look, a sun in the light one (demo).
-    let moon = style::chip("alp:moon", Tone::Warn, 20);
-    let sun = style::chip("alp:sun", Tone::Warn, 20);
+    let moon = style::chip("alp:moon", Tone::Blue, 20);
+    let sun = style::chip("alp:sun", Tone::Blue, 20);
     row.add_prefix(&moon);
     row.add_prefix(&sun);
     sun.set_visible(!style::dark());
@@ -151,49 +151,108 @@ pub fn motion_row(ctx: &Ctx) -> adw::SwitchRow {
     row
 }
 
-/// The demo's three text sizes, in the order of [`ScreenRows::sizes`].
-const SIZES: [&str; 3] = ["disp.size.normal", "disp.size.large", "disp.size.xl"];
+/// How far the knob's middle is from the end of its way.
+const KNOB: i32 = 11;
 
-/// The Text size row for Welcome: three buttons, and "Screen settings" for
-/// the resolution and the finer scale.
+/// The Text size row of "More options": a small and a large A with a slider
+/// of this screen's sizes, and "Screen settings" for the resolution and the
+/// finer scale.
 pub fn size_row(ctx: &Ctx, screen: &Rc<ScreenRows>) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
         .title(ctx.t("disp.size"))
         .activatable(false)
         .build();
     row.add_prefix(&style::chip("alp:textsize", Tone::Teal, 20));
-    let mut buttons = Vec::new();
-    for (n, key) in SIZES.into_iter().enumerate() {
-        let b = gtk4::Button::builder()
-            .label(ctx.t(key))
-            .valign(gtk4::Align::Center)
-            .build();
-        let s = screen.clone();
-        b.connect_clicked(move |_| s.choose_scale(s.sizes()[n]));
-        row.add_suffix(&b);
-        buttons.push(b);
-    }
-    let show = move |now: f64, sizes: [f64; 3]| {
-        let mut before = 0.0;
-        for (b, size) in buttons.iter().zip(sizes) {
-            // A small screen has no room for a larger one: no second button
-            // for the same size.
-            b.set_visible(size > before + 0.001);
-            before = size;
-            if (size - now).abs() < 0.001 {
-                b.add_css_class("suggested-action");
-            } else {
-                b.remove_css_class("suggested-action");
-            }
-        }
-    };
-    screen.on_scale(show);
-    let more = style::button("alp:gear", &ctx.t("disp.more"), &[]);
+    row.add_suffix(&size_slider(ctx, screen));
+    let more = style::button("alp:gear", &ctx.t("disp.more"), &["soft", "small-pill"]);
     more.set_valign(gtk4::Align::Center);
-    {
-        let (s, c) = (screen.clone(), ctx.clone());
-        more.connect_clicked(move |b| s.open_window(&c, b));
-    }
+    let (s, c) = (screen.clone(), ctx.clone());
+    more.connect_clicked(move |b| s.open_window(&c, b));
     row.add_suffix(&more);
     row
+}
+
+fn size_slider(ctx: &Ctx, screen: &Rc<ScreenRows>) -> gtk4::Box {
+    let letter = |class: &str| {
+        gtk4::Label::builder()
+            .label("A")
+            .css_classes([class])
+            .accessible_role(gtk4::AccessibleRole::Presentation)
+            .build()
+    };
+    let line = gtk4::Box::builder()
+        .css_classes(["size-line"])
+        .valign(gtk4::Align::Center)
+        .margin_start(style::px(KNOB))
+        .margin_end(style::px(KNOB))
+        .build();
+    let dots = gtk4::Box::builder()
+        .valign(gtk4::Align::Center)
+        .can_target(false)
+        .margin_start(style::px(KNOB - 5))
+        .margin_end(style::px(KNOB - 5))
+        .build();
+    let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 3.0, 1.0);
+    scale.set_round_digits(0);
+    scale.set_draw_value(false);
+    scale.add_css_class("size-scale");
+    style::name(&scale, &ctx.t("disp.size"));
+    let track = gtk4::Overlay::builder()
+        .child(&line)
+        .width_request(style::px(200))
+        .height_request(style::px(28))
+        .build();
+    track.add_overlay(&dots);
+    track.add_overlay(&scale);
+    let quiet = Rc::new(std::cell::Cell::new(false));
+    {
+        let (scale, quiet, c) = (scale.clone(), quiet.clone(), ctx.clone());
+        screen.on_scale(move |now, sizes| {
+            let at = alp_screen::set::size_index(&sizes, now);
+            crate::plan::parts::clear(&dots);
+            for n in 0..sizes.len() {
+                if n > 0 {
+                    dots.append(&gtk4::Box::builder().hexpand(true).build());
+                }
+                let class = if n <= at { "size-dot on" } else { "size-dot" };
+                let dot = gtk4::Box::builder()
+                    .css_classes(class.split(' ').collect::<Vec<_>>())
+                    .build();
+                dots.append(&dot);
+            }
+            quiet.set(true);
+            scale.set_range(0.0, (sizes.len() as f64 - 1.0).max(0.1));
+            scale.set_value(at as f64);
+            quiet.set(false);
+            let name = sizes.get(at).map(|s| c.t(s.0)).unwrap_or_default();
+            scale.update_property(&[gtk4::accessible::Property::ValueText(&name)]);
+        });
+    }
+    let s = screen.clone();
+    // A drag passes other sizes: only where it stays counts.
+    let last = Rc::new(std::cell::Cell::new(0u32));
+    scale.connect_value_changed(move |v| {
+        if quiet.get() {
+            return;
+        }
+        let n = v.value().round().max(0.0) as usize;
+        let turn = last.get().wrapping_add(1);
+        last.set(turn);
+        let (s, last) = (s.clone(), last.clone());
+        gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(350), move || {
+            if last.get() == turn
+                && let Some((_, size)) = s.sizes().get(n)
+            {
+                s.choose_scale(*size);
+            }
+        });
+    });
+    let b = gtk4::Box::builder()
+        .spacing(style::px(12))
+        .valign(gtk4::Align::Center)
+        .build();
+    b.append(&letter("size-small"));
+    b.append(&track);
+    b.append(&letter("size-large"));
+    b
 }

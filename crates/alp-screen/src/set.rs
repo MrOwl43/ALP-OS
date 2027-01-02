@@ -404,12 +404,33 @@ pub fn scale_to_save(want: f64, auto: f64) -> Value {
     }
 }
 
-/// The three text sizes: Normal is what suits this screen (owner,
-/// 2026-12-27: 100% on a 4K screen was far too small to be "Normal"), Large
-/// and Extra large are a quarter and a half more, on the nearest step.
-pub fn text_sizes(auto: f64, most: f64) -> [f64; 3] {
+/// Small, Normal, Large and Extra large: Normal is what suits this screen
+/// (owner, 2026-12-27: 100% on a 4K screen was far too small to be
+/// "Normal"), Small a little less, the large ones a quarter and a half more
+/// on the nearest step. A small screen has no room for some of them: these
+/// are left out.
+pub fn text_sizes(auto: f64, most: f64) -> Vec<(&'static str, f64)> {
     let step = |s: f64| ((s * 4.0 - 0.01).round() / 4.0).min(most);
-    [auto, step(auto * 1.25), step(auto * 1.5)]
+    let small = ((auto * 85.0).round() / 100.0).max(SCALE_STEPS[0]);
+    let mut all = vec![
+        ("disp.size.small", small),
+        ("disp.size.normal", auto),
+        ("disp.size.large", step(auto * 1.25)),
+        ("disp.size.xl", step(auto * 1.5)),
+    ];
+    let mut before = 0.0;
+    all.retain(|(_, s)| {
+        let more = *s > before + 0.001;
+        before = f64::max(before, *s);
+        more
+    });
+    all
+}
+
+/// Where the size `now` stands among `sizes`.
+pub fn size_index(sizes: &[(&str, f64)], now: f64) -> usize {
+    let away = |n: usize| (sizes[n].1 - now).abs();
+    (0..sizes.len()).fold(0, |best, n| if away(n) < away(best) { n } else { best })
 }
 
 /// The lock screen's items the person can hide.
@@ -2212,14 +2233,17 @@ mod tests {
 
     #[test]
     fn normal_text_is_what_suits_the_screen() {
-        assert_eq!(text_sizes(2.0, 3.0), [2.0, 2.5, 3.0]);
-        assert_eq!(text_sizes(1.0, 1.88), [1.0, 1.25, 1.5]);
-        assert_eq!(text_sizes(1.25, 2.82), [1.25, 1.5, 1.75]);
-        assert_eq!(text_sizes(1.5, 2.82), [1.5, 1.75, 2.25]);
-        for auto in [1.0, 1.25, 1.5, 1.75, 2.0] {
-            let [a, b, c] = text_sizes(auto, 3.0);
-            assert!(a < b && b < c, "{auto}");
-        }
+        let sizes = |a, m| text_sizes(a, m).iter().map(|s| s.1).collect::<Vec<_>>();
+        assert_eq!(sizes(2.0, 3.0), [1.7, 2.0, 2.5, 3.0]);
+        assert_eq!(sizes(1.0, 1.88), [0.85, 1.0, 1.25, 1.5]);
+        assert_eq!(sizes(1.25, 2.82), [1.06, 1.25, 1.5, 1.75]);
+        assert_eq!(sizes(1.5, 2.82), [1.28, 1.5, 1.75, 2.25]);
+        // No room for the larger ones, and nothing smaller than the least.
+        assert_eq!(sizes(1.0, 1.25), [0.85, 1.0, 1.25]);
+        assert_eq!(sizes(SCALE_STEPS[0], 1.0)[0], SCALE_STEPS[0]);
+        let all = text_sizes(1.0, 3.0);
+        assert_eq!((size_index(&all, 1.0), size_index(&all, 9.0)), (1, 3));
+        assert_eq!((size_index(&all, 0.5), size_index(&all, 1.3)), (0, 2));
     }
 
     #[test]

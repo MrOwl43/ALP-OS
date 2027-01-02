@@ -56,9 +56,6 @@ impl Glyph {
     }
 }
 
-/// The mark of a battery that charges.
-const BOLT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>"##;
-
 /// The bar's text colour (`.topbar` in style.rs).
 fn ink() -> &'static str {
     if style::dark() { "#f1f4ee" } else { "#16302f" }
@@ -66,7 +63,12 @@ fn ink() -> &'static str {
 
 /// Power stands out from the other buttons (demo: `.pwr`).
 fn coral() -> &'static str {
-    if style::dark() { "#ff7b63" } else { "#c4351c" }
+    "#ff7b63"
+}
+
+/// What the bar stands on (`a_top` in style.rs).
+fn bar() -> &'static str {
+    if style::dark() { "#131b1a" } else { "#f6f5ec" }
 }
 
 pub struct TopBar {
@@ -95,7 +97,6 @@ pub struct TopBar {
     clock: gtk4::Label,
     ip: gtk4::Label,
     battery_text: gtk4::Label,
-    bolt: gtk4::Image,
     right: gtk4::Box,
     dot: gtk4::Box,
     power_g: Glyph,
@@ -105,7 +106,7 @@ pub struct TopBar {
     net_g: Glyph,
     bat_img: gtk4::Image,
     /// The level and look `bat_img` was last drawn with.
-    bat_drawn: Cell<Option<(u8, bool)>>,
+    bat_drawn: Cell<Option<(u8, bool, bool)>>,
     gear_g: Glyph,
     home_g: Glyph,
     painted_dark: Cell<bool>,
@@ -155,6 +156,7 @@ impl TopBar {
             })
             .collect();
         let act_name = gtk4::Label::builder().css_classes(["act-name"]).build();
+        act_name.set_margin_start(style::px(4));
         acts.append(&bars_box);
         acts.append(&act_name);
         let clock = gtk4::Label::builder().css_classes(["stat"]).build();
@@ -202,13 +204,9 @@ impl TopBar {
         bat_img.set_halign(gtk4::Align::Center);
         bat_img.set_valign(gtk4::Align::Center);
         let battery_text = gtk4::Label::builder().css_classes(["bat-text"]).build();
-        let bolt = gtk4::Image::new();
-        style::paint_drawing(&bolt, BOLT, 14, ink());
-        bolt.set_visible(false);
         let bat = gtk4::Box::builder().spacing(style::px(4)).build();
         bat.append(&bat_img);
         bat.append(&battery_text);
-        bat.append(&bolt);
         let battery_btn = flat(&bat);
         battery_btn.set_visible(false);
         let gear_g = Glyph::new("settings", 22);
@@ -252,7 +250,6 @@ impl TopBar {
             clock,
             ip,
             battery_text,
-            bolt,
             right,
             dot,
             power_g,
@@ -298,7 +295,6 @@ impl TopBar {
             }),
         );
         if self.painted_dark.replace(dark) != dark {
-            style::paint_drawing(&self.bolt, BOLT, 14, ink());
             for g in [
                 &self.power_g,
                 &self.theme_g,
@@ -326,8 +322,12 @@ impl TopBar {
         // included (owner, 2026-12-24).
         style::set_version(b.version.as_deref());
         // Not while disks are being written (install, archive being made).
-        self.power
-            .set_visible(open && !matches!(page, "install-progress" | "setup-pool"));
+        self.power.set_visible(
+            open && !matches!(
+                page,
+                "install-progress" | "setup-making" | "setup-restoring"
+            ),
+        );
 
         // Middle: the act, or the clock.
         match l.act {
@@ -393,7 +393,7 @@ impl TopBar {
         };
         style::name(&self.net_btn, &spoken);
 
-        // Battery: percent, and a bolt while charging.
+        // Battery: its level, green with a bolt while it charges.
         match b.battery {
             Some((p, charging)) if has(Item::Battery) => {
                 for x in Tone::ALL {
@@ -404,13 +404,12 @@ impl TopBar {
                     (false, 11..=20) => self.battery_btn.add_css_class(Tone::Warn.class()),
                     _ => {}
                 }
-                let drawn = Some((p, style::dark()));
+                let drawn = Some((p, charging, style::dark()));
                 if self.bat_drawn.replace(drawn) != drawn {
-                    let svg = alp_screen::icons::battery(p);
-                    style::paint_drawing(&self.bat_img, &svg, 22, ink());
+                    let svg = alp_screen::icons::battery(p, charging, bar());
+                    style::paint_drawing(&self.bat_img, &svg, 34, ink());
                 }
                 self.battery_text.set_label(&format!("{p}%"));
-                self.bolt.set_visible(charging);
                 let key = if charging {
                     "tray.battery.charging"
                 } else {

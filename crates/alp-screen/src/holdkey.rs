@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Hold-Enter alternative to the slide (review U6, diagram 3): holding
 //! Enter or Space for [`HOLD_MS`] fills the slide; letting go early empties
-//! it again. Pure model here; the GTK glue is `style::hold_to_confirm`.
+//! it again. Pure model here; the GTK glue is `style::hold_keys`.
 
 /// How long the key must be held.
 pub const HOLD_MS: u64 = 2000;

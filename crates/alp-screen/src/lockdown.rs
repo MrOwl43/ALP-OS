@@ -187,7 +187,6 @@ mod tests {
         crate::termwin::closing_ends_the_pty(&ctx);
         crate::no_message_moves_the_tiles(&ctx, win, &|| run_until(|| false, 1));
 
-        crate::install::a_picture_fits_over_the_title();
         crate::quicklook::full_screen_goes_when_it_locks(&ctx, win);
         win.set_content(Some(&stack));
 

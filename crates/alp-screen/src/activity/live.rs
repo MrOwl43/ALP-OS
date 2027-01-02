@@ -185,10 +185,11 @@ impl Live {
                 .borrow()
                 .as_ref()
                 .is_some_and(|(at, ..)| at.elapsed() < FRESH);
-            match self.points.borrow().back().filter(|_| fresh) {
-                Some(p) => l.set_label(&(s.words)(&s.what.number(p))),
-                None => l.set_label(&(s.words)("…")),
-            }
+            let points = self.points.borrow();
+            let now = points.back().filter(|_| fresh);
+            let number = now.map_or_else(|| "…".to_string(), |p| s.what.number(p));
+            drop(points);
+            l.set_label(&(s.words)(&number));
         }
         self.shown.borrow_mut().push(s);
         let live = self;

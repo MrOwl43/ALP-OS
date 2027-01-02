@@ -4,8 +4,11 @@
 //! screen, and shows [`Picture::still`] to a person who asked for less
 //! motion.
 
+use crate::drive_icons::System;
+use crate::i18n::escaped;
 use crate::icons;
 
+pub mod choice;
 pub mod last;
 
 /// The colours of the page a picture stands on.
@@ -137,6 +140,15 @@ pub enum Picture {
         names: [String; 2],
         lines: [String; 3],
     },
+    /// "Do you want to keep Windows?": yes (`keep`), and no.
+    Choice {
+        on: Computer,
+        keep: bool,
+        os: System,
+        /// The disks inside.
+        kinds: Vec<String>,
+        lines: Vec<String>,
+    },
     /// Photos and files go from one place to the next. The names under the
     /// places.
     Flow { stops: Vec<Stop>, back: bool },
@@ -196,12 +208,6 @@ fn along<const N: usize>(p: f64, way: &[(f64, [f64; N])]) -> [f64; N] {
     };
     let q = smooth((p - a) / (b - a));
     std::array::from_fn(|n| from[n] + (to[n] - from[n]) * q)
-}
-
-fn escaped(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 fn part(x: f64, y: f64, w: f64, h: f64, body: &str) -> Part {
@@ -287,12 +293,19 @@ fn machine(on: Computer, bays: &[String], ink: &Ink) -> (String, String) {
 
 /// The ALP-OS stick with its plug at `x`, `y`, pointing right.
 fn stick(x: f64, y: f64, ink: &Ink) -> Part {
+    stick_from(x, y, false, ink)
+}
+
+/// The same; `right`: it comes from the right, its plug to the left.
+fn stick_from(x: f64, y: f64, right: bool, ink: &Ink) -> Part {
     let (txt, paper, soft) = (ink.text, ink.paper, ink.soft);
+    let side = if right { -1 } else { 1 };
     let body = format!(
-        r#"<g transform="translate({x} {y})"><rect x="-14" y="-7" width="14" height="14" rx="1.4" fill="{soft}"/><path d="M-7 -3h4m-4 6h4" stroke="{paper}" stroke-width="2.6"/><rect x="-55" y="-11" width="43" height="22" rx="5" fill="{txt}"/>{}</g>"#,
-        words(-33.5, 3.0, 8.6, paper, "ALP-OS")
+        r#"<g transform="translate({x} {y})"><g transform="scale({side} 1)"><rect x="-14" y="-7" width="14" height="14" rx="1.4" fill="{soft}"/><path d="M-7 -3h4m-4 6h4" stroke="{paper}" stroke-width="2.6"/><rect x="-55" y="-11" width="43" height="22" rx="5" fill="{txt}"/></g>{}</g>"#,
+        words(-33.5 * f64::from(side), 3.0, 8.6, paper, "ALP-OS")
     );
-    part(x - 56.0, y - 12.0, 57.0, 24.0, &body)
+    let left = if right { x - 1.0 } else { x - 56.0 };
+    part(left, y - 12.0, 57.0, 24.0, &body)
 }
 
 /// The green disc with a tick, around its middle.
@@ -358,6 +371,7 @@ impl Picture {
                 Computer::Desktop => (278.0, 144.0),
             },
             Picture::Best { .. } => (340.0, 150.0),
+            Picture::Choice { .. } => choice::SIZE,
             Picture::Flow { stops, .. } => {
                 let n = stops.len() as f64;
                 (n * PLACE + (n - 1.0) * WAY, flow_height(stops))
@@ -372,6 +386,7 @@ impl Picture {
             Picture::Last { from } => from.round(),
             Picture::Start { .. } => 8.0,
             Picture::Best { .. } => 10.6,
+            Picture::Choice { on, .. } => choice::round(*on),
             Picture::Flow { .. } => HOP,
         }
     }
@@ -383,14 +398,22 @@ impl Picture {
             Picture::Last { .. } => 0.5,
             Picture::Start { .. } => 7.0,
             Picture::Best { .. } => 8.8,
+            Picture::Choice { on, keep, .. } => choice::still(*on, *keep),
             Picture::Flow { .. } => 2.1,
         }
     }
 
     /// The words under the picture at `t`, and how much of them is seen.
     pub fn line(&self, t: f64) -> Option<(&str, f64)> {
-        let Picture::Best { lines, .. } = self else {
-            return None;
+        let lines = match self {
+            Picture::Choice {
+                on, keep, lines, ..
+            } => {
+                let (i, seen) = choice::line(*on, *keep, t);
+                return Some((lines.get(i)?, seen));
+            }
+            Picture::Best { lines, .. } => lines,
+            _ => return None,
         };
         let a = [
             1.0 - ease(t, 2.7, 2.96),
@@ -407,6 +430,7 @@ impl Picture {
             Picture::Bin { .. } | Picture::Last { .. } => String::new(),
             Picture::Start { words, .. } => words.join(". "),
             Picture::Best { lines, .. } => lines.join(". "),
+            Picture::Choice { lines, .. } => lines.join(". "),
             Picture::Flow { stops, .. } => {
                 stops.iter().map(Stop::name).collect::<Vec<_>>().join(", ")
             }
@@ -426,6 +450,13 @@ impl Picture {
                 names,
                 ..
             } => best_parts(*on, *plan, kind, names, ink),
+            Picture::Choice {
+                on,
+                keep,
+                os,
+                kinds,
+                ..
+            } => choice::parts(*on, *keep, *os, kinds, ink),
             Picture::Flow { stops, back } => flow_parts(stops, *back, ink),
         }
     }
@@ -437,6 +468,9 @@ impl Picture {
             Picture::Last { from } => last::poses(*from, t),
             Picture::Start { .. } => start_poses(t),
             Picture::Best { on, plan, .. } => best_poses(*on, *plan, t),
+            Picture::Choice {
+                on, keep, kinds, ..
+            } => choice::poses(*on, *keep, kinds.len(), t),
             Picture::Flow { stops, .. } => flow_poses(stops, t),
         }
     }

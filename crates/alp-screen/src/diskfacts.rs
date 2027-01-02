@@ -16,6 +16,8 @@ pub struct Facts {
     pub asleep: bool,
     /// An SSD, in a USB case or not.
     pub ssd: bool,
+    /// It said that it turns. Neither this nor `ssd`: a USB case hides it.
+    pub turns: bool,
     /// A USB stick or a card.
     pub stick: bool,
     /// `usb`, `sata`, `nvme`; "" when not one of them.
@@ -36,6 +38,7 @@ impl Facts {
             damaged: d["damaged"].as_u64(),
             asleep: d["asleep"] == true,
             ssd: d["ssd"] == true,
+            turns: d["turns"] == true,
             stick: d["stick"] == true,
             link: match d["link"]["kind"].as_str() {
                 Some(k @ ("usb" | "sata" | "nvme")) => k.to_string(),

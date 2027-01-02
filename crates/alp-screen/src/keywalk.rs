@@ -4,8 +4,11 @@
 //! binds those keys to. Called from the one test that has a display.
 
 use crate::dialogs::Ctx;
+use crate::plan::PlanMsg;
 use crate::{keynav, style};
-use alp_screen::model::setup::{PwPage, Step};
+use alp_screen::model::setup::Step;
+use alp_screen::plan_view::flow::At;
+use alp_screen::plan_view::{Os, Plan};
 use gtk4::DirectionType as Dir;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -137,14 +140,16 @@ fn walk(win: &adw::ApplicationWindow, page: &str, scope: &gtk4::Widget, bad: &mu
         }
     }
     // Reading order: after the one start of the round, never to something
-    // wholly above the one before.
-    let drawn: Vec<(f32, f32)> = seen
+    // wholly above the one before, but for a column beside it.
+    let drawn: Vec<gtk4::graphene::Rect> = seen
         .iter()
         .filter(|w| row_of(w).is_none())
         .filter_map(|w| w.compute_bounds(win))
-        .map(|b| (b.y(), b.y() + b.height()))
         .collect();
-    let ups = drawn.windows(2).filter(|p| p[1].1 <= p[0].0).count();
+    let ups = drawn
+        .windows(2)
+        .filter(|p| p[1].y() + p[1].height() <= p[0].y() && p[1].x() < p[0].x() + p[0].width())
+        .count();
     if ups > 0 {
         let names: Vec<String> = seen.iter().map(name).collect();
         bad.push(format!("{page}: Tab goes back up: {names:?}"));
@@ -218,13 +223,20 @@ fn type_in(stack: &gtk4::Stack, text: &str) {
     }
 }
 
-fn disks() -> Value {
-    json!({"disks": [
-        {"name": "sda", "model": "Old disk", "size": "1 TB", "size_bytes": 1_000_000_000_000_u64,
-         "transport": "sata", "internal": true, "usable": true, "roles": ["system", "data"], "contents": ["Windows"]},
-        {"name": "sdb", "model": "USB disk", "size": "2 TB", "size_bytes": 2_000_000_000_000_u64,
-         "transport": "usb", "internal": false, "usable": true, "roles": ["system", "data"], "contents": []},
-    ]})
+/// The first stop of the page whose name has `words` in it.
+fn named(stack: &gtk4::Stack, words: &str) -> Option<gtk4::Widget> {
+    let mut all = Vec::new();
+    keynav::reachable(&stack.visible_child().unwrap(), &mut all);
+    all.into_iter().find(|w| name(w).contains(words))
+}
+
+/// The main button of the page, as a click.
+fn press_main(stack: &gtk4::Stack) {
+    let mut all = Vec::new();
+    mains(&stack.visible_child().unwrap(), &mut all);
+    let b = all.iter().find_map(|w| w.downcast_ref::<gtk4::Button>());
+    b.expect("a main button").emit_clicked();
+    spin(200);
 }
 
 pub fn the_whole_setup_by_keyboard(old: &Ctx) {
@@ -268,14 +280,7 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
         &stack,
         open.clone(),
     );
-    let inst = crate::install::InstallUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
-    let where_ = crate::where_page::WhereUi::new(
-        texts.clone(),
-        client.clone(),
-        tx.clone(),
-        &stack,
-        setup.setup_pw.clone(),
-    );
+    let plan = crate::plan::PlanUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
     let pair = crate::pairing::PairUi::new(
         texts.clone(),
         client.clone(),
@@ -284,7 +289,24 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
         ctx.open.clone(),
     );
     let start = crate::welcome::StartUi::new(texts.clone(), client.clone(), tx.clone(), &stack);
-    start.set_ctx(ctx.clone());
+    start.set_ctx(&ctx);
+    let back: crate::welcome::Back = {
+        let plan = plan.clone();
+        Rc::new(move || plan.open())
+    };
+    {
+        let setup = setup.clone();
+        plan.set_hooks(crate::plan::Hooks {
+            answer: Box::new(move |a| setup.answered(a)),
+            ready: Box::new(|| {}),
+            options: Box::new(|| {}),
+            time: Box::new(|| {}),
+            skip: Box::new(|| {}),
+            install: Box::new(|_, _| {}),
+            settings: Box::new(|| {}),
+        });
+        plan.cover_all(&over);
+    }
     win.present();
     keynav::watch(&win, &over, &stack);
     let mut bad = Vec::new();
@@ -295,102 +317,100 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
         walk(&win, &format!("{label} [{shown}]"), &p, bad);
     };
 
-    let state = json!({"network": {"online": false, "wifi_present": true}});
+    let state = json!({"network": {"online": false, "wifi_present": true},
+        "hardware": {"on_stick": true}, "pool": ""});
     start.update(&state);
-    start.show();
+    setup.note_state(&state);
+    plan.state(&state);
+    plan.open();
+    let (disks, _) = plan.test_change(|_| {});
+    let list = alp_screen::disk_cards::sample_state();
+    plan.handle(PlanMsg::Disks(disks, Ok(list)));
     page("welcome", &mut bad);
 
-    start.open_network(false);
+    start.open_options(back.clone());
+    page("more options", &mut bad);
+    start.open_network(back.clone(), false);
     start.handle(crate::welcome::StartMsg::Networks(Ok(json!({"networks": [
         {"ssid": "Home", "security": "psk", "signal": 4},
         {"ssid": "Cafe", "security": "open", "signal": 2},
     ]}))));
     page("network", &mut bad);
-    // The Wi-Fi password: Enter on the first network.
-    let row = {
-        let mut all = Vec::new();
-        keynav::reachable(&stack.visible_child().unwrap(), &mut all);
-        all.into_iter().find(|w| name(w).contains("Home"))
-    };
-    match row {
+    // The Wi-Fi password opens under the list: Enter on the first network.
+    match named(&stack, "Home") {
         Some(r) => {
             r.grab_focus();
             r.activate();
-            spin(600);
-            match win.visible_dialog() {
-                Some(d) => {
-                    walk(&win, "wifi password", d.upcast_ref(), &mut bad);
-                    d.force_close();
-                    spin(600);
-                }
-                None => bad.push("network: Enter on a network opens nothing".into()),
-            }
+            page("network, password", &mut bad);
         }
         None => bad.push("network: the network row cannot be focused".into()),
     }
+    start.open_zone(back, false);
+    page("language and time", &mut bad);
+    crate::welcome::test_keys(&start);
 
-    start.open_zone(false);
-    page("time zone", &mut bad);
-    start.test_zone_by_keyboard();
-    crate::welcome::test_saved_network(&texts);
-
-    inst.open_setup();
-    inst.handle(crate::install::InstallMsg::Disks(
-        inst.asked_disks(),
-        Ok(disks()),
-    ));
-    page("where ALP-OS lives", &mut bad);
-
-    let plan = json!({
-        "erases": [{"name": "sda", "model": "Old disk", "size": "1 TB", "contents": ["Windows"]}],
-        "confirm_token": "t", "strong_warning": true,
-        "pool": {"usable": "1 TB", "protection": "single"},
+    plan.test_change(|f| f.open(At::Run));
+    page("where ALP-OS runs", &mut bad);
+    plan.test_change(|f| f.open(At::Manual));
+    page("manual installation", &mut bad);
+    plan.test_change(|f| f.open(At::Archive));
+    page("archive disks", &mut bad);
+    plan.test_change(|f| {
+        f.show(Plan {
+            os: Os::Disk("nvme0n1".into()),
+            archive: "sda".into(),
+            second: None,
+        });
     });
-    // Two choices, one after the other: the first one's answer comes late
-    // and must not ask to erase the first one's disk.
-    let (first, last) = (inst.new_plan(), inst.new_plan());
-    inst.handle(crate::install::InstallMsg::Plan(first, Ok(plan.clone())));
-    assert_eq!(stack.visible_child_name().as_deref(), Some("install"));
-    inst.handle(crate::install::InstallMsg::Plan(last, Ok(plan)));
+    page("your setup, this computer", &mut bad);
+    plan.test_change(|f| f.open(At::Second));
+    page("second disk", &mut bad);
+    plan.test_change(|f| {
+        f.show(Plan {
+            os: Os::Stick,
+            archive: "sda".into(),
+            second: None,
+        });
+    });
+    page("your setup, USB stick", &mut bad);
+
+    // Continue, Back and Continue: the first question's answer comes late
+    // and must not count for the second.
+    let answer = json!({
+        "erases": [{"name": "sda", "model": "Toshiba Canvio", "size": "1 TB",
+            "size_bytes": 1_000_204_886_016u64, "plugged": "2", "contents": []}],
+        "confirm_token": "t", "pool": {"usable": "1 TB", "protection": "single"},
+    });
+    assert!(plan.test_press(true));
+    let late = plan.test_plan_asked();
+    plan.test_change(|_| {});
+    assert!(plan.test_press(true));
+    let asked = plan.test_plan_asked();
+    plan.handle(PlanMsg::Plan(late, Ok(answer.clone())));
+    assert_eq!(stack.visible_child_name().as_deref(), Some("plan-yours"));
+    plan.handle(PlanMsg::Plan(asked, Ok(answer)));
     assert_eq!(
         stack.visible_child_name().as_deref(),
-        Some("install-confirm")
+        Some("setup-password")
     );
-    page("erase confirmation", &mut bad);
-
-    where_.show_pre(false);
-    where_.handle(crate::where_page::WhereMsg::Disks(
-        where_.look_now(),
-        Ok(disks()),
-    ));
-    where_.handle(crate::where_page::WhereMsg::Places(
-        where_.look_now(),
-        Ok(json!({"candidates": [
-            {"partuuid": "p1", "disk": "sdb", "label": "Photos", "disk_model": "USB disk",
-             "fs": "ext4", "size_bytes": 2_000_000_000_000_u64, "free_bytes": 1_000_000_000_000_u64,
-             "usable": true},
-        ]})),
-    ));
-    page("photo disk", &mut bad);
-
-    for (label, p) in [
-        ("name", PwPage::Name),
-        ("password", PwPage::Password),
-        ("encrypt or keep open", PwPage::Protect),
-        ("ready to set up", PwPage::Summary),
-    ] {
-        setup.test_show(p);
-        page(label, &mut bad);
-        if p == PwPage::Password {
-            type_in(&stack, "correct horse battery");
-            page("password, typed", &mut bad);
-        }
+    page("password", &mut bad);
+    type_in(&stack, "correct horse battery");
+    page("password, typed", &mut bad);
+    press_main(&stack);
+    page("lock", &mut bad);
+    match named(&stack, "Encrypt my files").and_downcast::<gtk4::Button>() {
+        Some(c) => c.emit_clicked(),
+        None => bad.push("lock: the encrypted card cannot be focused".into()),
     }
+    press_main(&stack);
+    page("pay attention", &mut bad);
+    press_main(&stack);
+    page("ready to set up", &mut bad);
 
     setup.show(Some(&Step::Recovery));
     page("recovery words, before", &mut bad);
-    let words: Vec<String> = (1..=15).map(|i| format!("word{i}")).collect();
-    setup.handle(crate::setup::SetupMsg::RecoveryMade(Ok(
+    let words: Vec<String> = (1..=12).map(|i| format!("word{i}")).collect();
+    setup.handle(crate::setup::SetupMsg::WordsMade(Ok(
         json!({"words": words, "check": [3, 7, 11]}),
     )));
     page("recovery words", &mut bad);
@@ -415,7 +435,7 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
     // cards behind it never take the keyboard.
     let cards =
         crate::disk_page::DiskPage::embedded(texts.clone(), Rc::new(|_: &str, _: &Value| {}));
-    // In a page that scrolls, as in `install.rs`.
+    // In a page that scrolls.
     let scroll = gtk4::ScrolledWindow::builder()
         .child(&cards.root)
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -473,13 +493,12 @@ pub fn the_whole_setup_by_keyboard(old: &Ctx) {
                 spin(200);
                 let mut all = Vec::new();
                 keynav::reachable(&shade, &mut all);
-                let on = all
-                    .iter()
-                    .filter_map(|w| w.downcast_ref::<gtk4::Button>())
-                    .find(|b| {
-                        b.has_css_class("destructive-action") || b.has_css_class("suggested-action")
-                    });
-                match on {
+                let with = |class| {
+                    let mut buttons = all.iter().filter_map(|w| w.downcast_ref::<gtk4::Button>());
+                    buttons.find(|b| b.has_css_class(class))
+                };
+                // "Cancel" is the green one where there is a red one.
+                match with("destructive-action").or_else(|| with("suggested-action")) {
                     Some(b) => b.emit_clicked(),
                     None => break,
                 }
