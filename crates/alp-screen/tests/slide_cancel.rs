@@ -38,7 +38,10 @@ fn every_screen_slide_has_a_big_cancel() {
         }
         checked += 1;
         assert!(
-            s.contains("\"cancel-big\"") || s.contains("cancel_role("),
+            s.contains("\"cancel-big\"")
+                || s.contains("cancel_role(")
+                // LAST CHANCE! (demo 0.70): its Cancel is the page's main button.
+                || s.contains("fn cancel("),
             "{} has a slide to confirm but no large Cancel",
             p.display()
         );

@@ -290,9 +290,15 @@ pub fn plan(p: &InstallPlan) -> Value {
     })
 }
 
+fn identity(i: &crate::exec::Identity) -> String {
+    let serial = i.serial.as_deref().unwrap_or("");
+    format!("{}|{}|{serial}|{}", i.name, i.by_id, i.size_bytes)
+}
+
 /// What the person saw on the Confirm page, as one digest: the plan's JSON
 /// (the disks erased, what is on them now, the pool) and the identity of
-/// every disk it erases (by-id name, serial, size). `plan` prints it,
+/// every disk it erases or opens again (by-id name, serial, size; of an old
+/// archive also which one it is). `plan` prints it,
 /// `install` must be given the same one and recomputes it from its own
 /// fresh discovery right before writing, so a disk swapped, filled or
 /// changed after the person confirmed is refused (ALP-INST-401). Not a
@@ -305,17 +311,18 @@ pub fn confirm_token(p: &InstallPlan, ids: &[crate::exec::Identity]) -> String {
     for e in &p.erases {
         h.update(b"\n");
         match ids.iter().find(|i| i.name == e.disk) {
-            Some(i) => h.update(
-                format!(
-                    "{}|{}|{}|{}",
-                    i.name,
-                    i.by_id,
-                    i.serial.as_deref().unwrap_or(""),
-                    i.size_bytes
-                )
-                .as_bytes(),
-            ),
+            Some(i) => h.update(identity(i).as_bytes()),
             None => h.update(format!("{}|unknown", e.disk).as_bytes()),
+        }
+    }
+    for name in &p.choice.reopen_disks {
+        h.update(b"\nreopen|");
+        if let Some(i) = ids.iter().find(|i| i.name == *name) {
+            h.update(identity(i).as_bytes());
+        }
+        let disk = p.discovery.iter().find(|a| a.disk.name == *name);
+        for part in disk.iter().flat_map(|a| &a.disk.partitions) {
+            h.update(format!("|{}|{}", part.fs_uuid, part.partuuid).as_bytes());
         }
     }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
@@ -392,7 +399,8 @@ mod tests {
         for d in ["sda", "sdd", "sde"] {
             assert_eq!(acts(&o(d, "full_archive")), ["use"], "{d}");
         }
-        assert_eq!(acts(&o("sdd", "full_system")), ["use"]);
+        // Never for ALP-OS when plugged in from outside: plans refuse it.
+        assert_eq!(o("sdd", "full_system")["show"], "hidden");
         // Files: delete with the wizard, or a folder in Portable.
         assert_eq!(acts(&o("sdb", "full_archive")), ["delete"]);
         assert_eq!(acts(&o("sdb", "portable")), ["folder"]);
@@ -461,7 +469,7 @@ mod tests {
                 .flatten()
                 .map(|a| {
                     let last = a["confirm"].as_array().and_then(|c| c.last().cloned());
-                    assert!(a["do"] == "restore" || last == Some(json!("last_chance")));
+                    assert!(a["do"] == "restore" || last == Some(json!("popup")));
                     a["do"].as_str().unwrap().into()
                 })
                 .collect()
@@ -513,10 +521,10 @@ mod tests {
         assert!(win.get("offers").is_none(), "{win}");
     }
 
-    /// A disk with encrypted Linux: offered with the three warnings, then
+    /// A disk with encrypted Linux: offered with a warning, then
     /// planned and erased like a disk with files.
     #[test]
-    fn an_encrypted_linux_disk_is_offered_with_the_warnings_and_planned() {
+    fn an_encrypted_linux_disk_is_offered_with_a_warning_and_planned() {
         let text = include_str!("../../alp-hw/tests/fixtures/lsblk/others.json");
         let c = Context {
             boot_disk: Some("sdz"),
@@ -525,10 +533,7 @@ mod tests {
         let list = discover(text, &c).unwrap();
         let offer = by_name(&disks(&list, &c), "sdd")["offers"].to_string();
         assert!(offer.contains(r#""loss":"encrypted""#), "{offer}");
-        assert!(
-            offer.contains(r#"["popup","stop","last_chance"]"#),
-            "{offer}"
-        );
+        assert!(offer.contains(r#"["popup"]"#), "{offer}");
         let p = crate::plan::plan(
             &list,
             &Choice {
@@ -686,5 +691,34 @@ mod tests {
         *contents = other;
         let p2 = crate::plan::plan(&disks, &choice).unwrap();
         assert_ne!(t, confirm_token(&p2, &ids));
+    }
+
+    #[test]
+    fn the_confirm_token_follows_the_archive_that_is_opened_again() {
+        use crate::exec::Identity;
+        let choice = Choice {
+            path: StartPath::InstallTo {
+                system_disk: "sda".into(),
+            },
+            data_disks: Vec::new(),
+            profile: ProfileChoice::Auto,
+            reopen_disks: vec!["sde".into()],
+            archive_later: false,
+        };
+        let id = |name: &str, serial: &str| Identity {
+            name: name.into(),
+            by_id: format!("ata-DISK_{name}"),
+            serial: Some(serial.into()),
+            size_bytes: 1,
+        };
+        let now = [id("sda", "A"), id("sde", "E")];
+        let mut p = crate::plan::plan(&crate::plan::tests::with_archive(), &choice).unwrap();
+        let t = confirm_token(&p, &now);
+        // Another disk, and another archive on a disk that says the same.
+        assert_ne!(t, confirm_token(&p, &[id("sda", "A"), id("sde", "F")]));
+        for a in p.discovery.iter_mut().filter(|a| a.disk.name == "sde") {
+            a.disk.partitions[0].fs_uuid = "other".into();
+        }
+        assert_ne!(t, confirm_token(&p, &now));
     }
 }

@@ -9,6 +9,7 @@
 
 use serde_json::Value;
 
+use crate::drive_icons::Drive;
 use crate::model::install::Disk;
 
 /// Which setup page the cards are for (alpd's `offers` keys).
@@ -112,10 +113,13 @@ pub struct Card {
     /// The very disk behind that name: its number of this plug-in and size.
     pub which: (String, u64),
     pub title: String,
-    /// `SSD`, `HDD`, `USB`, `Card` or empty.
+    /// `SSD`, `HDD`, `USB` (any disk on USB), `Card` or empty: what the
+    /// advice goes by.
     pub kind: String,
-    /// `USB` with an SSD inside.
-    pub usb_ssd: bool,
+    /// The word under its name: what is in the USB case, where it says so.
+    pub kind_shown: String,
+    /// What it is, for its picture.
+    pub drive: Drive,
     pub size: String,
     pub chips: Vec<Chip>,
     pub buttons: Vec<Button>,
@@ -125,8 +129,6 @@ pub struct Card {
     pub encrypted: Option<bool>,
     /// May be one of two disks ([`Disk::for_copy`]).
     pub for_copy: bool,
-    /// Plugged in from outside (its picture has a cable).
-    pub outside: bool,
     /// An old archive that may have its other half on the disk chosen for
     /// ALP-OS: no "Restore", and the page says why.
     pub half: bool,
@@ -144,13 +146,6 @@ pub struct Cards {
     /// Greyed, with their reason (the start stick, a disk with Windows on
     /// a page that may not delete it, ...).
     pub locked: Vec<Card>,
-}
-
-impl Card {
-    /// The word under its name (demo 0.28: a USB disk with an SSD says so).
-    pub fn kind_shown(&self) -> &str {
-        if self.usb_ssd { "SSD" } else { &self.kind }
-    }
 }
 
 fn os_name(loss: &str) -> &'static str {
@@ -254,6 +249,15 @@ fn chips(d: &Disk, page: Page) -> Vec<Chip> {
     }
 }
 
+/// The word for a disk's kind, as its card shows it.
+pub fn kind_shown(d: &Disk) -> String {
+    kind_word(match d.kind.as_str() {
+        _ if d.usb_ssd => "ssd",
+        "usb" if d.usb_drive => "hdd",
+        k => k,
+    })
+}
+
 fn kind_word(kind: &str) -> String {
     match kind {
         "ssd" => "SSD".into(),
@@ -289,7 +293,8 @@ fn plain_cards(disks: &[Disk], page: Page) -> Cards {
                 d.model.clone()
             },
             kind: kind_word(&d.kind),
-            usb_ssd: d.usb_ssd,
+            kind_shown: kind_shown(d),
+            drive: Drive::of_disk(d),
             for_copy: d.for_copy(),
             size: d.size.clone(),
             chips: chips(d, page),
@@ -302,7 +307,6 @@ fn plain_cards(disks: &[Disk], page: Page) -> Cards {
             encrypted: chips(d, page)
                 .contains(&Chip::OldArchive)
                 .then_some(d.old_encrypted),
-            outside: d.usb || d.internal == Some(false),
             half: false,
             archive_line: d.archive_line.clone(),
         };
@@ -690,10 +694,10 @@ pub fn same_kind(
 /// disk is erased and prepared (or opened again) only after "Ready to set
 /// up". Any delete was confirmed in the delete wizard on the card, so that
 /// page asks nothing more (owner 2026-12-15: nothing after Ready).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct StickPick {
     /// The disk as the card showed it: the fresh plan must name the same
-    /// disk with the same contents ([`crate::model::install::plan_starts_unasked`]).
+    /// disk with the same contents ([`crate::model::install::plan_erases`]).
     pub disk: crate::model::place::Erasable,
     /// The card's title, for "Ready to set up".
     pub title: String,
@@ -724,6 +728,10 @@ pub struct StickPick {
     /// The person said that a disk of this old archive is lost: it opens
     /// only to look and to copy out (ADR 0041).
     pub without_lost: bool,
+    /// The token of the plan this pick was checked with
+    /// ([`stick_plan_check`]): only a plan with the same one may erase its
+    /// disks without asking again.
+    pub token: String,
 }
 
 impl StickPick {
@@ -851,6 +859,7 @@ pub fn stick_pick(disks: &[Disk], way: StickWay, disk: &str, action: &Value) -> 
         other_old,
         rest: Vec::new(),
         without_lost: false,
+        token: String::new(),
     })
 }
 
@@ -914,6 +923,7 @@ pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Op
         // Both exactly as the cards showed them. What a confirmed delete
         // takes is named only by the plan.
         let mut out = p.clone();
+        out.token.clone_from(&plan.confirm_token);
         let second = out.second.iter_mut().map(|(d, _)| d);
         for d in std::iter::once(&mut out.disk).chain(second) {
             if confirmed(&d.disk)
@@ -922,8 +932,7 @@ pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Op
                 d.contents = c.clone();
             }
         }
-        return crate::model::install::plan_starts_unasked(plan, &out.disks(), p.all_space)
-            .then_some(out);
+        return crate::model::install::plan_erases(plan, &out.disks(), p.all_space).then_some(out);
     }
     let d = &p.disk;
     let [(name, _, _, contents)] = plan.erases.as_slice() else {
@@ -944,6 +953,7 @@ pub fn stick_plan_check(p: &StickPick, plan: &crate::model::install::Plan) -> Op
         return None;
     }
     let mut out = p.clone();
+    out.token.clone_from(&plan.confirm_token);
     out.disk.contents = contents.clone();
     Some(out)
 }
@@ -1067,7 +1077,10 @@ mod tests {
             cards(&scan(false), Page::FullSystem),
         );
         let (a, b) = (&yes.disks[0], &no.disks[0]);
-        assert_eq!((a.kind_shown(), b.kind_shown()), ("SSD", "USB"));
+        assert_eq!(
+            (a.kind_shown.as_str(), b.kind_shown.as_str()),
+            ("SSD", "USB")
+        );
         assert_eq!(
             (&a.kind, &a.buttons, &a.chips),
             (&b.kind, &b.buttons, &b.chips)
@@ -1736,6 +1749,8 @@ mod tests {
         let (m, b) = (p.disk.model.clone(), p.disk.size_bytes);
         let ok = stick_plan_check(&p, &erase("nvme0n1", &m, b)).unwrap();
         assert_eq!(ok.disk.contents, ["an operating system (Windows)"]);
+        // Kept for the plan after the password.
+        assert_eq!(ok.token, "ab");
         assert!(stick_plan_check(&p, &erase("sda", &m, b)).is_none());
         assert!(stick_plan_check(&p, &erase("nvme0n1", "Other", b)).is_none());
         // An empty disk: contents must already match (here they do not).

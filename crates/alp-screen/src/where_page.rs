@@ -64,7 +64,7 @@ pub type PoolHook = Box<dyn Fn(bool)>;
 /// The answer on this page before the password is sent (owner's 0.2.87
 /// order: password, then this page, then "encrypt or keep open"; the
 /// screen holds the typed password until then, setup.rs).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Pick {
     /// The `ALPArchive` folder on this partition (nothing erased).
     /// With the words the "Ready to set up" page shows for it, and the
@@ -1330,27 +1330,24 @@ mod tests {
         };
         let folder = Pick::Folder("p1".into(), "Photos".into(), Some(e.clone()));
         // Not encrypted: the folder, nothing erased.
-        assert_eq!(folder.effective(false), folder);
+        assert!(folder.effective(false) == folder);
         // Encrypted: the same disk, erased (explained and confirmed on the
         // last page).
-        assert_eq!(
-            folder.effective(true),
-            Pick::Erase(vec![e.clone()], "Photos".into())
-        );
+        assert!(folder.effective(true) == Pick::Erase(vec![e.clone()], "Photos".into()));
         // A folder on a disk that cannot be erased stays a folder.
         let stuck = Pick::Folder("p2".into(), "Stick".into(), None);
-        assert_eq!(stuck.effective(true), stuck);
+        assert!(stuck.effective(true) == stuck);
         // A disk that is erased anyway stays so either way; Later too.
         let erase = Pick::Erase(vec![e.clone()], "Disk".into());
-        assert_eq!(erase.effective(false), erase);
-        assert_eq!(Pick::Later.effective(true), Pick::Later);
+        assert!(erase.effective(false) == erase);
+        assert!(Pick::Later.effective(true) == Pick::Later);
         // Two disks (the second copy): both erased, either answer.
         let b = Erasable {
             disk: "nvme1n1".into(),
             ..Erasable::default()
         };
         let mirror = Pick::Erase(vec![e, b], "Both".into());
-        assert_eq!(mirror.effective(false), mirror);
-        assert_eq!(mirror.effective(true), mirror);
+        assert!(mirror.effective(false) == mirror);
+        assert!(mirror.effective(true) == mirror);
     }
 }

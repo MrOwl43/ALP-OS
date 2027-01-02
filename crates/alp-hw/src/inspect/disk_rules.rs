@@ -10,9 +10,10 @@
 //!
 //! The rules, in short:
 //! - An empty disk is used as it is: nothing is deleted, no confirmation.
-//! - Deleting anything goes through the delete wizard: the popup, STOP!
-//!   (Cancel or Continue, "back up first"), then LAST CHANCE! (two ticks and
-//!   the slide). Nothing is confirmed again after "Ready to set up".
+//! - Deleting an operating system goes through three warnings: the popup,
+//!   STOP, then LAST CHANCE! (two ticks and the slide). Files, an old
+//!   ALP-Archive or what ALP-OS cannot look inside take the popup alone
+//!   (demo 0.70). "Ready to set up" names everything that goes.
 //! - A full install may delete Windows or macOS on the disk chosen for
 //!   ALP-OS and, since the owner's decision of 2026-12-30, on any other disk
 //!   chosen for the archive ("erase with a warning").
@@ -137,7 +138,7 @@ pub enum Action {
     Folder,
     /// "Restore ALP-Archive": nothing is deleted.
     Restore,
-    /// "Destroy ALP-Archive" (behind the "..." menu).
+    /// "Destroy ALP-Archive".
     DestroyArchive { confirm: Vec<Confirm> },
 }
 
@@ -250,15 +251,39 @@ pub fn facts(a: &super::blockdev::Assessed, ctx: &super::blockdev::Context) -> O
     })
 }
 
-const WIZARD: [Confirm; 3] = [Confirm::Popup, Confirm::Stop, Confirm::LastChance];
-
-fn wizard(live_internal: bool) -> Vec<Confirm> {
+/// The warning screens before `loss` is agreed to.
+fn warnings(loss: Loss, live_internal: bool) -> Vec<Confirm> {
     let mut v = Vec::with_capacity(4);
     if live_internal {
         v.push(Confirm::LiveStartsOnlyFromStick);
     }
-    v.extend(WIZARD);
+    v.push(Confirm::Popup);
+    if matches!(loss, Loss::Os(_) | Loss::AlpOs) {
+        v.extend([Confirm::Stop, Confirm::LastChance]);
+    }
     v
+}
+
+fn delete(found: Found, live_internal: bool) -> Action {
+    let loss = loss(found);
+    Action::Delete {
+        loss,
+        confirm: warnings(loss, live_internal),
+    }
+}
+
+fn destroy(live_internal: bool) -> Action {
+    Action::DestroyArchive {
+        confirm: warnings(Loss::OldArchive, live_internal),
+    }
+}
+
+/// The red bubble of a disk with a desktop system on it.
+fn caution(found: Found) -> Option<DesktopOs> {
+    match found {
+        Found::Os(os) => Some(os),
+        _ => None,
+    }
 }
 
 fn loss(found: Found) -> Loss {
@@ -296,35 +321,15 @@ fn system_disk(mode: Mode, d: Facts) -> Offer {
     if mode != Mode::Full {
         return Offer::Hidden;
     }
-    match (d.place, d.found) {
-        (Place::Internal, Found::Empty) | (Place::External, Found::Empty) => {
-            pick(vec![Action::Use], None)
-        }
-        (
-            Place::Internal,
-            found @ (Found::Os(_) | Found::AlpOs | Found::Files | Found::Encrypted),
-        ) => {
-            let caution = match found {
-                Found::Os(os) => Some(os),
-                _ => None,
-            };
-            pick(
-                vec![Action::Delete {
-                    loss: loss(found),
-                    confirm: wizard(false),
-                }],
-                caution,
-            )
-        }
-        (Place::Internal, Found::OldArchive) => pick(
-            vec![Action::DestroyArchive {
-                confirm: wizard(false),
-            }],
-            None,
-        ),
-        // External disks with something on them are never offered for the
-        // system (they belong to the archive step).
-        _ => Offer::Hidden,
+    // ALP-OS is installed only on a disk inside the computer: the installer
+    // refuses any other (`blockdev::verdict`).
+    if d.place != Place::Internal {
+        return Offer::Hidden;
+    }
+    match d.found {
+        Found::Empty => pick(vec![Action::Use], None),
+        Found::OldArchive => pick(vec![destroy(false)], None),
+        found => pick(vec![delete(found, false)], caution(found)),
     }
 }
 
@@ -346,9 +351,7 @@ fn archive_disk(mode: Mode, d: Facts) -> Offer {
                     // Live: destroying an archive on the computer's own
                     // disk gets the same extra screen as any Live delete
                     // there.
-                    Action::DestroyArchive {
-                        confirm: wizard(mode == Mode::LiveArchive && d.place == Place::Internal),
-                    },
+                    destroy(mode == Mode::LiveArchive && d.place == Place::Internal),
                 ],
                 caution: None,
                 group: Group::OldArchives,
@@ -367,19 +370,7 @@ fn archive_disk(mode: Mode, d: Facts) -> Offer {
         },
         Mode::LiveArchive => match (d.place, d.found) {
             (_, Found::Empty) => pick(vec![Action::Use], None),
-            (Place::Internal, found) => {
-                let caution = match found {
-                    Found::Os(os) => Some(os),
-                    _ => None,
-                };
-                pick(
-                    vec![Action::Delete {
-                        loss: loss(found),
-                        confirm: wizard(true),
-                    }],
-                    caution,
-                )
-            }
+            (Place::Internal, found) => pick(vec![delete(found, true)], caution(found)),
             (Place::External | Place::StartStick, found) => with_warning(found),
         },
         Mode::Full => match (d.place, d.found) {
@@ -389,21 +380,11 @@ fn archive_disk(mode: Mode, d: Facts) -> Offer {
     }
 }
 
-/// A disk with something on it, deleted for the archive after the wizard.
+/// A disk with something on it, deleted for the archive after its warnings.
 /// Windows or macOS too (owner 2026-12-24 and 2026-12-30: never greyed
 /// without asking); the red bubble names it.
 fn with_warning(found: Found) -> Offer {
-    let caution = match found {
-        Found::Os(os) => Some(os),
-        _ => None,
-    };
-    pick(
-        vec![Action::Delete {
-            loss: loss(found),
-            confirm: wizard(false),
-        }],
-        caution,
-    )
+    pick(vec![delete(found, false)], caution(found))
 }
 
 #[cfg(test)]
@@ -489,10 +470,16 @@ mod tests {
                                 match a {
                                     Action::Delete { confirm, .. }
                                     | Action::DestroyArchive { confirm } => {
-                                        // Every delete runs the full wizard,
-                                        // ending with LAST CHANCE.
-                                        assert_eq!(confirm.last(), Some(&LastChance), "{ctx}");
-                                        assert!(confirm.ends_with(&WIZARD), "{ctx}");
+                                        // A system takes all three
+                                        // warnings, anything else one.
+                                        let system = matches!(x, Os(_) | AlpOs);
+                                        let end: &[Confirm] = if system {
+                                            &[Popup, Stop, LastChance]
+                                        } else {
+                                            &[Popup]
+                                        };
+                                        assert!(confirm.ends_with(end), "{ctx}");
+                                        assert_eq!(confirm.contains(&Stop), system, "{ctx}");
                                         // The extra Live screen only for
                                         // Live on the computer's own disk.
                                         let live_int = m == LiveArchive && p == Internal;
@@ -528,11 +515,9 @@ mod tests {
     fn demo_027_table() {
         let del = |loss, live| Action::Delete {
             loss,
-            confirm: wizard(live),
+            confirm: warnings(loss, live),
         };
-        let destroy = Action::DestroyArchive {
-            confirm: wizard(false),
-        };
+        let destroy = destroy(false);
         let cases: Vec<(&str, Mode, Step, Facts, Offer)> = vec![
             // Full install, step 1 (L1, L2, D3: Windows laptop/desktop).
             (
@@ -557,14 +542,14 @@ mod tests {
                 pick(vec![Action::Use], None),
             ),
             (
-                "full sys empty external SSD",
+                "full sys empty external SSD (the installer refuses it)",
                 Full,
                 SystemDisk,
                 f(External, Empty),
-                pick(vec![Action::Use], None),
+                Offer::Hidden,
             ),
             (
-                "full sys external with files hidden",
+                "full sys external with files",
                 Full,
                 SystemDisk,
                 f(External, Files),
@@ -578,7 +563,7 @@ mod tests {
                 pick(vec![destroy.clone()], None),
             ),
             (
-                "full sys old archive outside hidden",
+                "full sys old archive outside",
                 Full,
                 SystemDisk,
                 f(External, OldArchive),

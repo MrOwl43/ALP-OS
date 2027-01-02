@@ -6,6 +6,8 @@
 
 use crate::icons;
 
+pub mod last;
+
 /// The colours of the page a picture stands on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ink {
@@ -23,17 +25,17 @@ impl Ink {
         match dark {
             true => Self {
                 dark,
-                text: "#ffffff",
-                paper: "#242424",
-                soft: "#c4c6cc",
-                blue: "#62a0ea",
+                text: "#f1f4ee",
+                paper: "#17211f",
+                soft: "#b9c6bf",
+                blue: "#8fc1f7",
             },
             false => Self {
                 dark,
-                text: "#1d1d1f",
-                paper: "#f3f3f1",
-                soft: "#4a4a52",
-                blue: "#1a5fb4",
+                text: "#16302f",
+                paper: "#fbfaf4",
+                soft: "#435a55",
+                blue: "#2563a8",
             },
         }
     }
@@ -41,26 +43,19 @@ impl Ink {
     /// On a card (`a_surf`) of a page.
     pub const fn card(dark: bool) -> Self {
         Self {
-            paper: if dark { "#303030" } else { "#ffffff" },
+            paper: if dark { "#202c2a" } else { "#ffffff" },
             ..Self::page(dark)
         }
     }
 
-    /// The first question before a delete: yellow on its panel.
-    pub const fn alert(dark: bool) -> Self {
+    /// In the striped frame of the delete screens, and on their dialog.
+    pub const fn frame(dark: bool) -> Self {
         Self {
-            text: "#f5c211",
-            paper: if dark { "#303030" } else { "#ffffff" },
-            ..Self::page(true)
+            text: if dark { "#e8eee9" } else { "#29423f" },
+            paper: if dark { "#18221f" } else { "#fbfaf4" },
+            ..Self::page(dark)
         }
     }
-
-    /// In the red frame of the delete screens, dark in both looks.
-    pub const FRAME: Self = Self {
-        text: "#ffffff",
-        paper: "#16080a",
-        ..Self::page(true)
-    };
 }
 
 /// One part, drawn once: `svg` shows the piece of the picture that starts at
@@ -128,6 +123,8 @@ pub enum Plan {
 pub enum Picture {
     /// Files fly from a disk (`alp:<id>`) into the bin.
     Bin { disk: String },
+    /// The same over LAST CHANCE!, large.
+    Last { from: last::Source },
     /// The stick goes in and the computer starts from it. The words under
     /// the stick, under the computer, and once it runs.
     Start { on: Computer, words: [String; 3] },
@@ -210,7 +207,7 @@ fn escaped(s: &str) -> String {
 fn part(x: f64, y: f64, w: f64, h: f64, body: &str) -> Part {
     Part {
         svg: format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x} {y} {w} {h}" font-family="Cantarell,sans-serif">{body}</svg>"#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x} {y} {w} {h}" font-family="Inter,sans-serif">{body}</svg>"#
         ),
         x,
         y,
@@ -355,6 +352,7 @@ impl Picture {
     pub fn size(&self) -> (f64, f64) {
         match self {
             Picture::Bin { .. } => (270.0, 112.0),
+            Picture::Last { .. } => last::SIZE,
             Picture::Start { on, .. } => match on {
                 Computer::Laptop => (240.0, 144.0),
                 Computer::Desktop => (278.0, 144.0),
@@ -371,6 +369,7 @@ impl Picture {
     pub fn round(&self) -> f64 {
         match self {
             Picture::Bin { .. } => 3.8,
+            Picture::Last { from } => from.round(),
             Picture::Start { .. } => 8.0,
             Picture::Best { .. } => 10.6,
             Picture::Flow { .. } => HOP,
@@ -381,6 +380,7 @@ impl Picture {
     pub fn still(&self) -> f64 {
         match self {
             Picture::Bin { .. } => 1.75,
+            Picture::Last { .. } => 0.5,
             Picture::Start { .. } => 7.0,
             Picture::Best { .. } => 8.8,
             Picture::Flow { .. } => 2.1,
@@ -404,7 +404,7 @@ impl Picture {
     /// All of it in words, for a person who does not see it.
     pub fn told(&self) -> String {
         match self {
-            Picture::Bin { .. } => String::new(),
+            Picture::Bin { .. } | Picture::Last { .. } => String::new(),
             Picture::Start { words, .. } => words.join(". "),
             Picture::Best { lines, .. } => lines.join(". "),
             Picture::Flow { stops, .. } => {
@@ -417,6 +417,7 @@ impl Picture {
     pub fn parts(&self, ink: &Ink) -> Vec<Part> {
         match self {
             Picture::Bin { disk } => bin_parts(disk, ink),
+            Picture::Last { from } => last::parts(*from, ink),
             Picture::Start { on, words } => start_parts(*on, words, ink),
             Picture::Best {
                 on,
@@ -433,6 +434,7 @@ impl Picture {
     pub fn poses(&self, t: f64) -> Vec<Pose> {
         match self {
             Picture::Bin { .. } => bin_poses(t),
+            Picture::Last { from } => last::poses(*from, t),
             Picture::Start { .. } => start_poses(t),
             Picture::Best { on, plan, .. } => best_poses(*on, *plan, t),
             Picture::Flow { stops, .. } => flow_poses(stops, t),
@@ -1107,7 +1109,10 @@ mod tests {
         let bin = Picture::Bin {
             disk: "alp:exthdd".into(),
         };
-        assert!(bin.parts(&Ink::FRAME)[3].svg.contains("mask"), "the disk");
+        assert!(
+            bin.parts(&Ink::frame(true))[3].svg.contains("mask"),
+            "the disk"
+        );
     }
 
     #[test]

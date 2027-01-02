@@ -28,7 +28,7 @@ pub(super) fn row(
         .css_classes(["pick-row"])
         .build();
     let tone = if deletes { Tone::Warn } else { Tone::Blue };
-    row.add_prefix(&style::chip(crate::disk_page::drive_name(c), tone, 20));
+    row.add_prefix(&style::chip(c.drive.icon(), tone, 20));
     let chip = summary::chip(&t.t("install.two.selected"), Tone::Ok);
     chip.set_visible(false);
     row.add_suffix(&chip);

@@ -67,21 +67,8 @@ fn pill(words: &str, class: &str, icon: Option<(&str, style::Tone)>) -> gtk4::Bo
     b
 }
 
-/// The demo's picture of a disk: by kind, with a cable when it is plugged
-/// in from outside.
-pub fn drive_name(c: &Card) -> &'static str {
-    match (c.kind_shown(), c.outside) {
-        _ if matches!(c.locked.as_deref(), Some("start_stick" | "boot_stick")) => "alp:usb",
-        ("Card", _) => "alp:sd",
-        ("SSD", true) => "alp:extssd",
-        ("SSD", false) => "alp:ssd",
-        (_, true) => "alp:exthdd",
-        (_, false) => "alp:hdd",
-    }
-}
-
 fn drive_icon(c: &Card, size: i32) -> gtk4::Image {
-    let i = style::glyph(drive_name(c), style::Tone::Blue, size);
+    let i = style::glyph(c.drive.icon(), style::Tone::Blue, size);
     i.add_css_class("disk-blue");
     i.set_valign(gtk4::Align::Center);
     i
@@ -659,7 +646,7 @@ impl DiskPage {
         names.append(&style::text(&c.title, &[title], false));
         if !c.kind.is_empty() {
             names.append(&style::text(
-                c.kind_shown(),
+                c.kind_shown.as_str(),
                 &["dim-label", "disk-kind"],
                 false,
             ));
@@ -850,7 +837,7 @@ impl DiskPage {
         let Some(mut w) = alp_screen::delete_wizard::Wizard::from_offer(action, &card.title) else {
             return;
         };
-        w.icon = drive_name(card);
+        w.drive = card.drive;
         w.whole_disk = whole_disk;
         w.archive = card.archive_line.clone();
         let shade = gtk4::Box::builder().hexpand(true).vexpand(true).build();
@@ -874,6 +861,9 @@ impl DiskPage {
             }
             done(ok);
         });
+        if let Some(s) = outermost_stack(under, &host) {
+            page.stand_over(&s);
+        }
         page.root.set_hexpand(true);
         shade.append(&page.root);
         host.add_overlay(&shade);
@@ -904,6 +894,19 @@ fn behind(host: &gtk4::Overlay, on: bool) {
     if let Some(c) = host.child() {
         c.set_can_focus(on);
     }
+}
+
+/// The window's pages, when `host` covers the whole window.
+fn outermost_stack(w: &gtk4::Widget, host: &gtk4::Overlay) -> Option<gtk4::Widget> {
+    let mut found = None;
+    let mut at = w.parent();
+    while let Some(p) = at.filter(|p| p != host) {
+        if p.is::<gtk4::Stack>() {
+            found = Some(p.clone());
+        }
+        at = p.parent();
+    }
+    found
 }
 
 /// A disk with Windows or macOS on it has the warning edge.

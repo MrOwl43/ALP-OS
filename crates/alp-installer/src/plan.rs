@@ -341,6 +341,43 @@ fn protection(data: RaidProfile) -> Protection {
     }
 }
 
+/// Before anything is erased: does `choice` open every connected disk of the
+/// old archive it names? `whole` reads from the disk itself which ones make
+/// up its archive ([`alp_live::pool::whole_old`]). An encrypted archive does
+/// not say that before its secret is typed, which an installed system asks
+/// for only after the restart: there every encrypted archive disk that is
+/// connected must be chosen. A disk left out would make the first start
+/// say that one is missing, with the system disk already erased.
+pub fn restore_is_whole(
+    discovery: &[Assessed],
+    choice: &Choice,
+    whole: &dyn Fn(&str) -> std::result::Result<Vec<String>, String>,
+) -> Result<()> {
+    use alp_hw::inspect::blockdev::{reopenable, reopenable_encrypted};
+    let chosen = |n: &String| choice.reopen_disks.contains(n);
+    let refuse_without = |disk: &str, other: &str| {
+        Err(refuse(format!(
+            "disk {other} is, or may be, a part of the archive on {disk}: choose both, or unplug {other}"
+        )))
+    };
+    for name in &choice.reopen_disks {
+        if reopenable_encrypted(&find(discovery, name)?.disk) {
+            let other = discovery.iter().map(|a| &a.disk).find(|d| {
+                reopenable(d) && reopenable_encrypted(d) && !d.own_archive && !chosen(&d.name)
+            });
+            if let (StartPath::InstallTo { .. }, Some(o)) = (&choice.path, other) {
+                return refuse_without(name, &o.name);
+            }
+            continue;
+        }
+        let disks = whole(name).map_err(refuse)?;
+        if let Some(o) = disks.iter().find(|d| !chosen(d)) {
+            return refuse_without(name, o);
+        }
+    }
+    Ok(())
+}
+
 /// Plans the user's choice over a discovery. Refuses (`ALP-INST-402`) any
 /// disk that is not usable for its role, the start stick (except its
 /// existing `alp-state` on the keep-running path), a disk named twice, and
@@ -580,7 +617,7 @@ pub fn plan(discovery: &[Assessed], choice: &Choice) -> Result<InstallPlan> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use alp_hw::inspect::blockdev::{Context, Limits, discover};
 
@@ -658,7 +695,7 @@ mod tests {
     }
 
     /// `home()` with `sde` turned into a disk of an old archive.
-    fn with_archive() -> Vec<Assessed> {
+    pub(crate) fn with_archive() -> Vec<Assessed> {
         use alp_hw::inspect::blockdev::{PartType, Partition, Reason};
         let mut l = home();
         let a = l.iter_mut().find(|a| a.disk.name == "sde").unwrap();
@@ -759,6 +796,56 @@ mod tests {
         let mut c = install("sda", &["sdd"], ProfileChoice::Auto);
         c.reopen_disks = vec!["sde".into()];
         assert_eq!(code(plan(&l, &c)), CODE_REFUSED);
+    }
+
+    #[test]
+    fn a_restore_names_every_connected_disk_of_its_archive() {
+        let mut l = with_archive();
+        // A second disk of an archive, beside the one of the fixture.
+        let mut twin = find(&l, "sde").unwrap().clone();
+        twin.disk.name = "sdf".into();
+        l.push(twin);
+        let of = |kind: &str, l: &mut Vec<Assessed>| {
+            for a in l
+                .iter_mut()
+                .filter(|a| ["sde", "sdf"].contains(&&*a.disk.name))
+            {
+                for p in &mut a.disk.partitions {
+                    p.fstype = kind.into();
+                }
+            }
+        };
+        let both = |_: &str| Ok(vec!["sde".to_string(), "sdf".to_string()]);
+        let mut c = install("sda", &[], ProfileChoice::Auto);
+        c.reopen_disks = vec!["sde".into()];
+        of("btrfs", &mut l);
+        assert_eq!(
+            restore_is_whole(&l, &c, &both).unwrap_err().code,
+            CODE_REFUSED
+        );
+        // Another archive on the other disk; a disk that cannot be read.
+        restore_is_whole(&l, &c, &|_| Ok(vec!["sde".into()])).unwrap();
+        assert!(restore_is_whole(&l, &c, &|_| Err("unreadable".into())).is_err());
+        // Encrypted: nobody can say that they are two archives.
+        of("crypto_LUKS", &mut l);
+        let never = |_: &str| -> std::result::Result<Vec<String>, String> {
+            panic!("an encrypted one says nothing")
+        };
+        assert_eq!(
+            restore_is_whole(&l, &c, &never).unwrap_err().code,
+            CODE_REFUSED
+        );
+        // From the stick its secret is asked right after the plan.
+        let stick = Choice {
+            path: StartPath::KeepRunning,
+            ..c.clone()
+        };
+        restore_is_whole(&l, &stick, &never).unwrap();
+        // Both chosen.
+        c.reopen_disks.push("sdf".into());
+        restore_is_whole(&l, &c, &never).unwrap();
+        of("btrfs", &mut l);
+        restore_is_whole(&l, &c, &both).unwrap();
     }
 
     fn pool(p: &InstallPlan) -> &PoolSketch {

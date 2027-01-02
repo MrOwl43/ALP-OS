@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The delete wizard of 0.3 setup (clickable demo 0.27, owner rules of
-//! 2026-12-14 and 2026-12-15): before anything on a disk is deleted, the
-//! person sees, in order, the screens alpd's disk rules list for that
-//! button (`offers.<page>.actions[].confirm` from `install/disks`):
+//! The delete wizard (demo 0.70, ADR 0105): before anything on a disk is
+//! deleted, the person sees, in order, the screens alpd's disk rules list
+//! for that button (`offers.<page>.actions[].confirm` from
+//! `install/disks`):
 //!
-//! 1. `live_stick_only` (Live on the computer's own disk): "This computer
-//!    needs the ALP-OS USB stick to start", Cancel / "I understand.
-//!    Continue".
+//! 1. `live_stick_only` (the archive on the computer's own disk, ALP-OS on
+//!    the stick): "This computer needs the ALP-OS USB stick to start",
+//!    Cancel / "I understand. Continue".
 //! 2. `popup`: "WINDOWS found on this hard disk" (or FILES, ALP-ARCHIVE),
-//!    Cancel / Delete.
+//!    Cancel / Delete. For a disk without an operating system this is the
+//!    only one.
 //! 3. `stop`: the STOP sign, "If you're unsure what you're doing, it's time
 //!    to click Cancel.", Cancel / Continue.
 //! 4. `last_chance`: two ticks, then the slide (or hold Enter); Cancel.
@@ -19,6 +20,10 @@
 //! [`Wizard::next`] / [`Wizard::tick`].
 
 use serde_json::Value;
+
+use crate::drive_icons::{Drive, Kind, System, with_system};
+use crate::pictures::Computer;
+use crate::pictures::last::Source;
 
 /// What the screens say is deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,8 +235,8 @@ pub struct Wizard {
     /// the operating system is deleted "from this hard disk", not "to
     /// install ALP-OS here", and STOP says "everything on" the disk.
     pub whole_disk: bool,
-    /// The disk's picture (`alp:<id>`), by its kind.
-    pub icon: &'static str,
+    /// What the disk is, for the pictures.
+    pub drive: Drive,
     /// Deleting the archive: the two ways, and the one chosen (none at
     /// first).
     pub choice: Option<Choice>,
@@ -252,7 +257,7 @@ impl Wizard {
             loss: Loss::Archive,
             disk: disks.to_string(),
             whole_disk: true,
-            icon: "alp:exthdd",
+            drive: Drive::new(Kind::Hdd, true),
             choice: None,
             way: None,
             archive: None,
@@ -274,15 +279,24 @@ impl Wizard {
     }
 
     /// From one action of an offer. Refuses (None) an action whose confirm
-    /// list does not end with LAST CHANCE!, or names an unknown screen: a
-    /// delete is never confirmed by fewer screens than alpd asked for.
+    /// list names an unknown screen, or ends before LAST CHANCE! for more
+    /// than files, an old archive or an encrypted disk.
     pub fn from_offer(action: &Value, disk: &str) -> Option<Wizard> {
         let pages: Vec<Page> = action["confirm"]
             .as_array()?
             .iter()
             .map(|p| p.as_str().and_then(Page::parse))
             .collect::<Option<_>>()?;
-        if pages.last() != Some(&Page::LastChance) {
+        let loss = Loss::from_offer(action);
+        let whole = match pages.last() {
+            Some(Page::LastChance) => true,
+            // Never one question for a system, or for what nobody knows.
+            Some(Page::Popup) => {
+                matches!(loss, Loss::Files | Loss::OldArchive | Loss::Encrypted)
+            }
+            _ => false,
+        };
+        if !whole {
             return None;
         }
         Some(Wizard {
@@ -291,10 +305,10 @@ impl Wizard {
             at: 0,
             understood: false,
             not_my_backup: false,
-            loss: Loss::from_offer(action),
+            loss,
             disk: disk.to_string(),
             whole_disk: false,
-            icon: "alp:hdd",
+            drive: Drive::new(Kind::Hdd, false),
             choice: None,
             way: None,
             archive: None,
@@ -337,7 +351,6 @@ impl Wizard {
         let mut w = Wizard::from_offer(&action, "").unwrap_or_else(|| unreachable!());
         w.loss = Loss::PhotoTrash(count);
         w.whole_disk = true;
-        w.icon = "alp:trash";
         w
     }
 
@@ -366,19 +379,9 @@ impl Wizard {
         }
     }
 
-    /// What LAST CHANCE! says about a disk that is only emptied. The deleted
-    /// archive says it with its two ways, and the recycle bin is no disk.
-    pub fn quick_note(&self) -> Option<&'static str> {
-        (self.choice.is_none() && !self.is_trash()).then_some(text::NOT_WRITTEN_OVER)
-    }
-
-    /// The last line of STOP!
-    pub fn stop_backup(&self) -> &'static str {
-        if self.is_trash() {
-            text::STOP_TRASH
-        } else {
-            text::STOP_BACKUP
-        }
+    /// The last line of STOP, for the recycle bin.
+    pub fn stop_more(&self) -> Option<&'static str> {
+        self.is_trash().then_some(text::STOP_TRASH)
     }
 
     pub fn state(&self) -> &State {
@@ -418,12 +421,12 @@ impl Wizard {
     pub fn last_words(&self) -> String {
         if self.loss == Loss::Archive {
             return format!(
-                "You are about to delete *your ALP-Archive* on *{}* and all ALP-OS settings. *(This cannot be undone.)*",
-                self.disk.replace('*', " ")
+                "You are about to delete *your ALP-Archive* on {} and all ALP-OS settings. *This cannot be undone!*",
+                self.disk_marked()
             );
         }
         format!(
-            "You are about to delete {}. *(This cannot be undone.)*",
+            "You are about to delete {}. *This cannot be undone!*",
             self.what_marked()
         )
     }
@@ -445,28 +448,64 @@ impl Wizard {
         }
     }
 
-    /// [`Wizard::what`] with what goes and where from between two `*`, for
-    /// heavier words.
-    pub fn what_marked(&self) -> String {
+    /// The disk's name in heavier words: "the *internal disk (512 GB)*".
+    fn disk_marked(&self) -> String {
         let disk = self.disk.replace('*', " ");
-        match &self.loss {
-            Loss::Os(_) if self.whole_disk => format!("*everything* on *{disk}*"),
-            Loss::Os(os) => format!("*{os}* from *{disk}*"),
-            Loss::Files => format!("*all files* on *{disk}*"),
-            Loss::OldArchive => format!("*the old ALP-Archive* on *{disk}*"),
-            Loss::OldAlpOs => {
-                format!("*the old ALP-OS system and any ALP-Archive* on *{disk}*")
-            }
-            Loss::FromSystem(_) | Loss::Encrypted | Loss::Unknown => {
-                format!("*everything* on *{disk}*")
-            }
-            Loss::PhotoTrash(n) => format!("*{}*", Self::trash_words(*n)),
-            Loss::Archive => format!("*your ALP-Archive* from *{disk}*"),
+        match disk.strip_prefix("the ") {
+            Some(rest) => format!("the *{rest}*"),
+            None => format!("*{disk}*"),
         }
     }
 
-    /// Title and text of the first popup.
-    /// (the text with its heavier words between two `*`).
+    /// [`Wizard::what`] with what goes and where from between two `*`, for
+    /// heavier words.
+    pub fn what_marked(&self) -> String {
+        let disk = self.disk_marked();
+        match &self.loss {
+            Loss::Os(_) if self.whole_disk => format!("*everything* on {disk}"),
+            Loss::Os(os) => format!("*{os}* from {disk}"),
+            Loss::Files => format!("*all files* on {disk}"),
+            Loss::OldArchive => format!("*the old ALP-Archive* on {disk}"),
+            Loss::OldAlpOs => format!("*the old ALP-OS system and any ALP-Archive* on {disk}"),
+            Loss::FromSystem(_) | Loss::Encrypted | Loss::Unknown => {
+                format!("*everything* on {disk}")
+            }
+            Loss::PhotoTrash(n) => format!("*{}*", Self::trash_words(*n)),
+            Loss::Archive => format!("*your ALP-Archive* from {disk}"),
+        }
+    }
+
+    /// The desktop system that goes.
+    fn system(&self) -> Option<System> {
+        match &self.loss {
+            Loss::Os(os) => System::parse(os),
+            _ => None,
+        }
+    }
+
+    /// What the popup's papers come out of (`alp:<id>`): a computer with
+    /// its system, or the disk.
+    pub fn glyph(&self, on: Computer) -> &'static str {
+        with_system(self.drive, self.system(), on)
+    }
+
+    /// The same for the picture of LAST CHANCE!
+    pub fn source(&self, on: Computer) -> Source {
+        match self.system() {
+            _ if self.is_trash() => Source::Folder,
+            Some(os) => Source::System {
+                on: if self.drive.outside {
+                    Computer::Laptop
+                } else {
+                    on
+                },
+                os,
+            },
+            None => self.drive.source(),
+        }
+    }
+
+    /// Title and text of the first popup (the text with its heavier words between two `*`).
     pub fn popup(&self) -> (String, String) {
         let disk = self.disk.replace('*', " ");
         match &self.loss {
@@ -486,11 +525,11 @@ impl Wizard {
                 format!("{} found on this hard disk", os.to_uppercase()),
                 if self.whole_disk {
                     format!(
-                        "You are about to delete the *{os}* operating system from this hard disk. This cannot be undone."
+                        "You are about to delete the *{os} operating system* from this hard disk. This cannot be undone."
                     )
                 } else {
                     format!(
-                        "You are about to delete the *{os}* operating system to install ALP-OS here. This cannot be undone."
+                        "You are about to delete the *{os} operating system* to install ALP-OS here. This cannot be undone."
                     )
                 },
             ),
@@ -526,15 +565,12 @@ impl Wizard {
 /// Fixed texts of the screens (British English, from demo 0.27).
 pub mod text {
     pub const STOP_UNSURE: &str = "If you're unsure what you're doing, it's time to click Cancel.";
-    pub const STOP_BACKUP: &str = "Make sure you've made a backup before you click Continue.";
     pub const LAST_TITLE: &str = "LAST CHANCE!";
     pub const LAST_WHY: &str = "Why do we ask so many times?";
-    pub const LAST_WHY_HELP: &str = "Deleted files often cannot be restored. The ALP-Archive Project recognises how important personal files are, and we do everything we can to prevent deleting them by mistake or by accident. Deleting a disk that holds valuable data is a serious event, so we prefer to confirm three times.";
+    pub const LAST_WHY_HELP: &str = "Deleted files often cannot be restored. The ALP-Archive Project recognises how important personal files are, and we do everything we can to prevent deleting them by mistake or by accident.\nDeleting a disk that holds valuable data is a serious event, so we prefer to confirm three times :)";
     pub const TICK_UNDERSTAND: &str =
-        "I understand that everything will be deleted and ALP-OS cannot bring it back";
-    /// Every disk but the deleted archive's is emptied the quick way (ADR 0097).
-    pub const NOT_WRITTEN_OVER: &str = "The old files are not written over, so someone with special recovery tools could still find them.";
-    pub const TICK_NOT_BACKUP: &str = "This is NOT the disk I want to back up";
+        "I understand that everything will be deleted and cannot be restored";
+    pub const TICK_NOT_BACKUP: &str = "This is not the disk I want to back up";
     pub const TICK_RIGHT_DISK: &str = "I have checked that this is the right disk";
     pub const HOW: &str = "How should it be deleted?";
     pub const NOT_CONNECTED: &str = "Not connected now, so not erased:";
@@ -689,12 +725,38 @@ mod tests {
     }
 
     #[test]
-    fn a_quick_delete_never_promises_that_files_are_gone() {
-        let disk = Wizard::from_offer(&windows(), "x").unwrap();
-        assert!(disk.quick_note().unwrap().contains("could still find"));
-        assert_eq!(Wizard::archive_last("x", choice()).quick_note(), None);
-        assert_eq!(Wizard::photo_trash(None).quick_note(), None);
-        assert!(!text::TICK_UNDERSTAND.contains("restored"));
+    fn the_pictures_show_what_goes() {
+        let mut w = Wizard::from_offer(&windows(), "the internal disk (512 GB)").unwrap();
+        w.drive = Drive::new(Kind::Ssd, false);
+        assert_eq!(
+            w.what_marked(),
+            "*Windows* from the *internal disk (512 GB)*"
+        );
+        assert_eq!(w.glyph(Computer::Laptop), "alp:laptopwin");
+        let os = System::Windows;
+        let on = Computer::Desktop;
+        assert_eq!(w.source(on), Source::System { on, os });
+        w.loss = Loss::Files;
+        assert_eq!(w.glyph(on), "alp:ssd");
+        assert_eq!(w.source(on), Source::Disk(Some("SSD")));
+        assert_eq!(Wizard::photo_trash(None).source(on), Source::Folder);
+    }
+
+    #[test]
+    fn one_question_is_enough_only_without_a_system() {
+        let one = |loss: &str| {
+            let a = json!({"do": "delete", "loss": loss, "confirm": ["popup"]});
+            Wizard::from_offer(&a, "x").map(|mut w| {
+                w.next();
+                w.state().clone()
+            })
+        };
+        for loss in ["files", "old_archive", "encrypted"] {
+            assert_eq!(one(loss), Some(State::Confirmed), "{loss}");
+        }
+        for loss in ["windows", "macos", "alp_os", "unknown", ""] {
+            assert_eq!(one(loss), None, "{loss}");
+        }
     }
 
     #[test]

@@ -182,22 +182,29 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 .window-card { padding: 0; }
 /* Every slide screen: a large Cancel at the bottom (owner 2026-12-12). */
 .cancel-big { min-height: 48px; min-width: 220px; font-weight: 700; }
-/* Delete screens: red-and-white striped frame on STOP and LAST CHANCE */
-.hazard-frame { padding: 13px; border-radius: 16px;
-  background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 22px, #c3202b 22px, #c3202b 44px); }
-.hazard-inner { padding: 12px 22px; border-radius: 12px; background-color: #16080a; color: #ffffff; }
-.wiz-unsure { background-color: #ffe23d; color: #b10c1b; font-weight: 800; font-size: 15.8pt; border-radius: 7px; padding: 3px 12px; }
-.wiz-what { font-size: 15.8pt; font-weight: 600; }
-.wiz-last { font-size: 13.2pt; }
-.wiz-last.small { font-size: 11.6pt; }
-.alp .hazard-inner checkbutton.wiz-card { padding: 10px 14px; border: 3px solid #6b6b70; border-radius: 14px; background-color: #2b2b2e; }
-.alp .hazard-inner checkbutton.wiz-card:checked { border-color: #ffffff; background-color: #3a3a3f; }
-.hazard-inner .wiz-card radio { margin-right: 10px; min-width: 16px; min-height: 16px; border-radius: 99px; background-color: transparent; border: 3px solid #bbbbbb; box-shadow: none; }
-.hazard-inner .wiz-card radio:checked { color: #ffffff; border-color: #ffffff; }
-.hazard-inner .wiz-way { font-size: 13.2pt; font-weight: 700; }
-.hazard-inner checkbutton label.wiz-time { color: #ffd3cc; font-weight: 700; }
-.wiz-backup { background-color: #d2ced0; color: #34151a; font-weight: 700; font-size: 13.7pt; border-radius: 10px; padding: 9px 18px; }
-.hazard-inner label.wiz-why { color: #ffb3a8; font-size: 13.2pt; }
+/* STOP and LAST CHANCE: paper inside red and white stripes (demo 0.70) */
+.hazard-frame { padding: 9px; border-radius: 30px; box-shadow: 0 14px 36px alpha(#17332c, 0.33);
+  background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 14px, #c3202b 14px, #c3202b 28px); }
+.hazard-scroll { border-radius: 22px; background-color: @a_paper; }
+.hazard-paper { padding: 18px 50px; color: @a_txt; }
+.wiz-what { font-size: 17pt; }
+.wiz-unsure { background-color: #fbe6ae; color: #6b1a10; font-weight: 700; font-size: 13.9pt; border-radius: 12px; padding: 9px 22px; }
+.wiz-unsure.small { font-size: 12pt; font-weight: 600; padding: 8px 14px; }
+.wiz-more { color: @a_crt; font-weight: 600; }
+.hazard-paper .wiz-answers { margin-top: 18px; }
+.alp label.wiz-chance { font-family: "Fraunces", "Noto Serif", serif; font-size: 37pt; font-weight: 640; color: @a_last; }
+.alp label.wiz-chance.small { font-size: 28.8pt; }
+.wiz-why { color: @a_sub; font-size: 12.2pt; }
+.wiz-last { font-size: 14.4pt; }
+.wiz-last.small { font-size: 12.7pt; }
+.wiz-ticks { margin: 10px 0 8px 0; }
+.wiz-ticks label { font-size: 12.5pt; }
+.hazard-paper check { margin-right: 6px; min-width: 20px; min-height: 20px; border-color: @a_mut; }
+.alp .hazard-paper checkbutton.wiz-card { padding: 10px 14px; border: 2px solid @a_line; border-radius: 14px; background-color: @a_surf; }
+.alp .hazard-paper checkbutton.wiz-card:checked { border-color: @a_acc; background-color: @a_sel; }
+.hazard-paper .wiz-card radio { margin-right: 10px; min-width: 16px; min-height: 16px; }
+.wiz-way { font-size: 13.2pt; font-weight: 700; }
+.wiz-time { color: @a_crt; font-weight: 700; }
 .stage-words { font-size: 10.5pt; font-weight: 600; color: @a_txt; margin-top: 4px; }
 
 .scene-card { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 16px; padding: 24px 32px 26px 32px; }
@@ -208,7 +215,6 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 .scene-head { border-bottom: 1px solid @a_rule; padding-bottom: 20px; }
 .step-no { min-width: 26px; min-height: 26px; border-radius: 99px; background-color: @a_cb; color: @a_cbt; font-weight: 700; }
 .boot-stage { background-color: @a_bg; border: 1px solid @a_rule; border-radius: 16px; padding: 9px 14px 12px 14px; }
-.boot-stage.dark { background-color: #242424; border-color: #424242; }
 
 /* What comes in with a page (demo 0.28 `enterStep`). GTK leaves all of this
    out for a person who asked for less motion. */
@@ -222,30 +228,19 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 .comes-in .boxed-list > row:nth-child(5), .comes-in > flowboxchild:nth-child(5), .comes-in .fact-row:nth-child(5) { animation-delay: 140ms; }
 .comes-in .boxed-list > row:nth-child(n+6), .comes-in > flowboxchild:nth-child(n+6), .comes-in .fact-row:nth-child(n+6) { animation-delay: 175ms; }
 .wiz-popup { animation: dialog-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1); }
-.alp button.wiz-btn.pill { min-height: 30px; min-width: 82px; padding: 10px 34px; font-size: 13.8pt; font-weight: 600; }
-.alp .hazard-inner > button.wiz-btn.pill { min-width: 56px; padding: 9px 28px; font-size: 12.6pt; }
-.hazard-inner label, .wiz-popup-inner button.destructive-action label { color: #ffffff; }
-.hazard-inner .wiz-unsure label, .hazard-inner label.wiz-unsure { color: #b10c1b; }
-.hazard-inner .wiz-backup label, .hazard-inner label.wiz-backup { color: #34151a; }
-.hazard-inner .lead, .hazard-inner .dim-label { color: #d9d9d9; }
-.wiz-popup-inner .lead { color: @a_sub; }
-.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action) { background-color: #5a5355; color: #ffffff; }
-.alp .hazard-inner button.wiz-cancel.cancel-big.pill:not(.flat):not(.suggested-action):hover { background-color: #444444; }
-.hazard-inner button.wiz-cancel label { color: #ffffff; }
-.hazard-inner checkbutton label { color: #ffffff; }
-.alp .hazard-inner button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #442329; color: #ffffff; }
+.alp button.wiz-btn.pill { min-height: 32px; min-width: 62px; padding: 8px 24px; font-size: 12.6pt; font-weight: 600; }
+.alp .hazard-paper button.wiz-btn.pill { min-width: 102px; }
+.alp .hazard-paper .wiz-answers button.wiz-btn.pill { min-width: 114px; min-height: 38px; padding: 8px 28px; font-size: 13.2pt; }
+.alp .hazard-paper button.destructive-action { background-color: #c3202b; color: #ffffff; }
 /* One ring round the whole line, not a second one round its box. */
 .alp checkbutton:focus:focus-visible > check, .alp checkbutton:focus:focus-visible > radio { outline: none; }
-.alp .hazard-inner button.destructive-action { background-color: #d4202c; }
-.hazard-inner check { margin-right: 6px; min-width: 20px; min-height: 20px; border-radius: 5px; background-color: #ffffff; border: none; box-shadow: none; }
-.hazard-inner check:checked { color: #d4202c; }
-/* The first popup and the Live notice: a dialog with a yellow top edge */
-.wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: @a_surf; }
-.wiz-popup-inner { padding: 22px; }
+/* The first question and the Live notice: a dialog with a yellow top edge */
+.wiz-popup { border-radius: 22px; border-top: 6px solid #f5c211; background-color: @a_paper; }
+.wiz-popup-inner { padding: 22px 26px 24px 26px; }
 .wiz-popup-inner .wiz-title { font-size: 18pt; }
-.alp .wiz-popup-inner button.wiz-btn.pill { min-width: 56px; min-height: 28px; padding: 10px 28px; font-size: 12.6pt; }
+.wiz-popup-inner .lead { color: @a_sub; font-size: 12pt; }
+.wiz-popup-inner .wiz-answers { margin-top: 10px; }
 .wiz-shade { background-color: rgba(0,0,0,0.7); }
-.wiz-page { background-color: @a_bg; }
 
 /* The setup's questions: less air between the title, its line and what
    follows than a libadwaita page has */
@@ -734,8 +729,8 @@ label.title-1.welcome-big { font-size: 42pt; }
 .slide-track { border-radius: 99px; background-color: @a_surf2; border: none; min-width: 320px; }
 .slide-fill { border-radius: 99px; background-color: alpha(#d4202c, 0.35); min-height: 56px; }
 .slide-text { color: @a_sub; font-weight: 600; }
-.hazard-inner .slide-track { background-color: #2b2b2b; }
-.hazard-inner .slide-text { color: #dddddd; }
+.hazard-paper .slide-track { background-color: alpha(#c3202b, 0.15); }
+.hazard-paper .slide-text { color: @a_crt; }
 .slide-knob { min-width: 48px; min-height: 48px; border-radius: 99px; background-color: #d4202c;
   color: #ffffff; padding: 0; box-shadow: 0 1px 4px rgba(0,0,0,0.30); }
 .slide-knob image { color: #ffffff; }

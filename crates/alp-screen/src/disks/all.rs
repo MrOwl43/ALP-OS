@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use alp_screen::diskfacts;
+use alp_screen::drive_icons::{Drive, Kind, System, with_system};
 use alp_screen::model::home::size;
 use alp_screen::set::{self, DiskItem};
 use gtk4::prelude::*;
@@ -87,8 +88,12 @@ impl AllDisks {
         for d in disks {
             let row = crate::icon_row(
                 &gtk4::glib::markup_escape_text(&d.title()),
-                own_system_icon(d).unwrap_or_else(|| diskfacts::icon(d)),
-                if diskfacts::icon(d) == "alp:usb" {
+                with_system(
+                    Drive::of_item(d),
+                    d.os.as_deref().and_then(System::parse),
+                    style::motion::computer(),
+                ),
+                if Drive::of_item(d).kind == Kind::Stick {
                     Tone::Violet
                 } else {
                     Tone::Blue
@@ -131,22 +136,6 @@ impl AllDisks {
             self.list.append(&row);
         }
     }
-}
-
-/// The demo's computer with the Windows or macOS logo, for the disk this
-/// computer's own system is on.
-fn own_system_icon(d: &DiskItem) -> Option<&'static str> {
-    let laptop = matches!(
-        style::motion::computer(),
-        alp_screen::pictures::Computer::Laptop
-    );
-    Some(match (d.os.as_deref()?, laptop) {
-        ("windows", true) => "alp:laptopwin",
-        ("windows", false) => "alp:displaywin",
-        ("macos", true) => "alp:laptopmac",
-        ("macos", false) => "alp:displaymac",
-        _ => return None,
-    })
 }
 
 /// What is on the disk, in the demo's words. An operating system of the

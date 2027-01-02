@@ -220,7 +220,7 @@ pub mod install {
         pub model: String,
         pub size: String,
         /// Exact size (0: not given): with the model, tells a disk swapped
-        /// under the same kernel name apart ([`plan_starts_unasked`]).
+        /// under the same kernel name apart ([`plan_erases`]).
         pub size_bytes: u64,
         /// The kernel's number of this plug-in (empty: not given).
         pub plugged: String,
@@ -495,18 +495,30 @@ pub mod install {
             && !p.confirm_token.is_empty()
     }
 
-    /// The erase the person confirmed starts without asking again (the
-    /// first setup's single list: one disk, or the two of the second copy)
-    /// only when the fresh plan erases exactly these disks (any order),
-    /// each the same disk (name, model and exact size: a disk swapped under
-    /// the same name is not) with the contents confirmed, and two disks
-    /// are made a mirror (`raid1`), or with `all_space` one big space.
+    /// The erase the person confirmed starts without asking again only when
+    /// the fresh plan [`plan_erases`] exactly these disks and carries the
+    /// token of the plan that was agreed to (`agreed`): a disk of the same
+    /// model and size in the same place has another one. With no such plan
+    /// (the first setup's single list) it starts only on empty disks.
     /// Anything else is shown for confirming.
     pub fn plan_starts_unasked(
         p: &Plan,
         disks: &[super::place::Erasable],
         all_space: bool,
+        agreed: &str,
     ) -> bool {
+        plan_erases(p, disks, all_space)
+            && match agreed {
+                "" => disks.iter().all(|d| d.contents.is_empty()),
+                token => p.confirm_token == token,
+            }
+    }
+
+    /// Does the plan erase exactly these disks (any order), each the same
+    /// one (name, model and exact size) with the contents confirmed, and
+    /// make two of them a mirror (`raid1`), or with `all_space` one big
+    /// space?
+    pub fn plan_erases(p: &Plan, disks: &[super::place::Erasable], all_space: bool) -> bool {
         let same = |e: &super::place::Erasable| {
             e.size_bytes > 0
                 && p.erases
@@ -1407,7 +1419,7 @@ pub mod place {
         /// What is on it now (empty: blank).
         pub contents: Vec<String>,
         /// Model and exact size as the list showed them: the fresh plan
-        /// must name the same disk ([`super::install::plan_starts_unasked`]).
+        /// must name the same disk ([`super::install::plan_erases`]).
         pub model: String,
         pub size_bytes: u64,
     }
@@ -3202,9 +3214,9 @@ mod tests {
 
     #[test]
     fn the_confirmed_disks_start_only_when_the_fresh_plan_erases_exactly_them() {
-        use super::install::{Plan, plan, plan_starts_unasked};
+        use super::install::{Plan, plan, plan_erases, plan_starts_unasked};
         use super::place::Erasable;
-        let ok = |p: &Plan, d: &[Erasable]| plan_starts_unasked(p, d, false);
+        let ok = |p: &Plan, d: &[Erasable]| plan_erases(p, d, false);
         let e = |d: &str, m: &str, b: u64, c: &[&str]| Erasable {
             disk: d.into(),
             contents: c.iter().map(|s| s.to_string()).collect(),
@@ -3240,8 +3252,8 @@ mod tests {
         single.data_profile = "single".into();
         assert!(!ok(&single, &[a.clone(), b.clone()]));
         // Unless one big space was chosen, and then never a mirror.
-        assert!(plan_starts_unasked(&single, &[a.clone(), b.clone()], true));
-        assert!(!plan_starts_unasked(&p, &[a.clone(), b.clone()], true));
+        assert!(plan_erases(&single, &[a.clone(), b.clone()], true));
+        assert!(!plan_erases(&p, &[a.clone(), b.clone()], true));
         // One disk, as before (its profile is not asked).
         let one = plan(
             &json!({"erases": [{"name": "sdb", "model": "U", "size_bytes": TB / 2,
@@ -3253,6 +3265,26 @@ mod tests {
         // A list without exact sizes never starts unasked.
         let unsized_ = plan(&json!({"erases": [{"name": "sdb", "model": "U", "contents": []}]}));
         assert!(!ok(&unsized_, &[e("sdb", "U", 0, &[])]));
+        // R03 claim 2: the twin of a confirmed disk (same name, model, size
+        // and words for what is on it) has another token: asked again.
+        let old = "an old ALP-Archive";
+        let now = |token: &str| {
+            plan(
+                &json!({"erases": [{"name": "sdb", "model": "U", "size_bytes": TB / 2,
+                "contents": [old]}], "pool": {"data_profile": "dup"}, "confirm_token": token}),
+            )
+        };
+        let agreed = [e("sdb", "U", TB / 2, &[old])];
+        assert!(plan_starts_unasked(&now("aa"), &agreed, false, "aa"));
+        assert!(!plan_starts_unasked(&now("bb"), &agreed, false, "aa"));
+        // Nothing was agreed to by its token: only an empty disk.
+        assert!(!plan_starts_unasked(&now("aa"), &agreed, false, ""));
+        assert!(plan_starts_unasked(
+            &one,
+            &[e("sdb", "U", TB / 2, &[])],
+            false,
+            ""
+        ));
     }
 
     #[test]
