@@ -1110,8 +1110,8 @@ the archive's disk; allowed file systems only).
   `waiting`, `paused`, `stopping`, then for a short while `done`, `stopped` or `failed`; `waits_for` (only with `waiting`):
   `graphics_card`, `quiet`, `disk`, `internet`, `room`, `other_work`, `restart`; `percent` and `seconds_left`: `null` when
   not known. Never a name, a path or a number of files. The jobs' own answers are unchanged.
-- **Colours (feature `colors`).** `prefs` has `accent` (`blue`, `green`, `violet`, `pink`, `teal`, `grey`), `home_color` and
-  `lock_color` (`sky`, `lavender`, `mint`, `rose`, `slate`). Names only.
+- **Colours (feature `colors`).** `prefs` has `accent` (`pine`, the default, `blue`, `green`, `violet`, `pink`, `teal`, `grey`), `home_color` and
+  `lock_color` (`landscape`, the default, `sky`, `lavender`, `mint`, `rose`, `slate`). Names only.
 - **The person's own photo behind Home and the lock screen (feature `home_photos`, ADR 0078).** `POST home/background {photo: <key of files/list>}`,
   `{folder: [names]}` or `{}` (a colour again) → 200. `422 home.no_photos`. `GET home/background/photo?n=<number>` → the
   photo, or the `n`th of the folder (at most 500 take part; it starts again at the end). `state.home_photos`, while the
@@ -1736,7 +1736,7 @@ the computer usually helps.").
 **Disks (features `disks`, `events`, `disk_check`, `disk_eject`, ADR 0022).** See `GET live/disks`, `GET live/events`, `disks/eject`, `disks/check` and the 2026-11-08 additions to `disks/format/estimate` and `disks/format` above.
 
 **Screen settings (T56; features `prefs` and `display_modes`).**
-- **`state.prefs`** is `{natural_scrolling: bool, ui_scale: 0.25..3|null, home_background: "blue", ui_dark: bool, ...}` (`ui_dark`: the top bar's light/dark switch, on by default; `work_panel`: the panel of running work on Home, ADR 0061; `status_window`: the status window on Home, on by default, and while it is on the top bar has no bell; `info_window`: a list of `system`, `network`, `disks` shown in the status window instead of on Home). `null` means automatic (`display.auto_scale`). The lock screen sees it too (it needs the scale). `ui_scale` is kept in whole percent and for the screen in front only, at its resolution (ADR 0095): another screen has its own.
+- **`state.prefs`** is `{natural_scrolling: bool, ui_scale: 0.25..3|null, home_background: "blue", ui_dark: bool, ...}` (`ui_dark`: the top bar's light/dark switch, off by default; `work_panel`: the panel of running work on Home, ADR 0061; `status_window`: the status window on Home, on by default, and while it is on the top bar has no bell; `info_window`: a list of `system`, `network`, `disks` shown in the status window instead of on Home). `null` means automatic (`display.auto_scale`). The lock screen sees it too (it needs the scale). `ui_scale` is kept in whole percent and for the screen in front only, at its resolution (ADR 0095): another screen has its own.
 - **`POST live/prefs {…}`** takes any subset of those keys and answers `{prefs}`. An unknown key or a value not in the list gets `422 prefs.invalid`, and then nothing changes. Kept on the stick in `/var/lib/alp/live/prefs.json` (written atomically, checked again when read); Start over removes it.
 - **`state.display`** is `{width_mm, height_mm, auto_scale}`. The size comes from the screen's EDID (base block only, after a header and checksum check; `null` when unknown). `auto_scale` is the listed step nearest to about 96 effective DPI, or 1. No EDID text (monitor name, serial) is ever sent.
 - **`GET live/display/modes`** → `{modes: [{id, width, height, refresh, native, current}]}` for the first screen. `refresh` is in Hz. `id` is the position in this list. `503 display.unavailable` when the screen cannot be asked (no kiosk running).

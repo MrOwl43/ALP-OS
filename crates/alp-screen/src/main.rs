@@ -1726,11 +1726,29 @@ fn setup_press(ui: &Rc<Ui>, next: bool) {
     }
 }
 
+/// What the whole window stands on: the landscape in the setup, else the
+/// colour chosen for Home (its windows too) or for the lock screen.
+fn show_ground(ui: &Ui, page: &str) {
+    let Some(win) = ui.stack.root() else { return };
+    let setup = ui.in_setup.get();
+    for (class, on) in [
+        ("on-lock", !setup && page == "lock"),
+        ("on-home", !setup && page != "lock"),
+    ] {
+        if on {
+            win.add_css_class(class);
+        } else {
+            win.remove_css_class(class);
+        }
+    }
+}
+
 /// Draws the top bar for the page now showing.
 fn redraw_bar(ui: &Ui) {
     if let Some(b) = ui.last_bar.borrow().as_ref() {
         let page = ui.stack.visible_child_name().unwrap_or_default();
         ui.bar.root.set_visible(page != "saver");
+        show_ground(ui, &page);
         ui.bar
             .show(&ui.texts, b, &page, ui.open.get(), ui.in_setup.get());
         if let Some(w) = ui.stack.visible_child() {
@@ -2252,7 +2270,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
         .selection_mode(gtk4::SelectionMode::Single)
         .build();
     list.update_property(&[gtk4::accessible::Property::Label(&texts.t("home.settings"))]);
-    let heading = style::text("", &["title-set"], false);
     // The tab demo 0.28 added that has no page of its own yet
     // (`settings_tabs::Tab::page_today`): All disks opens Advanced > Disks
     // (behind the password).
@@ -2323,7 +2340,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     pages.add_named(&chain_page, Some("chain"));
     // The tabs in four groups (S15), a heading row per group.
     let mut cat_rows: Vec<(String, gtk4::ListBoxRow)> = Vec::new();
-    let mut names: Vec<(String, String)> = Vec::new();
     for group in alp_screen::settings_tabs::groups() {
         let head = gtk4::Label::builder()
             .label(texts.t(group.label_key))
@@ -2351,12 +2367,11 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
             row.update_property(&[gtk4::accessible::Property::Label(&name)]);
             list.append(&row);
             cat_rows.push((tab.id.to_string(), row.clone()));
-            let head = pages::shell::heading(texts, tab.id, &name);
-            names.push((tab.id.to_string(), head));
+            style::page_name(p, &pages::shell::heading(texts, tab.id, &name));
         }
     }
     {
-        let (pages, heading) = (pages.clone(), heading.clone());
+        let pages = pages.clone();
         // Advanced asks for the password (once per 10 minutes); until it
         // is given, the list stays where it was.
         let shown = Rc::new(RefCell::new(String::from(alp_screen::settings_tabs::FIRST)));
@@ -2388,9 +2403,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
             }
             *shown.borrow_mut() = key.clone();
             pages.set_visible_child_name(&key);
-            if let Some((_, n)) = names.iter().find(|(k, _)| *k == key) {
-                heading.set_label(n);
-            }
         });
     }
     {
@@ -2436,7 +2448,6 @@ fn settings_page(ctx: &dialogs::Ctx, setup: &Rc<setup::SetupUi>) -> (gtk4::Box, 
     let b = pages::shell::frame(
         texts,
         &side,
-        &[heading.upcast_ref()],
         &style::with_messages(&pages, &[note.root.upcast_ref()]),
         move || home.set_visible_child_name("home"),
     );

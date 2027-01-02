@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The colours a person can choose in Settings > Display (demo 0.28): the
+//! The colours a person can choose in Settings > Display (demo 0.70): the
 //! one of buttons and switches, and those of Home and of the lock screen.
 //!
 //! alpd keeps names, never colour codes; what each looks like in dark and
@@ -8,7 +8,8 @@
 use serde_json::Value;
 
 /// Buttons and switches (`S.acc`): the name and the colour.
-pub const ACCENTS: [(&str, &str); 6] = [
+pub const ACCENTS: [(&str, &str); 7] = [
+    ("pine", "#1f5c50"),
     ("blue", "#3584e4"),
     ("green", "#239460"),
     ("violet", "#c061cb"),
@@ -17,14 +18,23 @@ pub const ACCENTS: [(&str, &str); 6] = [
     ("grey", "#8f8f98"),
 ];
 
-/// Home and the lock screen (`wallpapers23`): the name, light, dark.
-pub const PAPERS: [(&str, &str, &str); 5] = [
+/// The pine green is lighter on the dark paper (demo `setAcc`).
+const PINE_DARK: &str = "#2a7a67";
+
+/// What Home and the lock screen stand on (`wallpapers23`): the name, light,
+/// dark. The landscape is the picture under every page, so its "colour" is
+/// none.
+pub const PAPERS: [(&str, &str, &str); 6] = [
+    (LANDSCAPE, "transparent", "transparent"),
     ("sky", "#d7eafa", "#17334c"),
     ("lavender", "#e5ddf8", "#332851"),
     ("mint", "#d7f0e6", "#173b35"),
     ("rose", "#f8dfe9", "#452639"),
     ("slate", "#e2e7ef", "#263343"),
 ];
+
+/// The paper that is a picture and no colour.
+pub const LANDSCAPE: &str = "landscape";
 
 /// What is chosen: places in the lists above.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +49,7 @@ impl Colours {
     pub const DEFAULT: Colours = Colours {
         accent: 0,
         home: 0,
-        lock: 1,
+        lock: 0,
     };
 
     /// From alpd's state.
@@ -58,7 +68,7 @@ impl Colours {
 
     /// The named colours of the style sheet.
     pub fn css(self, dark: bool) -> String {
-        let accent = ACCENTS[self.accent.min(ACCENTS.len() - 1)].1;
+        let accent = accent(self.accent, dark);
         let mut css = format!(
             "@define-color a_acc {accent}; @define-color a_acc_fg {};\n\
              @define-color a_home {}; @define-color a_lock {};\n",
@@ -66,6 +76,16 @@ impl Colours {
             paper(self.home, dark),
             paper(self.lock, dark)
         );
+        // The colour stands behind Home and its windows, and behind the lock
+        // screen, in place of the landscape.
+        for (page, n) in [("on-home", self.home), ("on-lock", self.lock)] {
+            if PAPERS[n.min(PAPERS.len() - 1)].0 != LANDSCAPE {
+                css.push_str(&format!(
+                    "window.alp.{page} {{ background-image: none; background-color: {}; }}\n",
+                    paper(n, dark)
+                ));
+            }
+        }
         // The round buttons to choose from ([`swatch`]).
         let mut one = |class: String, colour: &str| {
             css.push_str(&format!(
@@ -74,10 +94,11 @@ impl Colours {
                  {{ background-color: {colour}; background-image: none; }}\n"
             ));
         };
-        for (n, a) in ACCENTS.iter().enumerate() {
-            one(swatch(Kind::Accent, n), a.1);
+        for n in 0..ACCENTS.len() {
+            one(swatch(Kind::Accent, n), self::accent(n, dark));
         }
-        for n in 0..PAPERS.len() {
+        // The landscape's button has the picture itself (style/scenery.rs).
+        for n in (0..PAPERS.len()).filter(|n| PAPERS[*n].0 != LANDSCAPE) {
             one(swatch(Kind::Home, n), paper(n, dark));
         }
         css
@@ -151,6 +172,14 @@ pub fn swatch(k: Kind, n: usize) -> String {
     match k {
         Kind::Accent => format!("sw-acc-{n}"),
         Kind::Home | Kind::Lock => format!("sw-paper-{n}"),
+    }
+}
+
+/// The accent colour in dark or light.
+fn accent(n: usize, dark: bool) -> &'static str {
+    match ACCENTS[n.min(ACCENTS.len() - 1)] {
+        ("pine", _) if dark => PINE_DARK,
+        (_, colour) => colour,
     }
 }
 
@@ -238,12 +267,14 @@ pub const KEYS: &[&str] = &[
     "look.folder.d",
     "look.folder.search",
     "look.folder.none",
+    "look.accent.pine",
     "look.accent.blue",
     "look.accent.green",
     "look.accent.violet",
     "look.accent.pink",
     "look.accent.teal",
     "look.accent.grey",
+    "look.paper.landscape",
     "look.paper.sky",
     "look.paper.lavender",
     "look.paper.mint",
@@ -262,10 +293,10 @@ mod tests {
         let c = Colours::from_state(
             &json!({"prefs": {"accent": "teal", "home_color": "mint", "lock_color": "x"}}),
         );
-        assert_eq!((c.accent, c.home, c.lock), (4, 2, 1));
+        assert_eq!((c.accent, c.home, c.lock), (5, 3, 0));
         assert!(c.css(true).contains("a_home #173b35"));
         assert!(c.css(false).contains("a_home #d7f0e6"));
-        assert!(c.css(false).contains("a_lock #e5ddf8"));
+        assert!(c.css(false).contains("a_lock transparent"));
     }
 
     #[test]
@@ -283,19 +314,21 @@ mod tests {
 
     #[test]
     fn words_can_be_read_on_every_button() {
-        for (name, accent) in ACCENTS {
-            assert!(contrast(accent, ON_ACCENT) >= 3.0, "{name}");
+        for (n, (name, _)) in ACCENTS.iter().enumerate() {
+            for dark in [true, false] {
+                assert!(contrast(accent(n, dark), ON_ACCENT) >= 3.0, "{name}");
+            }
         }
     }
 
     #[test]
     fn words_can_be_read_on_every_paper() {
         // The page's own text on Home and the lock screen.
-        for (name, day, night) in PAPERS {
-            assert!(contrast(day, "#1d1d1f") >= 7.0, "{name}");
-            assert!(contrast(day, "#4a4a52") >= 4.5, "{name}");
-            assert!(contrast(night, "#ffffff") >= 7.0, "{name}");
-            assert!(contrast(night, "#c4c6cc") >= 4.5, "{name}");
+        for (name, day, night) in PAPERS.into_iter().filter(|p| p.0 != LANDSCAPE) {
+            assert!(contrast(day, "#16302f") >= 7.0, "{name}");
+            assert!(contrast(day, "#435a55") >= 4.5, "{name}");
+            assert!(contrast(night, "#f1f4ee") >= 7.0, "{name}");
+            assert!(contrast(night, "#b9c6bf") >= 4.5, "{name}");
         }
     }
 

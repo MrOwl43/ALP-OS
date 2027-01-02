@@ -136,11 +136,7 @@ impl SysLogUi {
             .child(&view)
             .vexpand(true)
             .build();
-        let back = gtk4::Button::builder()
-            .label(ctx.t("common.back"))
-            .css_classes(["pill", "way-back"])
-            .halign(gtk4::Align::End)
-            .build();
+        let back = style::button("go-previous-symbolic", &ctx.t("common.back"), &["pill"]);
         style::edge(&body, 4000);
         // After `edge`, which would put a column between the bar and the
         // list; then every line counts as in sight.
@@ -149,9 +145,7 @@ impl SysLogUi {
         body.append(&sc);
         body.set_margin_top(style::px(14));
         body.set_margin_bottom(style::px(8));
-        let page = col(0);
-        page.append(&body);
-        page.append(&style::foot_bar(back.upcast_ref()));
+        let page = style::sheet_window(&body, &back, &[]);
         ctx.stack.add_named(&page, Some(PAGE));
 
         let me = Rc::new(Self {

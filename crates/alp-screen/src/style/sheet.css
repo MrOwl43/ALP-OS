@@ -12,14 +12,20 @@
 @define-color dialog_fg_color @a_txt;
 @define-color popover_bg_color @a_surf;
 @define-color popover_fg_color @a_txt;
-@define-color destructive_bg_color #c01c28;
+@define-color destructive_bg_color #b3261e;
 @define-color destructive_fg_color #ffffff;
 @define-color destructive_color @a_crt;
 @define-color error_color @a_crt;
 @define-color warning_color @a_cat;
 @define-color success_color @a_cgt;
 
-window.alp { background-color: @a_bg; background-image: none; color: @a_txt; font-size: 12pt; }
+/* Behind every page stands the landscape (scenery.rs); Home and its windows
+   have the colour the person chose instead (colours.rs). */
+window.alp { background-color: @a_bg; color: @a_txt; font-size: 12pt; font-family: "Inter", "Noto Sans", sans-serif; }
+
+/* The large words of a page */
+.alp .title-1, .alp .title-2, .alp .title-set, .alp .title-big, .alp label.disk-title, .alp .title-notes,
+.alp .serif, .alp label.welcome-big, .wiz-popup-inner .wiz-title { font-family: "Fraunces", "Noto Serif", serif; font-weight: 560; letter-spacing: -0.2px; }
 
 /* Icons without a size of their own follow the screen scale (this sheet's
    pixel sizes are multiplied by it). */
@@ -32,12 +38,12 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 /* Greyed rows (a disk that cannot be used) stay readable: 3:1 at least. */
 .alp row:disabled { opacity: 0.8; }
 .alp row:disabled .title, .alp row:disabled .subtitle { color: @a_sub; }
-.alp .title-1 { font-size: 21pt; font-weight: 700; }
-.alp .title-2 { font-size: 17pt; font-weight: 700; }
-.alp .title-set { font-size: 18pt; font-weight: 700; }
+.alp .title-1 { font-size: 24.6pt; }
+.alp .title-2 { font-size: 18pt; }
+.alp .title-set { font-size: 19.8pt; }
 .alp .title-3 { font-size: 14pt; font-weight: 600; }
 /* ALL SET UP, WELCOME HOME! */
-.alp .title-big { font-size: 26.4pt; font-weight: 700; }
+.alp .title-big { font-size: 26.4pt; }
 .lead { font-size: 12pt; color: @a_sub; }
 .caption-up { font-size: 10pt; font-weight: 600; color: @a_mut; }
 .error { color: @a_crt; }
@@ -46,16 +52,14 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 
 /* Home and the lock screen: the colour the person chose, or their photos
    behind Home with a veil over them, so that every word can be read. */
-.home-scroll { background-color: @a_home; }
-.lock-page { background-color: @a_lock; }
-.home-scroll.photo, .lock-page.photo { background-color: transparent; }
+.home-scroll, .lock-page { background-color: transparent; }
 .home-scroll.photo .glass .dim-label, .home-scroll.photo .glass .caption-up { color: @a_txt; }
 .home-scroll.photo .sect { color: @a_txt; font-weight: 700; }
 
 /* Top bar (demo 0.28): one solid line, 52 px; power on the left, the
    setup's progress or the clock in the middle, the switches on the right. */
-.topbar { background-color: @a_top; min-height: 52px; padding: 0 14px; color: @a_txt;
-  border-bottom: 1px solid rgba(0,0,0,0.2); }
+.topbar { background-color: transparent; background-image: linear-gradient(@a_glass, alpha(@a_glass, 0.7));
+  min-height: 52px; padding: 0 14px; color: @a_txt; }
 .topbar label { color: @a_txt; }
 .topbar .brand { font-weight: 800; letter-spacing: 0.3px; }
 .topbar .tag { background-color: @a_ca; color: @a_cat; border-radius: 99px;
@@ -67,23 +71,25 @@ row .subtitle, expander row .subtitle { opacity: 1; color: @a_sub; }
 .bar-logo { margin: -4px; }
 .topbar button { min-height: 40px; min-width: 40px; padding: 0; border-radius: 8px;
   background: transparent; color: @a_txt; box-shadow: none; border: none; }
-.topbar button:hover { background-color: @a_surf2; }
-.topbar .home-btn { background-color: @a_surf2; padding-left: 12px; padding-right: 12px; }
+.topbar button:hover { background-color: alpha(@a_txt, 0.1); }
+.topbar .home-btn { padding-left: 12px; padding-right: 12px; }
 .topbar .tone-ok { color: @a_txt; }
 .topbar .tone-warn { color: @a_cat; }
 .topbar .tone-bad { color: @a_crt; }
-.topbar .act-name { font-size: 10.5pt; font-weight: 600; color: @a_sub; }
+.topbar .act-name { font-size: 10.5pt; font-weight: 600; color: @a_txt; }
 .topbar .stat { font-size: 12.6pt; font-weight: 600; }
-.act-bar { min-width: 34px; min-height: 5px; border-radius: 3px; background-color: @a_surf2; }
-.act-bar.done { background-color: #3584e4; }
-.act-bar.now { min-width: 44px; background-color: @a_txt; }
+.act-bar { min-width: 34px; min-height: 5px; border-radius: 3px; background-color: alpha(@a_txt, 0.22); }
+.act-bar.done, .act-bar.now { background-color: @a_pine; }
+.act-bar.now { min-width: 44px; }
 .topbar .bat-text { font-size: 9.6pt; font-weight: 400; }
 .topbar .kbd-text { font-size: 10pt; font-weight: 700; }
 
-/* Bottom bar (demo 0.28): 76 px, the top bar's colour; Back on the left,
+/* Bottom bar (demo 0.70): 70 px of glass; "ALP-OS 0.3.7" and Back on the left,
    the page's "why" line in the middle, the page's buttons on the right. */
-.footbar { background-color: @a_top; min-height: 76px; padding: 0 22px; color: @a_txt;
-  border-top: 1px solid rgba(0,0,0,0.2); }
+.footbar { background-color: @a_glass; min-height: 70px; padding: 0 20px; color: @a_txt; }
+.footbar .foot-brand { margin-right: 18px; }
+.footbar .foot-brand .brand-name { font-size: 11pt; font-weight: 700; }
+.footbar .foot-brand .brand-no { font-size: 9.6pt; color: @a_sub; }
 .footbar label { color: @a_txt; }
 .footbar button.suggested-action label { color: @a_acc_fg; }
 .footbar button.destructive-action label { color: #ffffff; }
@@ -102,6 +108,9 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 .footbar .dim-label.strong { color: @a_txt; font-weight: 600; }
 /* 46 px and 166 px with the padding, as the demo counts them. */
 .alp .footbar button.pill { padding: 5px 24px; min-height: 36px; }
+.alp .footbar button.pill.suggested-action { box-shadow: 0 4px 14px alpha(@a_acc, 0.3); }
+.alp .footbar button.pill:not(.suggested-action):not(.destructive-action):not(.flat):not(.glass-btn):not(.tile-btn) { background-color: @a_surf; border: 1px solid @a_line; }
+.alp .footbar button.pill.back:not(.suggested-action):not(.destructive-action):not(.flat):not(.glass-btn):not(.tile-btn) { min-width: 80px; border: 2px solid @a_pine; color: @a_pine; font-weight: 700; }
 .alp .footbar button.suggested-action { min-width: 118px; }
 .alp .footbar button.pill:not(.suggested-action):not(.destructive-action) { min-width: 72px; }
 
@@ -110,7 +119,7 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 .alp button.swatch.paper:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { min-width: 24px; min-height: 24px; border: 2px solid @a_line; }
 .alp button.swatch:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):checked { box-shadow: inset 0 0 0 3px @a_txt; }
 .alp button.swatch.paper:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):checked { box-shadow: none; outline: 2px solid @a_acc; }
-.alp button.swatch:focus-visible { outline: 3px solid @a_cbt; }
+.alp button.swatch:focus-visible { outline: 2.5px solid @a_pine; }
 .wall-veil { background-color: @a_veil; }
 
 /* Status colours (text and glyphs) */
@@ -127,15 +136,15 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 .pg-welcome .chip { border-radius: 13px; padding: 10px; }
 .pg-welcome .boxed-list > row { min-height: 62px; }
 .alp .pg-welcome .title-1 { font-size: 24pt; }
-.chip.tone-ok { background-color: alpha(#57e389, 0.15); color: @i_ok; }
-.chip.tone-warn { background-color: alpha(#f5c211, 0.15); color: @i_warn; }
-.chip.tone-bad { background-color: alpha(#ff7b63, 0.15); color: @i_bad; }
-.chip.tone-blue { background-color: alpha(#62a0ea, 0.15); color: @i_blue; }
-.chip.tone-violet { background-color: alpha(#dc8add, 0.15); color: @i_vio; }
-.chip.tone-teal { background-color: alpha(#33d1c9, 0.15); color: @i_tea; }
-.chip.tone-orange { background-color: alpha(#ffa348, 0.15); }
+.chip.tone-ok { background-color: @a_sage; color: @a_pine; }
+.chip.tone-warn { background-color: @a_ca; color: @a_cat; }
+.chip.tone-bad { background-color: @a_cr; color: @a_crt; }
+.chip.tone-blue { background-color: @a_sage; color: @a_pine; }
+.chip.tone-violet { background-color: @a_sage; color: @a_pine; }
+.chip.tone-teal { background-color: @a_sage; color: @a_pine; }
+.chip.tone-orange { background-color: @a_ca; color: @a_cat; }
 .chip.tone-lime { background-color: @h_lm; color: @i_lime; }
-.chip.tone-grey { background-color: @a_surf2; color: @a_sub; }
+.chip.tone-grey { background-color: @a_sage; color: @a_pine; }
 
 /* The icon at the top of a page: a 92 px tile */
 .hero-badge { border-radius: 24px; padding: 18px; background-color: @a_hero; }
@@ -148,8 +157,8 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 .hero-badge.tone-bad { background-color: @a_cr; color: @i_bad; }
 .hero-badge.tone-blue { background-color: @h_bl; color: @i_blue; }
 .hero-badge.tone-violet { background-color: @h_pu; color: @i_vio; }
-.hero-badge.tone-teal { background-color: alpha(#33d1c9, 0.18); color: @i_tea; }
-.hero-badge.tone-warn.gold { background-color: @h_go; color: #f5c211; }
+.hero-badge.tone-teal { background-color: @a_sage; color: @a_pine; }
+.hero-badge.tone-warn.gold { background-color: #f3d489; color: #5b3f00; }
 .hero-badge.tone-lime { background-color: @h_lm; color: @i_lime; }
 .hero-badge.plain { background-color: @a_hero; }
 /* Welcome: the computer itself, without a tile */
@@ -161,14 +170,22 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 .hero-badge.ring.tone-bad { background-color: #ffffff; color: #c4000f; }
 
 /* Pages stand on the background itself: no floating window */
-.alp .card, .panel, .window-card { background-color: transparent; color: @a_txt; border: none; box-shadow: none; }
-.panel { padding: 0; }
+.alp .card, .window-card { background-color: transparent; color: @a_txt; border: none; box-shadow: none; }
+/* Setup: one sheet of paper in the middle of the landscape */
+.panel { background-color: alpha(@a_paper, 0.95); color: @a_txt; border-radius: 28px; padding: 26px 40px 28px 40px; margin: 6px 24px 30px 24px; box-shadow: 0 18px 44px alpha(@a_shade, 0.55); }
+.panel.bare { background-color: transparent; box-shadow: none; padding: 0; }
+/* A window: a sheet of paper over the landscape with its own bottom bar */
+.win-body { background-color: @a_paper; color: @a_txt; margin: 6px 14px 0 14px; border-radius: 22px 22px 0 0; box-shadow: 0 18px 44px alpha(@a_shade, 0.55); }
+.footbar.win-foot { background-color: @a_top; min-height: 60px; margin: 0 14px 12px 14px; border-radius: 0 0 22px 22px; border-top: 1px solid @a_rule; }
+.win.full > .win-body { margin: 6px 0 0 0; border-radius: 20px 20px 0 0; }
+.win.full > .win-foot { margin: 0; border-radius: 0; }
+.alp .win-foot button.back { min-width: 84px; min-height: 38px; font-weight: 700; }
 .window-card { padding: 0; }
 /* Every slide screen: a large Cancel at the bottom (owner 2026-12-12). */
 .cancel-big { min-height: 48px; min-width: 220px; font-weight: 700; }
 /* Delete screens: red-and-white striped frame on STOP and LAST CHANCE */
 .hazard-frame { padding: 13px; border-radius: 16px;
-  background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 22px, #d4202c 22px, #d4202c 44px); }
+  background-image: repeating-linear-gradient(45deg, #ffffff 0px, #ffffff 22px, #c3202b 22px, #c3202b 44px); }
 .hazard-inner { padding: 12px 22px; border-radius: 12px; background-color: #16080a; color: #ffffff; }
 .wiz-unsure { background-color: #ffe23d; color: #b10c1b; font-weight: 800; font-size: 15.8pt; border-radius: 7px; padding: 3px 12px; }
 .wiz-what { font-size: 15.8pt; font-weight: 600; }
@@ -226,7 +243,7 @@ label.over { background-color: @a_surf2; color: @a_txt; border-radius: 10px; pad
 /* The first popup and the Live notice: a dialog with a yellow top edge */
 .wiz-popup { border-radius: 16px; border-top: 6px solid #f5c211; background-color: @a_surf; }
 .wiz-popup-inner { padding: 22px; }
-.wiz-popup-inner .wiz-title { font-size: 18pt; font-weight: 700; }
+.wiz-popup-inner .wiz-title { font-size: 18pt; }
 .alp .wiz-popup-inner button.wiz-btn.pill { min-width: 56px; min-height: 28px; padding: 10px 28px; font-size: 12.6pt; }
 .wiz-shade { background-color: rgba(0,0,0,0.7); }
 .wiz-page { background-color: @a_bg; }
@@ -242,7 +259,7 @@ label.pick-hint { font-size: 11pt; color: @a_sub; }
 .disk-page label.disk-step { color: @a_step; font-size: 11pt; font-weight: 700; letter-spacing: 0.3px; }
 .disk-section { margin-top: 4px; }
 .disk-section label { font-size: 11.6pt; font-weight: 600; }
-.disk-title { font-size: 20.75pt; font-weight: 700; }
+.disk-title { font-size: 24.6pt; }
 .pair-bar { min-width: 19px; min-height: 6px; border-radius: 99px; background-color: alpha(@a_txt, 0.13); }
 .pair-bar.now { background-color: @a_step; }
 .pair-bar.was { background-color: alpha(@a_step, 0.46); }
@@ -259,7 +276,7 @@ label.pick-hint { font-size: 11pt; color: @a_sub; }
 .disk-bar { min-height: 5px; border-radius: 9px; background-color: alpha(@a_txt, 0.13); }
 .disk-bar.big { min-height: 7px; }
 .disk-page flowboxchild { padding: 0; }
-.pair-steps { background-color: @a_surf; border-radius: 14px; border-left: 6px solid #3584e4; padding: 14px 18px; }
+.pair-steps { background-color: @a_surf; border-radius: 14px; border-left: 6px solid @a_acc; padding: 14px 18px; }
 .qr-of { color: #444444; font-size: 9.6pt; margin-top: 4px; }
 .alp button.app-tile.tile-btn { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 18px; padding: 30px 18px; }
 .alp button.app-tile.tile-btn:hover, .alp button.app-tile.tile-btn:focus-visible { border-color: @a_acc; background-color: @a_sel; }
@@ -332,7 +349,7 @@ label.pick-hint { font-size: 11pt; color: @a_sub; }
 .alp .disk-page button.restore-action.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: #f8d34a; }
 
 /* Tiles (Home, lock screen): a dark card with a border in the tile's colour */
-.glass { background-color: @a_tile; border-radius: 16px; border: 2px solid #3584e4; color: @a_txt; }
+.glass { background-color: @a_tile; border-radius: 16px; border: 2px solid @a_acc; color: @a_txt; }
 .glass label { color: @a_txt; }
 .glass .caption-up, .glass .dim-label { color: @a_sub; }
 .glass .warning { color: @a_cat; }
@@ -344,14 +361,14 @@ label.pick-hint { font-size: 11pt; color: @a_sub; }
 .lock-facts .glass { background-color: @a_surf; }
 .glass.edge-ok { border-color: #57e389; }
 .glass.edge-files { border-color: #dc8add; }
-.glass.edge-phones { border-color: #3584e4; }
-.glass.edge-system { border-color: #62a0ea; }
+.glass.edge-phones { border-color: @a_acc; }
+.glass.edge-system { border-color: @a_pine; }
 .glass.edge-network { border-color: #33d1c9; }
 .glass.edge-warn { border-color: #f5c211; }
 /* "System information": small capitals over a thin line */
 .sect { font-size: 9.6pt; letter-spacing: 1px; text-transform: uppercase; color: @a_mut; border-top: 1px solid @a_line; padding-top: 10px; }
 /* The same line over a group of rows in Settings */
-.settings-pane preferencespage > scrolledwindow > viewport > clamp > box { margin: 0 4px 12px 0; border-spacing: 16px; }
+.settings-pane preferencespage > scrolledwindow > viewport > clamp > box { margin: 20px 4px 22px 4px; border-spacing: 16px; }
 .alp .settings-pane .boxed-list > row { border: none; min-height: 58px; }
 .alp .settings-pane .boxed-list > row.card-title { min-height: 72px; }
 .alp .settings-pane .boxed-list > row.activatable:hover { background-color: @a_surf2; }
@@ -384,7 +401,7 @@ label.pill-chip.tone-blue, box.pill-chip.tone-blue, .glass label.home-chip.tone-
 label.pill-chip.tone-warn, box.pill-chip.tone-warn, .glass label.home-chip.tone-warn { background-color: @a_ca; color: @a_cat; }
 label.pill-chip.tone-bad, box.pill-chip.tone-bad, .glass label.home-chip.tone-bad { background-color: @a_cr; color: @a_crt; }
 label.pill-chip.tone-lime, box.pill-chip.tone-lime, .glass label.home-chip.tone-lime { background-color: #bbdb4d; color: #233300; }
-box.pill-chip.archive-chip { background-color: #2165bf; color: #ffffff; }
+box.pill-chip.archive-chip { background-color: @a_acc; color: #ffffff; }
 box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 /* Home tiles are buttons (0.2.87): no frame of their own, the tile
    brightens on hover, a ring on keyboard focus */
@@ -392,7 +409,7 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
   border-radius: 16px; min-height: 0; font-weight: normal; outline-offset: 3px; }
 .alp button.tile-btn:hover .glass { background-color: @a_surf2; }
 .alp button.tile-btn:active .glass { background-color: @a_surf2; }
-.alp button.tile-btn:focus-visible { outline: 3px solid #62a0ea; }
+.alp button.tile-btn:focus-visible { outline: 3px solid @a_pine; }
 .alp button.tile-btn:disabled { opacity: 1; filter: none; }
 .alp button.tile-btn:disabled .glass { background-color: @a_tile; }
 /* The status card of Home */
@@ -407,13 +424,13 @@ box.pill-chip label, .glass box.pill-chip label { color: inherit; }
 scrolledwindow.centred > scrollbar.vertical { margin-left: -20px; }
 /* Notes: a soft colour with a stripe in front */
 .note { border-radius: 10px; padding: 9px 12px; background-color: @a_hb; color: @a_txt;
-  border-left: 4px solid #3584e4; }
+  border-left: 4px solid @a_acc; }
 .note.warn { background-color: @a_ca; border-left: 4px solid #f5c211; color: @a_cat; }
 .note.bad { background-color: @a_cr; border-left: 4px solid #d4202c; color: @a_crt; }
 
 /* Buttons: round corners; one blue main button; grey others */
 .alp button { min-height: 30px; padding-top: 5px; padding-bottom: 5px; border-radius: 10px; font-weight: 600; }
-.alp button.pill { border-radius: 10px; padding: 9px 24px; min-height: 30px; }
+.alp button.pill { border-radius: 99px; padding: 9px 24px; min-height: 30px; }
 .alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
   background-color: @a_surf2; color: @a_txt; border: none; box-shadow: none; }
 .alp button:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_hov; }
@@ -423,7 +440,7 @@ scrolledwindow.centred > scrollbar.vertical { margin-left: -20px; }
 /* The one chosen of a row of buttons (demo: the same blue as a main button). */
 .alp button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { background-color: @a_acc; }
 .alp button.pill:not(.flat):checked label, .alp button.pill:not(.flat):checked image { color: @a_acc_fg; }
-.alp button.suggested-action:hover, .alp row button.suggested-action:hover { background-color: #4a93ec; }
+.alp button.suggested-action:hover, .alp row button.suggested-action:hover { background-color: mix(@a_acc, white, 0.12); }
 /* A coloured button has white words, on whatever bar, card or page it is. */
 .alp button.suggested-action.suggested-action label, .alp button.suggested-action.suggested-action image { color: @a_acc_fg; }
 .alp button.destructive-action.destructive-action label, .alp button.destructive-action.destructive-action image { color: #ffffff; }
@@ -433,9 +450,9 @@ scrolledwindow.centred > scrollbar.vertical { margin-left: -20px; }
 .alp button.destructive-action.destructive-action:disabled label, .alp button.destructive-action.destructive-action:disabled image { color: alpha(#ffffff, 0.75); }
 /* The demo fades the whole button, and only once (libadwaita fades it too). */
 .alp button.suggested-action:disabled { background-color: @a_dis; color: @a_dis_fg; opacity: 1; filter: none; }
-.alp button.destructive-action, .alp row button.destructive-action { background-color: #c01c28; color: #ffffff; }
-.alp button.destructive-action:hover, .alp row button.destructive-action:hover { background-color: #d22a37; }
-.alp button.destructive-action:disabled { background-color: alpha(#c01c28, 0.42); color: alpha(#ffffff, 0.75); opacity: 1; filter: none; }
+.alp button.destructive-action, .alp row button.destructive-action { background-color: #b3261e; color: #ffffff; }
+.alp button.destructive-action:hover, .alp row button.destructive-action:hover { background-color: #c5352c; }
+.alp button.destructive-action:disabled { background-color: alpha(#b3261e, 0.42); color: alpha(#ffffff, 0.75); opacity: 1; filter: none; }
 .alp button.flat { color: @a_cbt; }
 .alp .topbar button.flat { color: @a_txt; }
 /* A quiet link ("Set up later", "Later"): plain weight, no frame */
@@ -454,7 +471,7 @@ scrolledwindow.centred > scrollbar.vertical { margin-left: -20px; }
 
 /* Fields */
 .alp entry, .alp passwordentry { min-height: 42px; font-size: 12pt; background-color: @a_inp;
-  color: @a_txt; border-radius: 10px; border: 1px solid @a_line; box-shadow: none; }
+  color: @a_txt; border-radius: 12px; border: 1px solid mix(@a_inp, @a_txt, 0.45); box-shadow: none; }
 .alp dropdown > button, .alp row dropdown > button { background-color: @a_inp; border: 1px solid @a_line; }
 /* A choice at the end of a row: the same box as a field (demo: select) */
 .alp row.combo > box.header > box.suffixes, .select-look { background-color: @a_inp; border: 1px solid @a_line; border-radius: 8px; padding: 5px 10px; min-width: 148px; min-height: 26px; }
@@ -465,58 +482,59 @@ scrolledwindow.centred > scrollbar.vertical { margin-left: -20px; }
 .row-sub { font-size: 10.5pt; color: @a_sub; }
 
 /* Keyboard focus */
-.alp *:focus:focus-visible { outline: 3px solid #62a0ea; outline-offset: 2px; }
+.alp *:focus:focus-visible { outline: 2.5px solid @a_pine; outline-offset: 2px; }
 .alp text:focus:focus-visible { outline: none; }
 /* A page that only scrolls has nothing to press in it: no ring round it all. */
 .alp scrolledwindow:focus:focus-visible, .alp viewport:focus:focus-visible { outline: none; }
-.alp entry:focus-within, .alp passwordentry:focus-within { outline: 2px solid #62a0ea; outline-offset: 1px; }
+.alp entry:focus-within, .alp passwordentry:focus-within { outline: 2px solid @a_pine; outline-offset: 1px; }
 
 /* Progress */
 .alp progressbar trough { min-height: 8px; border-radius: 4px; background-color: @a_surf2; }
-.alp progressbar progress { min-height: 8px; border-radius: 4px; background-color: #3584e4; }
+.alp progressbar progress { min-height: 8px; border-radius: 4px; background-color: @a_acc; }
 .alp progressbar text { color: @a_sub; }
 .alp progressbar.warn progress { background-color: #f5c211; }
 .alp progressbar.bad progress { background-color: #d4202c; }
 /* Smart search (demo 0.45): blue while it goes on, grey while it stands, green when done */
 .alp progressbar.scan-bar.stands progress { background-color: #9a9a9a; }
-.alp progressbar.scan-bar.done progress { background-color: #2ec27e; }
+.alp progressbar.scan-bar.done progress { background-color: @a_acc; }
 .row-name { font-weight: 700; }
 .row-line { font-size: 0.93em; }
 .alp row.detail-row { min-height: 0; }
 label.row-name.tone-bad { color: @a_crt; }
 .alp levelbar trough { min-height: 8px; border-radius: 4px; background-color: @a_surf2; border: none; padding: 0; }
 .alp levelbar block { min-height: 8px; border-radius: 4px; border: none; }
-.alp levelbar block.filled { background-color: #57e389; }
-.alp .edge-phones levelbar block.filled { background-color: #3584e4; }
+.alp levelbar block.filled { background-color: @a_acc; }
+.alp .edge-phones levelbar block.filled { background-color: @a_acc; }
 .alp .edge-warn levelbar block.filled { background-color: #f5c211; }
 .alp levelbar block.empty { background: none; }
 
 /* Settings: the list of pages on the left */
-.cat-side { background: transparent; border: none; }
+.cat-side { background-color: mix(@a_paper, @a_sage, 0.55); border: none; border-right: 1px solid @a_rule; }
 .cat-side viewport, .cat-list { background: transparent; }
-.cat-list { padding: 0; }
-.alp .cat-list row { min-height: 34px; border-radius: 10px; padding: 0 10px; margin-bottom: 0; background: none; }
-.cat-list row label { font-size: 11pt; }
-.cat-list row:hover { background-color: @a_surf; }
-.cat-list row:selected { background-color: @a_surf2; }
-.cat-list row:selected label { color: @a_txt; }
+.cat-list { padding: 10px 12px; }
+.alp .cat-list row { min-height: 20px; border-radius: 12px; padding: 5.5px 12px; margin-bottom: 0; background: none; color: @a_txt; }
+.cat-list row label { font-size: 11pt; font-weight: 450; }
+.alp .cat-list row:hover { background-color: alpha(@a_pine, 0.12); }
+.alp .cat-list row:selected { background-color: @a_acc; color: @a_acc_fg; }
+.alp .cat-list row:selected label { color: @a_acc_fg; font-weight: 600; }
+.alp .cat-list row:selected image { filter: brightness(0) invert(1); }
 .alp .cat-list .chip { border-radius: 0; padding: 0; background: none; }
-/* Group headings in the Settings list (System, ALP-OS, Disks, Advanced) */
-.alp .cat-list row.cat-head { min-height: 0; margin-bottom: 0; padding-top: 6px; }
+/* Group headings in the Settings list */
+.alp .cat-list row.cat-head { min-height: 0; margin-bottom: 0; padding: 6px 9px 1px 9px; }
 .alp .cat-list row.cat-head:first-child { padding-top: 0; }
-.cat-list row.cat-head:hover { background: none; }
+.alp .cat-list row.cat-head:hover { background: none; }
 .cat-list row.cat-head label { font-size: 8.7pt; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase; color: @a_mut; }
 
 .alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) {
   min-width: 24px; min-height: 24px; padding: 0; border-radius: 99px;
-  background-color: @a_surf2; color: @a_txt; font-weight: 700; }
+  background-color: transparent; border: 1.5px solid alpha(@a_txt, 0.45); color: @a_txt; font-weight: 700; }
 .alp button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):hover { background-color: @a_acc; color: @a_acc_fg; }
 .advice { font-size: 10.5pt; font-weight: 600; }
 .advice.tone-warn { color: @a_cat; }
 .advice.tone-ok { color: @a_cgt; }
 
-.alp popover.help-pop > contents { border-radius: 10px; background-color: @a_hb; color: @a_txt;
-  border: 1px solid @a_line; padding: 6px; box-shadow: 0 8px 28px rgba(0,0,0,0.5); }
+.alp popover.help-pop > contents { border-radius: 14px; background-color: @a_hb; color: @a_txt;
+  border: 1px solid @a_rule; padding: 6px; box-shadow: 0 18px 44px @a_shade, 0 2px 8px @a_shade; }
 .alp popover.help-pop > arrow { background-color: @a_hb; border: none; }
 .alp popover.help-pop label { color: @a_txt; font-weight: 400; }
 
@@ -535,12 +553,12 @@ label.row-name.tone-bad { color: @a_crt; }
 
 /* Steps of the first start: the demo's bars, one per step */
 .step-dot { min-width: 22px; min-height: 6px; border-radius: 3px; background-color: @a_surf2; }
-.step-dot.done { background-color: #3584e4; }
+.step-dot.done { background-color: @a_acc; }
 .step-dot.now { background-color: @a_txt; }
 /* A done step that can be opened again: a larger hit area round the bar */
 .alp .step-btn { padding: 8px; margin: -8px; min-width: 0; min-height: 0; background: none; border-radius: 99px; }
-.alp .step-btn:hover, .alp .step-btn:focus-visible { background-color: alpha(#3584e4, 0.2); }
-.step-btn:hover .step-dot.done, .step-btn:focus-visible .step-dot.done { background-color: #62a0ea; }
+.alp .step-btn:hover, .alp .step-btn:focus-visible { background-color: alpha(@a_acc, 0.2); }
+.step-btn:hover .step-dot.done, .step-btn:focus-visible .step-dot.done { background-color: @a_pine; }
 
 /* The recovery words: one card per word, its number on a blue disc */
 .paper { background: none; color: @a_txt; border: none; padding: 0; }
@@ -548,14 +566,14 @@ label.row-name.tone-bad { color: @a_crt; }
 box.pill-chip.words-keep { margin-top: 4px; }
 box.pill-chip.words-keep label { font-size: 11.4pt; }
 .panel label.home-more { font-size: 12pt; margin-top: -19px; }
-.paper .word-n { background-color: #3584e4; color: #ffffff; font-size: 9.6pt; font-weight: 700; border-radius: 99px;
+.paper .word-n { background-color: @a_acc; color: #ffffff; font-size: 9.6pt; font-weight: 700; border-radius: 99px;
   min-width: 24px; min-height: 24px; }
 .paper .word { font-size: 12pt; font-weight: 600; color: @a_txt; }
 .paper entry.word-entry { font-size: 12pt; font-weight: 600; min-height: 34px; }
 .paper entry.word-entry.error { color: @a_crt; border-color: #d4202c; }
 .paper.qr { background-color: #ffffff; color: #111111; padding: 10px; border-radius: 12px; }
 .paper .code-big { font-size: 32pt; letter-spacing: 4px; }
-.step-num { background-color: #3584e4; color: #ffffff; border-radius: 999px; min-width: 26px; min-height: 26px; padding: 2px; }
+.step-num { background-color: @a_acc; color: #ffffff; border-radius: 999px; min-width: 26px; min-height: 26px; padding: 2px; }
 .word-n-chip { background-color: @a_surf2; border-radius: 10px; padding: 6px 12px; font-weight: 700; }
 
 /* Lock screen */
@@ -581,9 +599,9 @@ box.pill-chip.words-keep label { font-size: 11.4pt; }
 /* Lists: one card per row with a gap, as in the demo */
 .alp preferencespage, .alp preferencespage > scrolledwindow, .alp preferencespage viewport { background: transparent; }
 .alp .boxed-list { background: none; border: none; border-radius: 0; box-shadow: none; }
-.alp .boxed-list > row { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; margin-bottom: 8px; min-height: 56px; }
+.alp .boxed-list > row { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 14px; margin-bottom: 8px; min-height: 56px; }
 .alp .boxed-list > row:last-child { margin-bottom: 0; }
-.alp .boxed-list > row.activatable:hover { background-color: @a_surf2; }
+.alp .boxed-list > row.activatable:hover { background-color: mix(@a_surf, @a_sel, 0.45); }
 .alp .boxed-list > row.expander { background-color: transparent; border: none; }
 .alp .boxed-list > row.expander > box > list > row { background-color: @a_surf; border-radius: 12px; border: 1px solid @a_rule; }
 .alp .boxed-list > row.expander:checked > box > list > row { border-radius: 0; }
@@ -601,7 +619,7 @@ box.pill-chip.words-keep label { font-size: 11.4pt; }
 .alp button.zone-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
   background-color: @a_surf; border: 1px solid @a_line; border-radius: 15px; padding: 14px 21px; font-weight: normal; }
 .alp button.zone-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover,
-.alp button.zone-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: #62a0ea; }
+.alp button.zone-card:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):checked { border-color: @a_pine; }
 .zone-time { color: @a_cbt; font-size: 22pt; font-weight: 700; font-feature-settings: "tnum"; }
 .zone-off { border-radius: 8px; padding: 5px 11px; background-color: @a_cb; color: @a_cbt; font-weight: 600; }
 .zone-menu { background-color: @a_surf; border: 1px solid @a_line; border-radius: 15px; padding: 5px; }
@@ -613,7 +631,7 @@ box.pill-chip.words-keep label { font-size: 11.4pt; }
 /* How to set up: solid tiles in the way's own colour */
 .alp button.way-best:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) {
   background-color: @a_surf; border: 2px solid @a_line; border-radius: 15px; padding: 14px 20px; min-height: 66px; font-weight: normal; }
-.alp button.way-best:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_sel; border-color: #62a0ea; }
+.alp button.way-best:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn):hover { background-color: @a_sel; border-color: @a_pine; }
 .way-best-name { font-size: 15pt; font-weight: 700; }
 .way-best-icon { background-color: #2969bd; border-radius: 15px; padding: 12px; }
 .way-best-d { font-size: 11.6pt; }
@@ -680,7 +698,7 @@ box.pill-chip.ready-big label { font-size: 12pt; }
 .tick label { font-size: 11pt; }
 .alp button.tab-btn.pill { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; }
 
-.alp .infobox button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: #3584e4; color: #ffffff; }
+.alp .infobox button.help-btn:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn) { background-color: @a_acc; color: #ffffff; }
 .infobox label.heading, .opt label.heading, .next-box label.heading { font-size: 12pt; }
 .opt label.heading { font-size: 12.6pt; }
 .opt label.dim-label { font-size: 10.6pt; }
@@ -688,7 +706,7 @@ box.pill-chip.ready-big label { font-size: 12pt; }
 .fact-row { background-color: @a_surf; border: 1px solid @a_rule; border-radius: 12px; padding: 12px 14px; }
 .fact-row label.heading { font-size: 12pt; font-weight: 650; }
 .fact-row label.row-line { font-size: 10.6pt; color: @a_sub; }
-.next-dot { padding: 5px; border-radius: 99px; background-color: alpha(#62a0ea, 0.2); }
+.next-dot { padding: 5px; border-radius: 99px; background-color: alpha(@a_pine, 0.2); }
 .next-box.open .next-dot { background-color: alpha(#bbdb4d, 0.22); }
 /* The gap between a page's title and its line, as the demo has it. */
 .panel .lead { margin-top: -5px; margin-bottom: 7px; }
@@ -697,7 +715,7 @@ box.pill-chip.ready-big label { font-size: 12pt; }
 .panel .lead-line .lead { margin-top: 0; margin-bottom: 0; }
 .alp button.big-btn.pill { min-height: 26px; padding: 11px 28px; font-size: 12.6pt; }
 /* "What happens next": a card with a stripe in the choice's colour */
-.next-box { background-color: @a_surf; border-radius: 14px; padding: 12px 18px; border-left: 6px solid #3584e4; }
+.next-box { background-color: @a_surf; border-radius: 14px; padding: 12px 18px; border-left: 6px solid @a_acc; }
 .next-box.open { border-left-color: #bbdb4d; }
 
 /* The steps of a long job */
@@ -705,13 +723,13 @@ box.pill-chip.ready-big label { font-size: 12pt; }
 .milestones > box { color: @a_mut; }
 .milestones .cur { color: @a_txt; font-weight: 600; }
 .milestones .done { color: @a_txt; }
-.milestones .cur .ms-dot { border-color: alpha(#3584e4, 0.35); color: #3584e4; }
-.milestones .done .ms-dot { border-color: #26a269; background-color: #208957; color: #ffffff; }
+.milestones .cur .ms-dot { border-color: alpha(@a_acc, 0.35); color: @a_acc; }
+.milestones .done .ms-dot { border-color: @a_acc; background-color: @a_acc; color: #ffffff; }
 .alp progressbar.ms-bar trough, .alp progressbar.ms-bar progress { min-height: 12px; border-radius: 6px; }
-.alp progressbar.ms-bar progress { background-color: #2ec27e; }
+.alp progressbar.ms-bar progress { background-color: @a_acc; }
 /* The round picture and the large words of the last pages */
 .hero-badge.round { border-radius: 999px; }
-label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
+label.title-1.welcome-big { font-size: 42pt; }
 
 /* Slide to confirm (warning pages) */
 .slide-track { border-radius: 99px; background-color: @a_surf2; border: none; min-width: 320px; }
@@ -783,7 +801,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp button.files-side:hover { background-color: @a_surf2; }
 .alp button.files-side.on { background-color: @a_surf2; }
 .alp button.files-side.on > box > label:not(.files-pill) { font-weight: 700; }
-.files-pill { font-size: 0.72em; font-weight: 700; color: #ffffff; background-color: #3584e4; border-radius: 8px; padding: 1px 7px; }
+.files-pill { font-size: 0.72em; font-weight: 700; color: #ffffff; background-color: @a_acc; border-radius: 8px; padding: 1px 7px; }
 .alp button.files-side-title { font-size: 9pt; font-weight: 700; color: @a_sub; min-height: 15px; margin-top: 10px; letter-spacing: 0.7px; }
 .files-side-head { font-size: 8.3pt; font-weight: 700; letter-spacing: 0.9px; color: @a_mut; }
 /* The Secret folder's own colour, used nowhere else (ADR 0037): neon purple
@@ -858,10 +876,10 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .files-col { background: transparent; padding: 4px; }
 .alp .files-col > row { min-height: 0; padding: 5px 8px; border-radius: 7px; }
 .alp .files-col > row:hover { background-color: @a_surf2; }
-.alp .files-col > row:selected { background-color: #3584e4; color: #ffffff; }
-.alp .files-col.up > row:selected { background-color: alpha(#3584e4, 0.35); color: @a_txt; }
+.alp .files-col > row:selected { background-color: @a_acc; color: #ffffff; }
+.alp .files-col.up > row:selected { background-color: alpha(@a_acc, 0.35); color: @a_txt; }
 /* The column the arrow keys are in, as in the Finder. */
-.alp .files-col.up:focus-within > row:selected, .alp .files-col.up:focus-within > row:selected .files-ch { background-color: #3584e4; color: #ffffff; }
+.alp .files-col.up:focus-within > row:selected, .alp .files-col.up:focus-within > row:selected .files-ch { background-color: @a_acc; color: #ffffff; }
 .alp .files-keys:focus:focus-visible { outline: none; box-shadow: none; }
 .files-col .files-th { border-radius: 4px; box-shadow: none; background-color: @a_surf2; }
 .alp .files-ch { color: @a_sub; }
@@ -873,7 +891,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 /* Files 0.40: Icons, List, Columns in one box */
 .files-seg { background-color: alpha(black, 0.25); border-radius: 9px; padding: 2px; }
 .alp .files-seg button.files-tool { min-height: 22px; padding: 3px 12px; border-radius: 7px; background-color: transparent; }
-.alp .files-seg button.files-tool:checked { background-color: #3584e4; color: #ffffff; }
+.alp .files-seg button.files-tool:checked { background-color: @a_acc; color: #ffffff; }
 /* Files 0.38: the recycle bin */
 .files-bin-head { background-color: @a_surf; border-radius: 10px; padding: 12px 14px; }
 .alp .files-bin-title { font-weight: 700; font-size: 11pt; }
@@ -884,9 +902,9 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp .files-bin-left { font-size: 9.6pt; min-width: 90px; }
 .alp .files-bin-left.files-bin-low { color: #ffb454; opacity: 1; }
 .alp .files-bin-n { font-size: 9pt; }
-.alp button.files-bin-empty { background-color: #c01c28; color: #ffffff; font-size: 9.6pt; padding: 5px 12px; }
+.alp button.files-bin-empty { background-color: #b3261e; color: #ffffff; font-size: 9.6pt; padding: 5px 12px; }
 .alp button.files-side checkbutton { min-height: 0; padding: 0; }
-.alp .ql button.ql-info-btn.on:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: #3584e4; }
+.alp .ql button.ql-info-btn.on:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { background-color: @a_acc; }
 .alp .ql button.ql-side-close:not(.flat):not(.suggested-action):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-width: 26px; min-height: 26px; padding: 0; border-radius: 999px; background-color: alpha(white, 0.12); color: #ffffff; font-size: 13pt; font-weight: 400; }
 /* The small moving graphs (demo 0.28 spark) */
 .spark-card { padding: 12px 14px; border-radius: 12px; background-color: @a_surf; }
@@ -901,11 +919,11 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .files-th { background-color: @a_surf; border-radius: 8px; box-shadow: 0 0 0 1px alpha(black, 0.16), 0 2px 6px alpha(black, 0.14); }
 .files-list .files-th { border-radius: 5px; box-shadow: none; background-color: @a_surf2; }
 .files-grid > child:selected { background-color: @a_surf2; }
-.files-grid > child:selected .files-th { box-shadow: 0 0 0 3px #3584e4; }
-.files-grid > child:selected label { background-color: #3584e4; color: #ffffff; border-radius: 6px; padding: 1px 8px; }
+.files-grid > child:selected .files-th { box-shadow: 0 0 0 3px @a_acc; }
+.files-grid > child:selected label { background-color: @a_acc; color: #ffffff; border-radius: 6px; padding: 1px 8px; }
 /* Photos chosen to be moved or tagged (demo 0.42). */
-.files-marked { background-color: alpha(#3584e4, 0.28); border-radius: 8px; box-shadow: 0 0 0 5px alpha(#3584e4, 0.28); outline: 2px solid #3584e4; outline-offset: 4px; }
-.files-list .files-marked, .files-col .files-marked { border-radius: 6px; box-shadow: 0 0 0 3px alpha(#3584e4, 0.28); outline: none; }
+.files-marked { background-color: alpha(@a_acc, 0.28); border-radius: 8px; box-shadow: 0 0 0 5px alpha(@a_acc, 0.28); outline: 2px solid @a_acc; outline-offset: 4px; }
+.files-list .files-marked, .files-col .files-marked { border-radius: 6px; box-shadow: 0 0 0 3px alpha(@a_acc, 0.28); outline: none; }
 .files-grid.marking > child:selected { background-color: transparent; }
 .files-grid.marking > child:selected .files-th { box-shadow: 0 0 0 1px alpha(black, 0.16); }
 .files-grid.marking > child:selected label { background-color: transparent; color: inherit; }
@@ -915,8 +933,8 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp checkbutton.files-ck check { min-width: 18px; min-height: 18px; border-radius: 999px; border: 2px solid @a_mut; background-color: transparent; box-shadow: none; }
 .alp checkbutton.files-ck.over { margin: 6px; }
 .alp checkbutton.files-ck.over check { border-color: #ffffff; background-color: rgba(0,0,0,0.5); color: #ffffff; }
-.alp checkbutton.files-ck check:checked, .alp checkbutton.files-ck.over check:checked { background-color: #3584e4; border-color: #ffffff; color: #ffffff; }
-.alp checkbutton.files-ck:focus-visible check { outline: 2px solid #62a0ea; outline-offset: 2px; }
+.alp checkbutton.files-ck check:checked, .alp checkbutton.files-ck.over check:checked { background-color: @a_acc; border-color: #ffffff; color: #ffffff; }
+.alp checkbutton.files-ck:focus-visible check { outline: 2px solid @a_pine; outline-offset: 2px; }
 .files-tag, .files-grid > child label.files-tag, .files-grid.marking > child:selected label.files-tag { font-size: 8.6pt; background-color: @h_pu; color: @a_txt; border-radius: 999px; padding: 1px 8px; }
 .files-info { background-color: @a_hb; border-radius: 10px; padding: 10px 14px; }
 .files-info.warn { background-color: @h_or; border: 1px solid @i_or; }
@@ -927,10 +945,10 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .alp button.files-undo label { color: @a_cbt; }
 .alp button.files-opt { padding: 10px 14px; border-radius: 10px; background-color: @a_surf2; border: 2px solid transparent; }
 .alp button.files-opt label, .alp button.files-chip label { color: @a_txt; }
-.alp button.files-opt:checked, .alp button.files-chip:checked { border-color: #3584e4; background-color: alpha(#3584e4, 0.28); color: @a_txt; }
+.alp button.files-opt:checked, .alp button.files-chip:checked { border-color: @a_acc; background-color: alpha(@a_acc, 0.28); color: @a_txt; }
 .alp button.files-chip { min-height: 22px; padding: 5px 14px; border-radius: 999px; background-color: @a_surf2; border: 2px solid transparent; font-weight: 400; }
-.files-grid > child:focus-visible .files-th { box-shadow: 0 0 0 3px #62a0ea; }
-.alp .files-list > row:selected { background-color: #3584e4; color: #ffffff; }
+.files-grid > child:focus-visible .files-th { box-shadow: 0 0 0 3px @a_pine; }
+.alp .files-list > row:selected { background-color: @a_acc; color: #ffffff; }
 .alp .files-list > row:selected .dim-label { color: alpha(white, 0.85); opacity: 1; }
 .files-status { font-size: 0.9em; }
 .ql { background-color: #1e1f22; color: #ffffff; }
@@ -970,7 +988,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .disk-list { background: none; }
 .alp .disk-list > row { background-color: @a_surf; border: 2px solid transparent; border-radius: 12px; padding: 10px 12px; margin-bottom: 6px; min-height: 36px; }
 .alp .disk-list > row:hover { background-color: @a_surf2; }
-.alp .disk-list > row:selected { background-color: @a_sel; border-color: #3584e4; color: @a_txt; }
+.alp .disk-list > row:selected { background-color: @a_sel; border-color: @a_acc; color: @a_txt; }
 .disk-name { font-size: 12pt; font-weight: 700; }
 .disk-small { font-size: 10.2pt; color: @a_sub; }
 .disk-sub { font-size: 12pt; color: @a_sub; }
@@ -990,7 +1008,7 @@ label.title-1.welcome-big { font-size: 42pt; font-weight: 800; }
 .disk-key, .disk-value { font-size: 10.8pt; }
 .disk-key { color: @a_sub; }
 /* Notifications and logs (demo: .notice25) */
-.title-notes { font-size: 18.6pt; font-weight: 700; letter-spacing: -0.6px; }
+.title-notes { font-size: 19.8pt; }
 .alp entry.notes-search { background-color: @a_surf; border-radius: 11px; min-height: 39px; padding: 0 14px; }
 .alp button.small-btn:not(.flat):not(.destructive-action):not(.glass-btn):not(.tile-btn) { min-height: 22px; padding: 6px 12px; font-size: 10.2pt; border-radius: 10px; }
 .count { font-size: 9pt; font-weight: 600; border-radius: 7px; min-width: 13px; padding: 1px 4px; background-color: rgba(128,128,128,0.15); }
@@ -1028,7 +1046,7 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
 .pick-picture { border-radius: 6px; background-color: @a_surf2; }
 .pick-tick { min-width: 20px; min-height: 20px; border-radius: 999px; border: 1px solid #ffffff;
   background-color: rgba(24,25,29,0.47); color: #ffffff; margin: 5px; }
-.pick-cell.on .pick-tick { background-color: #2165bf; }
+.pick-cell.on .pick-tick { background-color: @a_acc; }
 .pick-tick image { color: #ffffff; }
 .pick-play { min-width: 30px; min-height: 30px; border-radius: 999px; background-color: rgba(0,0,0,0.6); }
 .pick-play image { color: #ffffff; }
@@ -1072,7 +1090,7 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
 .status-running { padding-bottom: 8px; border-bottom: 1px solid alpha(@a_txt, 0.14); }
 .status-running .status-key { color: @a_sub; }
 .status-work .status-sub { font-size: 0.9em; color: @a_sub; }
-.alp .status-work levelbar block.filled { background-color: #3584e4; }
+.alp .status-work levelbar block.filled { background-color: @a_acc; }
 .status-info { border-top: 1px solid alpha(@a_txt, 0.14); padding-top: 4px; }
 .status-info .status-key { color: @a_sub; }
 .status-info .status-val { font-weight: 600; font-size: 1.1em; }
@@ -1087,7 +1105,7 @@ button:checked .count { background-color: rgba(255,255,255,0.21); }
 
 /* Settings > Display, where an information item stands (demo .locg) */
 .alp button.place-btn { padding: 7px 12px; min-height: 0; }
-.alp button.place-btn:checked { background-color: #3584e4; color: #ffffff; }
+.alp button.place-btn:checked { background-color: @a_acc; color: #ffffff; }
 .alp button.place-btn:not(:checked) label, .alp button.plain-txt label { color: @a_txt; }
 
 /* Settings > Mouse and touchpad: the "Try it" box (demo .scrolltry) */

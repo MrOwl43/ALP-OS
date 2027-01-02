@@ -88,3 +88,25 @@ fn the_image_plays_video_and_restarts_a_frozen_screen() {
     // in the unit, so systemd's watchdog restarted a working screen.
     assert!(!unit.lines().any(|l| l.starts_with("WatchdogSec=")));
 }
+
+/// The fonts of the look (ADR 0102): without them the screen starts with
+/// other letters, and lines that fit no longer do.
+#[test]
+fn the_image_carries_the_fonts_of_the_look() {
+    let build = include_str!("../../../justfile");
+    let sheet = include_str!("../src/style/sheet.css");
+    for font in ["Inter", "Fraunces"] {
+        assert!(sheet.contains(&format!("\"{font}\"")), "{font} is not used");
+        for file in [format!("{font}.ttf"), format!("{font}-OFL.txt")] {
+            assert!(
+                build.contains(&format!("assets/fonts/{file}")),
+                "{file} is not put in the image"
+            );
+            let here = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/");
+            assert!(
+                std::path::Path::new(here).join(&file).is_file(),
+                "{file} is missing"
+            );
+        }
+    }
+}

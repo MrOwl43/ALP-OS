@@ -181,30 +181,17 @@ impl DisksUi {
             let (me, sel) = (self.clone(), sel_now.clone());
             reload.connect_clicked(move |_| me.open(sel.borrow().clone()));
         }
-        let back = gtk4::Button::builder()
-            .label(ctx.t("dm.back"))
-            .css_classes(["suggested-action", "pill"])
-            .build();
+        let back = style::button("go-previous-symbolic", &ctx.t("common.back"), &["pill"]);
         {
             let me = self.clone();
             back.connect_clicked(move |_| (me.back)());
         }
-        let foot = gtk4::Box::builder()
-            .spacing(style::px(12))
-            .halign(gtk4::Align::End)
-            .build();
-        for b in [&reload, &back] {
-            b.set_valign(gtk4::Align::Center);
-            foot.append(b);
-        }
-        let page = col(0);
         // Over the whole width: the right side's scroll bar is at the edge.
         let window = style::window(&body, 8000);
         window.set_margin_end(0);
         window.set_margin_top(style::px(18));
         window.set_margin_bottom(style::px(18));
-        page.append(&window);
-        page.append(&style::foot_bar(foot.upcast_ref()));
+        let page = style::sheet_window(&window, &back, &[reload.upcast_ref()]);
         ctx.show_page("disks", &page);
 
         let view = Rc::new(View {

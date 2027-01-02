@@ -94,6 +94,10 @@ _stage:
     mkdir -p target/alp-image-tree/usr/share/alp/ui
     cp -r --no-preserve=mode,ownership ui/live target/alp-image-tree/usr/share/alp/ui/live
     rm -f target/alp-image-tree/usr/share/alp/ui/live/mock.js
+    # The fonts of the screen (ADR 0102), with their licences; a missing one
+    # stops the build.
+    install -D -m 0644 -t target/alp-image-tree/usr/share/fonts/truetype/alp assets/fonts/Inter.ttf assets/fonts/Fraunces.ttf
+    install -D -m 0644 -t target/alp-image-tree/usr/share/doc/alp/fonts assets/fonts/Inter-OFL.txt assets/fonts/Fraunces-OFL.txt
     install -D -m 0644 profiles/generic-x86_64.toml target/alp-image-tree/usr/share/alp/profiles/generic-x86_64.toml
     # The update key's public half (image/keys/README.md, ADR 0026) as the
     # keyring systemd-sysupdate checks signatures with; without the key an

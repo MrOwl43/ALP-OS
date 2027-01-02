@@ -38,11 +38,22 @@ pub const SCREEN_OFF_DEFAULT: u32 = 300;
 pub const BACKGROUNDS: [&str; 1] = ["blue"];
 
 /// The colour of buttons and switches (demo 0.28 Display).
-pub const ACCENTS: [&str; 6] = ["blue", "green", "violet", "pink", "teal", "grey"];
+pub const ACCENTS: [&str; 7] = ["pine", "blue", "green", "violet", "pink", "teal", "grey"];
 
-/// The colours of Home and of the lock screen. The screen knows how each
-/// looks in dark and in light.
-pub const PAPERS: [&str; 5] = ["sky", "lavender", "mint", "rose", "slate"];
+/// What Home and the lock screen stand on: the landscape (demo 0.70), or one
+/// colour. The screen knows how each looks in dark and in light.
+pub const PAPERS: [&str; 6] = ["landscape", "sky", "lavender", "mint", "rose", "slate"];
+
+/// The look of demo 0.70 is the second one. Settings kept by an earlier
+/// version say nothing of it: there the old defaults become the new ones,
+/// and what a person chose stays.
+const LOOK: u64 = 2;
+const LOOK_1: [(&str, &str); 3] = [
+    ("accent", "blue"),
+    ("home_color", "sky"),
+    ("lock_color", "lavender"),
+];
+
 /// Does Home show the panel of running work when nobody chose (ADR 0061)?
 /// On in 0.3; the owner turns it off later, and this is the one place.
 pub const WORK_PANEL_DEFAULT: bool = true;
@@ -114,8 +125,8 @@ pub struct Prefs {
     /// Scheduled restart (ADR 0053), off by default; its time of day is
     /// in `time_zone`.
     pub reboot: Option<crate::reboot_schedule::Schedule>,
-    /// Dark look (the top bar's light/dark switch); on by default, as the
-    /// demo (0.28) starts.
+    /// Dark look (the top bar's light/dark switch); off by default, as the
+    /// demo (0.70) starts.
     pub ui_dark: bool,
     /// Pictures stand still and pages are simply there.
     pub less_motion: bool,
@@ -165,7 +176,7 @@ impl Default for Prefs {
             home_hide: Vec::new(),
             notes_cleared_at: None,
             reboot: None,
-            ui_dark: true,
+            ui_dark: false,
             less_motion: false,
             screen_off_seconds: SCREEN_OFF_DEFAULT,
             brightness: None,
@@ -174,7 +185,7 @@ impl Default for Prefs {
             sound_output: None,
             accent: ACCENTS[0],
             home_color: PAPERS[0],
-            lock_color: PAPERS[1],
+            lock_color: PAPERS[0],
             work_panel: None,
             status_window: true,
             info_window: Vec::new(),
@@ -294,6 +305,18 @@ fn one_of(v: &Value, allowed: &[&'static str]) -> Option<&'static str> {
     allowed.iter().find(|a| **a == s).copied()
 }
 
+/// An old default of [`LOOK_1`] in settings that an earlier version kept.
+fn old_look(kept: &Value, key: &str, v: &Value) -> bool {
+    kept["look"] != LOOK
+        && ((key == "ui_dark" && v == true) || LOOK_1.iter().any(|(k, d)| *k == key && v == d))
+}
+
+/// A colour name from `allowed`, unless it is the default of the old look.
+fn look_of(kept: &Value, key: &str, allowed: &[&'static str]) -> Option<&'static str> {
+    let v = &kept[key];
+    one_of(v, allowed).filter(|_| !old_look(kept, key, v))
+}
+
 fn mode_of(v: &Value) -> Option<(Mode, String)> {
     let n = |k: &str| v.get(k)?.as_u64().and_then(|n| u32::try_from(n).ok());
     let m = Mode {
@@ -362,9 +385,12 @@ impl Prefs {
                 .get("reboot_schedule")
                 .and_then(|r| crate::reboot_schedule::Schedule::from_json(r).ok())
                 .unwrap_or(d.reboot),
+            // Dark was the old default: nobody can be asked now whether it
+            // was chosen, and the switch is on every page.
             ui_dark: v
                 .get("ui_dark")
                 .and_then(Value::as_bool)
+                .filter(|on| !old_look(&v, "ui_dark", &Value::Bool(*on)))
                 .unwrap_or(d.ui_dark),
             less_motion: v["less_motion"].as_bool().unwrap_or(d.less_motion),
             screen_off_seconds: v
@@ -389,9 +415,9 @@ impl Prefs {
                 .and_then(Value::as_str)
                 .filter(|s| s.len() <= 500)
                 .map(str::to_string),
-            accent: one_of(&v["accent"], &ACCENTS).unwrap_or(d.accent),
-            home_color: one_of(&v["home_color"], &PAPERS).unwrap_or(d.home_color),
-            lock_color: one_of(&v["lock_color"], &PAPERS).unwrap_or(d.lock_color),
+            accent: look_of(&v, "accent", &ACCENTS).unwrap_or(d.accent),
+            home_color: look_of(&v, "home_color", &PAPERS).unwrap_or(d.home_color),
+            lock_color: look_of(&v, "lock_color", &PAPERS).unwrap_or(d.lock_color),
             work_panel: v.get("work_panel").and_then(Value::as_bool),
             status_window: v["status_window"].as_bool().unwrap_or(d.status_window),
             info_window: names_of(&v["info_window"], &INFO_ITEMS).unwrap_or(d.info_window),
@@ -452,6 +478,7 @@ impl Prefs {
             .iter()
             .map(|(k, s)| json!({"screen": k, "scale": f64::from(*s) / 100.0}))
             .collect();
+        v["look"] = LOOK.into();
         v["mode"] = match &self.mode {
             Some((m, screen)) => json!({"width": m.width, "height": m.height,
                 "refresh_mhz": m.refresh_mhz, "screen": screen}),
@@ -479,6 +506,7 @@ impl Prefs {
         }
         // Only a real choice is kept.
         v["work_panel"] = self.work_panel.into();
+        v["look"] = LOOK.into();
         v
     }
 
@@ -489,6 +517,9 @@ impl Prefs {
         let fresh = Self::default().backup_json();
         let now = self.backup_json();
         for (k, v) in kept.as_object().into_iter().flatten() {
+            if old_look(kept, k, v) {
+                continue;
+            }
             if !v.is_null() && fresh.get(k).is_some() && now[k] == fresh[k] {
                 let mut one = serde_json::Map::new();
                 one.insert(k.clone(), v.clone());
@@ -714,7 +745,7 @@ mod tests {
         let mut p = Prefs::default();
         assert_eq!(
             (p.accent, p.home_color, p.lock_color),
-            ("blue", "sky", "lavender")
+            ("pine", "landscape", "landscape")
         );
         p.apply(&json!({"accent": "teal", "home_color": "mint", "lock_color": "slate"}))
             .unwrap();
@@ -804,13 +835,36 @@ mod tests {
     }
 
     #[test]
-    fn the_dark_look_is_on_by_default_kept_and_checked() {
+    fn the_dark_look_is_off_by_default_kept_and_checked() {
         let mut p = Prefs::default();
-        assert_eq!(p.json()["ui_dark"], true);
-        p.apply(&json!({"ui_dark": false})).unwrap();
-        assert!(!Prefs::parse(&p.file_json().to_string()).ui_dark, "kept");
+        assert_eq!(p.json()["ui_dark"], false);
+        p.apply(&json!({"ui_dark": true})).unwrap();
+        assert!(Prefs::parse(&p.file_json().to_string()).ui_dark, "kept");
         assert!(p.apply(&json!({"ui_dark": "yes"})).is_err());
-        assert!(!p.ui_dark, "a wrong value changes nothing");
+        assert!(p.ui_dark, "a wrong value changes nothing");
+    }
+
+    #[test]
+    fn the_old_look_becomes_the_new_one_and_a_choice_stays() {
+        let old = Prefs::parse(
+            r#"{"ui_dark": true, "accent": "blue", "home_color": "mint", "lock_color": "lavender"}"#,
+        );
+        assert_eq!(
+            (old.ui_dark, old.accent, old.home_color, old.lock_color),
+            (false, "pine", "mint", "landscape")
+        );
+        // So do those that an archive of an earlier version kept.
+        let mut back = Prefs::default();
+        back.take_back(&json!({"ui_dark": true, "accent": "blue", "home_color": "rose"}));
+        assert_eq!(
+            (back.ui_dark, back.accent, back.home_color),
+            (false, "pine", "rose")
+        );
+        // Chosen now, the same colours stay.
+        let mut p = Prefs::default();
+        p.apply(&json!({"accent": "blue", "home_color": "sky", "lock_color": "lavender"}))
+            .unwrap();
+        assert_eq!(Prefs::parse(&p.file_json().to_string()), p);
     }
 
     #[test]
@@ -919,7 +973,7 @@ mod tests {
             json!({"natural_scrolling": true, "ui_scale": null, "home_background": "blue",
                    "idle_lock_seconds": 300, "time_zone": null, "clock_local": false,
                    "lock_hide": [], "home_hide": [], "reboot_schedule": {"every": "off"},
-                   "ui_dark": true, "less_motion": false, "screen_off_seconds": 300, "accent": "blue", "home_color": "sky", "lock_color": "lavender",
+                   "ui_dark": false, "less_motion": false, "screen_off_seconds": 300, "accent": "pine", "home_color": "landscape", "lock_color": "landscape",
                    "work_panel": true, "status_window": true, "info_window": [], "notes_cleared_at": null})
         );
         // The lock screen's hidden items: only listed names, in one order.

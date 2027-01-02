@@ -338,7 +338,7 @@ impl PowerUi {
 // --------------------------------------------------------------- About
 
 /// What the credits list names (name, licence, text key).
-const CREDITS: [(&str, &str, &str); 10] = [
+const CREDITS: [(&str, &str, &str); 12] = [
     ("Immich", "AGPL-3.0", "credit.immich"),
     ("Debian", "various", "credit.debian"),
     ("systemd", "LGPL-2.1", "credit.systemd"),
@@ -348,6 +348,8 @@ const CREDITS: [(&str, &str, &str); 10] = [
     ("cryptsetup", "GPL-2.0", "credit.cryptsetup"),
     ("nginx", "BSD-2-Clause", "credit.nginx"),
     ("PostgreSQL", "PostgreSQL", "credit.postgres"),
+    ("Inter", "OFL-1.1", "credit.inter"),
+    ("Fraunces", "OFL-1.1", "credit.fraunces"),
     ("Noto Sans", "OFL-1.1", "credit.noto"),
 ];
 

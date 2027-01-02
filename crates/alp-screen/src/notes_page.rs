@@ -169,25 +169,11 @@ impl NotesPage {
         events.set_vexpand(true);
         body.append(&events);
         let clear = style::button("alp:check", &ctx.t("notes3.clear"), &["pill"]);
-        let done = style::button(
-            "go-next-symbolic",
-            &ctx.t("common.done"),
-            &["suggested-action", "pill"],
-        );
-        let foot = gtk4::Box::builder()
-            .spacing(style::px(12))
-            .halign(gtk4::Align::End)
-            .build();
-        for b in [&clear, &save, &done] {
-            b.set_valign(gtk4::Align::Center);
-            foot.append(b);
-        }
-        let page = col(0);
+        let done = style::button("go-previous-symbolic", &ctx.t("common.back"), &["pill"]);
         style::edge(&body, 1282);
         body.set_margin_top(style::px(16));
         body.set_margin_bottom(style::px(10));
-        page.append(&body);
-        page.append(&style::foot_bar(foot.upcast_ref()));
+        let page = style::sheet_window(&body, &done, &[clear.upcast_ref(), save.upcast_ref()]);
         ctx.stack.add_named(&page, Some(PAGE));
 
         let me = Rc::new(NotesPage {
