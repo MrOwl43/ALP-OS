@@ -25,7 +25,9 @@ An archive may hold terabytes: a million files and more.
 - **A choice is steps.** "All of this folder, without that file, with this tag" is a list of steps
   (`pick.rs`), and the last one about a file decides. The screen never holds the names of a large
   choice, and alpd counts it (`files/chosen`).
-- **Folders are device, year, month.** Files without a day stand in "No date". The folders are only how
+- **Folders are device, year, month, day.** The day is a folder with its whole date (`2026-12-10`), as in the
+  archive's own folders (ADR 0051); the demo stops at the month, the owner asked for days (2027-01-02).
+  Files without a day stand in "No date". The folders are only how
   the page shows the files; on the disk they stay where they are.
 - **What the photo service keeps, it keeps.** A star, the Archive and the recycle bin of a photo are the
   photo service's own, so a phone sees the same. For files it does not know (documents, and photos it

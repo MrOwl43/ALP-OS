@@ -626,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn folders_by_device_app_year_and_month() {
+    fn folders_by_device_app_year_month_and_day() {
         let none: [String; 0] = [];
         let (folders, here) = names(&ask("all", &[]));
         assert_eq!(
@@ -644,8 +644,15 @@ mod tests {
             ["11 November 1", "12 December 2"]
         );
         assert_eq!(
-            names(&ask("all", &["Pixel", "2026", "12 December"])).1,
-            ["img_9.jpg", "IMG_10.jpg"]
+            names(&ask("all", &["Pixel", "2026", "12 December"])).0,
+            ["2026-12-10 1", "2026-12-11 1"]
+        );
+        let day = ["Pixel", "2026", "12 December", "2026-12-11"];
+        assert_eq!(names(&ask("all", &day)).1, ["img_9.jpg"]);
+        assert_eq!(
+            names(&ask("all", &day[..3])).1,
+            none,
+            "its files stand in their days"
         );
         assert_eq!(
             names(&ask("all", &["Other files", "No date"])).1,
@@ -655,7 +662,7 @@ mod tests {
         assert_eq!(
             names(&ask(
                 "device:Pixel",
-                &["Screenshots", "2026", "11 November"]
+                &["Screenshots", "2026", "11 November", "2026-11-01"]
             ))
             .1,
             ["Shot.png"]
@@ -782,7 +789,7 @@ mod tests {
                 .map(|n| f(&format!("{n}.jpg"), 1, "2026-12-01", "P", ""))
                 .collect(),
         );
-        let a = ask("all", &["P", "2026", "12 December"]);
+        let a = ask("all", &["P", "2026", "12 December", "2026-12-01"]);
         let found = look(&a, &many).unwrap();
         assert_eq!(
             (found.shown(), found.total.files, found.total.bytes),
@@ -856,7 +863,7 @@ mod tests {
             lines(&|f| f.device == "Pixel" && f.name != "VID.mp4", false),
             [
                 "Pixel/2026/12 December 2",
-                "Pixel/Screenshots/2026/11 November/Shot.png 1"
+                "Pixel/Screenshots/2026/11 November/2026-11-01/Shot.png 1"
             ]
         );
         assert_eq!(lines(&|_| true, true), [" 7"]);

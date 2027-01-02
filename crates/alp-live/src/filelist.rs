@@ -4,7 +4,7 @@
 //! the finder asks for. `filefound` answers with sorted pages.
 //!
 //! The folders are a view, not the disk's own (ADR 0051 keeps those): device,
-//! app, year and month. Two lists feed the archive's view, both read from the
+//! app, year, month and day. Two lists feed the archive's view, both read from the
 //! disk as a stream: what was imported (`import::Catalog`) and the gallery's
 //! own photos and videos (`gallerylist`).
 
@@ -267,7 +267,7 @@ impl File {
         matches!(self.kind, Kind::Photo | Kind::Video)
     }
 
-    /// The folders it stands in: device, app, year and month, or those of
+    /// The folders it stands in: device, app, year, month and day, or those of
     /// its disk.
     pub fn folder(&self) -> Vec<String> {
         if let Some(own) = &self.shelf {
@@ -281,6 +281,7 @@ impl File {
             Some(d) => at.extend([
                 d.year_folder(),
                 format!("{:02} {}", d.month(), MONTHS[usize::from(d.month() - 1)]),
+                d.day_folder(),
             ]),
             None => at.push(NO_DATE.into()),
         }
@@ -720,7 +721,10 @@ mod tests {
         // An imported photo has the gallery's star; a document its own.
         assert!(all[0].1.favourite && all[1].1.favourite && !all[2].1.favourite);
         assert_eq!(all[0].1.asset_id(), Some(id(1)));
-        assert_eq!(all[0].1.folder(), ["Canon", "2026", "12 December"]);
+        assert_eq!(
+            all[0].1.folder(),
+            ["Canon", "2026", "12 December", "2026-12-10"]
+        );
         assert!(all[2].1.archived);
         // Each is read again at its place, in any order.
         let back: Vec<u64> = all.iter().rev().map(|(at, _)| *at).collect();

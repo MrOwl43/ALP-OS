@@ -826,7 +826,7 @@ mod tests {
             )
         };
         let rows = Few((0..450).map(file).collect());
-        let at = json!({"path": ["Pixel", "2026", "12 December"], "sort": "name",
+        let at = json!({"path": ["Pixel", "2026", "12 December", "2026-12-01"], "sort": "name",
             "picked": [["+", {"path": ["Pixel"]}], ["-", pick::hex(file(1).id())]]});
         let v = told(answer("test", &at, ask(&at).unwrap(), &rows, &|_| {}));
         assert_eq!(v["shown"], 450);
