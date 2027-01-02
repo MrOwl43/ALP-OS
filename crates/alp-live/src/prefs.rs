@@ -104,6 +104,9 @@ pub struct Prefs {
     /// computer that also runs Windows): until the network sets the clock,
     /// `time_zone`'s offset is taken off at start (`clock::apply_kept`).
     pub clock_local: bool,
+    /// The time was set by hand: that many seconds after the hardware clock.
+    /// Kept in the file only.
+    pub clock_hand: Option<i64>,
     /// What the lock screen leaves out, from [`LOCK_ITEMS`]; alpd then does
     /// not send it to a locked console at all.
     pub lock_hide: Vec<&'static str>,
@@ -171,6 +174,7 @@ impl Default for Prefs {
             mode: None,
             time_zone: None,
             clock_local: false,
+            clock_hand: None,
             lock_hide: Vec::new(),
             remote_access: false,
             remote_relay: String::new(),
@@ -364,6 +368,7 @@ impl Prefs {
                 .get("clock_local")
                 .and_then(Value::as_bool)
                 .unwrap_or(d.clock_local),
+            clock_hand: v.get("clock_hand").and_then(Value::as_i64),
             lock_hide: v
                 .get("lock_hide")
                 .and_then(lock_hide_of)
@@ -493,6 +498,7 @@ impl Prefs {
         v["volume"] = self.volume.into();
         v["sound_output"] = self.sound_output.clone().into();
         v["remote_relay"] = self.remote_relay.clone().into();
+        v["clock_hand"] = self.clock_hand.into();
         v
     }
 
@@ -1201,6 +1207,7 @@ mod tests {
             idle_lock_seconds: 900,
             time_zone: Some("Etc/GMT-1".to_string()),
             clock_local: true,
+            clock_hand: Some(-7200),
             lock_hide: vec!["network"],
             ..Prefs::default()
         };

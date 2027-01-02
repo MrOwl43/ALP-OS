@@ -757,6 +757,8 @@ pub struct Live {
     /// Moves the system clock for `clock/base` (`clock::set_base`;
     /// replaced in unit tests).
     clock_set: fn(Option<&str>) -> Result<(), String>,
+    /// The same for `clock/hand` (`clock::set_hand`).
+    clock_hand: fn(Option<u64>) -> Result<Option<i64>, String>,
     /// An unconfirmed screen mode change (T56).
     display_pending: Mutex<Option<DisplayPending>>,
     /// The resolution alpd set last, and on which screen (its EDID identity),
@@ -1589,6 +1591,7 @@ impl Live {
             prefs: Arc::new(Mutex::new(prefs::Prefs::load_from(Path::new(prefs::PATH)))),
             prefs_file: prefs::PATH.into(),
             clock_set: clock::set_by_person,
+            clock_hand: clock::set_hand,
             display_pending: Mutex::new(None),
             mode_now: Mutex::new(None),
             randr: display::randr,
@@ -4444,6 +4447,7 @@ impl Live {
                 Ok(Response::json(202, &json!({"clock": clock_json()})))
             }),
             "clock/base" if post => self.clock_base(req),
+            "clock/hand" if post => self.clock_by_hand(req),
             // UX strategy 0.2.89: the way out of a gallery that did not start.
             "gallery/restart" if post && index::encrypting() => Err(Fail::new(
                 "encrypt.running",
@@ -4855,6 +4859,7 @@ impl Live {
             | "settings/earlier"
             | "clock/sync"
             | "clock/base"
+            | "clock/hand"
             | "update/check"
             | "update/apply"
             | "display/modes"
@@ -5248,6 +5253,37 @@ impl Live {
             )
         })?;
         next.clock_local = local;
+        next.clock_hand = None;
+        self.clock_kept(next)
+    }
+
+    /// `POST clock/hand` (feature `clock_hand`): `{"at": seconds}` is the
+    /// time now, set by hand; the time service stops. `{"at": null}`: the
+    /// internet sets the clock again.
+    fn clock_by_hand(&self, req: &Request) -> Result<Response, Fail> {
+        let b = body(req)?;
+        let at =
+            match field(&b, "at")? {
+                Value::Null => None,
+                v => Some(v.as_u64().ok_or_else(|| {
+                    Fail::new("request.json", "\"at\" must be a number of seconds.")
+                })?),
+            };
+        let _write = lock(&PREFS_WRITE);
+        let mut next = lock(&self.prefs).clone();
+        next.clock_hand = (self.clock_hand)(at).map_err(|e| {
+            eprintln!("alpd: clock: {e}");
+            Fail::new(
+                "clock.not_set",
+                "The clock could not be changed. Please try again.",
+            )
+        })?;
+        next.clock_local = false;
+        self.clock_kept(next)
+    }
+
+    /// The clock is set: what the next start does with it is kept.
+    fn clock_kept(&self, next: prefs::Prefs) -> Result<Response, Fail> {
         if self.require_index && archive::state_ready().is_err() {
             // The clock is right for now; only the answer is not kept.
             eprintln!("alpd: clock: answer not kept (the stick's storage is not ready)");
@@ -8651,6 +8687,7 @@ const FEATURES: &[&str] = &[
     "gallery_session",
     "clock_sync",
     "clock_base",
+    "clock_hand",
     "lock_hide",
     "home_hide",
     "update",
@@ -9713,7 +9750,7 @@ fn connection_check() -> Value {
 /// 1970 (UTC), whether it was set from the network and when
 /// (`synced_at`, feature `clock_sync`), and what the person said about the
 /// hardware clock since this start (`base`: "local", "utc" or null;
-/// feature `clock_base`). A clock that was not set from the network can
+/// feature `clock_base`); `by_hand`: the person set the time. A clock that was not set from the network can
 /// be hours off (a hardware clock kept in local time is read as UTC): the
 /// 0.2.5-test1 field report.
 fn clock_json() -> Value {
@@ -9722,6 +9759,7 @@ fn clock_json() -> Value {
         "synced": clock::synced(),
         "synced_at": clock::synced_at(),
         "base": clock::base().map(|local| if local { "local" } else { "utc" }),
+        "by_hand": clock::by_hand(),
     })
 }
 
@@ -9908,6 +9946,7 @@ mod tests {
                 .join(format!("alpd-prefs-{name}-{}.json", std::process::id())),
             randr: fake_randr,
             clock_set: fake_clock_set,
+            clock_hand: fake_clock_hand,
             revert_after: Duration::from_millis(300),
             net: network::Net::for_test(name, network::test_ports),
             keyboard: keyboard::Keyboard::for_test(name),
@@ -9922,6 +9961,14 @@ mod tests {
     fn fake_clock_set(zone: Option<&str>) -> Result<(), String> {
         lock(&CLOCK_CALLS).push(zone.map(str::to_string));
         Ok(())
+    }
+
+    /// A hardware clock that reads 1000 seconds after 2027 began.
+    fn fake_clock_hand(at: Option<u64>) -> Result<Option<i64>, String> {
+        match at {
+            Some(0) => Err("this time cannot be".into()),
+            at => Ok(at.map(|t| t as i64 - 1_798_762_600)),
+        }
     }
 
     /// The `wlr-randr` calls the display tests made (no screen here).
@@ -13524,6 +13571,34 @@ mod tests {
             *lock(&CLOCK_CALLS),
             vec![Some("Etc/GMT-7".to_string()), None]
         );
+        let _ = std::fs::remove_file(&l.prefs_file);
+    }
+
+    /// `clock/hand`: what the next start adds to the hardware clock is kept,
+    /// until the internet's time is wanted again.
+    #[test]
+    fn a_time_set_by_hand_is_kept_for_the_next_start() {
+        let l = live("clockhand");
+        let _ = std::fs::remove_file(&l.prefs_file);
+        let kept = || prefs::Prefs::load_from(&l.prefs_file);
+        for bad in [
+            r#"{}"#,
+            r#"{"at": "now"}"#,
+            r#"{"at": -5}"#,
+            r#"{"at": 1.5}"#,
+        ] {
+            assert_eq!(key(&call(&l, "POST", "clock/hand", bad)).0, 400, "{bad}");
+        }
+        let (s, r) = call(&l, "POST", "clock/hand", r#"{"at": 1798769800}"#);
+        assert!(s == 200 && r["clock"]["by_hand"].is_boolean());
+        assert_eq!(kept().clock_hand, Some(7200));
+        assert_eq!(
+            key(&call(&l, "POST", "clock/hand", r#"{"at": 0}"#)),
+            (500, Some("clock.not_set"))
+        );
+        assert_eq!(kept().clock_hand, Some(7200), "what was kept stays");
+        assert_eq!(call(&l, "POST", "clock/hand", r#"{"at": null}"#).0, 200);
+        assert_eq!(kept().clock_hand, None);
         let _ = std::fs::remove_file(&l.prefs_file);
     }
 

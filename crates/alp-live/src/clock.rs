@@ -6,9 +6,10 @@
 //! held at start, read as UTC. A computer that also runs Windows keeps its
 //! hardware clock in local time, so the system clock is then off by the
 //! time zone's offset (alpha 0.2.5 and 0.2.6 field reports: seven hours
-//! ahead). Two helpers for the console:
+//! ahead). Helpers for the console:
 //!
 //! - [`sync_now`]: ask systemd-timesyncd to ask a time server again;
+//! - [`set_hand`]: the person says what time it is;
 //! - [`set_base`]: the person says whether the hardware clock holds local
 //!   time; the system clock is moved by the chosen zone's offset (with
 //!   `date`, the zone's rules from tzdata). Refused once the network set
@@ -30,6 +31,10 @@
 //! and the save timer keeps writing it unsynced, so a hardware clock set
 //! into the future would be remembered; it has no upper limit; and PID 1
 //! reads it before the state partition is mounted.
+
+mod hand;
+
+pub use hand::{by_hand, set_hand};
 
 use std::fs;
 use std::path::Path;
@@ -98,7 +103,9 @@ fn applied() -> Option<i64> {
 fn read_base(text: &str) -> Option<(i64, bool)> {
     let mut w = text.split_whitespace();
     let offset: i64 = w.next()?.parse().ok()?;
-    Some((offset, offset != 0 || w.next() == Some("local")))
+    let said = w.next();
+    let local = said == Some("local") || (offset != 0 && said != Some("hand"));
+    Some((offset, local))
 }
 
 fn base_text(offset: i64, local: bool) -> String {
@@ -164,6 +171,37 @@ fn moved(offset: i64, floor: Option<i64>) -> i64 {
     floor.map_or(-offset, |d| d.max(-offset))
 }
 
+/// What [`BASE`] did to the clock: a time set by hand counts as it is.
+fn shift(base: &str, floor: Option<i64>) -> i64 {
+    let offset = read_base(base).map_or(0, |(o, _)| o);
+    if hand::is_hand(base) {
+        -offset
+    } else {
+        moved(offset, floor)
+    }
+}
+
+/// The hardware clock's reading now, from the system clock.
+fn hardware_now() -> u64 {
+    let base = fs::read_to_string(BASE).unwrap_or_default();
+    now().saturating_add_signed(-shift(&base, floor()))
+}
+
+/// Read, move and note as one step: two calls must not read the same old
+/// offset and then move a clock the other one already moved.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn put_base(text: &str) -> Result<(), String> {
+    if let Some(dir) = Path::new(BASE).parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    fs::write(BASE, text).map_err(|e| e.to_string())
+}
+
 /// The system clock for the hardware reading `raw`.
 fn based(raw: u64, offset: i64, floor: Option<i64>) -> u64 {
     raw.saturating_add_signed(moved(offset, floor))
@@ -226,18 +264,21 @@ fn write_note(file: &Path, text: &str) {
 }
 
 /// At the state partition's mount, before anything that reads the clock:
-/// the kept answer about the hardware clock (`local`) and the last known
-/// time are applied in one step. Never fails a start.
-pub fn restore(local: bool, zone: Option<&str>) {
+/// the kept answer about the hardware clock (`local`), or the time set by
+/// hand (`hand`: that much after the hardware clock), and the last known time
+/// are applied in one step. Never fails a start.
+pub fn restore(local: bool, zone: Option<&str>, hand: Option<i64>) {
     if synced() {
         return;
     }
     let raw = now();
     let image = image_date();
     let last = remembered(Path::new(LAST), image);
-    let offset = zone
-        .filter(|_| local)
-        .and_then(|z| offset_of_local(z, raw).ok());
+    let by_hand = hand.filter(|h| hand::allowed(raw.saturating_add_signed(*h), image.min(raw)));
+    let offset = by_hand.map(|h| -h).or_else(|| {
+        zone.filter(|_| local)
+            .and_then(|z| offset_of_local(z, raw).ok())
+    });
     let (to, d, kept) = at_start(raw, image, last, offset.unwrap_or(0));
     if to != raw {
         if let Err(e) = set_clock(to) {
@@ -249,12 +290,16 @@ pub fn restore(local: bool, zone: Option<&str>) {
     if let Some(d) = d {
         note(Path::new(FLOOR), d);
     }
-    if let Some(o) = offset {
+    if by_hand.is_some() {
+        // What was really done: an empty clock starts at the kept time.
+        let text = hand::text(raw as i64 - to as i64);
+        write_note(Path::new(BASE), &text);
+    } else if let Some(o) = offset {
         write_note(Path::new(BASE), &base_text(o, true));
     }
     // The kept time counts as right for keeping it on: else a computer with
     // an empty clock and no network would stay at the same time for ever.
-    if kept {
+    if kept || by_hand.is_some() {
         note(Path::new(RIGHT), 1);
     }
 }
@@ -313,42 +358,31 @@ pub fn set_by_person(zone: Option<&str>) -> Result<(), String> {
 /// earlier answer since this start is undone first, so answering twice
 /// never moves the clock twice. Refused once the network set the clock.
 pub fn set_base(zone: Option<&str>) -> Result<(), String> {
-    // Read, move and note as one step: two calls must not read the same old
-    // offset and then move a clock the other one already moved.
-    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = one_at_a_time();
     if synced() {
         return Err("the clock is already set from the network".into());
     }
     let had = fs::read_to_string(BASE).ok();
-    let before = had.as_deref().and_then(read_base).map_or(0, |(o, _)| o);
     let floor = floor();
-    let raw = now().saturating_add_signed(-moved(before, floor));
+    let before = shift(had.as_deref().unwrap_or_default(), floor);
+    let raw = now().saturating_add_signed(-before);
     let offset = match zone {
         Some(z) => offset_of_local(z, raw)?,
         None => 0,
     };
-    let note = |text: &str| -> Result<(), String> {
-        if let Some(dir) = Path::new(BASE).parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        fs::write(BASE, text).map_err(|e| e.to_string())
-    };
     let new = base_text(offset, zone.is_some());
-    if moved(offset, floor) != moved(before, floor) {
+    if moved(offset, floor) != before {
         // The network may have set the clock while the offset was read.
         if synced() {
             return Err("the clock is already set from the network".into());
         }
         // Noted first: if it cannot be, the clock is not moved at all; if
         // the clock cannot be moved, the old note is put back.
-        note(&new)?;
+        put_base(&new)?;
         if let Err(e) = set_clock(based(raw, offset, floor)) {
             match had {
                 Some(h) => {
-                    let _ = note(&h);
+                    let _ = put_base(&h);
                 }
                 None => {
                     let _ = fs::remove_file(BASE);
@@ -358,7 +392,7 @@ pub fn set_base(zone: Option<&str>) -> Result<(), String> {
         }
         return Ok(());
     }
-    note(&new)
+    put_base(&new)
 }
 
 /// At start: the answer kept on the stick ("the hardware clock holds local
@@ -455,7 +489,7 @@ fn believable(now: u64, built: u64, web: u64) -> bool {
 /// least, asks a time server and waits for it, at most `wait`; then a
 /// web server's own time. The download is tried in any case.
 pub fn ready_for_download(wait: Duration) {
-    if synced() || FROM_WEB.load(Ordering::Relaxed) {
+    if synced() || by_hand() || FROM_WEB.load(Ordering::Relaxed) {
         return;
     }
     let set = |to: u64, why: &str| {
