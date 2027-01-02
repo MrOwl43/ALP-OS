@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Which photo of the person, or which folder of photos, is behind Home.
+//! Which photo of the person, or which of them in turn, is behind Home.
 //!
 //! Only the choice is kept, in the archive's index. A photo that goes into
 //! the Secret folder ([`crate::secret_move`]) is no choice any more: not on
@@ -23,8 +23,9 @@ pub enum Choice {
     At(PathBuf),
     /// In the photo service.
     Gallery(String),
-    /// Its photos one after the other.
-    Folder(Vec<String>),
+    /// These one after the other: folders and single photos, as the finder
+    /// gives a choice ([`crate::pick`]).
+    Picked(serde_json::Value),
 }
 
 impl Choice {
@@ -71,7 +72,7 @@ fn next(change: u64) -> u64 {
 }
 
 /// A longer file is none of ours.
-const LONGEST: u64 = 65536;
+pub const LONGEST: u64 = 1 << 20;
 
 fn read_kept(at: &Path) -> std::io::Result<Kept> {
     let mut text = Vec::new();
@@ -128,7 +129,7 @@ impl Here {
     }
 
     /// These files leave the archive. A photo among them is no choice any
-    /// more; a folder's photos are looked up again.
+    /// more; the photos of a larger choice are looked up again.
     fn left(&self, files: &HashSet<PathBuf>, ids: &HashSet<String>) -> std::io::Result<()> {
         let Some(mut k) = self.kept() else {
             return Ok(());
@@ -136,7 +137,7 @@ impl Here {
         match &k.choice {
             Choice::At(at) if files.contains(at) => self.clear(),
             Choice::Gallery(id) if ids.contains(id) => self.clear(),
-            Choice::Folder(_) => {
+            Choice::Picked(_) => {
                 k.change = next(k.change);
                 self.write(&k)
             }
@@ -180,8 +181,9 @@ mod tests {
         h.left(&no_files, &ids("0b1c")).unwrap();
         assert_eq!(h.kept(), None);
 
-        // A folder stays, but what was known of it does not count any more.
-        let f = Choice::Folder(vec!["Cameras".into()]);
+        // A larger choice stays, but what was known of it does not count any
+        // more.
+        let f = Choice::Picked(serde_json::json!([["+", {"path": ["Cameras"]}]]));
         let k = h.set(f.clone(), 20).unwrap();
         h.left(&files("Cameras/Canon/a.jpg"), &no_ids).unwrap();
         let after = h.kept().unwrap();

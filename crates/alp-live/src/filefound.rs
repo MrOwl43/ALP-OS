@@ -683,6 +683,49 @@ mod tests {
     }
 
     #[test]
+    fn the_best_backgrounds_are_calm_photos_of_ones_own() {
+        let id = |n: u128| format!("00000000-0000-4000-8000-{n:012x}");
+        let photo = |n: u128, from: &str, shape| File {
+            from: from.into(),
+            shape,
+            ..File::new(Key::Gallery(id(n)), format!("{n}.jpg"), 1, None)
+        };
+        let mut v = vec![
+            photo(1, "", shape(4, 3)),
+            photo(2, "", shape(3, 4)),
+            photo(3, "Screenshots", shape(4, 3)),
+            photo(4, "", shape(4, 3)),
+            photo(5, "", shape(4, 3)),
+        ];
+        v[3].archived = true;
+        let found = [1, 2, 3, 4].map(|n| crate::whose::number(&id(n)).unwrap());
+        let names = |wide| {
+            let a = Ask {
+                best: Some(std::sync::Arc::new(found.into())),
+                wide,
+                view: View::Gallery,
+                ..ask("best", &[])
+            };
+            let rows = Some_(v.clone());
+            let page = look(&a, &rows).unwrap().page(0, &rows).unwrap();
+            page.into_iter()
+                .map(|f| f.unwrap().name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(None), ["1.jpg", "2.jpg"]);
+        assert_eq!(names(Some(true)), ["1.jpg"]);
+        assert_eq!(names(Some(false)), ["2.jpg"]);
+        assert!(
+            look(&ask("best", &[]), &Some_(v.clone()))
+                .unwrap()
+                .total
+                .files
+                == 0,
+            "not asked"
+        );
+    }
+
+    #[test]
     fn a_search_and_the_filters() {
         let with = |f: &dyn Fn(&mut Ask)| {
             let mut a = ask("all", &[]);

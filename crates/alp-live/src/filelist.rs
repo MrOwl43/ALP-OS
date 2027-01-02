@@ -325,6 +325,8 @@ pub enum Place {
     Favourites,
     Archive,
     Bin,
+    /// Photos that suit a screen's background ([`Ask::best`]).
+    Best,
     Kind(Kind),
     Device(String),
     Tag(String),
@@ -338,6 +340,7 @@ impl Place {
                 "favourites" => Self::Favourites,
                 "archive" => Self::Archive,
                 "bin" => Self::Bin,
+                "best" => Self::Best,
                 _ => return None,
             },
             Some(("kind", k)) => Self::Kind(Kind::from_word(k)?),
@@ -353,6 +356,10 @@ impl Place {
             Self::All | Self::Bin => true,
             Self::Favourites => f.favourite,
             Self::Archive => f.archived,
+            // Not what an app keeps (screenshots, what was sent in a chat).
+            Self::Best => {
+                f.kind == Kind::Photo && !f.archived && (f.from.is_empty() || f.from == NO_APP)
+            }
             Self::Kind(k) => f.kind == *k,
             Self::Device(d) => f.device == *d,
             Self::Tag(t) => f.tags.contains(t),
@@ -405,6 +412,10 @@ pub struct Ask {
     /// What smart search found for the same words, by the photo service's
     /// ids.
     pub smart: Option<Arc<HashSet<u128>>>,
+    /// The photos of [`Place::Best`], by the same ids.
+    pub best: Option<Arc<HashSet<u128>>>,
+    /// Only pictures that are wider than high, or only the others.
+    pub wide: Option<bool>,
     pub kind: Option<Kind>,
     pub device: Option<String>,
     pub year: Option<u16>,
@@ -466,6 +477,7 @@ impl Filter {
         let open = self.open();
         let from = self.skip();
         self.ask.place.has(f)
+            && (self.ask.place != Place::Best || of(&self.ask.best, f))
             && self.matches(f)
             && (open.is_empty() || f.folder().get(from..from + open.len()) == Some(open))
     }
@@ -480,6 +492,7 @@ impl Filter {
     pub fn wants(&self, f: &File) -> bool {
         let a = &self.ask;
         a.kind.is_none_or(|k| k == f.kind)
+            && a.wide.is_none_or(|w| w == (f.shape > shape(1, 1)))
             && (!a.pictures || f.picture())
             && a.device.as_ref().is_none_or(|d| *d == f.device)
             && a.year.is_none_or(|y| f.day.is_some_and(|d| d.year() == y))
@@ -500,13 +513,14 @@ impl Filter {
             return true;
         }
         let name = f.name.to_lowercase();
-        self.words.iter().all(|w| name.contains(w.as_str()))
-            || self
-                .ask
-                .smart
-                .as_ref()
-                .is_some_and(|s| f.asset().is_some_and(|id| s.contains(&id)))
+        self.words.iter().all(|w| name.contains(w.as_str())) || of(&self.ask.smart, f)
     }
+}
+
+/// Is it one of these photos of the photo service?
+fn of(these: &Option<Arc<HashSet<u128>>>, f: &File) -> bool {
+    let ids = these.as_ref().zip(f.asset());
+    ids.is_some_and(|(ids, id)| ids.contains(&id))
 }
 
 /// Gives every file to what it is called with. An error: the list was not

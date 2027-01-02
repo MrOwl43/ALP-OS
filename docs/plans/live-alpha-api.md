@@ -1075,14 +1075,15 @@ the archive's disk; allowed file systems only).
   - `POST media/import/look {…, into: "secret"}`: look for what the open folder lacks; the start after it copies into it.
 - **The finder (feature `archive_files`, demo 0.70 Files; ADR 0110).** One way to ask for files, for the archive, its
   recycle bin, the Secret folder (`secret/…`) and a disk to import from (`media/import/…`).
-  `POST files/list {place, path, view, search, smart, everywhere, kind, device, year, format, tag, pictures, day, month, sort, back, picked}` → 200
+  `POST files/list {place, path, view, search, smart, everywhere, kind, device, year, format, tag, pictures, way, day, month, sort, back, picked}` → 200
   `{list, from, files, shown, folders, all_folders, total {files, bytes, kinds}, days, shapes, menus {kinds, devices, formats, tags, years}, smart, reading}`.
-  - `place`: `all`, `favourites`, `archive`, `bin`, `kind:<kind>`, `device:<name>` or `tag:<name>`. What is in the Archive shows only
-    there. `path`: folders as the page shows them: device (or the name of a source program), year, month (`12 December`); files without a day
+  - `place`: `all`, `favourites`, `archive`, `bin`, `best` (photos that suit a background, while smart search is on: what it finds of
+    landscapes, animals and things, without people), `kind:<kind>`, `device:<name>` or `tag:<name>`. What is in the Archive keeps its
+    place in the others. `path`: folders as the page shows them: device, source program, year, month (`12 December`), day (`2026-12-10`); files without a day
     stand in `No date`. With a `search` (or `everywhere: true`) the files come from all folders below. `smart: true`: also what smart search
     finds for the words, when `smart` of the answer says it is on.
   - `view`: `folders` (the folders of this path, then its files) or `gallery` (all pictures below it, newest first). `sort`: `name`, `date`,
-    `kind`, `size`; `back: true`: the other way round. `kind`: `photo`, `video`, `document`, `other`. `day`: `2026-12-10` or `none`; `month`: `2026-12`.
+    `kind`, `size`; `back: true`: the other way round. `kind`: `photo`, `video`, `document`, `other`. `way`: `wide` or `tall` pictures. `day`: `2026-12-10` or `none`; `month`: `2026-12`.
   - `files`: one page (200) `{id, name, kind, size_bytes, day, device, folder, tags, favourite, archived, days_left, key, small, usual, on}`.
     `id`: 16 hex digits. `on`: chosen by `picked`. `small`: the photo whose small picture shows this file. The next pages:
     `{list, from, picked}`; `409 files.changed`: the list is another by now, ask for it anew.
@@ -1094,7 +1095,7 @@ the archive's disk; allowed file systems only).
   `POST files/chosen {picked, place, list, lines}` → `{files, bytes, kinds, favourites, archived, folders, days, lines, more_lines}`: how much is chosen, of each
   folder and day of `list` too; with `lines: true` also as lines a person can read (`{folder, files, bytes, file}`).
   `POST files/ids {place, list, from, to}` → `{ids}`: the files between two clicks.
-- `GET files/places` → 200 `{devices [{name, kind, files}], tags, phones}`: the side menu. `kind`: `phone`, `camera`, `action`, `computer`,
+- `GET files/places` → 200 `{devices [{name, kind, files}], tags, phones, best}`: the side menu (`best`: there is such a place). `kind`: `phone`, `camera`, `action`, `computer`,
   `other`. `phones`: where photos can be moved to.
 - `POST files/favourite {picked, on}`, `POST files/archive {picked, on}`, `POST files/tags/rename {tag, name}` → 200: what is said about
   files. `POST files/rename {id, name}` → `{name}`: another name on the screen and in an export, never on the disk; the ending stays.
@@ -1130,11 +1131,11 @@ the archive's disk; allowed file systems only).
 - **Colours (feature `colors`).** `prefs` has `accent` (`pine`, the default, `blue`, `green`, `violet`, `pink`, `teal`, `grey`), `home_color` and
   `lock_color` (`landscape`, the default, `sky`, `lavender`, `mint`, `rose`, `slate`). Names only.
 - **The person's own photo behind Home and the lock screen (feature `home_photos`, ADR 0078).** `POST home/background {photo: <key of files/list>}`,
-  `{folder: [names]}` or `{}` (a colour again) → 200. `422 home.no_photos`. `GET home/background/photo?n=<number>` → the
-  photo, or the `n`th of the folder (at most 500 take part; it starts again at the end). `state.home_photos`, while the
-  archive is open, also on the lock screen (as is the photo; choosing one needs the sign-in): `{kind: "photo" | "folder", photos, change}` or `null`; `change` is another number after every choice.
+  `{picked: [steps]}` (as `files/chosen`: folders, single photos, what was found) or `{}` (a colour again) → 200. `422 home.no_photos`. `GET home/background/photo?n=<number>` → the
+  photo, or the `n`th of them (at most 500 take part; it starts again at the end). `state.home_photos`, while the
+  archive is open, also on the lock screen (as is the photo; choosing one needs the sign-in): `{kind: "photo" | "photos", photos, change}` or `null`; `change` is another number after every choice.
   Never a file of the Secret folder: a photo that moves there later is no choice any more before its original is deleted,
-  and a folder gives no photos while files are moving (`null`; `409 secret.move_busy` for a new choice).
+  and a larger choice gives no photos while files are moving (`null`; `409 secret.move_busy` for a new choice).
 - **Check all files for damage (feature `archive_check`).** `POST archive/check {}` → 202: the check of all files
   begins, or goes on from where it was stopped. It never begins by itself (ADR 0082); only alpd's own work on the disks comes first.
   `409 archive.not_open`, `409 check.degraded`, `409 check.repairing` (a mirror's disk still has to be put right,

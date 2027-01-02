@@ -78,6 +78,13 @@ pub fn ask(b: &Value) -> Result<Ask, Fail> {
         },
         everywhere: b["everywhere"] == true,
         smart: None,
+        best: None,
+        wide: match word("way")? {
+            None => None,
+            Some("wide") => Some(true),
+            Some("tall") => Some(false),
+            Some(_) => return Err(wrong("way")),
+        },
         kind: word("kind")?
             .map(|w| Kind::from_word(w).ok_or_else(|| wrong("kind")))
             .transpose()?,
@@ -115,6 +122,9 @@ fn archive_ask(b: &Value) -> Result<Ask, Fail> {
     if b["smart"] == true && !a.search.is_empty() && smart_on() {
         a.smart = smart(&a.search);
     }
+    if a.place == Place::Best {
+        a.best = Some(best()?);
+    }
     Ok(a)
 }
 
@@ -149,6 +159,60 @@ fn smart(words: &str) -> Option<Arc<HashSet<u128>>> {
             None
         }
     }
+}
+
+/// What makes a calm picture behind the screen, and what does not.
+const GOOD: [&str; 9] = [
+    "landscape",
+    "beach",
+    "mountains",
+    "sunset",
+    "snow",
+    "forest",
+    "lake",
+    "flowers",
+    "animal",
+];
+const BAD: [&str; 7] = [
+    "person",
+    "people",
+    "portrait",
+    "selfie",
+    "document",
+    "receipt",
+    "screenshot",
+];
+
+/// The photos that suit a background: what smart search finds for [`GOOD`]
+/// and not for [`BAD`]. New photos take part after an hour.
+fn best() -> Result<Arc<HashSet<u128>>, Fail> {
+    static LAST: Mutex<Option<(Instant, Arc<HashSet<u128>>)>> = Mutex::new(None);
+    const SAME: Duration = Duration::from_secs(3600);
+    if !smart_on() {
+        return Err(Fail::new(
+            "files.no_smart",
+            "This needs smart search, and smart search is off.",
+        ));
+    }
+    // Held while it asks: two lists of one page do not ask twice.
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, ids)) = last.as_ref()
+        && at.elapsed() < SAME
+    {
+        return Ok(ids.clone());
+    }
+    let of = |words: &[&str]| -> Result<HashSet<u128>, Fail> {
+        let mut all = HashSet::new();
+        for w in words {
+            let ids = immich::smart_search(w)?;
+            all.extend(ids.iter().filter_map(|i| whose::number(i)));
+        }
+        Ok(all)
+    };
+    let (good, bad) = (of(&GOOD)?, of(&BAD)?);
+    let ids: Arc<HashSet<u128>> = Arc::new(good.difference(&bad).copied().collect());
+    *last = Some((Instant::now(), ids.clone()));
+    Ok(ids)
 }
 
 /// The archive's own files.
@@ -515,6 +579,8 @@ pub fn places() -> Result<Response, Fail> {
             "devices": p.devices.iter().map(|(d, k, n)|
                 json!({"name": d, "kind": k.word(), "files": n})).collect::<Vec<_>>(),
             "tags": w.all_tags(), "phones": phones,
+            // Is there a place "best"?
+            "best": smart_on(),
         }),
     ))
 }
@@ -767,6 +833,7 @@ mod tests {
             json!({"year": "x"}),
             json!({"day": "2026-13-01"}),
             json!({"view": "list"}),
+            json!({"way": "round"}),
             json!({"search": "x".repeat(2000)}),
         ] {
             assert!(ask(&bad).is_err(), "{bad}");
