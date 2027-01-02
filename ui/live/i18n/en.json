@@ -2711,6 +2711,7 @@
  "files3.cart.rest.one": "And 1 more",
  "files3.undeleted": "{n} files could not be deleted.",
  "files3.undeleted.one": "1 file could not be deleted.",
+ "files3.delete.pw": "Delete for good",
  "export3.title": "Export",
  "export3.reading": "Reading the list of your photos. This can take a while for a large gallery.",
  "export3.to": "Save to",

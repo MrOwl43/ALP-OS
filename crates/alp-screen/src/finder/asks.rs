@@ -488,7 +488,7 @@ impl Finder {
 
     fn delete_with_password(self: &Rc<Self>, these: &Value) {
         let (w, these) = (Rc::downgrade(self), these.clone());
-        crate::dialogs::ask_password(&self.ctx, &self.root, "trash.pw.title", move |pw| {
+        crate::dialogs::ask_password(&self.ctx, &self.root, "files3.delete.pw", move |pw| {
             let Some(me) = w.upgrade() else { return };
             let (me2, mut body) = (me.clone(), these.clone());
             me.ctx.run(
@@ -707,6 +707,10 @@ impl Finder {
         });
         b.append(&x);
         b.set_visible(true);
+        // Else it keeps the width of the words before, when they stood there
+        // while another page was open.
+        let b2 = b.clone();
+        glib::idle_add_local_once(move || b2.queue_resize());
         let my = self.said_no.get().wrapping_add(1);
         self.said_no.set(my);
         let w = Rc::downgrade(self);
